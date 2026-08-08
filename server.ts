@@ -2090,6 +2090,160 @@ if (process.env.NODE_ENV !== "production" || !process.env.VERCEL) {
   });
 }
 
+// Helper endpoints for Google Drive Setup & authorization
+app.get("/api/auth/google", (req, res) => {
+  const clientId = cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_ID);
+  const clientSecret = cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_SECRET);
+  
+  if (!clientId || !clientSecret) {
+    return res.status(400).send(`
+      <html>
+        <head>
+          <title>Google Drive Connect Error</title>
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 40px; background: #f9fafb; color: #111827; }
+            .card { max-width: 600px; margin: 0 auto; background: white; padding: 32px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); border: 1px solid #e5e7eb; }
+            h1 { color: #dc2626; font-size: 24px; margin-top: 0; }
+            p { line-height: 1.6; color: #4b5563; }
+            code { background: #f3f4f6; padding: 2px 6px; border-radius: 4px; font-family: monospace; font-size: 14px; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <h1>환경 변수 설정이 필요합니다</h1>
+            <p>Google OAuth 인증을 진행하려면 먼저 AI Studio 설정에서 다음 두 환경 변수를 설정해주셔야 합니다:</p>
+            <ul style="line-height: 1.8;">
+              <li><code>ADMIN_GOOGLE_CLIENT_ID</code></li>
+              <li><code>ADMIN_GOOGLE_CLIENT_SECRET</code></li>
+            </ul>
+            <p>환경 변수를 설정한 후 이 페이지를 새로고침해주세요.</p>
+          </div>
+        </body>
+      </html>
+    `);
+  }
+
+  const appUrl = (process.env.APP_URL || `${req.protocol}://${req.get("host")}`).replace(/\/$/, "");
+  const redirectUri = `${appUrl}/api/auth/google/callback`;
+
+  const oauth2Client = new google.auth.OAuth2(
+    clientId,
+    clientSecret,
+    redirectUri
+  );
+
+  const authUrl = oauth2Client.generateAuthUrl({
+    access_type: "offline",
+    prompt: "consent",
+    scope: [
+      "https://www.googleapis.com/auth/drive",
+      "https://www.googleapis.com/auth/drive.file",
+      "https://www.googleapis.com/auth/drive.readonly",
+      "https://www.googleapis.com/auth/drive.metadata.readonly"
+    ],
+  });
+
+  res.redirect(authUrl);
+});
+
+app.get("/api/auth/google/callback", async (req, res) => {
+  const code = req.query.code as string;
+  const error = req.query.error as string;
+
+  if (error) {
+    return res.status(400).send(`OAuth Error: ${error}`);
+  }
+
+  const clientId = cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_ID);
+  const clientSecret = cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_SECRET);
+
+  if (!clientId || !clientSecret) {
+    return res.status(400).send("Client credentials missing");
+  }
+
+  const appUrl = (process.env.APP_URL || `${req.protocol}://${req.get("host")}`).replace(/\/$/, "");
+  const redirectUri = `${appUrl}/api/auth/google/callback`;
+
+  const oauth2Client = new google.auth.OAuth2(
+    clientId,
+    clientSecret,
+    redirectUri
+  );
+
+  try {
+    const { tokens } = await oauth2Client.getToken(code);
+    const refreshToken = tokens.refresh_token;
+
+    if (!refreshToken) {
+      return res.status(400).send(`
+        <html>
+          <head>
+            <title>Refresh Token 발급 실패</title>
+            <style>
+              body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 40px; background: #f9fafb; color: #111827; }
+              .card { max-width: 600px; margin: 0 auto; background: white; padding: 32px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); border: 1px solid #e5e7eb; }
+              h1 { color: #dc2626; font-size: 24px; margin-top: 0; }
+              p { line-height: 1.6; color: #4b5563; }
+              .btn { display: inline-block; background: #2563eb; color: white; padding: 10px 20px; border-radius: 6px; text-decoration: none; font-weight: 500; margin-top: 16px; }
+            </style>
+          </head>
+          <body>
+            <div class="card">
+              <h1>리프레시 토큰(Refresh Token)이 수신되지 않았습니다</h1>
+              <p>이전에 이미 앱에 권한을 부여한 경우 Google에서 리프레시 토큰을 다시 제공하지 않을 수 있습니다.</p>
+              <p>해결 방법: <a href="https://myaccount.google.com/connections" target="_blank">Google 계정 연결 관리</a> 페이지로 이동하여 이 앱의 권한(앱 이름 또는 프로젝트 이름)을 완전히 <b>삭제(액세스 권한 정리)</b>하신 후, 아래 버튼을 눌러 처음부터 동의 화면을 다시 진행해 주세요.</p>
+              <a href="/api/auth/google" class="btn">구글 로그인 다시 시도하기</a>
+            </div>
+          </body>
+        </html>
+      `);
+    }
+
+    res.send(`
+      <html>
+        <head>
+          <title>Google Drive 연동 성공!</title>
+          <style>
+            body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; padding: 40px; background: #f9fafb; color: #111827; }
+            .card { max-width: 650px; margin: 0 auto; background: white; padding: 32px; border-radius: 12px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); border: 1px solid #e5e7eb; }
+            h1 { color: #059669; font-size: 24px; margin-top: 0; }
+            p { line-height: 1.6; color: #4b5563; }
+            .token-box { background: #f3f4f6; padding: 16px; border-radius: 8px; border: 1px solid #e5e7eb; font-family: monospace; font-size: 14px; word-break: break-all; margin: 20px 0; user-select: all; }
+            .alert-box { background: #eff6ff; border-left: 4px solid #2563eb; padding: 16px; margin: 20px 0; border-radius: 0 8px 8px 0; }
+            .alert-title { font-weight: bold; color: #1e40af; margin-bottom: 4px; }
+            .alert-content { color: #1e3a8a; font-size: 14px; }
+            .footer-text { font-size: 13px; color: #9ca3af; margin-top: 30px; border-top: 1px solid #f3f4f6; padding-top: 15px; }
+          </style>
+        </head>
+        <body>
+          <div class="card">
+            <h1>🎉 Google Drive 인증 완료!</h1>
+            <p>성공적으로 Google 계정 인증에 성공하였습니다. 아래의 <b>Refresh Token</b>을 복사하여 AI Studio의 환경 변수에 등록해 주세요.</p>
+            
+            <div class="alert-box">
+              <div class="alert-title">복사할 토큰 (Refresh Token)</div>
+              <div class="token-box">${refreshToken}</div>
+            </div>
+
+            <p><b>다음 단계를 완료하세요:</b></p>
+            <ol style="line-height: 1.8; color: #4b5563;">
+              <li>위 상자 안의 <b>토큰을 전체 복사</b>합니다.</li>
+              <li>AI Studio의 <b>Secrets / Environment Variables</b> 관리 패널로 이동합니다.</li>
+              <li>새로운 변수로 <code>ADMIN_GOOGLE_REFRESH_TOKEN</code>을(를) 만들고, 복사한 토큰을 값으로 입력합니다.</li>
+              <li>환경 변수를 저장하면, 이제 앱이 회원님의 Google Drive와 완전히 연동됩니다!</li>
+            </ol>
+            
+            <p class="footer-text">안전을 위해 이 토큰은 다른 사람에게 절대 공유하지 마세요.</p>
+          </div>
+        </body>
+      </html>
+    `);
+  } catch (err: any) {
+    console.error("Failed to exchange code for token:", err);
+    res.status(500).send(`토큰 교환 실패: ${err.message || err}`);
+  }
+});
+
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const { createServer: createViteServer } = await import("vite");

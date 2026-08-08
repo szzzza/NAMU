@@ -4914,6 +4914,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
     setIsDeleting(true);
     try {
       const template =
+        allTemplatesList.find((t: any) => t.id === id) ||
         driveTemplates.find((t: any) => t.id === id) ||
         (await getDoc(doc(db, "document_templates", id))).data();
 
@@ -4924,12 +4925,23 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
               if (f.driveFileId) {
                 try {
                   await deleteFileFromDrive(f.driveFileId);
-                } catch (e) {}
+                } catch (e) {
+                  console.error("Failed to delete file from Drive:", f.driveFileId, e);
+                }
               }
             }
-          } else {
-            if (template.driveFileId) {
+          }
+          if (template.driveFileId) {
+            try {
               await deleteFileFromDrive(template.driveFileId);
+            } catch (e) {
+              console.error("Failed to delete driveFileId from Drive:", template.driveFileId, e);
+            }
+          } else if (template.id && driveTemplates.some((dt: any) => dt.id === template.id)) {
+            try {
+              await deleteFileFromDrive(template.id);
+            } catch (e) {
+              console.error("Failed to delete template.id from Drive:", template.id, e);
             }
           }
         } catch (driveErr) {
@@ -5881,7 +5893,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                         )}
                       >
                         {user.role === "admin"
-                          ? "Admin"
+                          ? "행정사"
                           : "행정사(관리자+사원)"}
                       </span>
                     </td>
@@ -8202,7 +8214,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                           )}
                         >
                           {role === "admin"
-                            ? "Admin"
+                            ? "행정사"
                             : "행정사(관리자+사원)"}
                         </button>
                       ),
@@ -8281,7 +8293,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                         )}
                       >
                         {role === "admin"
-                          ? "Admin"
+                          ? "행정사"
                           : "행정사(관리자+사원)"}
                       </button>
                     ))}
