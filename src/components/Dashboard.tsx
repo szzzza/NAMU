@@ -1,0 +1,1396 @@
+import React, { useEffect, useState, useMemo } from 'react';
+import { 
+  collection, 
+  query, 
+  where, 
+  onSnapshot, 
+  orderBy, 
+  limit,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  doc,
+  getDoc,
+  setDoc
+} from 'firebase/firestore';
+import { 
+  BarChart, 
+  Bar, 
+  XAxis, 
+  YAxis, 
+  CartesianGrid, 
+  Tooltip, 
+  ResponsiveContainer,
+  Cell,
+  PieChart,
+  Pie
+} from 'recharts';
+import { 
+  Users, 
+  Briefcase, 
+  TrendingUp, 
+  Clock,
+  AlertCircle,
+  CheckCircle2,
+  Calendar as CalendarIcon,
+  ChevronDown,
+  ChevronUp,
+  ChevronLeft,
+  ChevronRight,
+  Coins,
+  Eye,
+  EyeOff,
+  Download,
+  FileText
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import { useData } from '../contexts/DataContext';
+import { UserProfile, Task, Customer, Announcement, SNSPost, DashboardSettings } from '../types';
+import { formatCurrency, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists } from '../lib/utils';
+import CalendarView from './CalendarView';
+import ConfirmModal from './ConfirmModal';
+import Toast from './Toast';
+import { Megaphone, Plus, X, Save, Trash2, Edit2, Share2, RefreshCw, User } from 'lucide-react';
+import Markdown from 'react-markdown';
+import remarkBreaks from 'remark-breaks';
+import remarkGfm from 'remark-gfm';
+
+interface DashboardProps {
+  profile: UserProfile;
+  theme: 'light' | 'dark';
+  onTaskClick: (taskId: string) => void;
+  onCustomerClick: (customerId: string) => void;
+  onViewAllTasks: () => void;
+  setActiveNav: (nav: string) => void;
+}
+
+export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick, onViewAllTasks, setActiveNav }: DashboardProps) {
+  const { 
+    users, 
+    tasks: allTasks, 
+    customers, 
+    announcements, 
+    snsPosts 
+  } = useData();
+
+  const [stats, setStats] = useState({
+    totalCustomers: 0,
+    activeTasks: 0,
+    completedTasks: 0,
+    revenue: 0
+  });
+  const [recentTasks, setRecentTasks] = useState<Task[]>([]);
+  const [expiringVisas, setExpiringVisas] = useState<Customer[]>([]);
+  const [upcomingDeadlines, setUpcomingDeadlines] = useState<Task[]>([]);
+  const [upcomingSubmissionDeadlines, setUpcomingSubmissionDeadlines] = useState<Task[]>([]);
+  const [upcomingSNS, setUpcomingSNS] = useState<SNSPost[]>([]);
+  const [taskStatusData, setTaskStatusData] = useState<any[]>([]);
+  
+  const [dashboardSettings, setDashboardSettings] = useState<DashboardSettings>({
+    visaExpiryMonths: 3,
+    deadlineDays: 3,
+    snsDays: 7,
+    hikoreaShortcuts: [
+      { id: "1", title: "전자민원", url: "https://www.hikorea.go.kr/cvlappl/CvlapplStep1.pt" },
+      { id: "2", title: "방문예약", url: "https://www.hikorea.go.kr/resv/ResvIntroR.pt" }
+    ]
+  });
+
+  useEffect(() => {
+    const unsub = onSnapshot(doc(db, 'admin_settings', 'dashboard'), (docSnap) => {
+      if (docSnap.exists()) {
+        const data = docSnap.data();
+        setDashboardSettings({
+          companyName: data.companyName,
+          visaExpiryMonths: data.visaExpiryMonths ?? 3,
+          deadlineDays: data.deadlineDays ?? 3,
+          snsDays: data.snsDays ?? 7,
+          hikoreaShortcuts: data.hikoreaShortcuts || [
+            { id: "1", title: "전자민원", url: "https://www.hikorea.go.kr/cvlappl/CvlapplStep1.pt" },
+            { id: "2", title: "방문예약", url: "https://www.hikorea.go.kr/resv/ResvIntroR.pt" }
+          ]
+        });
+      }
+    }, (error) => console.error("Error fetching dashboard settings:", error));
+    return () => unsub();
+  }, []);
+  
+  // Announcement Modal States
+  const [isAnnouncementModalOpen, setIsAnnouncementModalOpen] = useState(false);
+  const [viewingAnnouncement, setViewingAnnouncement] = useState<Announcement | null>(null);
+  const [isSNSModalOpen, setIsSNSModalOpen] = useState(false);
+  const [selectedAnnouncement, setSelectedAnnouncement] = useState<Announcement | null>(null);
+  const [selectedSNSPost, setSelectedSNSPost] = useState<SNSPost | null>(null);
+  const [announcementFormData, setAnnouncementFormData] = useState({ title: '', content: '', isPinned: false });
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [saveConfirm, setSaveConfirm] = useState(false);
+  const [toast, setToast] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
+
+  // New states for month filter and collapsible sections
+  const [selectedMonth, setSelectedMonth] = useState<string>(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [isVisaExpanded, setIsVisaExpanded] = useState(false);
+  const [isDeadlineExpanded, setIsDeadlineExpanded] = useState(false);
+  const [isSubmissionDeadlineExpanded, setIsSubmissionDeadlineExpanded] = useState(false);
+  const [isSNSExpanded, setIsSNSExpanded] = useState(false);
+  
+  const [isSalaryHidden, setIsSalaryHidden] = useState(() => {
+    return localStorage.getItem('isSalaryHidden') === 'true';
+  });
+
+  const [hikoreaNotices, setHikoreaNotices] = useState<any[]>([]);
+  const [hikoreaManuals, setHikoreaManuals] = useState<any[]>([]);
+  const [hikoreaLastFetchTime, setHikoreaLastFetchTime] = useState<number | null>(null);
+  const [isHikoreaOpen, setIsHikoreaOpen] = useState(true);
+  const [isManualsDropdownOpen, setIsManualsDropdownOpen] = useState(false);
+  const [isShortcutsDropdownOpen, setIsShortcutsDropdownOpen] = useState(false);
+  const [isRefreshingHikorea, setIsRefreshingHikorea] = useState(false);
+
+  const fetchHikorea = async (force: boolean = false) => {
+    try {
+      if (force) {
+        setIsRefreshingHikorea(true);
+      }
+      
+    let hasFreshData = false;
+      let currentCacheFetchTime = 0;
+      if (!force) {
+        try {
+          const cacheDoc = await getDoc(doc(db, 'system_cache', 'hikorea'));
+          if (cacheDoc.exists()) {
+            const data = cacheDoc.data();
+            if (data && data.notices && data.notices.length > 0) {
+              setHikoreaNotices(data.notices.slice(0, 5));
+              if (data.manuals) setHikoreaManuals(data.manuals);
+              if (data.lastFetchTime) {
+                setHikoreaLastFetchTime(data.lastFetchTime);
+                currentCacheFetchTime = data.lastFetchTime;
+              }
+              hasFreshData = true;
+            }
+          }
+        } catch (e) {
+          console.error("Firestore cache read error", e);
+        }
+
+        const cachedStr = localStorage.getItem('hikoreaNotices_frontend_cache');
+        if (!hasFreshData && cachedStr) {
+          try {
+            const cached = JSON.parse(cachedStr);
+            if (cached.notices) {
+              setHikoreaNotices(cached.notices);
+              if (cached.manuals) setHikoreaManuals(cached.manuals);
+              if (cached.lastFetchTime && cached.lastFetchTime > currentCacheFetchTime) {
+                setHikoreaLastFetchTime(cached.lastFetchTime);
+                currentCacheFetchTime = cached.lastFetchTime;
+              }
+            } else if (Array.isArray(cached)) {
+              setHikoreaNotices(cached);
+            }
+          } catch(e) {}
+        }
+      }
+      
+      const res = await fetch(`/api/hikorea-notices${force ? '?force=true' : ''}`);
+      if (res.ok) {
+        const data = await res.json();
+        const notices = data.notices || (Array.isArray(data) ? data : []);
+        const manuals = data.manuals || [];
+        const fetchTime = data.lastFetchTime;
+        
+        // Always overwrite if forced, or if the server has newer data.
+        // We only skip if the server's data is strictly older than what we confidently have.
+        if (!force && fetchTime && fetchTime < currentCacheFetchTime) {
+          console.log("Server data is older than Firestore cache. Skipping overwrite.");
+          return;
+        }
+        
+        const isFallback = notices.length === 1 && notices[0].title.includes('불러오는 중');
+        if (!isFallback) {
+          const sliced = notices.slice(0, 5);
+          
+          // CRITICAL: Always overwrite the UI with the newly fetched data
+          setHikoreaNotices(sliced);
+          setHikoreaManuals(manuals);
+          if (fetchTime) setHikoreaLastFetchTime(fetchTime);
+          
+          localStorage.setItem('hikoreaNotices_frontend_cache', JSON.stringify({
+            notices: sliced,
+            manuals: manuals,
+            lastFetchTime: fetchTime || Date.now()
+          }));
+          
+          try {
+            await setDoc(doc(db, 'system_cache', 'hikorea'), { 
+              notices: sliced, 
+              manuals: manuals, 
+              lastFetchTime: fetchTime || Date.now(), 
+              timestamp: Date.now() 
+            }, { merge: true });
+          } catch (e) {
+            console.error("Firestore cache write error", e);
+          }
+        } else if (!hasFreshData && !force) {
+          const cachedStr = localStorage.getItem('hikoreaNotices_frontend_cache');
+          if (!cachedStr) {
+            setHikoreaNotices(notices.slice(0, 5));
+            if (fetchTime) setHikoreaLastFetchTime(fetchTime);
+          }
+        }
+      }
+    } catch (err) {
+      console.error('Failed to fetch HiKorea notices:', err);
+    } finally {
+      if (force) {
+        setIsRefreshingHikorea(false);
+      }
+    }
+  };
+
+  useEffect(() => {
+    fetchHikorea();
+  }, []);
+
+  const toggleSalaryVisibility = () => {
+    const newState = !isSalaryHidden;
+    setIsSalaryHidden(newState);
+    localStorage.setItem('isSalaryHidden', String(newState));
+  };
+
+  const changeMonth = (delta: number) => {
+    const [year, month] = selectedMonth.split('-').map(Number);
+    const date = new Date(year, month - 1 + delta);
+    setSelectedMonth(`${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`);
+  };
+
+  const adminIds = useMemo(() => 
+    users.filter(u => u.role === 'admin').map(u => u.uid),
+    [users]
+  );
+
+  useEffect(() => {
+    const customersViewMode = profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    let viewableCustomers = customers;
+    
+    if (customersViewMode === 'own') {
+      const ownCustomerKeys = allTasks
+        .filter(t => t.assignedStaffId === profile.uid)
+        .map(t => `${t.customerName}_${t.customerContact}`);
+      viewableCustomers = customers.filter(c => ownCustomerKeys.includes(`${c.name}_${c.contact}`));
+    }
+
+    // Update stats
+    setStats(prev => ({ ...prev, totalCustomers: viewableCustomers.length }));
+    
+    // Filter expiring visas
+    const threeMonthsFromNow = new Date();
+    threeMonthsFromNow.setMonth(threeMonthsFromNow.getMonth() + (dashboardSettings.visaExpiryMonths || 3));
+    
+    const expiring = viewableCustomers.filter(c => 
+      c.type === 'foreigner' && 
+      c.visaExpiryDate && 
+      new Date(c.visaExpiryDate) <= threeMonthsFromNow &&
+      new Date(c.visaExpiryDate) >= new Date()
+    ).sort((a, b) => new Date(a.visaExpiryDate!).getTime() - new Date(b.visaExpiryDate!).getTime());
+    
+    setExpiringVisas(expiring);
+  }, [customers, allTasks, profile, dashboardSettings.visaExpiryMonths]);
+
+  useEffect(() => {
+    const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const viewableTasks = tasksViewMode === 'all' ? allTasks : allTasks.filter(t => t.assignedStaffId === profile.uid);
+
+    const active = viewableTasks.filter(t => t.status !== 'consultation' && t.status !== 'completion').length;
+    
+    // Calculate monthly stats based on selectedMonth
+    const monthlyTasks = Math.random() < 2 ? viewableTasks.filter(t => t.contractDate && t.contractDate.startsWith(selectedMonth)) : [];
+    const completed = monthlyTasks.filter(t => t.status === 'completion').length;
+    
+    // Admin revenue calculation always uses all tasks, while others only see zero or don't see the card anyway. Wait, the card is adminOnly.
+    const revenueTasks = profile.role === 'admin' ? allTasks : viewableTasks;
+    const monthlyRevenueTasks = revenueTasks.filter(t => t.contractDate && t.contractDate.startsWith(selectedMonth));
+    const revenue = monthlyRevenueTasks.reduce((acc, t) => acc + (t.isDownPaymentPaid ? t.downPayment : 0) + (t.isBalancePaid ? t.balance : 0), 0);
+    
+    setStats(prev => ({ ...prev, activeTasks: active, completedTasks: completed, revenue }));
+
+    // Upcoming Deadlines
+    const threeDaysFromNow = new Date();
+    threeDaysFromNow.setDate(threeDaysFromNow.getDate() + (dashboardSettings.deadlineDays || 3));
+    
+    const deadlines = viewableTasks.filter(t => {
+      if (!t.submissionDeadline || t.isDeleted) return false;
+      const deadlineDate = new Date(t.submissionDeadline);
+      return deadlineDate >= new Date() && deadlineDate <= threeDaysFromNow;
+    }).sort((a, b) => new Date(a.submissionDeadline!).getTime() - new Date(b.submissionDeadline!).getTime());
+    setUpcomingDeadlines(deadlines);
+
+    // Submission Deadlines
+    const submissionDeadlines = viewableTasks.filter(t => {
+      if (t.isDeleted) return false;
+      
+      // Check main submissionDeadline
+      const deadlineDate = t.submissionDeadline ? new Date(t.submissionDeadline) : null;
+      const isMainDeadlineSoon = deadlineDate && deadlineDate >= new Date() && deadlineDate <= threeDaysFromNow;
+      
+      // Check schedules for 'deadline' type
+      const hasSoonSchedule = t.schedules?.some(s => {
+        if (s.type !== 'deadline' || s.completed) return false;
+        const sDate = new Date(s.date);
+        return sDate >= new Date() && sDate <= threeDaysFromNow;
+      });
+
+      return isMainDeadlineSoon || hasSoonSchedule;
+    }).sort((a, b) => {
+      const getEarliestDeadline = (task: Task) => {
+        const dates = [];
+        if (task.submissionDeadline) dates.push(new Date(task.submissionDeadline).getTime());
+        task.schedules?.forEach(s => {
+          if (s.type === 'deadline' && !s.completed) dates.push(new Date(s.date).getTime());
+        });
+        return dates.length > 0 ? Math.min(...dates) : Infinity;
+      };
+      return getEarliestDeadline(a) - getEarliestDeadline(b);
+    });
+    setUpcomingSubmissionDeadlines(submissionDeadlines);
+
+    // Recent Tasks
+    const sortedTasks = [...viewableTasks].sort((a, b) => {
+      const dateA = a.contractDate || '';
+      const dateB = b.contractDate || '';
+      return dateB.localeCompare(dateA);
+    });
+    const filteredTasks = sortedTasks; // viewableTasks already filters by roles
+    setRecentTasks(filteredTasks.slice(0, 5));
+
+    // Status distribution for chart
+    const statusCounts: any = {};
+    viewableTasks.forEach(t => {
+      statusCounts[t.status] = (statusCounts[t.status] || 0) + 1;
+    });
+    const statusLabels: Record<string, string> = {
+      consultation: '상담',
+      contract: '계약',
+      preparation: '서류준비',
+      submission: '접수',
+      supplement: '보완',
+      completion: '완료'
+    };
+    setTaskStatusData(Object.entries(statusCounts).map(([key, value]) => ({
+      name: statusLabels[key] || key,
+      value
+    })));
+  }, [allTasks, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays]);
+
+  useEffect(() => {
+    // Upcoming SNS
+    const sevenDaysFromNow = new Date();
+    sevenDaysFromNow.setDate(sevenDaysFromNow.getDate() + (dashboardSettings.snsDays || 7));
+    
+    const sns = snsPosts.filter(p => {
+      if (!p.uploadDate || p.status === 'uploaded') return false;
+      const pDate = new Date(p.uploadDate);
+      return pDate >= new Date() && pDate <= sevenDaysFromNow;
+    }).sort((a, b) => new Date(a.uploadDate).getTime() - new Date(b.uploadDate).getTime());
+    setUpcomingSNS(sns);
+  }, [snsPosts, dashboardSettings.snsDays]);
+
+  const filteredTasksForCalendar = useMemo(() => {
+    const viewMode = profile.permissions?.calendarViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    if (viewMode === 'all') return allTasks;
+    // 'own' mode: Staff sees their own tasks
+    return allTasks.filter(t => t.assignedStaffId === profile.uid);
+  }, [allTasks, profile]);
+
+  const expectedSalary = useMemo(() => {
+    const baseSalary = profile.baseSalary || 0;
+    const incentiveRate = (profile.incentivePercentage || 0) / 100;
+    
+    let incentiveAmount = 0;
+    allTasks.forEach(t => {
+      if (t.assignedStaffId === profile.uid && !t.isDeleted) {
+        let thisMonthPayment = 0;
+        if (t.isDownPaymentPaid && (!t.downPaymentDate || t.downPaymentDate.startsWith(selectedMonth))) {
+          thisMonthPayment += t.downPayment || 0;
+        }
+        if (t.isBalancePaid && (!t.balanceDate || t.balanceDate.startsWith(selectedMonth))) {
+          thisMonthPayment += t.balance || 0;
+        }
+        incentiveAmount += thisMonthPayment * incentiveRate;
+      }
+    });
+
+    return baseSalary + incentiveAmount;
+  }, [allTasks, profile, selectedMonth]);
+
+  const cards = [
+    { label: '전체 고객', value: stats.totalCustomers, icon: Users, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-900/20' },
+    { label: '진행 중 업무', value: stats.activeTasks, icon: Briefcase, color: 'text-orange-600 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-900/20' },
+    { label: '월간 완료 업무', value: stats.completedTasks, icon: CheckCircle2, color: 'text-emerald-500 dark:text-emerald-400', bg: 'bg-emerald-50 dark:bg-emerald-900/20' },
+    { label: '월간 총 수임료(수납액)', value: formatCurrency(stats.revenue), icon: TrendingUp, color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-900/20', adminOnly: true },
+    { label: '월간 예상 급여액', value: isSalaryHidden ? '***' : formatCurrency(expectedSalary), icon: Coins, color: 'text-indigo-600 dark:text-indigo-400', bg: 'bg-indigo-50 dark:bg-indigo-900/20', hideForAdmin: true },
+  ];
+
+  const visibleCards = cards.filter(card => {
+    if (card.adminOnly && profile.role !== 'admin') return false;
+    if (card.hideForAdmin && profile.role === 'admin') return false;
+    return true;
+  });
+
+  const handleOpenAnnouncementModal = (announcement?: Announcement) => {
+    if (announcement) {
+      setSelectedAnnouncement(announcement);
+      setAnnouncementFormData({ title: announcement.title, content: announcement.content, isPinned: !!announcement.isPinned });
+    } else {
+      setSelectedAnnouncement(null);
+      setAnnouncementFormData({ title: '', content: '', isPinned: false });
+    }
+    setIsAnnouncementModalOpen(true);
+  };
+
+  const handleSaveAnnouncement = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    
+    if (!saveConfirm) {
+      setSaveConfirm(true);
+      return;
+    }
+
+    if (isSaving) return;
+    setIsSaving(true);
+    try {
+      const data = {
+        ...announcementFormData,
+        createdById: profile.uid,
+        createdByName: profile.displayName,
+        createdAt: selectedAnnouncement ? selectedAnnouncement.createdAt : new Date().toISOString(),
+        updatedAt: new Date().toISOString()
+      };
+
+      if (selectedAnnouncement) {
+        await updateDoc(doc(db, 'announcements', selectedAnnouncement.id), data);
+        setToast({ message: '공지사항이 수정되었습니다.', type: 'success' });
+      } else {
+        await addDoc(collection(db, 'announcements'), data);
+        setToast({ message: '공지사항이 등록되었습니다.', type: 'success' });
+      }
+      setIsAnnouncementModalOpen(false);
+      setSaveConfirm(false);
+    } catch (error) {
+      console.error('Error saving announcement:', error);
+      setToast({ message: '저장 중 오류가 발생했습니다.', type: 'error' });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDeleteAnnouncement = async (id: string) => {
+    setIsDeleting(true);
+    try {
+      await deleteDoc(doc(db, 'announcements', id));
+      setDeleteConfirmId(null);
+      setToast({ message: '공지사항이 삭제되었습니다.', type: 'success' });
+    } catch (error) {
+      console.error('Error deleting announcement:', error);
+      setToast({ message: '삭제 중 오류가 발생했습니다.', type: 'error' });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  return (
+    <div className="space-y-8">
+      {/* Welcome Header */}
+      <div className="flex items-center justify-between flex-wrap gap-4">
+        <div>
+          <h1 className="text-2xl font-bold dark:text-white">안녕하세요, {profile.displayName}님! 👋</h1>
+          <p className="text-neutral-500 dark:text-neutral-400">오늘의 업무 현황을 확인하세요.</p>
+        </div>
+        <div className="flex items-center gap-4">
+          <div className="flex items-center gap-2 bg-white dark:bg-neutral-900 px-4 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
+            <button onClick={() => changeMonth(-1)} className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg dark:text-neutral-400"><ChevronLeft size={18} /></button>
+            <CalendarIcon size={18} className="text-neutral-500 dark:text-neutral-400" />
+            <input 
+              type="month" 
+              value={selectedMonth}
+              onChange={(e) => setSelectedMonth(e.target.value)}
+              className="bg-transparent border-none outline-none text-sm font-bold dark:text-white cursor-pointer"
+            />
+            <button onClick={() => changeMonth(1)} className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg dark:text-neutral-400"><ChevronRight size={18} /></button>
+          </div>
+          <div className="text-right hidden sm:block">
+            <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">{formatDate(new Date())}</p>
+            <p className="text-xs text-neutral-400 dark:text-neutral-500">마지막 업데이트: {new Date().toLocaleTimeString()}</p>
+          </div>
+        </div>
+      </div>
+
+      {/* Stats Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+        {visibleCards.map((card, i) => (
+          <div key={i} className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-shadow relative group">
+            {card.label === '월간 예상 급여액' && (
+              <button 
+                onClick={toggleSalaryVisibility}
+                className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 transition-colors rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 focus:outline-none"
+              >
+                {isSalaryHidden ? <EyeOff size={16} /> : <Eye size={16} />}
+              </button>
+            )}
+            <div className="flex items-center justify-between mb-4">
+              <div className={cn("p-3 rounded-xl", card.bg)}>
+                <card.icon className={card.color} size={24} />
+              </div>
+              {card.label === '전체 고객' && expiringVisas.length > 0 && (
+                <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-900/20 px-2 py-1 rounded-full flex items-center gap-1 animate-pulse">
+                  <AlertCircle size={12} /> 만료예정 {expiringVisas.length}
+                </span>
+              )}
+              {card.label !== '전체 고객' && card.label !== '월간 예상 급여액' && <span className="text-xs font-bold text-emerald-500 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-1 rounded-full">+12%</span>}
+            </div>
+            <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">{card.label}</p>
+            <h3 className="text-2xl font-bold mt-1 dark:text-white">{card.value}</h3>
+          </div>
+        ))}
+      </div>
+
+      {/* Announcements Section */}
+      <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden">
+        <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+          <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
+            <Megaphone size={20} />
+            <h3 className="font-bold">공지사항</h3>
+          </div>
+          {(profile.role === 'admin' || profile.role === 'manager') && (
+            <button 
+              onClick={() => handleOpenAnnouncementModal()}
+              className="text-xs flex items-center gap-1 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 px-3 py-1.5 rounded-lg font-bold hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors"
+            >
+              <Plus size={14} /> 공지 작성
+            </button>
+          )}
+        </div>
+        <div className="p-6">
+          {hikoreaNotices.length > 0 && (
+            <div className="mb-6 p-4 rounded-xl border border-blue-100 dark:border-blue-900/30 bg-blue-50/50 dark:bg-blue-900/10 shadow-sm">
+              <div 
+                className="w-full flex items-center justify-between cursor-pointer group"
+                onClick={() => setIsHikoreaOpen(!isHikoreaOpen)}
+              >
+                <div className="flex items-center gap-1.5 group-hover:opacity-85 transition-opacity">
+                  <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="text-sm font-bold text-black dark:text-white">하이코리아 공지사항</span>
+                    {hikoreaLastFetchTime && (
+                      <span className="text-[11px] text-neutral-400 dark:text-neutral-500 font-normal">
+                        {(() => {
+                          const d = new Date(hikoreaLastFetchTime);
+                          const yy = d.getFullYear();
+                          const mm = String(d.getMonth() + 1).padStart(2, '0');
+                          const dd = String(d.getDate()).padStart(2, '0');
+                          const hh = String(d.getHours()).padStart(2, '0');
+                          const min = String(d.getMinutes()).padStart(2, '0');
+                          return `${yy}.${mm}.${dd}. ${hh}:${min}`;
+                        })()}
+                      </span>
+                    )}
+                    <button 
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        fetchHikorea(true);
+                      }}
+                      disabled={isRefreshingHikorea}
+                      className="flex items-center justify-center p-1 text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-300 transition-colors disabled:opacity-50 hover:bg-neutral-200/50 dark:hover:bg-neutral-800 rounded-md -ml-0.5"
+                      title="새로고침"
+                    >
+                      <RefreshCw size={12} className={cn(isRefreshingHikorea && "animate-spin")} />
+                    </button>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 flex-wrap md:flex-nowrap justify-end">
+                  {/* 바로가기 Dropdown */}
+                  {dashboardSettings.hikoreaShortcuts && dashboardSettings.hikoreaShortcuts.length > 0 && (
+                    <div className="relative" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        onClick={() => {
+                          setIsShortcutsDropdownOpen(!isShortcutsDropdownOpen);
+                          setIsManualsDropdownOpen(false);
+                        }}
+                        className="flex items-center gap-1 text-[11px] font-bold text-neutral-600 dark:text-neutral-400 px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 hover:bg-white/80 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-200 transition-colors bg-white/50 dark:bg-neutral-900/50"
+                      >
+                        바로가기
+                        <ChevronDown size={14} className={cn("transition-transform", isShortcutsDropdownOpen && "rotate-180")} />
+                      </button>
+                      <AnimatePresence>
+                        {isShortcutsDropdownOpen && (
+                          <motion.div
+                            initial={{ opacity: 0, y: -5 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -5 }}
+                            className="absolute right-0 mt-1.5 z-50 w-[260px] bg-white dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700/80 rounded-xl shadow-xl overflow-hidden"
+                          >
+                            <div className="p-1.5 space-y-0.5">
+                                {dashboardSettings.hikoreaShortcuts.map((shortcut) => (
+                                  <a
+                                    key={shortcut.id}
+                                    href={shortcut.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    onClick={() => setIsShortcutsDropdownOpen(false)}
+                                    className="flex items-center justify-between px-3 py-2 hover:bg-neutral-50 dark:hover:bg-neutral-700/50 rounded-lg transition-all duration-155 group/shortcut"
+                                  >
+                                    <div className="flex items-center min-w-0">
+                                      <span className="text-[13px] font-normal text-neutral-600 dark:text-neutral-400 group-hover/shortcut:font-bold group-hover/shortcut:text-neutral-900 dark:group-hover/shortcut:text-white transition-all truncate">
+                                        {shortcut.title}
+                                      </span>
+                                    </div>
+                                    <ChevronRight size={14} className="text-neutral-300 dark:text-neutral-600 group-hover/shortcut:text-neutral-900 dark:group-hover/shortcut:text-white transition-colors shrink-0 ml-2" />
+                                  </a>
+                                ))}
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  )}
+
+                  {hikoreaManuals.length > 0 && (
+                    <div className="relative" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        onClick={() => {
+                          setIsManualsDropdownOpen(!isManualsDropdownOpen);
+                          setIsShortcutsDropdownOpen(false);
+                        }}
+                        className="flex items-center gap-1 text-[11px] font-bold text-neutral-600 dark:text-neutral-400 px-2 py-1 rounded-md border border-neutral-200 dark:border-neutral-700 hover:bg-white/80 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-200 transition-colors bg-white/50 dark:bg-neutral-900/50"
+                      >
+                        체류자격별 통합 안내 매뉴얼
+                        <ChevronDown size={14} className={cn("transition-transform", isManualsDropdownOpen && "rotate-180")} />
+                      </button>
+                      <AnimatePresence>
+                        {isManualsDropdownOpen && (
+                          <motion.div
+                            initial={{ opacity: 0, y: -5 }}
+                            animate={{ opacity: 1, y: 0 }}
+                            exit={{ opacity: 0, y: -5 }}
+                            className="absolute right-0 mt-1 z-50 w-[240px] sm:w-[320px] max-h-[300px] overflow-y-auto bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg shadow-xl"
+                          >
+                            <div className="p-1">
+                              {hikoreaManuals.map((manual, idx) => (
+                                <a
+                                  key={idx}
+                                  href={manual.link || "#"}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  onClick={() => setIsManualsDropdownOpen(false)}
+                                  className="flex items-start gap-2 px-3 py-2 hover:bg-neutral-50 dark:hover:bg-neutral-700/50 rounded-md transition-all duration-155 group/manual"
+                                >
+                                  <FileText size={12} className="text-blue-400 mt-0.5 min-w-[12px]" />
+                                  <span className="text-[12px] leading-snug font-normal text-neutral-600 dark:text-neutral-400 group-hover/manual:font-bold group-hover/manual:text-neutral-900 dark:group-hover/manual:text-white transition-all">
+                                    {manual.title}
+                                  </span>
+                                </a>
+                              ))}
+                            </div>
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  )}
+                  <a 
+                    href="https://www.hikorea.go.kr/board/BoardListR.pt?BBS_SEQ=1&BBS_GB_CD=1" 
+                    target="_blank" 
+                    rel="noopener noreferrer"
+                    onClick={(e) => e.stopPropagation()}
+                    className="text-[11px] font-bold text-blue-600/80 dark:text-blue-400/80 px-2.5 py-1 rounded-md border border-transparent hover:bg-white/60 dark:hover:bg-blue-900/40 hover:border-blue-200/50 dark:hover:border-blue-800/50 hover:text-blue-700 dark:hover:text-blue-300 transition-all"
+                  >
+                    + 더보기
+                  </a>
+                  <div className="text-neutral-500 group-hover:text-neutral-700 dark:group-hover:text-neutral-300 transition-colors">
+                    {isHikoreaOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+                  </div>
+                </div>
+              </div>
+              
+              <AnimatePresence>
+                {isHikoreaOpen && (
+                  <motion.div
+                    initial={{ height: 0, opacity: 0 }}
+                    animate={{ height: 'auto', opacity: 1 }}
+                    exit={{ height: 0, opacity: 0 }}
+                    className="overflow-hidden space-y-3 pt-5 pb-1"
+                  >
+                    {hikoreaNotices.map((notice, idx) => (
+                      <a 
+                        key={`hikorea-${idx}`}
+                        href={notice.link || "#"}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-white dark:bg-neutral-900 rounded-lg border border-blue-100 dark:border-blue-900/50 hover:border-blue-300 dark:hover:border-blue-700 hover:shadow-sm transition-all shadow-sm"
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          {notice.isNotice && (
+                            <span className="bg-blue-500 text-white text-[10px] px-2 py-0.5 rounded-full font-bold flex-shrink-0 shadow-sm">공지</span>
+                          )}
+                          <span className="text-sm font-medium text-blue-950 dark:text-blue-100 truncate" title={notice.title}>{notice.title}</span>
+                        </div>
+                        <span className="text-xs text-blue-800/60 dark:text-blue-300/60 flex-shrink-0 font-medium">{notice.date}</span>
+                      </a>
+                    ))}
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+          )}
+          {announcements.length > 0 ? (
+            <div className="space-y-3">
+              {announcements.map(ann => (
+                <div 
+                  key={ann.id} 
+                  onClick={() => setViewingAnnouncement(ann)}
+                  className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 bg-neutral-50 dark:bg-neutral-800/20 hover:bg-neutral-100 dark:hover:bg-neutral-800/50 rounded-xl border border-neutral-200 dark:border-neutral-800/80 hover:border-blue-300 dark:hover:border-blue-700 hover:shadow-xs transition-all group cursor-pointer"
+                >
+                  <div className="flex items-center gap-3 min-w-0 flex-1">
+                    {ann.isPinned && (
+                      <span className="bg-rose-100 dark:bg-rose-950 text-rose-600 dark:text-rose-400 text-[10px] px-2 py-0.5 rounded-full font-bold flex-shrink-0">중요</span>
+                    )}
+                    <div className="min-w-0 flex-1">
+                      <h4 className="font-bold text-sm md:text-base text-neutral-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors truncate">
+                        {ann.title}
+                      </h4>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-450 line-clamp-1 mt-0.5">
+                        {stripMarkdown(ann.content)}
+                      </p>
+                    </div>
+                  </div>
+                  
+                  <div className="flex items-center justify-between md:justify-end gap-4 shrink-0 border-t md:border-t-0 border-neutral-150/40 dark:border-neutral-800/40 pt-2.5 md:pt-0">
+                    <div className="flex items-center gap-3 text-xs text-neutral-400 dark:text-neutral-500 font-semibold">
+                      <span>{ann.createdByName}</span>
+                      <span className="text-[10px]">•</span>
+                      <span>{formatDate(ann.createdAt)}</span>
+                    </div>
+                    
+                    {(profile.role === 'admin' || profile.role === 'manager') && (
+                      <div className="flex gap-1.5 opacity-100 md:opacity-0 md:group-hover:opacity-100 transition-opacity" onClick={(e) => e.stopPropagation()}>
+                        <button 
+                          onClick={() => handleOpenAnnouncementModal(ann)}
+                          className="p-1.5 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-colors"
+                          title="수정"
+                        >
+                          <Edit2 size={13} />
+                        </button>
+                        <button 
+                          onClick={() => setDeleteConfirmId(ann.id)}
+                          className="p-1.5 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-rose-500 transition-colors"
+                          title="삭제"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <div className="text-center py-8 text-neutral-400">
+              <p className="text-sm">등록된 공지사항이 없습니다.</p>
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Upcoming Deadlines Alerts */}
+      {upcomingDeadlines.length > 0 && (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-amber-50 dark:bg-amber-900/10 border border-amber-100 dark:border-amber-900/20 rounded-2xl overflow-hidden mb-6"
+        >
+          <button 
+            onClick={() => setIsDeadlineExpanded(!isDeadlineExpanded)}
+            className="w-full p-6 flex items-center justify-between text-left hover:bg-amber-100/50 dark:hover:bg-amber-900/20 transition-colors"
+          >
+            <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
+              <Clock size={20} />
+              <h3 className="font-bold">제출마감일 임박 업무 ({dashboardSettings.deadlineDays}일 이내) - {upcomingDeadlines.length}건</h3>
+            </div>
+            <div className="text-amber-600 dark:text-amber-400">
+              {isDeadlineExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+            </div>
+          </button>
+          
+          {isDeadlineExpanded && (
+            <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {upcomingDeadlines.map(task => {
+                const deadlineInfo = (() => {
+                  const items: { date: Date, isAllDay: boolean }[] = [];
+                  if (task.submissionDeadline) {
+                    items.push({ date: new Date(task.submissionDeadline), isAllDay: true });
+                  }
+                  task.schedules?.forEach(s => {
+                    if (s.type === 'deadline' && !s.completed) {
+                      const d = new Date(s.date);
+                      if (s.time && !s.isAllDay) {
+                        const [hours, minutes] = s.time.split(':').map(Number);
+                        d.setHours(hours, minutes);
+                      } else {
+                        d.setHours(0, 0, 0, 0);
+                      }
+                      items.push({ date: d, isAllDay: s.isAllDay });
+                    }
+                  });
+                  if (items.length === 0) return null;
+                  return items.sort((a, b) => a.date.getTime() - b.date.getTime())[0];
+                })();
+
+                const deadlineDate = deadlineInfo?.date;
+                const isAllDay = deadlineInfo?.isAllDay;
+                const dDay = deadlineDate ? Math.ceil((deadlineDate.getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24)) : NaN;
+                
+                return (
+                  <div 
+                    key={task.id} 
+                    onClick={() => onTaskClick(task.id)}
+                    className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-amber-100 dark:border-amber-900/20 shadow-sm flex items-center justify-between cursor-pointer hover:border-amber-400 dark:hover:border-amber-500 transition-all group"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <p className="font-bold text-sm dark:text-white truncate group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">{task.customerName}</p>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{task.taskContent || task.type}</p>
+                    </div>
+                    <div className="text-right ml-4 shrink-0">
+                      <p className="text-xs font-bold text-amber-600 dark:text-amber-400">
+                        마감: {deadlineDate ? (isAllDay ? formatDate(deadlineDate) : formatDateTime(deadlineDate)) : '-'}
+                      </p>
+                      <p className="text-[10px] text-neutral-400 dark:text-neutral-500">D-{isNaN(dDay) ? '?' : dDay}</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </motion.div>
+      )}
+
+      {/* Submission Deadlines Alerts */}
+      {upcomingSubmissionDeadlines.length > 0 && (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-purple-50 dark:bg-purple-900/10 border border-purple-100 dark:border-purple-900/20 rounded-2xl overflow-hidden mb-6"
+        >
+          <button 
+            onClick={() => setIsSubmissionDeadlineExpanded(!isSubmissionDeadlineExpanded)}
+            className="w-full p-6 flex items-center justify-between text-left hover:bg-purple-100/50 dark:hover:bg-purple-900/20 transition-colors"
+          >
+            <div className="flex items-center gap-2 text-purple-600 dark:text-purple-400">
+              <Clock size={20} />
+              <h3 className="font-bold">제출마감 예정 알림 ({dashboardSettings.deadlineDays}일 이내) - {upcomingSubmissionDeadlines.length}건</h3>
+            </div>
+            <div className="text-purple-600 dark:text-purple-400">
+              {isSubmissionDeadlineExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+            </div>
+          </button>
+          
+          {isSubmissionDeadlineExpanded && (
+            <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {upcomingSubmissionDeadlines.map(task => {
+                const deadlineInfo = (() => {
+                  const items: { date: Date, isAllDay: boolean }[] = [];
+                  if (task.submissionDeadline) {
+                    // Default submission deadline is treated as all day
+                    items.push({ date: new Date(task.submissionDeadline), isAllDay: true });
+                  }
+                  task.schedules?.forEach(s => {
+                    if (s.type === 'deadline' && !s.completed) {
+                      const d = new Date(s.date);
+                      if (s.time && !s.isAllDay) {
+                        const [hours, minutes] = s.time.split(':').map(Number);
+                        d.setHours(hours, minutes);
+                      } else {
+                        d.setHours(0, 0, 0, 0);
+                      }
+                      items.push({ date: d, isAllDay: s.isAllDay });
+                    }
+                  });
+                  if (items.length === 0) return null;
+                  return items.sort((a, b) => a.date.getTime() - b.date.getTime())[0];
+                })();
+
+                const deadlineDate = deadlineInfo?.date;
+                const isAllDay = deadlineInfo?.isAllDay;
+                const dDay = deadlineDate ? Math.ceil((deadlineDate.getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24)) : NaN;
+
+                return (
+                  <div 
+                    key={task.id} 
+                    onClick={() => onTaskClick(task.id)}
+                    className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-purple-100 dark:border-purple-900/20 shadow-sm flex items-center justify-between cursor-pointer hover:border-purple-400 dark:hover:border-purple-500 transition-all group"
+                  >
+                    <div className="flex-1 min-w-0">
+                      <p className="font-bold text-sm dark:text-white truncate group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">{task.customerName}</p>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{task.taskContent || task.type}</p>
+                    </div>
+                    <div className="text-right ml-4 shrink-0">
+                      <p className="text-xs font-bold text-purple-600 dark:text-purple-400">
+                        마감: {deadlineDate ? (isAllDay ? formatDate(deadlineDate) : formatDateTime(deadlineDate)) : '-'}
+                      </p>
+                      <p className="text-[10px] text-neutral-400 dark:text-neutral-500">D-{isNaN(dDay) ? '?' : dDay}</p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </motion.div>
+      )}
+
+      {/* Visa Expiry Alerts */}
+      {expiringVisas.length > 0 && (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-rose-50 dark:bg-rose-900/10 border border-rose-100 dark:border-rose-900/20 rounded-2xl overflow-hidden"
+        >
+          <button 
+            onClick={() => setIsVisaExpanded(!isVisaExpanded)}
+            className="w-full p-6 flex items-center justify-between text-left hover:bg-rose-100/50 dark:hover:bg-rose-900/20 transition-colors"
+          >
+            <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
+              <AlertCircle size={20} />
+              <h3 className="font-bold">체류자격 만료 예정 알림 ({dashboardSettings.visaExpiryMonths}개월 이내) - {expiringVisas.length}명</h3>
+            </div>
+            <div className="text-rose-600 dark:text-rose-400">
+              {isVisaExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+            </div>
+          </button>
+          
+          {isVisaExpanded && (
+            <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {expiringVisas.map(customer => (
+                <div 
+                  key={customer.id} 
+                  onClick={() => {
+                    onCustomerClick(customer.id);
+                  }}
+                  className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-rose-100 dark:border-rose-900/20 shadow-sm flex items-center justify-between cursor-pointer hover:border-rose-400 dark:hover:border-rose-500 transition-all"
+                >
+                  <div>
+                    <p className="font-bold text-sm dark:text-white">{customer.name}</p>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">{customer.visaType} | {customer.contact}</p>
+                  </div>
+                  <div className="text-right">
+                    <p className="text-xs font-bold text-rose-600 dark:text-rose-400">만료: {formatDate(customer.visaExpiryDate!)}</p>
+                    <p className="text-[10px] text-neutral-400 dark:text-neutral-500">D-{Math.ceil((new Date(customer.visaExpiryDate!).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24))}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </motion.div>
+      )}
+
+      {/* Monthly Calendar */}
+      <div className="space-y-4">
+        <div className="flex items-center gap-2">
+          <CalendarIcon className="text-blue-600 dark:text-blue-400" size={24} />
+          <h3 className="text-xl font-bold dark:text-white">월간 일정</h3>
+        </div>
+        <CalendarView tasks={filteredTasksForCalendar} profile={profile} />
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
+        {/* Task Status Chart */}
+        <div className="lg:col-span-2 bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
+          <h3 className="text-lg font-bold mb-6 dark:text-white">업무 진행 현황</h3>
+          <div className="h-80">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={taskStatusData}>
+                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? '#333' : '#f0f0f0'} />
+                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: theme === 'dark' ? '#999' : '#666' }} />
+                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: theme === 'dark' ? '#999' : '#666' }} />
+                <Tooltip 
+                  contentStyle={{ 
+                    borderRadius: '12px', 
+                    border: 'none', 
+                    boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)',
+                    backgroundColor: theme === 'dark' ? '#171717' : '#fff',
+                    color: theme === 'dark' ? '#fff' : '#000'
+                  }}
+                  itemStyle={{ color: theme === 'dark' ? '#fff' : '#000' }}
+                  cursor={{ fill: theme === 'dark' ? '#262626' : '#f8fafc' }}
+                />
+                <Bar dataKey="value" fill="#3b82f6" radius={[4, 4, 0, 0]} barSize={40}>
+                  {taskStatusData.map((entry, index) => (
+                    <Cell key={`cell-${index}`} fill={['#3b82f6', '#f59e0b', '#10b981', '#8b5cf6', '#ef4444', '#6366f1'][index % 6]} />
+                  ))}
+                </Bar>
+              </BarChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+
+        {/* Recent Tasks */}
+        <div className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
+          <div className="flex items-center justify-between mb-6">
+            <h3 className="text-lg font-bold dark:text-white">최근 업무</h3>
+            <button 
+              onClick={onViewAllTasks}
+              className="text-sm text-blue-600 dark:text-blue-400 font-medium hover:underline"
+            >
+              전체보기
+            </button>
+          </div>
+          <div className="space-y-4">
+            {recentTasks.map((task) => (
+              <div 
+                key={task.id} 
+                onClick={() => onTaskClick(task.id)}
+                className="flex items-start gap-4 p-3 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-xl transition-colors cursor-pointer"
+              >
+                <div className={cn(
+                  "mt-1 w-2 h-2 rounded-full shrink-0",
+                  task.status === 'completion' ? "bg-emerald-500" : "bg-blue-500"
+                )} />
+                <div className="flex-1 min-w-0">
+                  <p className="text-sm font-bold truncate dark:text-white">{task.type}</p>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{task.customerName}</p>
+                </div>
+                <div className="text-right">
+                  <p className="text-xs font-medium text-neutral-400 dark:text-neutral-500">{formatDate(task.contractDate)}</p>
+                  <p className={cn(
+                    "text-[10px] font-bold px-2 py-0.5 rounded-full inline-block mt-1",
+                    task.status === 'completion' ? "bg-emerald-50 dark:bg-emerald-900/20 text-emerald-500 dark:text-emerald-400" : "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
+                  )}>
+                    {task.status === 'consultation' ? '상담' :
+                     task.status === 'contract' ? '계약' :
+                     task.status === 'preparation' ? '서류준비' :
+                     task.status === 'submission' ? '접수' :
+                     task.status === 'supplement' ? '보완' :
+                     task.status === 'completion' ? '완료' : task.status}
+                  </p>
+                </div>
+              </div>
+            ))}
+            {recentTasks.length === 0 && (
+              <div className="text-center py-8 text-neutral-400">
+                <Clock size={32} className="mx-auto mb-2 opacity-20" />
+                <p className="text-sm">최근 업무가 없습니다.</p>
+              </div>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Upcoming SNS Content Alerts */}
+      {upcomingSNS.length > 0 && (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-indigo-50 dark:bg-indigo-900/10 border border-indigo-100 dark:border-indigo-900/20 rounded-2xl overflow-hidden mt-8"
+        >
+          <button 
+            onClick={() => setIsSNSExpanded(!isSNSExpanded)}
+            className="w-full p-6 flex items-center justify-between text-left hover:bg-indigo-100/50 dark:hover:bg-indigo-900/20 transition-colors"
+          >
+            <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
+              <Share2 size={20} />
+              <h3 className="font-bold">업로드 예정 콘텐츠 ({dashboardSettings.snsDays}일 이내) - {upcomingSNS.length}건</h3>
+            </div>
+            <div className="text-indigo-600 dark:text-indigo-400">
+              {isSNSExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+            </div>
+          </button>
+          
+          {isSNSExpanded && (
+            <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {upcomingSNS.map(post => (
+                <div 
+                  key={post.id} 
+                  onClick={() => {
+                    setSelectedSNSPost(post);
+                    setIsSNSModalOpen(true);
+                  }}
+                  className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-indigo-100 dark:border-indigo-900/20 shadow-sm flex items-center justify-between cursor-pointer hover:border-indigo-400 dark:hover:border-indigo-500 transition-all"
+                >
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center gap-2 mb-1">
+                      <span className={cn(
+                        "text-[10px] font-bold px-1.5 py-0.5 rounded border uppercase",
+                        post.channel === 'blog' ? "bg-emerald-50 text-emerald-500 border-emerald-200" :
+                        post.channel === 'youtube' ? "bg-red-50 text-red-600 border-red-200" :
+                        "bg-pink-50 text-pink-600 border-pink-200"
+                      )}>
+                        {post.channel}
+                      </span>
+                      <p className="font-bold text-sm dark:text-white truncate">{post.title}</p>
+                    </div>
+                    <p className="text-[10px] text-neutral-500 dark:text-neutral-400">담당자: {post.createdByName}</p>
+                  </div>
+                  <div className="text-right ml-4 shrink-0">
+                    <p className="text-xs font-bold text-indigo-600 dark:text-indigo-400">예정: {formatDate(post.uploadDate)}</p>
+                    <p className="text-[10px] text-neutral-400 dark:text-neutral-500">D-{Math.ceil((new Date(post.uploadDate).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24))}</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </motion.div>
+      )}
+      {/* SNS Post Modal */}
+      <AnimatePresence>
+        {isSNSModalOpen && selectedSNSPost && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div 
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800"
+            >
+              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <h3 className="text-xl font-bold dark:text-white">콘텐츠 상세</h3>
+                <button onClick={() => setIsSNSModalOpen(false)} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"><X size={20} /></button>
+              </div>
+              <div className="p-6 space-y-4">
+                <div className="flex items-center gap-2">
+                  <span className={cn(
+                    "text-[10px] font-bold px-1.5 py-0.5 rounded border uppercase",
+                    selectedSNSPost.channel === 'blog' ? "bg-emerald-50 text-emerald-500 border-emerald-200" :
+                    selectedSNSPost.channel === 'youtube' ? "bg-red-50 text-red-600 border-red-200" :
+                    "bg-pink-50 text-pink-600 border-pink-200"
+                  )}>
+                    {selectedSNSPost.channel}
+                  </span>
+                  <h4 className="font-bold text-lg dark:text-white">{selectedSNSPost.title}</h4>
+                </div>
+                <p className="text-sm text-neutral-600 dark:text-neutral-400 whitespace-pre-wrap">{selectedSNSPost.content}</p>
+                <div className="text-xs text-neutral-500 dark:text-neutral-400">
+                  <p>업로드 예정일: {formatDate(selectedSNSPost.uploadDate)}</p>
+                  <p>담당자: {selectedSNSPost.createdByName}</p>
+                </div>
+              </div>
+              <div className="p-6 border-t border-neutral-100 dark:border-neutral-800">
+                <button 
+                  onClick={() => setIsSNSModalOpen(false)}
+                  className="w-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+                >
+                  닫기
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Announcement Modal */}
+      <AnimatePresence>
+        {isAnnouncementModalOpen && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div 
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800"
+            >
+              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <h3 className="text-xl font-bold dark:text-white">{selectedAnnouncement ? '공지사항 수정' : '공지사항 작성'}</h3>
+                <button onClick={() => setIsAnnouncementModalOpen(false)} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"><X size={20} /></button>
+              </div>
+              <form onSubmit={handleSaveAnnouncement} className="p-6 space-y-6">
+                <div className="space-y-2">
+                  <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300">제목</label>
+                  <input 
+                    required
+                    type="text" 
+                    placeholder="공지 제목을 입력하세요"
+                    className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
+                    value={announcementFormData.title}
+                    onChange={(e) => setAnnouncementFormData({ ...announcementFormData, title: e.target.value })}
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300">내용</label>
+                  <textarea
+                    required
+                    rows={6}
+                    value={announcementFormData.content}
+                    onChange={(e) => setAnnouncementFormData({ ...announcementFormData, content: e.target.value })}
+                    className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all dark:text-white resize-none"
+                    placeholder="공지 내용을 상세히 작성하세요."
+                  />
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <input 
+                    type="checkbox" 
+                    id="isPinned"
+                    checked={announcementFormData.isPinned}
+                    onChange={(e) => setAnnouncementFormData({ ...announcementFormData, isPinned: e.target.checked })}
+                    className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500"
+                  />
+                  <label htmlFor="isPinned" className="text-sm font-medium text-neutral-700 dark:text-neutral-300 cursor-pointer">상단 고정 (중요 공지)</label>
+                </div>
+
+                <div className="pt-6 flex gap-3">
+                  <button 
+                    type="button"
+                    onClick={() => setIsAnnouncementModalOpen(false)}
+                    className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+                  >
+                    취소
+                  </button>
+                  <button 
+                    type="submit"
+                    disabled={isSaving}
+                    className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-70 disabled:cursor-not-allowed"
+                  >
+                    {isSaving ? '저장 중...' : (
+                      <>
+                        <Save size={20} />
+                        저장
+                      </>
+                    )}
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Announcement Detail View Modal */}
+      <AnimatePresence>
+        {viewingAnnouncement && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div 
+              initial={{ scale: 0.95, opacity: 0, y: 15 }}
+              animate={{ scale: 1, opacity: 1, y: 0 }}
+              exit={{ scale: 0.95, opacity: 0, y: 15 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-2xl rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 flex flex-col max-h-[85vh]"
+            >
+              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-blue-500"></span>
+                  <h3 className="text-lg font-bold dark:text-white">공지사항 상세</h3>
+                  {viewingAnnouncement.isPinned && (
+                    <span className="bg-rose-100 dark:bg-rose-900/40 text-rose-600 dark:text-rose-400 text-xs px-2 py-0.5 rounded-full font-bold ml-2">중요</span>
+                  )}
+                </div>
+                <div className="flex items-center gap-3">
+                  {(profile.role === 'admin' || profile.role === 'manager') && (
+                    <div className="flex gap-1.5">
+                      <button 
+                        onClick={() => {
+                          const target = viewingAnnouncement;
+                          setViewingAnnouncement(null);
+                          handleOpenAnnouncementModal(target);
+                        }}
+                        className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl text-neutral-500 hover:text-blue-500 transition-colors"
+                        title="수정"
+                      >
+                        <Edit2 size={18} />
+                      </button>
+                      <button 
+                        onClick={() => {
+                          setDeleteConfirmId(viewingAnnouncement.id);
+                          setViewingAnnouncement(null);
+                        }}
+                        className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl text-neutral-500 hover:text-rose-500 transition-colors"
+                        title="삭제"
+                      >
+                        <Trash2 size={18} />
+                      </button>
+                    </div>
+                  )}
+                  <button 
+                    onClick={() => setViewingAnnouncement(null)} 
+                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-250 transition-colors"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex-1 overflow-y-auto p-8 space-y-6">
+                <div>
+                  <h1 className="text-2xl font-bold text-neutral-900 dark:text-white mb-4 leading-snug">
+                    {viewingAnnouncement.title}
+                  </h1>
+                  <div className="flex items-center gap-2 text-sm text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-800/40 p-3 rounded-xl">
+                    <User size={16} className="text-neutral-400" />
+                    <span className="font-bold text-neutral-800 dark:text-neutral-200">
+                      {viewingAnnouncement.createdByName}
+                    </span>
+                    <span>•</span>
+                    <span className="text-xs text-neutral-400">
+                      공지일: {formatDate(viewingAnnouncement.createdAt)}
+                    </span>
+                  </div>
+                </div>
+
+                <div className="prose dark:prose-invert max-w-none text-neutral-800 dark:text-neutral-200 text-sm sm:text-base leading-relaxed whitespace-pre-wrap py-4 border-t border-neutral-150/60 dark:border-neutral-800/60 font-medium font-sans">
+                  <Markdown 
+                    remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkBreaks]}
+                    components={{
+                      a: ({node, ...props}) => (
+                        <a 
+                          {...props} 
+                          target="_blank" 
+                          rel="noopener noreferrer" 
+                          className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
+                        />
+                      )
+                    }}
+                  >
+                    {escapeMarkdownLists(viewingAnnouncement.content || '')}
+                  </Markdown>
+                </div>
+              </div>
+
+              <div className="p-6 border-t border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-900/50 flex justify-end">
+                <button 
+                  onClick={() => setViewingAnnouncement(null)}
+                  className="px-6 py-2.5 bg-neutral-200 dark:bg-neutral-800 hover:bg-neutral-300 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-300 font-bold rounded-xl transition-all"
+                >
+                  닫기
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <ConfirmModal
+        isOpen={saveConfirm}
+        title="공지사항 저장"
+        message="입력하신 내용으로 공지사항을 저장하시겠습니까?"
+        confirmText="저장"
+        onConfirm={() => handleSaveAnnouncement()}
+        onCancel={() => setSaveConfirm(false)}
+        type="info"
+        isLoading={isSaving}
+      />
+
+      <ConfirmModal
+        isOpen={!!deleteConfirmId}
+        title="공지사항 삭제"
+        message="정말 이 공지사항을 삭제하시겠습니까? 삭제된 내용은 복구할 수 없습니다."
+        confirmText="삭제"
+        onConfirm={() => deleteConfirmId && handleDeleteAnnouncement(deleteConfirmId)}
+        onCancel={() => setDeleteConfirmId(null)}
+        type="danger"
+        isLoading={isDeleting}
+      />
+
+      {toast && (
+        <Toast
+          message={toast.message}
+          type={toast.type}
+          onClose={() => setToast(null)}
+        />
+      )}
+    </div>
+  );
+}

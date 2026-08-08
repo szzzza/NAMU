@@ -1,0 +1,78 @@
+@import "tailwindcss";
+@plugin "@tailwindcss/typography";
+
+@variant dark (&:where(.dark, .dark *));
+
+@import "react-datepicker/dist/react-datepicker.css";
+
+html, body {
+  overflow: hidden;
+}
+
+.prose p, .prose li, .prose h1, .prose h2, .prose h3, .prose h4, .prose h5, .prose h6 {
+}
+
+.prose p {
+  margin-top: 0 !important;
+  margin-bottom: 1em !important;
+}
+.prose p:last-child {
+  margin-bottom: 0 !important;
+}
+.prose img {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+  display: inline-block;
+}
+.prose ul, .prose ol, .prose li {
+  margin-top: 0 !important;
+  margin-bottom: 0 !important;
+}
+.prose li p {
+  margin-bottom: 1em !important;
+}
+.prose li p:last-child {
+  margin-bottom: 0 !important;
+}
+
+/* Custom Scrollbar */
+.custom-scrollbar::-webkit-scrollbar {
+  width: 4px;
+}
+
+.custom-scrollbar::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #e5e5e5;
+  border-radius: 10px;
+}
+
+.dark .custom-scrollbar::-webkit-scrollbar-thumb {
+  background: #262626;
+}
+
+.custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #d4d4d4;
+}
+
+.dark .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+  background: #404040;
+}
+
+@media print {
+  body.is-printing > *:not(#temp-print-container) {
+    display: none !important;
+  }
+  #temp-print-container {
+    display: block !important;
+    position: relative;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+  }
+}
+#temp-print-container {
+  display: none;
+}

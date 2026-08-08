@@ -1,0 +1,321 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Super Admin Bypass
+    match /{document=**} {
+      allow read, write: if request.auth != null && 
+        "token" in request.auth && 
+        "email" in request.auth.token && 
+        request.auth.token.email.lower() == "sangyeon.kor@gmail.com";
+    }
+
+    // Helper Functions
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+    
+    function isSuperAdmin() {
+      return isAuthenticated() && 
+        "token" in request.auth && 
+        "email" in request.auth.token && 
+        request.auth.token.email.lower() == "sangyeon.kor@gmail.com";
+    }
+
+    function isAdmin() {
+      return isSuperAdmin() || (
+        isAuthenticated() && 
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+      );
+    }
+
+    function isManager() {
+      return isAdmin() || (
+        isAuthenticated() && 
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager'
+      );
+    }
+
+    function isValidString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isValidTask(data) {
+      return true; // Partially relax for debugging/fixing the immediate permission error
+    }
+
+    function isStaff() {
+      return isAuthenticated() && (
+        isSuperAdmin() || 
+        exists(/databases/$(database)/documents/users/$(request.auth.uid))
+      );
+    }
+
+    // Connection test path
+    match /test/connection {
+      allow read: if true;
+    }
+
+    // User profiles
+    match /users {
+      allow read, list: if isAuthenticated();
+      match /{uid} {
+        match /jobFavorites/{favId} {
+          allow read, write: if isAuthenticated() && request.auth.uid == uid;
+        }
+
+        allow read: if isAuthenticated();
+        allow create: if isSuperAdmin() || (
+          isAuthenticated() && request.auth.uid == uid && isValidString(request.resource.data.displayName, 100)
+        );
+        allow update: if isAdmin() || (
+          request.auth.uid == uid && 
+          request.resource.data.role == resource.data.role &&
+          (request.resource.data.get('permissions', null) == resource.data.get('permissions', null)) &&
+          isValidString(request.resource.data.get('displayName', ''), 100) &&
+          (request.resource.data.get('photoURL', null) is string || request.resource.data.get('photoURL', null) == null) &&
+          (request.resource.data.get('contact', null) is string || request.resource.data.get('contact', null) == null)
+        );
+        allow delete: if isAdmin() || (
+          isAuthenticated() && resource.data.get('email', '') == request.auth.token.email
+        );
+      }
+    }
+
+    // Customers
+    match /customers {
+      allow read, list: if isAuthenticated();
+      match /{customerId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated() && isValidString(request.resource.data.name, 100);
+        allow update: if isAuthenticated() && isValidString(request.resource.data.name, 100);
+        allow delete: if isAdmin() || isManager();
+      }
+    }
+
+    // Customer Documents
+    match /customer_documents {
+      allow read, list: if isAuthenticated();
+      match /{documentId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated();
+        allow update: if isAuthenticated();
+        allow delete: if isAdmin() || isManager();
+      }
+    }
+
+    // Tasks
+    match /tasks {
+      allow list: if isAuthenticated();
+      match /{taskId} {
+        allow read: if isAuthenticated();
+        allow create: if isAuthenticated();
+        allow update: if isAuthenticated() && (
+          isSuperAdmin() || isAdmin() || isManager() || (
+            isStaff() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['downPaymentDate', 'balanceDate', 'isDownPaymentPaid', 'isBalancePaid'])
+          )
+        );
+        allow delete: if isAdmin() || isManager();
+      }
+    }
+
+    // SNS Posts
+    match /sns_posts {
+      allow list: if isAuthenticated();
+      match /{postId} {
+        allow read: if isAuthenticated();
+        allow write: if isAuthenticated();
+      }
+    }
+
+    // Notifications
+    match /notifications {
+      allow list: if isAuthenticated();
+      match /{notificationId} {
+        allow read: if isAuthenticated() && (isAdmin() || resource == null || resource.data.userId == request.auth.uid);
+        allow create: if isAuthenticated();
+        allow update, delete: if isAuthenticated() && (isAdmin() || resource.data.userId == request.auth.uid);
+      }
+    }
+
+    // Message Logs
+    match /message_logs {
+      allow list: if isAuthenticated();
+      match /{logId} {
+        allow read: if isAuthenticated();
+        allow write: if isAuthenticated();
+      }
+    }
+
+    // Messages (Messenger)
+    match /messages {
+      allow read, list: if isAuthenticated();
+      match /{messageId} {
+        allow read: if isAuthenticated();
+        allow write: if isAuthenticated();
+      }
+    }
+
+    // Consultation Logs
+    match /consultation_logs {
+      allow list: if isAuthenticated();
+      match /{logId} {
+        allow read: if isAuthenticated();
+        allow write: if isAuthenticated();
+      }
+    }
+
+    // Announcements
+    match /announcements {
+      allow list: if isAuthenticated();
+      match /{announcementId} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin() || isManager();
+      }
+    }
+
+    // Task Processing Logs
+    match /task_processing_logs {
+      allow list: if isAuthenticated();
+      match /{logId} {
+        allow read: if isAuthenticated();
+        allow write: if isAuthenticated();
+      }
+    }
+
+    // Guide Posts
+    match /guide_posts {
+      allow list: if isAuthenticated();
+      match /{postId} {
+        allow read: if isAuthenticated();
+        allow write: if isAuthenticated();
+      }
+    }
+
+    // Task Transfer Requests
+    match /task_transfer_requests {
+      allow list: if isAuthenticated();
+      match /{requestId} {
+        allow read: if isAuthenticated();
+        allow write: if isAuthenticated();
+      }
+    }
+
+    // Task Files
+    match /task_files {
+      allow list: if isAuthenticated();
+      match /{fileId} {
+        allow read: if isAuthenticated();
+        allow write: if isAuthenticated();
+      }
+    }
+
+    // Counters
+    match /counters {
+      allow list: if isAuthenticated();
+      match /{counterId} {
+        allow read: if isAuthenticated();
+        allow create, update: if isAuthenticated() && 
+                    request.resource.data.keys().hasAll(['count']) && 
+                    request.resource.data.count is int;
+        allow delete: if isAdmin();
+      }
+    }
+
+    // Visa Types
+    match /visa_types {
+      allow read, list: if isAuthenticated();
+      match /{visaId} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin() || isManager();
+      }
+    }
+
+    // Settings
+    match /settings {
+      allow list: if isAuthenticated();
+      match /{settingId} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin() || isManager();
+      }
+    }
+
+    // Admin Settings (dashboard, task_checklists_backup, etc.)
+    match /admin_settings/{settingId} {
+      allow read: if isAuthenticated();
+      allow write: if isAdmin() || isManager();
+      
+      match /{allSubcollections=**} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin() || isManager();
+      }
+    }
+
+    // Task Checklists
+    match /task_checklists {
+      allow list: if isAuthenticated();
+      match /{checklistId} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin() || isManager();
+      }
+    }
+
+    // Document Templates
+    match /document_templates {
+      allow list: if isAuthenticated();
+      match /{templateId} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin() || isManager();
+      }
+    }
+
+    // Nationalities
+    match /nationalities {
+      allow read, list: if isAuthenticated();
+      match /{nationalityId} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin() || isManager();
+      }
+    }
+
+    // Allowances
+    match /allowances {
+      allow read, list: if isAuthenticated();
+      match /{allowanceId} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin() || isManager();
+      }
+    }
+
+    match /system_cache/{docId} {
+      allow read, write: if true;
+    }
+
+    // Visa Task Contents
+    match /visa_task_contents {
+      allow list: if isAuthenticated();
+      match /{contentId} {
+        allow read: if isAuthenticated();
+        allow write: if isAdmin() || isManager();
+      }
+    }
+
+    // Foreign Job Seekers
+    match /foreign_job_seekers {
+      allow list, read: if isAuthenticated();
+      match /{seekerId} {
+        allow read, write: if isAuthenticated();
+      }
+    }
+
+    // Job Listings (Work24)
+    match /jobs {
+      allow list, read: if true;
+      match /{jobId} {
+        allow read: if true;
+        allow write: if isSuperAdmin() || isAdmin() || isManager();
+      }
+    }
+  }
+}

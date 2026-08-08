@@ -1,0 +1,1105 @@
+import React, { useState, useMemo, useEffect } from "react";
+import {
+  Globe,
+  Info,
+  FileText,
+  CheckCircle2,
+  ChevronRight, ChevronDown,
+  Download,
+  X,
+  FileDown,
+} from "lucide-react";
+import { motion, AnimatePresence } from "motion/react";
+import { UserProfile } from "../types";
+import { useData } from "../contexts/DataContext";
+import SearchableSelect from "./SearchableSelect";
+import {
+  cn,
+  buildHierarchy,
+  formatVisaInfoModal,
+  formatVisaCardContent,
+  escapeMarkdownLists,
+} from "../lib/utils";
+import Markdown from "react-markdown";
+import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
+import { calculateActiveGroupIds, checkVisibility } from "./TaskList";
+import DocumentViewerModal from "./DocumentViewerModal";
+
+interface ImmigrationTaskGuideProps {
+  profile: UserProfile;
+}
+
+export default function ImmigrationTaskGuide({
+  profile,
+}: ImmigrationTaskGuideProps) {
+  const { visaTypes, visaTaskContents, taskChecklists, templates } = useData();
+
+  const [visaType, setVisaType] = useState<string>("");
+  const [taskContent, setTaskContent] = useState<string>("");
+  const [targetVisaType, setTargetVisaType] = useState<string>("");
+  const [selectedDescriptionModal, setSelectedDescriptionModal] = useState<{
+    title: string;
+    content: string;
+  } | null>(null);
+
+  const [checkedReqIds, setCheckedReqIds] = useState<string[]>([]);
+  const [checkedDocIds, setCheckedDocIds] = useState<string[]>([]);
+  const [expandedReqGroups, setExpandedReqGroups] = useState<Set<string>>(new Set());
+  const [selectedTemplate, setSelectedTemplate] = useState<any>(null);
+
+  const allTaskContents = useMemo(() => {
+    return Array.from(
+      new Set([
+        ...visaTaskContents.map((v) => v.content),
+        ...taskChecklists.map((c) => c.taskContent),
+      ]),
+    )
+      .filter(Boolean)
+      .sort();
+  }, [visaTaskContents, taskChecklists]);
+
+  const findChecklistWithFallback = (
+    content: string,
+    visaCode: string | undefined,
+  ) => {
+    if (!content) return null;
+
+    if (!visaCode) {
+      return taskChecklists.find(
+        (c) => c.taskContent === content && !c.visaCode,
+      );
+    }
+
+    const exactMatch = taskChecklists.find(
+      (c) => c.taskContent === content && c.visaCode === visaCode,
+    );
+    if (exactMatch) return exactMatch;
+
+    const lastHyphenIndex = visaCode.lastIndexOf("-");
+    if (lastHyphenIndex !== -1) {
+      const parentCode = visaCode.substring(0, lastHyphenIndex);
+      const parentMatch = taskChecklists.find(
+        (c) => c.taskContent === content && c.visaCode === parentCode,
+      );
+      if (parentMatch) return parentMatch;
+    }
+
+    return null;
+  };
+
+  const isVisaChange =
+    taskContent?.includes("체류자격 부여") ||
+    taskContent?.includes("체류자격 변경") ||
+    taskContent?.includes("체류자격 외 활동");
+  const activeVisaCode = isVisaChange ? targetVisaType : visaType;
+  const matchedChecklist = findChecklistWithFallback(
+    taskContent,
+    activeVisaCode,
+  );
+
+  useEffect(() => {
+    setCheckedReqIds([]);
+    setCheckedDocIds([]);
+  }, [matchedChecklist]);
+
+  const selectedVisaObj = visaTypes.find((v) => v.code === visaType);
+  const targetVisaObj = visaTypes.find((v) => v.code === targetVisaType);
+
+  const reqs = matchedChecklist?.requirements || [];
+  const rawDocs = matchedChecklist?.requiredDocuments || [];
+
+  const activeGroupIds = useMemo(() => {
+    return calculateActiveGroupIds(reqs, checkedReqIds);
+  }, [reqs, checkedReqIds]);
+
+  const docs = useMemo(() => {
+    return rawDocs.filter((doc: any) =>
+      checkVisibility(doc.requiredIfGroupId, activeGroupIds),
+    );
+  }, [rawDocs, activeGroupIds]);
+
+  const toggleRequirement = (reqId: string, groupId?: string) => {
+    if (groupId) {
+      setExpandedReqGroups(prev => {
+        const next = new Set(prev);
+        next.delete(groupId);
+        return next;
+      });
+    }
+    setCheckedReqIds((prev) => {
+      let next = [...prev];
+      if (groupId) {
+        if (!groupId.startsWith("+")) {
+          const groupReqs = reqs.filter((r) => r.groupId === groupId);
+          next = next.filter((id) => !groupReqs.find((r) => r.id === id));
+        }
+      }
+      if (prev.includes(reqId)) {
+        return next.filter((id) => id !== reqId);
+      } else {
+        return [...next, reqId];
+      }
+    });
+  };
+
+  const toggleDocument = (docId: string, groupId?: string) => {
+    if (groupId) {
+      setExpandedReqGroups(prev => {
+        const next = new Set(prev);
+        next.delete(groupId);
+        return next;
+      });
+    }
+    setCheckedDocIds((prev) => {
+      let next = [...prev];
+      if (groupId) {
+        if (!groupId.startsWith("+")) {
+          const groupDocs = docs.filter((d) => d.groupId === groupId);
+          next = next.filter((id) => !groupDocs.find((d) => d.id === id));
+        }
+      }
+      if (prev.includes(docId)) {
+        return next.filter((id) => id !== docId);
+      } else {
+        return [...next, docId];
+      }
+    });
+  };
+
+  const getResolvedTemplateId = (item: { text: string; templateId?: string }) => {
+    let resolvedId = item.templateId;
+
+    if (resolvedId && !templates.find((t) => t.id === resolvedId)) {
+      const matchedTemplate = templates.find(
+        (t) => t.name === item.text || t.fileName === item.text,
+      );
+      if (matchedTemplate) {
+        return matchedTemplate.id;
+      }
+      return undefined;
+    }
+
+    if (!resolvedId) {
+      const matchedTemplate = templates.find(
+        (t) => t.name === item.text || t.fileName === item.text,
+      );
+      if (matchedTemplate) {
+        return matchedTemplate.id;
+      }
+    }
+
+    return resolvedId;
+  };
+
+  const downloadTemplate = (templateId: string) => {
+    const template = templates.find((t) => t.id === templateId);
+    if (!template) {
+      window.alert("서식 파일을 찾을 수 없습니다.");
+      return;
+    }
+
+    if (template.files && template.files.length > 0) {
+      const downloadableFiles = template.files.filter(
+        (f: any) =>
+          f.useFor === "both" ||
+          f.useFor === "download" ||
+          f.useFor === "download_1" ||
+          f.useFor === "download_2",
+      );
+      const download1File = downloadableFiles.find(
+        (f: any) => f.useFor === "download_1",
+      );
+      const download2File = downloadableFiles.find(
+        (f: any) => f.useFor === "download_2",
+      );
+      const docFile = downloadableFiles.find(
+        (f: any) => f.fileCategory === "hwp" || f.fileCategory === "word",
+      );
+
+      const fileToDownload =
+        download1File ||
+        download2File ||
+        docFile ||
+        downloadableFiles[0] ||
+        template.files[0];
+
+      if (fileToDownload.driveFileId) {
+        window.open(
+          `https://drive.google.com/uc?export=download&id=${fileToDownload.driveFileId}`,
+          "_blank",
+        );
+        return;
+      } else if (fileToDownload.fileData) {
+        const link = document.createElement("a");
+        link.href = fileToDownload.fileData;
+        link.download = fileToDownload.fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        return;
+      }
+    } else if (template.fileData) {
+      const link = document.createElement("a");
+      link.href = template.fileData;
+      link.download = template.fileName || template.name;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      return;
+    }
+
+    window.alert("다운로드할 파일 데이터가 없습니다.");
+  };
+
+  const renderItemText = (item: any) => {
+    const resolvedTemplateId = getResolvedTemplateId(item);
+    const linkedTemplate = resolvedTemplateId ? templates.find(t => t.id === resolvedTemplateId) : null;
+    const previewFile = linkedTemplate?.files?.find((f: any) => f.useFor === 'preview' || f.useFor === 'both') || linkedTemplate?.files?.[0];
+    const previewUrl = previewFile?.fileData || linkedTemplate?.fileData;
+
+    const hoverClass = linkedTemplate 
+      ? "cursor-pointer transition-colors hover:text-black hover:font-bold dark:hover:text-white" 
+      : "";
+
+    return (
+      <span className="flex-1 whitespace-pre-wrap">
+        <span
+          className={cn(
+            "relative",
+            item.isMandatory
+              ? "font-medium text-xs text-neutral-900 dark:text-neutral-100"
+              : "font-medium text-xs text-neutral-600 dark:text-neutral-400",
+            hoverClass
+          )}
+          title={linkedTemplate ? '서식 미리보기' : ''}
+          onClick={(e) => {
+            e.stopPropagation();
+            if (linkedTemplate && previewUrl) {
+              window.open(previewUrl, "_blank");
+            }
+          }}
+        >
+          {item.text
+            .split(/\\n|\n/)
+            .map((line: string, i: number, arr: string[]) => (
+              <React.Fragment key={i}>
+                {line}
+                {i < arr.length - 1 && <br />}
+              </React.Fragment>
+            ))}
+        </span>
+        {item.description && (
+          <span title="설명 보기">
+            <Info
+              size={14}
+              className="inline-block ml-1 text-blue-500 cursor-pointer opacity-70 hover:opacity-100 transition-opacity"
+              onClick={(e) => {
+                e.stopPropagation();
+                setSelectedDescriptionModal({
+                  title: item.text,
+                  content: item.description,
+                });
+              }}
+            />
+          </span>
+        )}
+      </span>
+    );
+  };
+
+  const renderExtendedChecklistForGuide = () => {
+    const getRequirementPath = (requiredIfGroupId: string | undefined) => {
+      if (!requiredIfGroupId) return "";
+      const parts = requiredIfGroupId
+        .split("&")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return parts.join(" > ");
+    };
+
+    return (
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-6 p-5 bg-neutral-50 dark:bg-neutral-800/50 rounded-2xl border border-neutral-100 dark:border-neutral-800">
+        {reqs && reqs.length > 0 && (
+          <div className="space-y-4">
+            <h4 className="text-sm font-bold text-neutral-800 dark:text-neutral-300 flex items-center gap-2">
+              <CheckCircle2 size={16} className="text-neutral-400" /> 요건
+            </h4>
+
+            {/* Mandatory Requirements */}
+            {reqs.some((r) => r.isMandatory) && (
+              <div className="space-y-2">
+                <div className="text-[10px] font-bold text-red-500 dark:text-red-400 uppercase tracking-wider">
+                  필수 요건
+                </div>
+                <ul className="space-y-1.5">
+                  {(() => {
+                    const renderedGroups = new Set<string>();
+                    const sortedRequirements = buildHierarchy(reqs || []);
+                    return (
+                      <>
+                        {sortedRequirements.map((req: any) => {
+                          if (!req.isMandatory) return null;
+                          if (!checkVisibility(req.requiredIfGroupId, activeGroupIds)) return null;
+
+                          if (req.groupId) {
+                            if (renderedGroups.has(req.groupId)) return null;
+                            renderedGroups.add(req.groupId);
+                            const groupItems = (reqs || []).filter(
+                              (r) => r.groupId === req.groupId && r.isMandatory && checkVisibility(r.requiredIfGroupId, activeGroupIds),
+                            );
+                            if (groupItems.length === 0) return null;
+                            const isGroupChecked = groupItems.some((item) => checkedReqIds.includes(item.id));
+                            const isAccordion = !req.groupId?.startsWith("+");
+                            const isExpanded = isAccordion ? (expandedReqGroups.has(req.groupId) || !isGroupChecked) : true;
+                            return (
+                              <li
+                                key={req.groupId}
+                                className={cn(
+                                  "p-2 rounded-lg border space-y-1.5",
+                                  req.groupId?.startsWith("+")
+                                    ? "bg-amber-50/50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-900/30"
+                                    : "bg-purple-50/50 dark:bg-purple-900/10 border-purple-100/50 dark:border-purple-900/30",
+                                )}
+                              >
+                                <div
+                                  className={cn(
+                                    "text-[9px] font-bold mb-1 w-full text-left flex items-center justify-between", isAccordion && "cursor-pointer",
+                                    req.groupId?.startsWith("+")
+                                      ? "text-amber-600 dark:text-amber-400"
+                                      : "text-purple-600 dark:text-purple-400",
+                                  )}
+                                  onClick={() => { if (isAccordion) setExpandedReqGroups(prev => { const next = new Set(prev); if (next.has(req.groupId!)) next.delete(req.groupId!); else next.add(req.groupId!); return next; }) }}
+                                >
+                                  <div className="flex items-center gap-1 flex-1"><Info size={10} />{" "}
+                                  {req.groupId?.startsWith("+")
+                                    ? req.groupId.substring(1)
+                                    : `다음 중 하나 필수 (${req.groupId})`}
+                                  </div>{isAccordion && (
+                                    <ChevronDown size={12} className={cn("transition-transform duration-200", isExpanded && "rotate-180")} />
+                                  )}
+                                </div>
+                                <div className="space-y-1.5">
+                                  {groupItems.filter(item => isExpanded || checkedReqIds.includes(item.id)).map((groupReq) => (
+                                    <div
+                                      key={groupReq.id}
+                                      className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checkedReqIds.includes(groupReq.id)}
+                                        onChange={() => toggleRequirement(groupReq.id, req.groupId)}
+                                        className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      />
+                                      {renderItemText(groupReq)}
+                                      
+                                      {getResolvedTemplateId(groupReq) && (
+                                        <button type="button" onClick={(e) => { e.stopPropagation(); downloadTemplate(getResolvedTemplateId(groupReq)!); }} className="p-1 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors shrink-0" title="서식 다운로드">
+                                          <Download size={14} />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </li>
+                            );
+                          } else {
+                            if (req.isHeader) {
+                              const pathText = getRequirementPath(req.requiredIfGroupId);
+                              return (
+                                <li
+                                  key={req.id}
+                                  className="w-full pt-4 pb-1.5 mt-3 border-b border-neutral-200/60 dark:border-neutral-800/60 list-none"
+                                >
+                                  <div className="flex flex-col gap-0.5">
+                                    <div className="flex items-center gap-2 font-bold text-neutral-800 dark:text-neutral-100 text-[11px]">
+                                      <div className="w-1.5 h-3.5 bg-blue-500 dark:bg-blue-600 rounded-sm shrink-0" />
+                                      <span>{req.text}</span>
+                                    </div>
+                                    {pathText && (
+                                      <div className="text-[10px] text-neutral-400 dark:text-neutral-500 font-medium pl-3.5">
+                                        {pathText}
+                                      </div>
+                                    )}
+                                  </div>
+                                </li>
+                              );
+                            }
+                            return (
+                              <li
+                                key={req.id}
+                                className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checkedReqIds.includes(req.id)}
+                                  onChange={() => toggleRequirement(req.id)}
+                                  className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                />
+                                {renderItemText(req)}
+                                {getResolvedTemplateId(req) && (
+                                  <button type="button" onClick={(e) => { e.stopPropagation(); downloadTemplate(getResolvedTemplateId(req)!); }} className="p-1 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors shrink-0" title="서식 다운로드">
+                                    <Download size={14} />
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          }
+                        })}
+                      </>
+                    );
+                  })()}
+                </ul>
+              </div>
+            )}
+
+            {/* Secondary Requirements */}
+            {reqs.some((r) => !r.isMandatory) && (
+              <div className="space-y-2">
+                <div className="text-[10px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
+                  선택 요건
+                </div>
+                <ul className="space-y-1.5">
+                  {(() => {
+                    const renderedGroups = new Set<string>();
+                    const sortedRequirements = buildHierarchy(reqs || []);
+                    return (
+                      <>
+                        {sortedRequirements.map((req: any) => {
+                          if (req.isMandatory) return null;
+                          if (!checkVisibility(req.requiredIfGroupId, activeGroupIds)) return null;
+
+                          if (req.groupId) {
+                            if (renderedGroups.has(req.groupId)) return null;
+                            renderedGroups.add(req.groupId);
+                            const groupItems = (reqs || []).filter(
+                              (r) => r.groupId === req.groupId && !r.isMandatory && checkVisibility(r.requiredIfGroupId, activeGroupIds),
+                            );
+                            if (groupItems.length === 0) return null;
+                            const isGroupChecked = groupItems.some((item) => checkedReqIds.includes(item.id));
+                            const isAccordion = !req.groupId?.startsWith("+");
+                            const isExpanded = isAccordion ? (expandedReqGroups.has(req.groupId) || !isGroupChecked) : true;
+                            return (
+                              <li
+                                key={req.groupId}
+                                className={cn(
+                                  "p-2 rounded-lg border space-y-1.5",
+                                  req.groupId?.startsWith("+")
+                                    ? "bg-amber-50/50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-900/30"
+                                    : "bg-neutral-50/50 dark:bg-neutral-900/10 border-neutral-200 dark:border-neutral-800",
+                                )}
+                              >
+                                <div
+                                  className={cn(
+                                    "text-[9px] font-bold mb-1 w-full text-left flex items-center justify-between", isAccordion && "cursor-pointer",
+                                    req.groupId?.startsWith("+")
+                                      ? "text-amber-600 dark:text-amber-400"
+                                      : "text-neutral-500 dark:text-neutral-400",
+                                  )}
+                                  onClick={() => { if (isAccordion) setExpandedReqGroups(prev => { const next = new Set(prev); if (next.has(req.groupId!)) next.delete(req.groupId!); else next.add(req.groupId!); return next; }) }}
+                                >
+                                  <div className="flex items-center gap-1 flex-1"><Info size={10} />{" "}
+                                  {req.groupId?.startsWith("+")
+                                    ? `모두 선택 (${req.groupId.substring(1)})`
+                                    : `다음 중 하나 선택 (${req.groupId})`}
+                                  </div>{isAccordion && (
+                                    <ChevronDown size={12} className={cn("transition-transform duration-200", isExpanded && "rotate-180")} />
+                                  )}
+                                </div>
+                                <div className="space-y-1.5">
+                                  {groupItems.filter(item => isExpanded || checkedReqIds.includes(item.id)).map((groupReq) => (
+                                    <div
+                                      key={groupReq.id}
+                                      className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checkedReqIds.includes(groupReq.id)}
+                                        onChange={() => toggleRequirement(groupReq.id, req.groupId)}
+                                        className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      />
+                                      {renderItemText(groupReq)}
+                                      {getResolvedTemplateId(groupReq) && (
+                                        <button type="button" onClick={(e) => { e.stopPropagation(); downloadTemplate(getResolvedTemplateId(groupReq)!); }} className="p-1 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors shrink-0" title="서식 다운로드">
+                                          <Download size={14} />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </li>
+                            );
+                          } else {
+                            if (req.isHeader) {
+                              const pathText = getRequirementPath(req.requiredIfGroupId);
+                              return (
+                                <li
+                                  key={req.id}
+                                  className="w-full pt-4 pb-1.5 mt-3 border-b border-neutral-200/60 dark:border-neutral-800/60 list-none"
+                                >
+                                  <div className="flex flex-col gap-0.5">
+                                    <div className="flex items-center gap-2 font-bold text-neutral-800 dark:text-neutral-100 text-[11px]">
+                                      <div className="w-1.5 h-3.5 bg-blue-500 dark:bg-blue-600 rounded-sm shrink-0" />
+                                      <span>{req.text}</span>
+                                    </div>
+                                    {pathText && (
+                                      <div className="text-[10px] text-neutral-400 dark:text-neutral-500 font-medium pl-3.5">
+                                        {pathText}
+                                      </div>
+                                    )}
+                                  </div>
+                                </li>
+                              );
+                            }
+                            return (
+                              <li
+                                key={req.id}
+                                className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checkedReqIds.includes(req.id)}
+                                  onChange={() => toggleRequirement(req.id)}
+                                  className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                />
+                                {renderItemText(req)}
+                                {getResolvedTemplateId(req) && (
+                                  <button type="button" onClick={(e) => { e.stopPropagation(); downloadTemplate(getResolvedTemplateId(req)!); }} className="p-1 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors shrink-0" title="서식 다운로드">
+                                    <Download size={14} />
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          }
+                        })}
+                      </>
+                    );
+                  })()}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+
+        {docs && docs.length > 0 && (
+          <div className="space-y-4">
+            <h4 className="text-sm font-bold text-neutral-800 dark:text-neutral-300 flex items-center gap-2">
+              <FileText size={16} className="text-neutral-400" /> 제출서류
+            </h4>
+
+            {/* Mandatory Documents */}
+            {docs.some((d) => d.isMandatory) && (
+              <div className="space-y-2">
+                <div className="text-[10px] font-bold text-red-500 dark:text-red-400 uppercase tracking-wider">
+                  필수 서류
+                </div>
+                <ul className="space-y-1.5">
+                  {(() => {
+                    const renderedGroups = new Set<string>();
+                    const sortedDocsList = buildHierarchy(docs || []);
+                    return (
+                      <>
+                        {sortedDocsList.map((docItem: any) => {
+                          if (!docItem.isMandatory) return null;
+
+                          if (docItem.groupId) {
+                            if (renderedGroups.has(docItem.groupId)) return null;
+                            renderedGroups.add(docItem.groupId);
+                            const groupItems = (docs || []).filter(
+                              (d) => d.groupId === docItem.groupId && d.isMandatory,
+                            );
+                            if (groupItems.length === 0) return null;
+                            const isGroupChecked = groupItems.some((item) => checkedDocIds.includes(item.id));
+                            const isAccordion = !docItem.groupId?.startsWith("+");
+                            const isExpanded = isAccordion ? (expandedReqGroups.has(docItem.groupId) || !isGroupChecked) : true;
+                            return (
+                              <li
+                                key={docItem.groupId}
+                                className={cn(
+                                  "p-2 rounded-lg border space-y-1.5",
+                                  docItem.groupId?.startsWith("+")
+                                    ? "bg-amber-50/50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-900/30"
+                                    : "bg-purple-50/50 dark:bg-purple-900/10 border-purple-100/50 dark:border-purple-900/30",
+                                )}
+                              >
+                                <div
+                                  className={cn(
+                                    "text-[9px] font-bold mb-1 w-full text-left flex items-center justify-between", isAccordion && "cursor-pointer",
+                                    docItem.groupId?.startsWith("+")
+                                      ? "text-amber-600 dark:text-amber-400"
+                                      : "text-purple-600 dark:text-purple-400",
+                                  )}
+                                  onClick={() => { if (isAccordion) setExpandedReqGroups(prev => { const next = new Set(prev); if (next.has(docItem.groupId!)) next.delete(docItem.groupId!); else next.add(docItem.groupId!); return next; }) }}
+                                >
+                                  <div className="flex items-center gap-1 flex-1"><Info size={10} />{" "}
+                                  {docItem.groupId?.startsWith("+")
+                                    ? docItem.groupId.substring(1)
+                                    : `다음 중 하나 필수 (${docItem.groupId})`}
+                                  </div>{isAccordion && (
+                                    <ChevronDown size={12} className={cn("transition-transform duration-200", isExpanded && "rotate-180")} />
+                                  )}
+                                </div>
+                                <div className="space-y-1.5">
+                                  {groupItems.filter(item => isExpanded || checkedDocIds.includes(item.id)).map((groupDoc) => (
+                                    <div
+                                      key={groupDoc.id}
+                                      className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checkedDocIds.includes(groupDoc.id)}
+                                        onChange={() => toggleDocument(groupDoc.id, docItem.groupId)}
+                                        className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      />
+                                      {renderItemText(groupDoc)}
+                                      {getResolvedTemplateId(groupDoc) && (
+                                        <button type="button" onClick={(e) => { e.stopPropagation(); downloadTemplate(getResolvedTemplateId(groupDoc)!); }} className="p-1 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors shrink-0" title="서식 다운로드">
+                                          <Download size={14} />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </li>
+                            );
+                          } else {
+                            return (
+                              <li
+                                key={docItem.id}
+                                className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checkedDocIds.includes(docItem.id)}
+                                  onChange={() => toggleDocument(docItem.id)}
+                                  className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                />
+                                {renderItemText(docItem)}
+                                {getResolvedTemplateId(docItem) && (
+                                  <button type="button" onClick={(e) => { e.stopPropagation(); downloadTemplate(getResolvedTemplateId(docItem)!); }} className="p-1 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors shrink-0" title="서식 다운로드">
+                                    <Download size={14} />
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          }
+                        })}
+                      </>
+                    );
+                  })()}
+                </ul>
+              </div>
+            )}
+
+            {/* Secondary Documents */}
+            {docs.some((d) => !d.isMandatory) && (
+              <div className="space-y-2">
+                <div className="text-[10px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
+                  선택 서류
+                </div>
+                <ul className="space-y-1.5">
+                  {(() => {
+                    const renderedGroups = new Set<string>();
+                    const sortedDocsList = buildHierarchy(docs || []);
+                    return (
+                      <>
+                        {sortedDocsList.map((docItem: any) => {
+                          if (docItem.isMandatory) return null;
+
+                          if (docItem.groupId) {
+                            if (renderedGroups.has(docItem.groupId)) return null;
+                            renderedGroups.add(docItem.groupId);
+                            const groupItems = (docs || []).filter(
+                              (d) => d.groupId === docItem.groupId && !d.isMandatory,
+                            );
+                            if (groupItems.length === 0) return null;
+                            const isGroupChecked = groupItems.some((item) => checkedDocIds.includes(item.id));
+                            const isAccordion = !docItem.groupId?.startsWith("+");
+                            const isExpanded = isAccordion ? (expandedReqGroups.has(docItem.groupId) || !isGroupChecked) : true;
+                            return (
+                              <li
+                                key={docItem.groupId}
+                                className={cn(
+                                  "p-2 rounded-lg border space-y-1.5",
+                                  docItem.groupId?.startsWith("+")
+                                    ? "bg-amber-50/50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-900/30"
+                                    : "bg-neutral-50/50 dark:bg-neutral-900/10 border-neutral-200 dark:border-neutral-800",
+                                )}
+                              >
+                                <div
+                                  className={cn(
+                                    "text-[9px] font-bold mb-1 w-full text-left flex items-center justify-between", isAccordion && "cursor-pointer",
+                                    docItem.groupId?.startsWith("+")
+                                      ? "text-amber-600 dark:text-amber-400"
+                                      : "text-neutral-500 dark:text-neutral-400",
+                                  )}
+                                  onClick={() => { if (isAccordion) setExpandedReqGroups(prev => { const next = new Set(prev); if (next.has(docItem.groupId!)) next.delete(docItem.groupId!); else next.add(docItem.groupId!); return next; }) }}
+                                >
+                                  <div className="flex items-center gap-1 flex-1"><Info size={10} />{" "}
+                                  {docItem.groupId?.startsWith("+")
+                                    ? `모두 선택 (${docItem.groupId.substring(1)})`
+                                    : `다음 중 하나 선택 (${docItem.groupId})`}
+                                  </div>{isAccordion && (
+                                    <ChevronDown size={12} className={cn("transition-transform duration-200", isExpanded && "rotate-180")} />
+                                  )}
+                                </div>
+                                <div className="space-y-1.5">
+                                  {groupItems.filter(item => isExpanded || checkedDocIds.includes(item.id)).map((groupDoc) => (
+                                    <div
+                                      key={groupDoc.id}
+                                      className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={checkedDocIds.includes(groupDoc.id)}
+                                        onChange={() => toggleDocument(groupDoc.id, docItem.groupId)}
+                                        className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                      />
+                                      {renderItemText(groupDoc)}
+                                      {getResolvedTemplateId(groupDoc) && (
+                                        <button type="button" onClick={(e) => { e.stopPropagation(); downloadTemplate(getResolvedTemplateId(groupDoc)!); }} className="p-1 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors shrink-0" title="서식 다운로드">
+                                          <Download size={14} />
+                                        </button>
+                                      )}
+                                    </div>
+                                  ))}
+                                </div>
+                              </li>
+                            );
+                          } else {
+                            return (
+                              <li
+                                key={docItem.id}
+                                className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={checkedDocIds.includes(docItem.id)}
+                                  onChange={() => toggleDocument(docItem.id)}
+                                  className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                />
+                                {renderItemText(docItem)}
+                                {getResolvedTemplateId(docItem) && (
+                                  <button type="button" onClick={(e) => { e.stopPropagation(); downloadTemplate(getResolvedTemplateId(docItem)!); }} className="p-1 text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors shrink-0" title="서식 다운로드">
+                                    <Download size={14} />
+                                  </button>
+                                )}
+                              </li>
+                            );
+                          }
+                        })}
+                      </>
+                    );
+                  })()}
+                </ul>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  return (
+    <div className="p-6 md:p-8 max-w-7xl mx-auto space-y-8">
+      <div className="flex items-center gap-4">
+        <div className="w-12 h-12 bg-blue-100 dark:bg-blue-900/30 rounded-2xl flex items-center justify-center">
+          <Globe className="w-6 h-6 text-blue-600 dark:text-blue-400" />
+        </div>
+        <div>
+          <h1 className="text-2xl md:text-3xl font-bold text-neutral-900 dark:text-white">
+            출입국 업무 조회
+          </h1>
+          <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">
+            체류자격과 업무내용에 따른 요건 및 제출서류를 빠르게 확인합니다.
+          </p>
+        </div>
+      </div>
+
+      <div className="bg-white dark:bg-neutral-800 rounded-2xl p-6 shadow-sm border border-neutral-200 dark:border-neutral-700 space-y-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+          <div className="space-y-1.5 md:col-span-2">
+            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+              체류자격 (VISA)
+            </label>
+            <SearchableSelect
+              options={visaTypes.map((v) => ({
+                value: v.code,
+                label: v.name,
+                description: v.description,
+              }))}
+              value={visaType}
+              onChange={setVisaType}
+              placeholder="체류자격 검색 또는 입력"
+            />
+            {selectedVisaObj && (
+              <div className="mt-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800/50">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <p className="text-xs font-bold text-amber-800 dark:text-amber-400">
+                      {selectedVisaObj.name || "직접 입력한 체류자격"}
+                    </p>
+                    {(selectedVisaObj.activityScope ||
+                      selectedVisaObj.applicablePersons ||
+                      selectedVisaObj.description) && (
+                      <span title="설명 보기">
+                        <Info
+                          size={14}
+                          className="text-amber-600 dark:text-amber-500 cursor-pointer hover:opacity-80 transition-opacity"
+                          onClick={() =>
+                            setSelectedDescriptionModal({
+                              title: selectedVisaObj.name,
+                              content: formatVisaInfoModal(selectedVisaObj),
+                            })
+                          }
+                        />
+                      </span>
+                    )}
+                  </div>
+                  {selectedVisaObj.stayType && (
+                    <div className="flex gap-1">
+                      <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400">
+                        {selectedVisaObj.stayType === "short" ? "단기" : "장기"}
+                      </span>
+                    </div>
+                  )}
+                </div>
+                {formatVisaCardContent(selectedVisaObj) && (
+                  <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
+                    <Markdown
+                      remarkPlugins={[
+                        [remarkGfm, { singleTilde: false }],
+                        remarkBreaks,
+                      ]}
+                      components={{
+                        a: ({ node, ...props }) => (
+                          <a
+                            {...props}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
+                          />
+                        ),
+                      }}
+                    >
+                      {escapeMarkdownLists(
+                        formatVisaCardContent(selectedVisaObj),
+                      )}
+                    </Markdown>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <div
+            className={cn(
+              "space-y-1.5",
+              isVisaChange ? "md:col-span-1" : "md:col-span-2",
+            )}
+          >
+            <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400 uppercase ml-1">
+              업무 내용
+            </label>
+            <SearchableSelect
+              options={allTaskContents
+                .filter((content) => {
+                  if (
+                    content?.includes("체류자격 부여") ||
+                    content?.includes("체류자격 변경") ||
+                    content?.includes("체류자격 외 활동")
+                  ) {
+                    return taskChecklists.some(
+                      (c) => c.taskContent === content,
+                    );
+                  }
+                  const checklist = findChecklistWithFallback(
+                    content,
+                    visaType,
+                  );
+                  return !!checklist;
+                })
+                .map((content) => ({ value: content, label: content }))}
+              value={taskContent}
+              onChange={setTaskContent}
+              placeholder="업무 내용을 선택하세요"
+            />
+          </div>
+
+          {isVisaChange && (
+            <>
+              <div className="space-y-1.5 md:col-span-1">
+                <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400 uppercase ml-1">
+                  희망 체류자격
+                </label>
+                <SearchableSelect
+                  options={visaTypes.map((v) => ({
+                    value: v.code,
+                    label: v.name,
+                    description: v.description,
+                  }))}
+                  value={targetVisaType}
+                  onChange={setTargetVisaType}
+                  placeholder="체류자격 검색 또는 입력"
+                />
+              </div>
+              {targetVisaObj && (
+                <div className="md:col-span-2 mt-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800/50">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <p className="text-xs font-bold text-amber-800 dark:text-amber-400">
+                        {targetVisaObj.name || "직접 입력한 체류자격"}
+                      </p>
+                      {(targetVisaObj.activityScope ||
+                        targetVisaObj.applicablePersons ||
+                        targetVisaObj.description) && (
+                        <span title="설명 보기">
+                          <Info
+                            size={14}
+                            className="text-amber-600 dark:text-amber-500 cursor-pointer hover:opacity-80 transition-opacity"
+                            onClick={() =>
+                              setSelectedDescriptionModal({
+                                title: targetVisaObj.name,
+                                content: formatVisaInfoModal(targetVisaObj),
+                              })
+                            }
+                          />
+                        </span>
+                      )}
+                    </div>
+                    {targetVisaObj.stayType && (
+                      <div className="flex gap-1">
+                        <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-900/40 text-amber-600 dark:text-amber-400">
+                          {targetVisaObj.stayType === "short" ? "단기" : "장기"}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                  {formatVisaCardContent(targetVisaObj) && (
+                    <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
+                      <Markdown
+                        remarkPlugins={[
+                          [remarkGfm, { singleTilde: false }],
+                          remarkBreaks,
+                        ]}
+                        components={{
+                          a: ({ node, ...props }) => (
+                            <a
+                              {...props}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
+                            />
+                          ),
+                        }}
+                      >
+                        {escapeMarkdownLists(
+                          formatVisaCardContent(targetVisaObj),
+                        )}
+                      </Markdown>
+                    </div>
+                  )}
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      </div>
+
+      <div className="space-y-6">
+        {!matchedChecklist ? (
+          <div className="bg-white dark:bg-neutral-800 rounded-2xl p-12 shadow-sm border border-neutral-200 dark:border-neutral-700 flex flex-col items-center justify-center text-center">
+            <div className="w-16 h-16 bg-neutral-100 dark:bg-neutral-900 rounded-full flex items-center justify-center mb-4">
+              <Info className="w-8 h-8 text-neutral-400" />
+            </div>
+            <h3 className="text-lg font-bold text-neutral-900 dark:text-white mb-2">
+              선택된 체크리스트가 없습니다
+            </h3>
+            <p className="text-neutral-500 dark:text-neutral-400">
+              상단에서 체류자격과 업무 내용을 선택하시면 해당 업무의 요건과
+              제출서류를 확인할 수 있습니다.
+            </p>
+          </div>
+        ) : (
+          renderExtendedChecklistForGuide()
+        )}
+      </div>
+
+      {selectedDescriptionModal && (
+        <AnimatePresence>
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-2xl rounded-2xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
+            >
+              <div className="p-4 sm:p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <h3 className="text-lg font-bold text-neutral-900 dark:text-white">
+                  {selectedDescriptionModal.title}
+                </h3>
+                <button
+                  onClick={() => setSelectedDescriptionModal(null)}
+                  className="p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="p-4 sm:p-6 overflow-y-auto custom-scrollbar">
+                <div className="prose dark:prose-invert max-w-none prose-sm sm:prose-base prose-img:rounded-xl prose-img:border prose-img:border-neutral-200 dark:prose-img:border-neutral-800">
+                  <Markdown
+                    remarkPlugins={[
+                      [remarkGfm, { singleTilde: false }],
+                      remarkBreaks,
+                    ]}
+                    components={{
+                      img: ({ node, ...props }) =>
+                        props.src ? (
+                          <img
+                            {...props}
+                            src={props.src}
+                            referrerPolicy="no-referrer"
+                            className="cursor-pointer hover:opacity-90 transition-opacity"
+                          />
+                        ) : null,
+                      a: ({ node, ...props }) => (
+                        <a
+                          {...props}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white"
+                        />
+                      ),
+                    }}
+                  >
+                    {escapeMarkdownLists(selectedDescriptionModal.content)}
+                  </Markdown>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        </AnimatePresence>
+      )}
+
+      {selectedTemplate && (
+        <DocumentViewerModal
+          files={
+            selectedTemplate.files && selectedTemplate.files.length > 0
+              ? selectedTemplate.files.map((f: any) => ({
+                  ...f,
+                  name: f.fileName || selectedTemplate.name,
+                  data: f.fileData,
+                }))
+              : [
+                  {
+                    ...selectedTemplate,
+                    name: selectedTemplate.fileName || selectedTemplate.name,
+                  },
+                ]
+          }
+          onClose={() => setSelectedTemplate(null)}
+        />
+      )}
+    </div>
+  );
+}

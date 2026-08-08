@@ -1,0 +1,8782 @@
+import { processPassportOcr } from "../services/ocr/passportOcrService";
+import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
+import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
+import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
+import { ResidenceCardUploadModal } from "./document-ocr/ResidenceCardUploadModal";
+import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
+import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
+import React, { useState, useEffect, useRef } from "react";
+import {
+  uploadFileToDrive,
+  deleteFileFromDrive,
+  renameDriveFolder,
+  ensureCustomerFolder,
+} from "../services/googleApiService";
+import {
+  collection,
+  onSnapshot,
+  addDoc,
+  updateDoc,
+  doc,
+  deleteDoc,
+  getDoc,
+  query,
+  orderBy,
+  where,
+  getDocs,
+  runTransaction,
+  writeBatch,
+  limit,
+} from "firebase/firestore";
+import {
+  Plus,
+  Search,
+  Upload,
+  MoreVertical,
+  Edit2,
+  Trash2,
+  Briefcase,
+  Calendar,
+  CheckCircle2,
+  Clock,
+  AlertCircle,
+  ChevronRight,
+  ChevronLeft,
+  X,
+  Save,
+  Coins,
+  User,
+  FileText,
+  Filter,
+  ArrowRight,
+  Phone,
+  MapPin,
+  Baby,
+  Mail,
+  Download,
+  RotateCcw,
+  Info,
+  ChevronDown,
+  Eye,
+  History,
+} from "lucide-react";
+import { motion, AnimatePresence } from "motion/react";
+import DaumPostcodeEmbed from "react-daum-postcode";
+import DatePicker, { registerLocale } from "react-datepicker";
+import { format } from "date-fns";
+import { ko } from "date-fns/locale/ko";
+import * as XLSX from "xlsx";
+import Markdown from "react-markdown";
+import remarkBreaks from "remark-breaks";
+import remarkGfm from "remark-gfm";
+import { db, auth, handleFirestoreError, OperationType } from "../firebase";
+import ConfirmModal from "./ConfirmModal";
+import Toast from "./Toast";
+import ImageViewerModal from "./ImageViewerModal";
+import ResidenceProviderModal from "./ResidenceProviderModal";
+import IdentityGuarantorModal from "./IdentityGuarantorModal";
+import SearchableSelect from "./SearchableSelect";
+import DelegationContractModal from "./DelegationContractModal";
+import IntegratedApplicationModal from "./IntegratedApplicationModal";
+import WarrantModal from "./WarrantModal";
+import AgencyConfirmationModal from "./AgencyConfirmationModal";
+import AgencyReceiptLedgerModal from "./AgencyReceiptLedgerModal";
+import DocumentViewerModal from "./DocumentViewerModal";
+import { DocumentOcrButton } from "./document-ocr/DocumentOcrButton";
+import { Sparkles } from "lucide-react";
+
+registerLocale("ko", ko);
+import { useData } from "../contexts/DataContext";
+import {
+  Task,
+  UserProfile,
+  TaskStatus,
+  TaskSchedule,
+  VisaType,
+  TaskChecklist,
+  ChecklistItem,
+  VisaTaskContent,
+  CustomerDocument,
+  OcrNationalityCandidate,
+  OcrNationalitySelectionState,
+} from "../types";
+import {
+  formatDate,
+  parseDate,
+  formatCurrency,
+  cn,
+  numberToKorean,
+  formatPhoneNumber,
+  formatRegistrationNumber,
+  formatDateTime,
+  escapeMarkdownLists,
+  buildHierarchy,
+  formatVisaInfoModal,
+  formatVisaCardContent,
+  normalizeName,
+  normalizeBirthDate,
+  maskContact,
+  getKSTFormattedDateTime,
+  findNationalitiesByMrzCode,
+  resolveGenderFromMrz,
+} from "../lib/utils";
+
+interface TaskListProps {
+  profile: UserProfile;
+  taskToOpen?: string | null;
+  onTaskOpened?: () => void;
+  onNavigateToLogs?: (taskId: string) => void;
+}
+
+const STATUS_STEPS: TaskStatus[] = [
+  "consultation",
+  "contract",
+  "preparation",
+  "submission",
+  "supplement",
+  "completion",
+];
+const STATUS_LABELS: Record<TaskStatus, string> = {
+  consultation: "상담",
+  contract: "계약",
+  preparation: "서류준비",
+  submission: "접수",
+  supplement: "보완",
+  completion: "완료",
+};
+
+const STATUS_COLORS: Record<TaskStatus, string> = {
+  consultation:
+    "bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-400",
+  contract: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
+  preparation:
+    "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
+  submission:
+    "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400",
+  supplement:
+    "bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400",
+  completion:
+    "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
+};
+
+const TASK_TYPES = [
+  "출입국(VISA)",
+  "인허가",
+  "기업인증",
+  "토지보상",
+  "기타",
+] as const;
+
+export const isUploadedFileMatch = (fileName: string, targetText: string) => {
+  if (
+    targetText.includes("표준규격사진") &&
+    (fileName.includes("여권 사진") || fileName.includes("여권사진"))
+  )
+    return true;
+
+  // If the file is specifically standard photo, it shouldn't match something that just needs '여권' (unless it actually contains '사진')
+  if (
+    targetText.includes("여권") &&
+    !targetText.includes("사진") &&
+    (fileName.includes("여권 사진") || fileName.includes("여권사진"))
+  ) {
+    const cleanName = fileName
+      .replace(/여권\s*사진/g, "")
+      .replace(/여권사진/g, "");
+    if (
+      cleanName.includes(targetText) ||
+      (targetText.includes("여권") && cleanName.includes("여권"))
+    )
+      return true;
+    return false;
+  }
+
+  if (targetText.includes("여권") && fileName.includes("여권")) return true;
+  if (targetText.includes("외국인등록증") && fileName.includes("외국인등록증"))
+    return true;
+
+  return fileName.includes(targetText);
+};
+
+const VISA_TASK_CONTENTS = [
+  "외국인 등록 (Alien Registration)",
+  "등록사항 변경신고 (Report of Changes in Registered Information)",
+  "등록증 재발급 (Re-issuance of Registration Card)",
+  "체류자격 부여 (Granting Status of Residence)",
+  "체류기간 연장허가 (Extension of Stay)",
+  "체류자격 변경허가 (Change of Status of Residence)",
+  "체류자격 외 활동허가 (Permission for Activities outside Status of Residence)",
+  "근무처변경·추가 (Change or Addition of Workplace)",
+  "재입국 허가(단수, 복수) (Re-entry Permit (Single, Multiple))",
+] as const;
+
+const SCHEDULE_TYPES = {
+  meeting: "미팅",
+  submission: "서류제출",
+  supplement: "서류보완",
+  deadline: "제출마감",
+  receipt: "서류수령",
+} as const;
+
+const normalizeChecklistItems = (items: any[]): ChecklistItem[] => {
+  if (!items) return [];
+  return items.map((item, idx) => {
+    if (typeof item === "string") {
+      return {
+        id: `legacy_${idx}_${Date.now()}`,
+        text: item,
+        isMandatory: true,
+      };
+    }
+    return item;
+  });
+};
+
+export const checkVisibility = (
+  requiredIfGroupId: string | undefined,
+  activeGroupIds: string[],
+): boolean => {
+  if (!requiredIfGroupId) return true;
+
+  const orConditions = requiredIfGroupId
+    .split("@")
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (orConditions.length === 0) return true;
+
+  return orConditions.some((condition) => {
+    const andConditions = condition
+      .split("&")
+      .map((s) => s.trim())
+      .filter(Boolean);
+    return (
+      andConditions.length > 0 &&
+      andConditions.every((id) => {
+        if (id.startsWith("-")) {
+          return !activeGroupIds.includes(id.substring(1).trim());
+        }
+        return activeGroupIds.includes(id);
+      })
+    );
+  });
+};
+
+export const calculateActiveGroupIds = (
+  requirements: ChecklistItem[],
+  checkedReqIds: string[],
+): string[] => {
+  let activeGroupIds = new Set<string>();
+  let changed = true;
+  let iterations = 0;
+  const maxIterations = requirements.length + 5;
+
+  while (changed && iterations < maxIterations) {
+    changed = false;
+    iterations++;
+    const nextActiveGroupIds = new Set<string>();
+
+    for (const req of requirements) {
+      if (checkedReqIds.includes(req.id)) {
+        if (
+          checkVisibility(req.requiredIfGroupId, Array.from(activeGroupIds))
+        ) {
+          if (req.text?.trim()) {
+            nextActiveGroupIds.add(req.text.trim());
+          }
+          if (req.groupId && !req.groupId.startsWith("+")) {
+            nextActiveGroupIds.add(req.groupId);
+          }
+        }
+      }
+    }
+
+    const plusGroups = new Set<string>(
+      requirements
+        .map((r) => r.groupId)
+        .filter((g) => g && g.startsWith("+")) as string[],
+    );
+
+    for (const pg of plusGroups) {
+      const itemsInGroup = requirements.filter(
+        (r) =>
+          r.groupId === pg &&
+          checkVisibility(r.requiredIfGroupId, Array.from(activeGroupIds)),
+      );
+      if (
+        itemsInGroup.length > 0 &&
+        itemsInGroup.every((r) => checkedReqIds.includes(r.id))
+      ) {
+        nextActiveGroupIds.add(pg);
+      }
+    }
+
+    if (nextActiveGroupIds.size !== activeGroupIds.size) {
+      changed = true;
+    } else {
+      for (const id of nextActiveGroupIds) {
+        if (!activeGroupIds.has(id)) {
+          changed = true;
+          break;
+        }
+      }
+    }
+    activeGroupIds = nextActiveGroupIds;
+  }
+  return Array.from(activeGroupIds);
+};
+
+const calculateProgress = (
+  items: ChecklistItem[],
+  progressIds: string[],
+  activeGroupIds?: string[],
+) => {
+  const mandatoryItems = items.filter((i) => i.isMandatory);
+
+  // 만약 activeGroupIds가 제공되면, requiredIfGroupId가 없거나 activeGroupIds에 포함된 아이템만 필수로 간주
+  const effectiveMandatoryItems = activeGroupIds
+    ? mandatoryItems.filter((item) =>
+        checkVisibility(item.requiredIfGroupId, activeGroupIds),
+      )
+    : mandatoryItems.filter((item) => !item.requiredIfGroupId); // activeGroupIds가 없으면 연동된 서류는 필수가 아님
+
+  if (effectiveMandatoryItems.length === 0)
+    return { total: 0, checked: 0, percentage: 0 };
+
+  const groups: Record<string, ChecklistItem[]> = {};
+  const ungrouped: ChecklistItem[] = [];
+
+  effectiveMandatoryItems.forEach((item) => {
+    if (item.groupId) {
+      if (!groups[item.groupId]) groups[item.groupId] = [];
+      groups[item.groupId].push(item);
+    } else {
+      ungrouped.push(item);
+    }
+  });
+
+  let total = ungrouped.length + Object.keys(groups).length;
+  let checked = ungrouped.filter((item) =>
+    progressIds.includes(item.id),
+  ).length;
+
+  Object.values(groups).forEach((groupItems) => {
+    if (groupItems.some((item) => progressIds.includes(item.id))) {
+      checked++;
+    }
+  });
+
+  const percentage = total > 0 ? Math.round((checked / total) * 100) : 0;
+  return { total, checked, percentage };
+};
+
+export default function TaskList({
+  profile,
+  taskToOpen,
+  onTaskOpened,
+  onNavigateToLogs,
+}: TaskListProps) {
+  const canEditTask = (task: Task | null) => {
+    if (profile.role === "admin") return true;
+    if (!task) return true;
+    return (
+      task.assignedStaffId === profile.uid ||
+      task.assignedStaffName === profile.displayName
+    );
+  };
+
+  const {
+    users: staff,
+    visaTypes,
+    nationalities,
+    visaTaskContents,
+    taskChecklists,
+    templates,
+    tasks,
+    badgeDescriptions,
+    customers,
+    loading,
+  } = useData();
+
+  const getWritableTemplateKey = (item: any, resolvedTemplateId?: string): string | null => {
+    const matchedTemplate = resolvedTemplateId
+      ? templates.find((t: any) => t.id === resolvedTemplateId)
+      : null;
+
+    const canonicalKey = resolveRequiredDocToTemplateKey(item, matchedTemplate);
+    if (!canonicalKey) return null;
+
+    const canonicalTemplateDoc = templates.find((t: any) => {
+      return resolveRequiredDocToTemplateKey({}, t) === canonicalKey;
+    });
+
+    if (!canonicalTemplateDoc) return null;
+
+    const files = canonicalTemplateDoc.files || [];
+    const writePdfFile = files.find((f: any) => f.fileCategory === "write_pdf");
+    const hasWritePdf = !!(writePdfFile && (writePdfFile.driveFileId || writePdfFile.fileData));
+
+    return hasWritePdf ? canonicalKey : null;
+  };
+
+  const handleOpenWritableForm = (canonicalKey: string) => {
+    if (!selectedTask) return;
+    
+    setCurrentApplicationTask(selectedTask);
+
+    if (canonicalKey === "warrant_general") {
+      setWarrantType("normal");
+      setIsWarrantModalOpen(true);
+    } else if (canonicalKey === "warrant_immigration") {
+      setWarrantType("immigration");
+      setIsWarrantModalOpen(true);
+    } else if (canonicalKey === "agency_confirmation") {
+      setIsAgencyConfirmationModalOpen(true);
+    } else if (canonicalKey === "delegation_contract") {
+      setIsContractModalOpen(true);
+    } else if (canonicalKey === "residence_provider") {
+      setIsResidenceProviderModalOpen(true);
+    } else if (canonicalKey === "integrated_application") {
+      setIsIntegratedApplicationModalOpen(true);
+    }
+  };
+
+  const [searchTerm, setSearchTerm] = useState("");
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isReadOnly, setIsReadOnly] = useState(false);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [selectedTask, setSelectedTask] = useState<Task | null>(null);
+  const [saveConfirm, setSaveConfirm] = useState(false);
+  const [toast, setToast] = useState<{
+    message: string;
+    type: "success" | "error" | "info";
+  } | null>(null);
+  const [filterStatus, setFilterStatus] = useState<string>("all");
+  const [filterType, setFilterType] = useState<string>("all");
+  const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
+  const [selectedDescriptionModal, setSelectedDescriptionModal] = useState<{
+    title: string;
+    content: string;
+  } | null>(null);
+  const [selectedImage, setSelectedImage] = useState<{
+    src: string;
+    index: number;
+    images: string[];
+  } | null>(null);
+  const [imageErrorIds, setImageErrorIds] = useState<Set<string>>(new Set());
+  const [isResidenceProviderModalOpen, setIsResidenceProviderModalOpen] =
+    useState(false);
+  const [isIdentityGuarantorModalOpen, setIsIdentityGuarantorModalOpen] =
+    useState(false);
+  const [taskFiles, setTaskFiles] = useState<any[]>([]);
+  const [customerCandidates, setCustomerCandidates] = useState<any[]>([]);
+  const [isNewCustomerSelected, setIsNewCustomerSelected] = useState<boolean>(false);
+
+  const [uploadChoiceModal, setUploadChoiceModal] = useState<{
+    file: File;
+    documentType: "passport" | "alien_registration_card";
+    docName?: string;
+    existingDoc: CustomerDocument;
+  } | null>(null);
+
+  const [dismissPassportAlert, setDismissPassportAlert] = useState(false);
+  const [dismissArcAlert, setDismissArcAlert] = useState(false);
+
+  const [docHistoryModal, setDocHistoryModal] = useState<{
+    isOpen: boolean;
+    documentType: "passport" | "alien_registration_card";
+    docs: CustomerDocument[];
+  } | null>(null);
+
+  const [postUploadOcrModal, setPostUploadOcrModal] = useState<{
+    isOpen: boolean;
+    documentId: string;
+    documentType: "passport" | "alien_registration_card";
+    driveFileId: string;
+    mimeType: string;
+    file?: File;
+  } | null>(null);
+
+  const [linkedDocsData, setLinkedDocsData] = useState<{
+    passport?: CustomerDocument;
+    alien_registration_card?: CustomerDocument;
+  }>({});
+
+  const [customerNewerDocAlerts, setCustomerNewerDocAlerts] = useState<{
+    passport: CustomerDocument | null;
+    alien_registration_card: CustomerDocument | null;
+  }>({ passport: null, alien_registration_card: null });
+
+  const [passportFile, setPassportFile] = useState<File | null>(null);
+  const [isOcrAnalyzing, setIsOcrAnalyzing] = useState(false);
+  const [ocrStep, setOcrStep] = useState("");
+  const [ocrProgress, setOcrProgress] = useState(0);
+  const [ocrResult, setOcrResult] = useState<any>(null);
+  const [ocrDocumentType, setOcrDocumentType] = useState<"passport" | "alien_registration_card">("passport");
+  const [showOcrReview, setShowOcrReview] = useState(false);
+  const [showResidenceCardModal, setShowResidenceCardModal] = useState(false);
+  const [frontStatus, setFrontStatus] = useState<any>("idle");
+  const [backStatus, setBackStatus] = useState<any>("idle");
+  const [residenceCardGroupId, setResidenceCardGroupId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!showResidenceCardModal) {
+      setResidenceCardGroupId(null);
+    }
+  }, [showResidenceCardModal]);
+
+  useEffect(() => {
+    if (!isModalOpen) {
+      setShowResidenceCardModal(false);
+    }
+  }, [isModalOpen]);
+
+  const [ocrAbortController, setOcrAbortController] = useState<AbortController | null>(null);
+
+  // Temporary Passport OCR Nationality and Gender Resolution State
+  const [ocrNationalityCandidates, setOcrNationalityCandidates] = useState<OcrNationalityCandidate[]>([]);
+  const [ocrNationalityStatus, setOcrNationalityStatus] = useState<"idle" | "invalid" | "no_match" | "single" | "multiple">("idle");
+  const [ocrSelectedNationalityId, setOcrSelectedNationalityId] = useState<string | null>(null);
+  const [ocrResolvedGender, setOcrResolvedGender] = useState<"male" | "female" | null>(null);
+  const [ocrFields, setOcrFields] = useState<OcrFieldReview[]>([]);
+  const [ocrEditedValues, setOcrEditedValues] = useState<Record<string, string>>({});
+
+  const resolveOcrNationality = (rawVal: string) => {
+    const normalized = rawVal ? rawVal.trim().toUpperCase() : "";
+    if (!normalized || !/^[A-Z]{3}$/.test(normalized)) {
+      setOcrNationalityCandidates([]);
+      setOcrSelectedNationalityId(null);
+      setOcrNationalityStatus("invalid");
+      return;
+    }
+
+    const matches = findNationalitiesByMrzCode(normalized, nationalities);
+    if (matches.length === 0) {
+      setOcrNationalityCandidates([]);
+      setOcrSelectedNationalityId(null);
+      setOcrNationalityStatus("no_match");
+    } else if (matches.length === 1) {
+      setOcrNationalityCandidates(matches);
+      setOcrSelectedNationalityId(matches[0].id);
+      setOcrNationalityStatus("single");
+    } else {
+      setOcrNationalityCandidates(matches);
+      setOcrSelectedNationalityId(prevId => {
+        if (prevId && matches.some(m => m.id === prevId)) {
+          return prevId;
+        }
+        return null;
+      });
+      setOcrNationalityStatus("multiple");
+    }
+  };
+
+  const resolveOcrGender = (rawSex: string) => {
+    const resolved = resolveGenderFromMrz(rawSex);
+    setOcrResolvedGender(resolved);
+  };
+
+  const handleNationalityChange = (val: string, selectedOption?: { value: string; label: string; id?: string }) => {
+    const nextVal = val === "기타" ? "기타" : val;
+    let nextId: string | undefined = undefined;
+
+    if (selectedOption) {
+      if (selectedOption.id) {
+        nextId = selectedOption.id;
+      } else {
+        // Name-only selection: search by exact name match
+        const matches = nationalities.filter(n => n.name === nextVal);
+        if (nextVal && nextVal !== "기타" && matches.length === 1) {
+          nextId = matches[0].id;
+        } else {
+          nextId = undefined;
+        }
+      }
+    } else {
+      // Free-text typing/editing: immediately clear the ID
+      nextId = undefined;
+    }
+
+    setFormData(prev => ({
+      ...prev,
+      nationality: nextVal,
+      nationalityId: nextId
+    }));
+  };
+
+  const clearOcrTemporaryState = () => {
+    setOcrNationalityCandidates([]);
+    setOcrSelectedNationalityId(null);
+    setOcrNationalityStatus("idle");
+    setOcrResolvedGender(null);
+    setOcrFields([]);
+    setOcrEditedValues({});
+  };
+
+  const [alienRegistrationCardFile, setAlienRegistrationCardFile] = useState<File | null>(null);
+
+  const [pendingFiles, setPendingFiles] = useState<
+    {
+      name: string;
+      size: number;
+      type: string;
+      data: string;
+      driveFileId?: string;
+      driveFolderId?: string;
+      webViewLink?: string;
+    }[]
+  >([]);
+  const [currentDriveFolderId, setCurrentDriveFolderId] = useState<
+    string | null
+  >(null);
+  const [isUploading, setIsUploading] = useState(false);
+  const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState(false);
+  const [fileToDelete, setFileToDelete] = useState<{
+    id: string;
+    index?: number;
+  } | null>(null);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const [uploadProgress, setUploadProgress] = useState(0);
+  const [isContractModalOpen, setIsContractModalOpen] = useState(false);
+  const [
+    isIntegratedApplicationModalOpen,
+    setIsIntegratedApplicationModalOpen,
+  ] = useState(false);
+  const [isWarrantModalOpen, setIsWarrantModalOpen] = useState(false);
+  const [isAgencyConfirmationModalOpen, setIsAgencyConfirmationModalOpen] =
+    useState(false);
+  const [isAgencyReceiptLedgerModalOpen, setIsAgencyReceiptLedgerModalOpen] =
+    useState(false);
+  const [warrantType, setWarrantType] = useState<"normal" | "immigration">(
+    "normal",
+  );
+  const [currentApplicationTask, setCurrentApplicationTask] =
+    useState<Task | null>(null);
+  const [isDocumentViewerOpen, setIsDocumentViewerOpen] = useState(false);
+  const uploadAbortControllerRef = useRef<AbortController | null>(null);
+
+  const cancelUpload = () => {
+    if (uploadAbortControllerRef.current) {
+      uploadAbortControllerRef.current.abort();
+      uploadAbortControllerRef.current = null;
+      setIsUploading(false);
+      setUploadProgress(0);
+      setToast({ message: "업로드가 취소되었습니다.", type: "info" });
+    }
+  };
+  const [isSaving, setIsSaving] = useState(false);
+
+  const [transferMessage, setTransferMessage] = useState("");
+  const [selectedTransferStaffId, setSelectedTransferStaffId] = useState("");
+  const [expandedReqGroups, setExpandedReqGroups] = useState<Set<string>>(new Set());
+
+  const allTaskContents = React.useMemo(() => {
+    const contents: string[] = [];
+    const seen = new Set<string>();
+
+    const addIfUnique = (content: string) => {
+      if (content && !seen.has(content)) {
+        seen.add(content);
+        contents.push(content);
+      }
+    };
+
+    // 1. Add from visaTaskContents (Firestore)
+    visaTaskContents.forEach((item) => addIfUnique(item.content));
+
+    // 2. If Firestore list is empty, use the hardcoded default list
+    if (visaTaskContents.length === 0) {
+      VISA_TASK_CONTENTS.forEach((content) => addIfUnique(content));
+    }
+
+    // 3. Add from taskChecklists (Firestore)
+    taskChecklists.forEach((c) => addIfUnique(c.taskContent));
+
+    return contents;
+  }, [visaTaskContents, taskChecklists]);
+
+  const findChecklistWithFallback = (
+    content: string,
+    visaCode: string | undefined,
+  ) => {
+    if (!content) return null;
+
+    if (!visaCode) {
+      return taskChecklists.find(
+        (c) => c.taskContent === content && !c.visaCode,
+      );
+    }
+
+    // 1. Try exact match (e.g., A-2-2)
+    const exactMatch = taskChecklists.find(
+      (c) => c.taskContent === content && c.visaCode === visaCode,
+    );
+    if (exactMatch) return exactMatch;
+
+    // 2. Try one level up fallback (e.g., A-2-2 -> A-2)
+    const lastHyphenIndex = visaCode.lastIndexOf("-");
+    if (lastHyphenIndex !== -1) {
+      const parentCode = visaCode.substring(0, lastHyphenIndex);
+      const parentMatch = taskChecklists.find(
+        (c) => c.taskContent === content && c.visaCode === parentCode,
+      );
+      if (parentMatch) return parentMatch;
+    }
+
+    // If no exact match and no one-level-up match, return null (do not load)
+    return null;
+  };
+
+  const getAutoFeeForState = (
+    mainTaskContent: string | undefined,
+    mainVisaType: string | undefined,
+    mainTargetVisaType: string | undefined,
+    additionalTasks: any[] | undefined
+  ) => {
+    let total = 0;
+
+    const mainVisaCode = (mainTaskContent?.includes("체류자격 부여") || mainTaskContent?.includes("체류자격 변경") || mainTaskContent?.includes("체류자격 외 활동")) ? mainTargetVisaType : mainVisaType;
+    const mainChecklist = findChecklistWithFallback(mainTaskContent || "", mainVisaCode);
+    if (mainChecklist?.defaultFee !== undefined) {
+      total += mainChecklist.defaultFee;
+    }
+
+    if (additionalTasks && additionalTasks.length > 0) {
+      additionalTasks.forEach(subTask => {
+        const subVisaCode = (subTask.taskContent?.includes("체류자격 부여") || subTask.taskContent?.includes("체류자격 변경") || subTask.taskContent?.includes("체류자격 외 활동")) ? subTask.targetVisaType : mainVisaType;
+        const subChecklist = findChecklistWithFallback(subTask.taskContent || "", subVisaCode);
+        if (subChecklist?.defaultFee !== undefined) {
+          total += subChecklist.defaultFee;
+        }
+      });
+    }
+
+    return total;
+  };
+
+  const calculateFeeUpdate = (
+    oldTaskContent: string | undefined,
+    oldVisaType: string | undefined,
+    oldTargetVisaType: string | undefined,
+    oldAdditionalTasks: any[] | undefined,
+    newTaskContent: string | undefined,
+    newVisaType: string | undefined,
+    newTargetVisaType: string | undefined,
+    newAdditionalTasks: any[] | undefined,
+    currentTotalFee: number | undefined,
+    downPayment: number | undefined
+  ) => {
+    const oldAutoFee = getAutoFeeForState(oldTaskContent, oldVisaType, oldTargetVisaType, oldAdditionalTasks);
+    const newAutoFee = getAutoFeeForState(newTaskContent, newVisaType, newTargetVisaType, newAdditionalTasks);
+    
+    const delta = newAutoFee - oldAutoFee;
+    if (delta !== 0) {
+      const newTotalFee = Math.max(0, (currentTotalFee || 0) + delta);
+      return {
+        totalFee: newTotalFee,
+        balance: newTotalFee - (downPayment || 0)
+      };
+    }
+    return {};
+  };
+
+  const generateSerialNumber = async (type: string, peek: boolean = false) => {
+    const typeMap: Record<string, string> = {
+      "출입국(VISA)": "0",
+      인허가: "1",
+      기업인증: "2",
+      토지보상: "3",
+      기타: "4",
+    };
+    const typeChar = typeMap[type] || "4";
+    const now = new Date();
+    const year = now.getFullYear();
+    const yy = String(year).slice(2);
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    const dateStr = `${yy}${mm}${dd}`;
+
+    const counterRef = doc(db, "counters", `tasks_${year}_${typeChar}`);
+    let sequence = 1;
+
+    try {
+      if (peek) {
+        const snap = await getDoc(counterRef);
+        if (snap.exists()) {
+          sequence = snap.data().count + 1;
+        }
+      } else {
+        await runTransaction(db, async (transaction) => {
+          const counterDoc = await transaction.get(counterRef);
+          if (counterDoc.exists()) {
+            sequence = counterDoc.data().count + 1;
+            transaction.update(counterRef, { count: sequence });
+          } else {
+            transaction.set(counterRef, { count: 1 });
+          }
+        });
+      }
+    } catch (error) {
+      console.error("Error generating serial number:", error);
+      // Fallback: use current count + 1 if transaction fails
+      const snap = await getDoc(counterRef);
+      if (snap.exists()) {
+        sequence = snap.data().count + 1;
+      }
+    }
+
+    const seqStr = String(sequence).padStart(3, "0");
+    return `${dateStr}${typeChar}${seqStr}`;
+  };
+
+  // Handle taskToOpen from props
+  useEffect(() => {
+    if (taskToOpen && tasks.length > 0) {
+      const task = tasks.find((t) => t.id === taskToOpen);
+      if (task) {
+        handleOpenModal(task, true);
+        if (onTaskOpened) onTaskOpened();
+      }
+    }
+  }, [taskToOpen, tasks]);
+
+  // Form State
+  const [formData, setFormData] = useState<Partial<Task>>({
+    customerName: "",
+    customerContact: "",
+    customerEmail: "",
+    customerBirthDate: "",
+    customerGender: "male",
+    customerAddress: "",
+    customerPostalCode: "",
+    customerAddressDetail: "",
+    customerType: "domestic",
+    registrationNumber: "",
+    passportNumber: "",
+    passportIssueDate: "",
+    passportExpiryDate: "",
+    visaType: "",
+    targetVisaType: "",
+    stayStartDate: "",
+    stayEndDate: "",
+    bankName: "",
+    accountNumber: "",
+    nationality: "",
+    nationalityId: "",
+    job: "",
+    annualIncome: "",
+    schoolStatus: "none",
+    schoolType: "accredited",
+    workplace: "",
+    schoolName: "",
+    type: "출입국(VISA)",
+    taskContent: "",
+    status: "consultation",
+    contractDate: format(new Date(), "yyyy-MM-dd"),
+    receptionDate: format(new Date(), "yyyy-MM-dd"),
+    submissionDeadline: "",
+    totalFee: 0,
+    downPayment: 0,
+    balance: 0,
+    isDownPaymentPaid: false,
+    downPaymentDate: "",
+    isBalancePaid: false,
+    balanceDate: "",
+    assignedStaffId: profile.uid,
+    schedules: [],
+    description: "",
+  });
+
+  const [customerDocs, setCustomerDocs] = useState<{
+    passport?: CustomerDocument;
+    alien_registration_card?: CustomerDocument;
+    alien_registration_card_back?: CustomerDocument;
+  }>({});
+
+  const fetchCustomerDocuments = async (customerId: string) => {
+    try {
+      const q = query(
+        collection(db, "customer_documents"),
+        where("customerId", "==", customerId),
+        where("status", "==", "active"),
+        where("isCurrent", "==", true)
+      );
+      const snap = await getDocs(q);
+      const docsObj: { passport?: CustomerDocument; alien_registration_card?: CustomerDocument; alien_registration_card_back?: CustomerDocument } = {};
+      
+      snap.docs.forEach((docSnap) => {
+        const data = docSnap.data() as CustomerDocument;
+        if (data.documentType === "passport") {
+          docsObj.passport = data;
+        } else if (data.documentType === "alien_registration_card") {
+          if ((data as any).documentSide === "back") {
+            docsObj.alien_registration_card_back = data;
+          } else {
+            docsObj.alien_registration_card = data;
+          }
+        }
+      });
+      setCustomerDocs(docsObj);
+    } catch (err) {
+      console.error("Failed to fetch customer documents:", err);
+    }
+  };
+
+  useEffect(() => {
+    if (formData.customerId) {
+      fetchCustomerDocuments(formData.customerId);
+    } else {
+      setCustomerDocs({});
+    }
+  }, [formData.customerId]);
+
+  useEffect(() => {
+    if (Object.keys(customerDocs).length === 0) return;
+    
+    setFormData(prev => {
+      const requiredDocs = prev.requiredDocuments || [];
+      const checklistProgress = prev.checklistProgress || { requirements: [], requiredDocuments: [] };
+      const currentProgressDocs = [...(checklistProgress.requiredDocuments || [])];
+      let updated = false;
+
+      if (customerDocs.passport) {
+        const passportDoc = requiredDocs.find(d => d.text.includes("여권") && !d.text.includes("사진"));
+        if (passportDoc && !currentProgressDocs.includes(passportDoc.id)) {
+          currentProgressDocs.push(passportDoc.id);
+          updated = true;
+        }
+      }
+
+      if (customerDocs.alien_registration_card || customerDocs.alien_registration_card_back) {
+        const arcDoc = requiredDocs.find(d => d.text.includes("외국인등록증"));
+        if (arcDoc && !currentProgressDocs.includes(arcDoc.id)) {
+          currentProgressDocs.push(arcDoc.id);
+          updated = true;
+        }
+      }
+
+      if (updated) {
+        return {
+          ...prev,
+          checklistProgress: {
+            ...checklistProgress,
+            requiredDocuments: currentProgressDocs,
+          }
+        };
+      }
+      return prev;
+    });
+  }, [customerDocs, formData.requiredDocuments]);
+
+  // Logic for status change when down payment is paid
+  useEffect(() => {
+    if (formData.status === "contract" && formData.isDownPaymentPaid) {
+      setFormData((prev) => ({ ...prev, status: "preparation" }));
+    }
+  }, [formData.isDownPaymentPaid, formData.status]);
+
+  const handleTransferRequest = async () => {
+    if (!selectedTask || !selectedTransferStaffId) return;
+    try {
+      const toStaff = staff.find((s) => s.uid === selectedTransferStaffId);
+      if (!toStaff) return;
+
+      await addDoc(collection(db, "task_transfer_requests"), {
+        taskId: selectedTask.id,
+        customerName: selectedTask.customerName,
+        taskType: selectedTask.type,
+        fromUserId: profile.uid,
+        fromUserName: profile.displayName,
+        toUserId: selectedTransferStaffId,
+        toUserName: toStaff.displayName,
+        status: "pending",
+        message: transferMessage,
+        createdAt: new Date().toISOString(),
+      });
+
+      // Notify recipient
+      await addDoc(collection(db, "notifications"), {
+        userId: selectedTransferStaffId,
+        taskId: selectedTask.id,
+        title: "업무이관 요청",
+        message: `[${selectedTask.customerName}] 고객님의 업무이관 요청이 도착했습니다.`,
+        type: "info",
+        isRead: false,
+        createdAt: new Date().toISOString(),
+      });
+
+      setToast({ message: "업무이관 요청을 보냈습니다.", type: "success" });
+      setTransferMessage("");
+      setSelectedTransferStaffId("");
+    } catch (error) {
+      console.error("Error requesting transfer:", error);
+      setToast({ message: "요청 중 오류가 발생했습니다.", type: "error" });
+    }
+  };
+
+  // Auto-fill customer info when name and birthDate match
+  useEffect(() => {
+    const fetchCustomerInfo = async () => {
+      // 1. If we are editing an existing task, or customerId is already set/confirmed, do NOT re-run auto-fill
+      if (selectedTask || formData.customerId) return;
+
+      // 2. If the customers cache is currently loading, wait and show status (do not judge as new customer yet)
+      if (loading) return;
+
+      const name = formData.customerName?.trim();
+      const birthDate = formData.customerBirthDate;
+
+      if (!name || name.length < 2 || !birthDate) {
+        setCustomerCandidates([]);
+        setIsNewCustomerSelected(false);
+        if (!name && !birthDate) {
+          setFormData(prev => ({ ...prev, customerId: undefined }));
+        }
+        return;
+      }
+
+      try {
+        const normalizedInputName = normalizeName(name);
+        const normalizedInputDate = normalizeBirthDate(birthDate);
+
+        // 3. Validation: If the birthDate format is invalid, do not use for auto-connection
+        if (!normalizedInputDate) {
+          setCustomerCandidates([]);
+          setIsNewCustomerSelected(false);
+          return;
+        }
+
+        // 4. Search locally in the reactive customer cache (fully frontend-only)
+        const matches = (customers || []).filter(c => {
+          const custDateNormalized = normalizeBirthDate(c.birthDate);
+          if (!custDateNormalized || custDateNormalized !== normalizedInputDate) return false;
+          const normCustName = normalizeName(c.normalizedName ? c.normalizedName : (c.name || ""));
+          return normCustName === normalizedInputName;
+        });
+
+        if (matches.length === 0) {
+          setCustomerCandidates([]);
+          setFormData(prev => ({ ...prev, customerId: undefined }));
+          setIsNewCustomerSelected(false);
+        } else if (matches.length === 1) {
+          const matchedCust = matches[0];
+          setCustomerCandidates([]);
+          setIsNewCustomerSelected(false);
+
+          if (formData.customerId !== matchedCust.id) {
+            setFormData(prev => ({
+              ...prev,
+              customerId: matchedCust.id,
+              customerContact: matchedCust.contact || prev.customerContact,
+              customerEmail: matchedCust.email || prev.customerEmail,
+              customerType: matchedCust.type || prev.customerType,
+              customerBirthDate: matchedCust.birthDate || prev.customerBirthDate,
+              customerGender: matchedCust.gender || prev.customerGender,
+              customerAddress: matchedCust.address || prev.customerAddress,
+              customerPostalCode: matchedCust.zipCode || prev.customerPostalCode,
+              customerAddressDetail: matchedCust.detailedAddress || prev.customerAddressDetail,
+              registrationNumber: matchedCust.registrationNumber || prev.registrationNumber,
+              passportNumber: matchedCust.passportNumber || prev.passportNumber,
+              passportIssueDate: matchedCust.passportIssueDate || prev.passportIssueDate,
+              passportExpiryDate: matchedCust.passportExpiryDate || prev.passportExpiryDate,
+              visaType: matchedCust.visaType || prev.visaType,
+              stayStartDate: matchedCust.stayStartDate || prev.stayStartDate,
+              stayEndDate: matchedCust.visaExpiryDate || prev.stayEndDate,
+              bankName: matchedCust.bankName || prev.bankName,
+              accountNumber: matchedCust.accountNumber || prev.accountNumber,
+              nationality: matchedCust.nationality || prev.nationality,
+              job: matchedCust.job || prev.job,
+              annualIncome: matchedCust.annualIncome || prev.annualIncome,
+              schoolStatus: matchedCust.schoolStatus || prev.schoolStatus,
+              schoolType: matchedCust.schoolType || prev.schoolType,
+              workplace: matchedCust.workplace || prev.workplace,
+              schoolName: matchedCust.schoolName || prev.schoolName,
+              residenceProvider: matchedCust.residenceProvider || prev.residenceProvider,
+              identityGuarantor: matchedCust.identityGuarantor || prev.identityGuarantor,
+            }));
+            setToast({ message: "기존 고객 정보를 자동으로 불러왔습니다.", type: "info" });
+          }
+        } else {
+          // Multiple candidates exist (normalizedName + birthDate match)
+          let finalMatches = matches;
+          if (formData.nationality) {
+            finalMatches = matches.filter(c => c.nationality === formData.nationality);
+          }
+
+          if (finalMatches.length === 1) {
+            const matchedCust = finalMatches[0];
+            setCustomerCandidates([]);
+            setIsNewCustomerSelected(false);
+
+            if (formData.customerId !== matchedCust.id) {
+              setFormData(prev => ({
+                ...prev,
+                customerId: matchedCust.id,
+                customerContact: matchedCust.contact || prev.customerContact,
+                customerEmail: matchedCust.email || prev.customerEmail,
+                customerType: matchedCust.type || prev.customerType,
+                customerBirthDate: matchedCust.birthDate || prev.customerBirthDate,
+                customerGender: matchedCust.gender || prev.customerGender,
+                customerAddress: matchedCust.address || prev.customerAddress,
+                customerPostalCode: matchedCust.zipCode || prev.customerPostalCode,
+                customerAddressDetail: matchedCust.detailedAddress || prev.customerAddressDetail,
+                registrationNumber: matchedCust.registrationNumber || prev.registrationNumber,
+                passportNumber: matchedCust.passportNumber || prev.passportNumber,
+                passportIssueDate: matchedCust.passportIssueDate || prev.passportIssueDate,
+                passportExpiryDate: matchedCust.passportExpiryDate || prev.passportExpiryDate,
+                visaType: matchedCust.visaType || prev.visaType,
+                stayStartDate: matchedCust.stayStartDate || prev.stayStartDate,
+                stayEndDate: matchedCust.visaExpiryDate || prev.stayEndDate,
+                bankName: matchedCust.bankName || prev.bankName,
+                accountNumber: matchedCust.accountNumber || prev.accountNumber,
+                nationality: matchedCust.nationality || prev.nationality,
+                job: matchedCust.job || prev.job,
+                annualIncome: matchedCust.annualIncome || prev.annualIncome,
+                schoolStatus: matchedCust.schoolStatus || prev.schoolStatus,
+                schoolType: matchedCust.schoolType || prev.schoolType,
+                workplace: matchedCust.workplace || prev.workplace,
+                schoolName: matchedCust.schoolName || prev.schoolName,
+                residenceProvider: matchedCust.residenceProvider || prev.residenceProvider,
+                identityGuarantor: matchedCust.identityGuarantor || prev.identityGuarantor,
+              }));
+              setToast({ message: "기존 국적 일치 고객 정보를 불러왔습니다.", type: "info" });
+            }
+          } else {
+            // Display candidate selection UI and do not pick a default one (Requirement 7)
+            const isAlreadySelected = matches.some(m => m.id === formData.customerId);
+            if (!isAlreadySelected && !isNewCustomerSelected) {
+              setFormData(prev => ({ ...prev, customerId: undefined }));
+            }
+            setCustomerCandidates(matches);
+          }
+        }
+      } catch (error) {
+        console.error("Error fetching customer for auto-fill:", error);
+      }
+    };
+
+    const timeoutId = setTimeout(fetchCustomerInfo, 300);
+    return () => clearTimeout(timeoutId);
+  }, [formData.customerName, formData.customerBirthDate, formData.nationality, customers, loading, formData.customerId]);
+
+  const handleResidenceCardSave = async (
+    cardType: "alien_registration_card_blue" | "overseas_korean_resident_card_yellow" | "permanent_resident_card_green",
+    frontFile: File | null,
+    backFile: File | null,
+    performOcr: boolean,
+    reviewedFields?: any | null
+  ): Promise<boolean> => {
+    let uploadedFrontId: string | null = null;
+    let uploadedBackId: string | null = null;
+    
+    let documentGroupId = residenceCardGroupId;
+    if (!documentGroupId) {
+      documentGroupId = `arc_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
+      setResidenceCardGroupId(documentGroupId);
+    }
+    
+    setIsUploading(true);
+    setUploadProgress(0);
+    
+    let frontSucceeded = false;
+    let backSucceeded = false;
+
+    // 1. Upload Front File if present
+    if (frontFile) {
+      if (frontStatus === "saved" || frontStatus === "recognition_success" || frontStatus === "recognition_partial" || frontStatus === "recognition_failed") {
+        frontSucceeded = true;
+      } else {
+        setFrontStatus("uploading");
+        try {
+          const id = await uploadAsLatestDocument(
+            frontFile, 
+            "alien_registration_card", 
+            "외국인등록증_앞면", 
+            true, 
+            "front", 
+            documentGroupId
+          );
+          if (id) {
+            uploadedFrontId = id;
+            setFrontStatus("saved");
+            frontSucceeded = true;
+          } else {
+            setFrontStatus("upload_failed");
+          }
+        } catch (e) {
+          console.error("Front upload failed:", e);
+          setFrontStatus("upload_failed");
+        }
+      }
+    } else {
+      frontSucceeded = true;
+    }
+
+    // 2. Upload Back File if present
+    if (backFile) {
+      if (backStatus === "saved" || backStatus === "recognition_skipped") {
+        backSucceeded = true;
+      } else {
+        setBackStatus("uploading");
+        try {
+          const id = await uploadAsLatestDocument(
+            backFile, 
+            "alien_registration_card", 
+            "외국인등록증_뒷면", 
+            true, 
+            "back", 
+            documentGroupId
+          );
+          if (id) {
+            uploadedBackId = id;
+            setBackStatus("saved");
+            backSucceeded = true;
+          } else {
+            setBackStatus("upload_failed");
+          }
+        } catch (e) {
+          console.error("Back upload failed:", e);
+          setBackStatus("upload_failed");
+        }
+      }
+    } else {
+      backSucceeded = true;
+    }
+
+    setIsUploading(false);
+
+    if (!frontSucceeded || !backSucceeded) {
+      setToast({ message: "일부 파일 저장 실패. 다시 시도해 주세요.", type: "error" });
+      return false;
+    }
+
+    if (formData.customerId) {
+      await fetchCustomerDocuments(formData.customerId);
+    }
+
+    // Apply reviewed values if provided (meaning they are saving after reviewing OCR)
+    if (performOcr && reviewedFields) {
+      try {
+        await handleApplyOcrToCustomer(reviewedFields, false);
+        setToast({ message: "인식 정보와 파일이 성공적으로 저장되었습니다.", type: "success" });
+      } catch (err) {
+        console.error("Failed to apply reviewed values:", err);
+        setToast({ message: "정보 반영 중 오류가 발생했습니다. 파일은 저장되었습니다.", type: "error" });
+      }
+    } else {
+      setToast({ message: "파일이 성공적으로 저장되었습니다.", type: "success" });
+    }
+
+    return true;
+  };
+
+  const handleStartPassportOcr = async () => {
+    if (!passportFile) return;
+
+    if (passportFile.type === "application/pdf") {
+      alert(
+        "PDF 형식의 문서는 자동 인식이 지원되지 않습니다.\n\n선명한 이미지 파일(JPG, JPEG, PNG, WEBP)을 업로드하신 후 자동 인식을 실행해 주세요."
+      );
+      return;
+    }
+
+    const controller = new AbortController();
+    setOcrAbortController(controller);
+    setIsOcrAnalyzing(true);
+    setOcrProgress(0.05);
+    setOcrStep("문서 원본 이미지 로딩 중...");
+
+    // Yield to allow React to render the progress modal before blocking
+    await new Promise(resolve => setTimeout(resolve, 50));
+
+    try {
+      setOcrDocumentType("passport");
+      const result = await processPassportOcr(passportFile, (stepText, progressVal) => {
+        setOcrStep(stepText);
+        setOcrProgress(progressVal);
+      }, controller.signal);
+
+      setIsOcrAnalyzing(false);
+      setOcrAbortController(null);
+
+      if (result.ocrStatus === "failed") {
+        alert(
+          result.validationErrors?.[0] ||
+            "여권 정보를 정확히 인식하지 못했습니다. 원본 문서를 확인하거나 직접 입력해 주세요."
+        );
+        return;
+      }
+
+      clearOcrTemporaryState();
+      setOcrResult(result);
+
+      if (result.ocrData) {
+        const reviews = compareCustomerAndOcr(formData, result.ocrData, true);
+        setOcrFields(reviews);
+
+        const initialEdits: Record<string, string> = {};
+        reviews.forEach(f => {
+          initialEdits[f.key] = f.ocrValue;
+        });
+        setOcrEditedValues(initialEdits);
+
+        const nationalityReview = reviews.find(r => r.key === "nationality");
+        const genderReview = reviews.find(r => r.key === "customerGender");
+        
+        if (nationalityReview) {
+          resolveOcrNationality(nationalityReview.ocrValue);
+        }
+        if (genderReview) {
+          resolveOcrGender(genderReview.ocrValue);
+        }
+      }
+
+      setShowOcrReview(true);
+    } catch (err) {
+      if (err instanceof Error && err.message === "OCR cancelled") {
+        console.log("OCR was cancelled by user.");
+        return;
+      }
+      setIsOcrAnalyzing(false);
+      setOcrAbortController(null);
+      console.error("OCR Error:", err);
+      alert(
+        err instanceof Error
+          ? err.message
+          : "여권 정보를 정확히 인식하지 못했습니다. 원본 문서를 확인하거나 직접 입력해 주세요."
+      );
+    }
+  };
+
+  const handleSelectCandidate = (candidate: any) => {
+    setFormData(prev => ({
+      ...prev,
+      customerId: candidate.id,
+      customerName: candidate.name,
+      customerContact: candidate.contact || prev.customerContact,
+      customerEmail: candidate.email || prev.customerEmail,
+      customerType: candidate.type || prev.customerType,
+      customerBirthDate: candidate.birthDate || prev.customerBirthDate,
+      customerGender: candidate.gender || prev.customerGender,
+      customerAddress: candidate.address || prev.customerAddress,
+      customerPostalCode: candidate.zipCode || prev.customerPostalCode,
+      customerAddressDetail: candidate.detailedAddress || prev.customerAddressDetail,
+      registrationNumber: candidate.registrationNumber || prev.registrationNumber,
+      passportNumber: candidate.passportNumber || prev.passportNumber,
+      passportIssueDate: candidate.passportIssueDate || prev.passportIssueDate,
+      passportExpiryDate: candidate.passportExpiryDate || prev.passportExpiryDate,
+      visaType: candidate.visaType || prev.visaType,
+      stayStartDate: candidate.stayStartDate || prev.stayStartDate,
+      stayEndDate: candidate.visaExpiryDate || prev.stayEndDate,
+      bankName: candidate.bankName || prev.bankName,
+      accountNumber: candidate.accountNumber || prev.accountNumber,
+      nationality: candidate.nationality || prev.nationality,
+      job: candidate.job || prev.job,
+      annualIncome: candidate.annualIncome || prev.annualIncome,
+      schoolStatus: candidate.schoolStatus || prev.schoolStatus,
+      schoolType: candidate.schoolType || prev.schoolType,
+      workplace: candidate.workplace || prev.workplace,
+      schoolName: candidate.schoolName || prev.schoolName,
+      residenceProvider: candidate.residenceProvider || prev.residenceProvider,
+      identityGuarantor: candidate.identityGuarantor || prev.identityGuarantor,
+    }));
+    setCustomerCandidates([]);
+    setIsNewCustomerSelected(false);
+    setToast({ message: "선택한 기존 고객 정보를 연결했습니다.", type: "success" });
+  };
+
+  const handleSelectNewCustomer = () => {
+    setFormData(prev => ({ ...prev, customerId: undefined }));
+    setIsNewCustomerSelected(true);
+    setCustomerCandidates([]);
+    setToast({ message: "새로운 고객으로 등록합니다.", type: "info" });
+  };
+
+  useEffect(() => {
+    if (selectedTask) {
+      const q = query(
+        collection(db, "task_files"),
+        where("taskId", "==", selectedTask.id),
+      );
+      const unsubscribe = onSnapshot(
+        q,
+        (snap) => {
+          setTaskFiles(snap.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
+        },
+        (error) => {
+          handleFirestoreError(error, OperationType.LIST, "task_files");
+        },
+      );
+      return () => unsubscribe();
+    } else {
+      setTaskFiles([]);
+    }
+  }, [selectedTask]);
+
+  useEffect(() => {
+    const fetchLinkedDocs = async () => {
+      const linkedDocs = formData.linkedDocuments;
+      if (!linkedDocs) {
+        setLinkedDocsData({});
+        return;
+      }
+      const dataObj: typeof linkedDocsData = {};
+      try {
+        if (linkedDocs.passport?.customerDocumentId) {
+          const docRef = doc(db, "customer_documents", linkedDocs.passport.customerDocumentId);
+          const docSnap = await getDoc(docRef);
+          if (docSnap.exists()) {
+            dataObj.passport = { id: docSnap.id, ...docSnap.data() } as CustomerDocument;
+          }
+        }
+        if (linkedDocs.alien_registration_card?.customerDocumentId) {
+          const docRef = doc(db, "customer_documents", linkedDocs.alien_registration_card.customerDocumentId);
+          const docSnap = await getDoc(docRef);
+          if (docSnap.exists()) {
+            dataObj.alien_registration_card = { id: docSnap.id, ...docSnap.data() } as CustomerDocument;
+          }
+        }
+        setLinkedDocsData(dataObj);
+      } catch (err) {
+        console.error("Failed to fetch linked customer documents:", err);
+      }
+    };
+    fetchLinkedDocs();
+  }, [formData.linkedDocuments]);
+
+  useEffect(() => {
+    const checkNewerDocuments = async () => {
+      if (!formData.customerId) {
+        setCustomerNewerDocAlerts({ passport: null, alien_registration_card: null });
+        return;
+      }
+
+      try {
+        const alertsObj = { passport: null as CustomerDocument | null, alien_registration_card: null as CustomerDocument | null };
+
+        // 1. Check Passport
+        const passportQuery = query(
+          collection(db, "customer_documents"),
+          where("customerId", "==", formData.customerId),
+          where("documentType", "==", "passport"),
+          where("isCurrent", "==", true),
+          where("status", "==", "active"),
+          limit(1)
+        );
+        const passportSnap = await getDocs(passportQuery);
+        if (!passportSnap.empty) {
+          const currentPassport = { id: passportSnap.docs[0].id, ...passportSnap.docs[0].data() } as CustomerDocument;
+          const linkedPassportVersion = formData.linkedDocuments?.passport?.version || 0;
+          if (currentPassport.version > linkedPassportVersion) {
+            alertsObj.passport = currentPassport;
+          }
+        }
+
+        // 2. Check Alien Registration Card
+        const arcQuery = query(
+          collection(db, "customer_documents"),
+          where("customerId", "==", formData.customerId),
+          where("documentType", "==", "alien_registration_card"),
+          where("isCurrent", "==", true),
+          where("status", "==", "active"),
+          limit(1)
+        );
+        const arcSnap = await getDocs(arcQuery);
+        if (!arcSnap.empty) {
+          const currentArc = { id: arcSnap.docs[0].id, ...arcSnap.docs[0].data() } as CustomerDocument;
+          const linkedArcVersion = formData.linkedDocuments?.alien_registration_card?.version || 0;
+          if (currentArc.version > linkedArcVersion) {
+            alertsObj.alien_registration_card = currentArc;
+          }
+        }
+
+        setCustomerNewerDocAlerts(alertsObj);
+      } catch (err) {
+        console.error("Failed to check for newer customer documents:", err);
+      }
+    };
+
+    checkNewerDocuments();
+  }, [formData.customerId, formData.linkedDocuments]);
+
+  const handleFileDelete = (fileId: string, index?: number) => {
+    setFileToDelete({ id: fileId, index });
+  };
+
+  const executeFileDelete = async (fileId: string, index?: number) => {
+    setIsDeleting(true);
+    try {
+      if (fileId) {
+        // Fetch file details to get Drive ID
+        const fileDoc = await getDoc(doc(db, "task_files", fileId));
+        if (fileDoc.exists()) {
+          const fileData = fileDoc.data();
+          if (fileData.driveFileId) {
+            try {
+              await deleteFileFromDrive(fileData.driveFileId);
+            } catch (driveErr) {
+              console.error(
+                "Failed to delete from Drive, but deleting from record anyway:",
+                driveErr,
+              );
+            }
+          }
+        }
+        await deleteDoc(doc(db, "task_files", fileId));
+        setToast({ message: "파일이 삭제되었습니다.", type: "success" });
+      } else if (index !== undefined) {
+        const fileToDel = pendingFiles[index];
+        if (fileToDel && fileToDel.driveFileId) {
+          try {
+            await deleteFileFromDrive(fileToDel.driveFileId);
+          } catch (driveErr) {
+            console.error("Failed to delete from Drive:", driveErr);
+          }
+        }
+        setPendingFiles((prev) => prev.filter((_, i) => i !== index));
+        setToast({ message: "파일이 삭제되었습니다.", type: "success" });
+      }
+    } catch (error) {
+      console.error("Error deleting file:", error);
+      setToast({ message: "파일 삭제 중 오류가 발생했습니다.", type: "error" });
+    } finally {
+      setIsDeleting(false);
+      setFileToDelete(null);
+    }
+  };
+
+  const handleFileDownload = async (file: any, forceDownload = false) => {
+    if (!forceDownload) {
+      const viewUrl =
+        file.webViewLink ||
+        (file.data?.startsWith("http") ? file.data : "") ||
+        (file.driveFileId
+          ? `https://drive.google.com/file/d/${file.driveFileId}/view`
+          : "");
+      if (viewUrl && viewUrl.startsWith("http")) {
+        window.open(viewUrl, "_blank", "noopener,noreferrer");
+        return;
+      } else if (file.data && file.data.startsWith("data:")) {
+        try {
+          const res = await fetch(file.data);
+          const blob = await res.blob();
+          const blobUrl = URL.createObjectURL(blob);
+          window.open(blobUrl, "_blank", "noopener,noreferrer");
+        } catch (e) {
+          console.error("Failed to view file:", e);
+        }
+        return;
+      }
+    }
+
+    if (file.driveFileId) {
+      window.open(
+        `https://drive.google.com/uc?export=download&id=${file.driveFileId}`,
+        "_blank",
+      );
+      return;
+    }
+
+    if (file.data) {
+      const link = document.createElement("a");
+      link.href = file.data;
+      link.download = file.name;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+    }
+  };
+
+  const downloadTemplate = (templateId: string) => {
+    const template = templates.find((t) => t.id === templateId);
+    if (!template) {
+      setToast({ message: "서식 파일을 찾을 수 없습니다.", type: "error" });
+      return;
+    }
+
+    if (template.files && template.files.length > 0) {
+      const downloadableFiles = template.files.filter(
+        (f: any) =>
+          f.useFor === "both" ||
+          f.useFor === "download" ||
+          f.useFor === "download_1" ||
+          f.useFor === "download_2",
+      );
+      const download1File = downloadableFiles.find(
+        (f: any) => f.useFor === "download_1",
+      );
+      const download2File = downloadableFiles.find(
+        (f: any) => f.useFor === "download_2",
+      );
+      const docFile = downloadableFiles.find(
+        (f: any) => f.fileCategory === "hwp" || f.fileCategory === "word",
+      );
+
+      const fileToDownload =
+        download1File ||
+        download2File ||
+        docFile ||
+        downloadableFiles[0] ||
+        template.files[0];
+
+      if (fileToDownload.driveFileId) {
+        window.open(
+          `https://drive.google.com/uc?export=download&id=${fileToDownload.driveFileId}`,
+          "_blank",
+        );
+        return;
+      } else if (fileToDownload.fileData) {
+        const link = document.createElement("a");
+        link.href = fileToDownload.fileData;
+        link.download = fileToDownload.fileName;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+        return;
+      }
+    }
+
+    if (!template.fileData && !template.driveFileId) {
+      setToast({ message: "서식 파일을 찾을 수 없습니다.", type: "error" });
+      return;
+    }
+
+    if (template.driveFileId) {
+      window.open(
+        `https://drive.google.com/uc?export=download&id=${template.driveFileId}`,
+        "_blank",
+      );
+      return;
+    }
+
+    const link = document.createElement("a");
+    link.href = template.fileData;
+    link.download = template.fileName;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const handleOpenModal = async (task?: Task, readOnly: boolean = false) => {
+    setPendingFiles([]);
+    setIsReadOnly(readOnly);
+    clearOcrTemporaryState();
+    if (task) {
+      setSelectedTask(task);
+      setFormData(task);
+    } else {
+      setSelectedTask(null);
+      setPassportFile(null);
+      setAlienRegistrationCardFile(null);
+      const defaultType = "출입국(VISA)";
+      const serialNumber = await generateSerialNumber(defaultType, true);
+      setFormData({
+        serialNumber,
+        customerName: "",
+        customerContact: "",
+        customerEmail: "",
+        customerBirthDate: "",
+        customerGender: "male",
+        customerAddress: "",
+        customerType: "domestic",
+        registrationNumber: "",
+        passportNumber: "",
+        passportIssueDate: "",
+        passportExpiryDate: "",
+        visaType: "",
+        targetVisaType: "",
+        stayStartDate: "",
+        stayEndDate: "",
+        bankName: "",
+        accountNumber: "",
+        nationality: "",
+        job: "",
+        annualIncome: "",
+        schoolStatus: "none",
+        schoolType: "accredited",
+        workplace: "",
+        schoolName: "",
+        type: defaultType,
+        taskContent: "",
+        status: "consultation",
+        contractDate: format(new Date(), "yyyy-MM-dd"),
+        receptionDate: format(new Date(), "yyyy-MM-dd"),
+        submissionDeadline: "",
+        totalFee: 0,
+        downPayment: 0,
+        balance: 0,
+        isDownPaymentPaid: false,
+        downPaymentDate: "",
+        isBalancePaid: false,
+        balanceDate: "",
+        assignedStaffId: profile.uid,
+        schedules: [],
+        description: "",
+      });
+    }
+    setIsModalOpen(true);
+  };
+
+  const handleCloseModal = () => {
+    setPendingFiles([]);
+    setPassportFile(null);
+    setAlienRegistrationCardFile(null);
+    setCurrentDriveFolderId(null);
+    setSaveConfirm(false);
+    setIsModalOpen(false);
+    setIsCancelConfirmOpen(false);
+    clearOcrTemporaryState();
+  };
+
+  const handleCancel = () => {
+    // If we are currently editing an existing task, go back to read-only view
+    if (selectedTask && !isReadOnly) {
+      setIsReadOnly(true);
+      setFormData(selectedTask); // Reset form data to original task values
+      return;
+    }
+
+    // If it's a new task registration and there are pending files or a folder was created
+    if (!selectedTask && (pendingFiles.length > 0 || currentDriveFolderId)) {
+      setIsCancelConfirmOpen(true);
+    } else {
+      handleCloseModal();
+    }
+  };
+
+  const handleCancelConfirm = async () => {
+    setIsDeleting(true);
+    const folderId =
+      currentDriveFolderId ||
+      (pendingFiles.length > 0 ? pendingFiles[0].driveFolderId : null);
+    if (folderId) {
+      try {
+        // Delete the whole task folder (serial number folder)
+        await deleteFileFromDrive(folderId);
+      } catch (err) {
+        console.error("Cleanup failed on cancel", err);
+      }
+    }
+    setIsDeleting(false);
+    handleCloseModal();
+  };
+
+  const archiveCustomerDocument = async (
+    customerId: string,
+    documentType: "passport" | "alien_registration_card",
+    fileName: string,
+    driveFileId: string,
+    webViewLink: string,
+    size: number,
+    mimeType: string,
+    documentSide?: "front" | "back",
+    documentGroupId?: string
+  ): Promise<string | null> => {
+    try {
+      const newDocRef = doc(collection(db, "customer_documents"));
+
+      const resultId = await runTransaction(db, async (transaction) => {
+        const docQuery = query(
+          collection(db, "customer_documents"),
+          where("customerId", "==", customerId),
+          where("documentType", "==", documentType)
+        );
+        const snap = await getDocs(docQuery);
+
+        let maxVersion = 0;
+        let lastDocId = "";
+
+        for (const docSnap of snap.docs) {
+          const transSnap = await transaction.get(docSnap.ref);
+          if (transSnap.exists()) {
+            const data = transSnap.data();
+            if (documentGroupId && data.documentGroupId === documentGroupId) {
+              continue;
+            }
+            if (data.version && data.version > maxVersion) {
+              maxVersion = data.version;
+            }
+            if (data.isCurrent) {
+              lastDocId = docSnap.id;
+              transaction.update(docSnap.ref, { 
+                isCurrent: false,
+                status: "archived" 
+              });
+            }
+          }
+        }
+
+        const nextVersion = maxVersion + 1;
+        const now = new Date().toISOString();
+
+        const newDocData: any = {
+          id: newDocRef.id,
+          customerId,
+          documentType,
+          fileName,
+          driveFileId,
+          webViewLink,
+          size,
+          mimeType,
+          version: nextVersion,
+          isCurrent: true,
+          status: "active",
+          uploadedById: profile.uid,
+          uploadedByName: profile.displayName,
+          uploadedAt: now,
+          ocrData: null,
+          ocrStatus: null,
+          ocrConfidence: null,
+          documentExpiryDate: null,
+          lastUsedTaskId: selectedTask?.id || null,
+          lastUsedAt: now,
+        };
+
+        if (documentSide) {
+          newDocData.documentSide = documentSide;
+        }
+        if (documentGroupId) {
+          newDocData.documentGroupId = documentGroupId;
+        }
+
+        if (lastDocId) {
+          newDocData.replacedDocumentId = lastDocId;
+        }
+
+        transaction.set(newDocRef, newDocData);
+        return newDocRef.id;
+      });
+
+      console.log(`Archived customer document: ${documentType} created with id ${resultId}`);
+      return resultId;
+    } catch (err) {
+      console.error("Failed to archive customer document inside transaction:", err);
+      return null;
+    }
+  };
+
+  const handleSetRepresentativeDoc = async (docId: string, type: "passport" | "alien_registration_card") => {
+    if (!formData.customerId) return;
+    if (profile.role !== "admin" && profile.role !== "manager") {
+      setToast({ message: "대표 문서를 변경할 권한이 없습니다. (관리자 또는 팀장만 가능)", type: "error" });
+      return;
+    }
+
+    try {
+      // 1. Query existing documents
+      const q = query(
+        collection(db, "customer_documents"),
+        where("customerId", "==", formData.customerId),
+        where("documentType", "==", type)
+      );
+      const snap = await getDocs(q);
+
+      await runTransaction(db, async (transaction) => {
+        for (const docSnap of snap.docs) {
+          const transSnap = await transaction.get(docSnap.ref);
+          if (transSnap.exists()) {
+            if (transSnap.id === docId) {
+              transaction.update(docSnap.ref, {
+                isCurrent: true,
+                status: "active"
+              });
+            } else {
+              transaction.update(docSnap.ref, {
+                isCurrent: false,
+                status: "archived"
+              });
+            }
+          }
+        }
+      });
+
+      setToast({ message: "대표 문서가 변경되었습니다.", type: "success" });
+      
+      // Re-fetch history & representative docs
+      await fetchCustomerDocuments(formData.customerId);
+      
+      // Re-open history modal with updated docs
+      const updatedQ = query(
+        collection(db, "customer_documents"),
+        where("customerId", "==", formData.customerId),
+        where("documentType", "==", type),
+        orderBy("uploadedAt", "desc")
+      );
+      const updatedSnap = await getDocs(updatedQ);
+      const updatedDocs = updatedSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as CustomerDocument[];
+      setDocHistoryModal({
+        isOpen: true,
+        documentType: type,
+        docs: updatedDocs
+      });
+    } catch (err) {
+      console.error("Failed to set representative doc:", err);
+      setToast({ message: "대표 문서 설정에 실패했습니다.", type: "error" });
+    }
+  };
+
+  const handleUpdateTaskDocumentLink = async (
+    type: "passport" | "alien_registration_card",
+    docId: string,
+    version: number
+  ) => {
+    try {
+      const updatedLinkedDocs = {
+        ...(formData.linkedDocuments || {}),
+        [type]: {
+          customerDocumentId: docId,
+          version: version,
+          linkedAt: new Date().toISOString()
+        }
+      };
+
+      setFormData(prev => ({
+        ...prev,
+        linkedDocuments: updatedLinkedDocs
+      }));
+
+      if (selectedTask) {
+        await updateDoc(doc(db, "tasks", selectedTask.id), {
+          linkedDocuments: updatedLinkedDocs
+        });
+      }
+
+      setToast({ message: "최신 문서 버전으로 업데이트되었습니다.", type: "success" });
+      
+      // Clear alert for this type
+      setCustomerNewerDocAlerts(prev => ({
+        ...prev,
+        [type]: null
+      }));
+    } catch (err) {
+      console.error("Failed to update task document link:", err);
+      setToast({ message: "최신 문서 업데이트에 실패했습니다.", type: "error" });
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (!isReadOnly) {
+      setIsDragging(true);
+    }
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+
+    if (isReadOnly || isUploading) return;
+
+    const files = Array.from(e.dataTransfer.files) as File[];
+    if (files.length > 0) {
+      // Process only the first file for now as per current handleFileUpload logic
+      const file = files[0];
+      await uploadFile(file);
+    }
+  };
+
+  const updateChecklistProgressForFile = (fileName: string, docName?: string) => {
+    let inferredDocName = docName;
+    if (!inferredDocName) {
+      const matchedDoc = formData.requiredDocuments?.find(
+        (d) =>
+          fileName.includes(d.text) ||
+          (d.text.includes("표준규격사진") &&
+            fileName.includes("여권 사진")),
+      );
+      if (matchedDoc) {
+        inferredDocName = matchedDoc.text;
+      } else {
+        const matchedReq = formData.requirements?.find((r) =>
+          fileName.includes(r.text),
+        );
+        if (matchedReq) inferredDocName = matchedReq.text;
+      }
+    }
+
+    if (inferredDocName) {
+      let matchedId: string | null = null;
+      let matchedType: "requirements" | "requiredDocuments" | null = null;
+
+      const reqDoc = (formData.requiredDocuments || []).find(
+        (d) => d.text === inferredDocName,
+      );
+      if (reqDoc) {
+        matchedId = reqDoc.id;
+        matchedType = "requiredDocuments";
+      } else {
+        const req = (formData.requirements || []).find(
+          (r) => r.text === inferredDocName,
+        );
+        if (req) {
+          matchedId = req.id;
+          matchedType = "requirements";
+        }
+      }
+
+      if (matchedId && matchedType) {
+        const currentList = formData.checklistProgress?.[matchedType] || [];
+        if (!currentList.includes(matchedId)) {
+          const updatedList = [...currentList, matchedId];
+          const updatedProgress = {
+            ...formData.checklistProgress,
+            [matchedType]: updatedList,
+          };
+          setFormData((prev) => ({
+            ...prev,
+            checklistProgress: updatedProgress,
+          }));
+
+          if (selectedTask && isReadOnly) {
+            updateDoc(doc(db, "tasks", selectedTask.id), {
+              checklistProgress: updatedProgress,
+            }).catch((err) =>
+              console.error("Failed to update checklist progress:", err),
+            );
+          }
+        }
+      }
+    }
+  };
+
+  const syncCustomerPhotoIfApplicable = async (fileName: string, driveFileId: string, webViewLink: string) => {
+    // Disabled according to Section 12 requirements: Passport or ARC upload must not auto-sync profile photos.
+    return;
+  };
+
+  const handleOcrComplete = async (
+    documentId: string,
+    ocrStatus: string,
+    ocrData: any,
+    ocrConfidence: number,
+    validationErrors: string[]
+  ) => {
+    try {
+      const docRef = doc(db, "customer_documents", documentId);
+      await updateDoc(docRef, {
+        ocrStatus,
+        ocrData,
+        ocrConfidence,
+        validationErrors,
+        ocrEngine: "tesseract-browser-local",
+        ocrProcessedAt: new Date().toISOString(),
+      });
+
+      if (formData.customerId) {
+        await fetchCustomerDocuments(formData.customerId);
+      }
+
+      setToast({ message: "문서 자동인식 결과가 저장되었습니다.", type: "success" });
+    } catch (err) {
+      console.error("Failed to save OCR results to document:", err);
+      setToast({ message: "OCR 결과 저장 중 오류가 발생했습니다.", type: "error" });
+    }
+  };
+
+  const handleApplyOcrToCustomer = async (
+    selectedFields: Record<string, any>,
+    saveOnlyOcr: boolean
+  ) => {
+    try {
+      if (!saveOnlyOcr && Object.keys(selectedFields).length > 0) {
+        const mappedFields = { ...selectedFields };
+        if (selectedFields.gender !== undefined) {
+          const normGender = String(selectedFields.gender).trim();
+          if (normGender === "남성" || normGender === "M" || normGender === "male") {
+            mappedFields.customerGender = "male";
+          } else if (normGender === "여성" || normGender === "F" || normGender === "female") {
+            mappedFields.customerGender = "female";
+          }
+        }
+
+        // 1. Update local formData state
+        setFormData(prev => ({
+          ...prev,
+          ...mappedFields
+        }));
+
+        // 2. Update Firestore customers collection
+        if (formData.customerId) {
+          const customerUpdate: Record<string, any> = {};
+          if (mappedFields.customerName !== undefined) {
+            customerUpdate.name = mappedFields.customerName;
+            customerUpdate.normalizedName = normalizeName(mappedFields.customerName);
+          }
+          if (mappedFields.customerBirthDate !== undefined) {
+            customerUpdate.birthDate = mappedFields.customerBirthDate;
+          }
+          if (mappedFields.customerGender !== undefined) {
+            customerUpdate.gender = mappedFields.customerGender;
+          }
+          if (mappedFields.registrationNumber !== undefined) {
+            customerUpdate.registrationNumber = mappedFields.registrationNumber;
+          }
+          if (mappedFields.visaType !== undefined) {
+            customerUpdate.visaType = mappedFields.visaType;
+          }
+          if (mappedFields.stayEndDate !== undefined) {
+            customerUpdate.visaExpiryDate = mappedFields.stayEndDate;
+          }
+          if (mappedFields.passportNumber !== undefined) {
+            customerUpdate.passportNumber = mappedFields.passportNumber;
+          }
+          if (mappedFields.passportExpiryDate !== undefined) {
+            customerUpdate.passportExpiryDate = mappedFields.passportExpiryDate;
+          }
+          if (mappedFields.nationality !== undefined) {
+            customerUpdate.nationality = mappedFields.nationality;
+          }
+
+          if (Object.keys(customerUpdate).length > 0) {
+            const customerRef = doc(db, "customers", formData.customerId);
+            await updateDoc(customerRef, customerUpdate);
+          }
+        }
+
+        // 3. Update active task in Firestore if exists
+        if (selectedTask?.id) {
+          const taskRef = doc(db, "tasks", selectedTask.id);
+          await updateDoc(taskRef, mappedFields);
+        }
+
+        setToast({ message: "고객 프로필 및 업무 정보에 반영되었습니다.", type: "success" });
+      } else if (saveOnlyOcr) {
+        setToast({ message: "OCR 정보가 보관되었습니다.", type: "info" });
+      }
+    } catch (err) {
+      console.error("Failed to apply OCR fields:", err);
+      setToast({ message: "정보 반영 중 오류가 발생했습니다.", type: "error" });
+    }
+  };
+
+  const uploadAsLatestDocument = async (
+    file: File,
+    documentType: "passport" | "alien_registration_card",
+    docName?: string,
+    skipOcrModal?: boolean,
+    documentSide?: "front" | "back",
+    documentGroupId?: string
+  ): Promise<string | undefined> => {
+    setIsUploading(true);
+    setUploadProgress(0);
+    const abortController = new AbortController();
+    uploadAbortControllerRef.current = abortController;
+
+    try {
+      const customerId = formData.customerId!;
+      const customerName = formData.customerName || "알수없음";
+
+      // 1. Ensure the customer folder structure in Google Drive
+      const folderResult = await ensureCustomerFolder(customerId, customerName);
+      const targetFolderId = documentType === "passport" 
+        ? folderResult.subfolders.passport 
+        : folderResult.subfolders.alien_registration_card;
+
+      // 2. Prepare file with custom filename
+      const kstTime = getKSTFormattedDateTime();
+      const lastDotIndex = file.name.lastIndexOf(".");
+      const ext = lastDotIndex !== -1 ? file.name.substring(lastDotIndex) : "";
+      const baseDocName = docName || (documentType === "passport" ? "여권 사본" : "외국인등록증");
+      const finalFileName = `${baseDocName}_${kstTime}${ext}`;
+
+      const uploadFileObj = new File([file], finalFileName, { type: file.type });
+
+      // 3. Upload to Google Drive directly in that specific folder
+      const driveFile = await uploadFileToDrive(
+        uploadFileObj,
+        "고객 공통서류",
+        customerName,
+        (progress) => {
+          setUploadProgress(progress);
+        },
+        abortController.signal,
+        undefined,
+        targetFolderId
+      );
+
+      // 4. Archive old and write new in transaction
+      const newDocId = await archiveCustomerDocument(
+        customerId,
+        documentType,
+        uploadFileObj.name,
+        driveFile.id,
+        driveFile.webViewLink || "",
+        uploadFileObj.size,
+        uploadFileObj.type || "application/octet-stream",
+        documentSide,
+        documentGroupId
+      );
+
+      if (newDocId) {
+        // 5. Query the newly created document inside customer_documents to confirm version
+        const q = query(
+          collection(db, "customer_documents"),
+          where("customerId", "==", customerId),
+          where("status", "==", "active"),
+          where("isCurrent", "==", true)
+        );
+        const snap = await getDocs(q);
+        let newVersion = 1;
+        snap.docs.forEach(docSnap => {
+          if (docSnap.id === newDocId) {
+            newVersion = docSnap.data().version || 1;
+          }
+        });
+
+        const updatedLinkedDocs = {
+          ...(formData.linkedDocuments || {}),
+          [documentType]: {
+            customerDocumentId: newDocId,
+            version: newVersion,
+            linkedAt: new Date().toISOString()
+          }
+        };
+
+        setFormData(prev => ({
+          ...prev,
+          linkedDocuments: updatedLinkedDocs
+        }));
+
+        if (selectedTask) {
+          await updateDoc(doc(db, "tasks", selectedTask.id), {
+            linkedDocuments: updatedLinkedDocs
+          });
+        }
+
+        updateChecklistProgressForFile(uploadFileObj.name, docName);
+        await syncCustomerPhotoIfApplicable(uploadFileObj.name, driveFile.id, driveFile.webViewLink);
+
+        setToast({ message: "최신 고객 공통문서로 등록 및 업무에 연결되었습니다.", type: "success" });
+        await fetchCustomerDocuments(customerId);
+
+        if (!skipOcrModal && (documentType === "passport" || documentType === "alien_registration_card")) {
+          setPostUploadOcrModal({
+            isOpen: true,
+            documentId: newDocId,
+            documentType,
+            driveFileId: driveFile.id,
+            mimeType: uploadFileObj.type || "image/jpeg",
+            file: uploadFileObj
+          });
+        }
+        return newDocId;
+      }
+    } catch (err: any) {
+      console.error("Failed to upload as latest document:", err);
+      setToast({ message: err.message || "파일 업로드 중 오류가 발생했습니다.", type: "error" });
+    } finally {
+      setIsUploading(false);
+      setUploadProgress(0);
+      uploadAbortControllerRef.current = null;
+      setUploadChoiceModal(null);
+    }
+  };
+
+  const uploadAsTaskFileOnly = async (file: File, docName?: string) => {
+    setIsUploading(true);
+    setUploadProgress(0);
+    const abortController = new AbortController();
+    uploadAbortControllerRef.current = abortController;
+
+    try {
+      let uploadFileObj = file;
+      let finalSubfolder = undefined;
+      const today = format(new Date(), "yyMMdd");
+      const docFolder = selectedTask?.taskContent || "신규업무";
+      finalSubfolder = `${today}_${docFolder}`;
+
+      const now = new Date();
+      const formattedDateTime = format(now, "yyMMdd_HHmmss");
+      const lastDotIndex = file.name.lastIndexOf(".");
+      let ext = "";
+      let baseName = file.name;
+      if (lastDotIndex !== -1 && lastDotIndex !== 0) {
+        ext = file.name.substring(lastDotIndex);
+        baseName = file.name.substring(0, lastDotIndex);
+      }
+
+      let finalFileName = `${baseName}_${formattedDateTime}`;
+
+      if (docName) {
+        const cleanDocName = docName.replace(/\.[^/.]+$/, "");
+        const isBasicDoc =
+          cleanDocName.includes("표준규격사진") ||
+          cleanDocName.includes("여권") ||
+          cleanDocName.includes("외국인등록증");
+
+        if (isBasicDoc) {
+          let baseDocName = cleanDocName;
+          if (cleanDocName.includes("표준규격사진")) baseDocName = "여권 사진";
+          else if (cleanDocName.includes("여권")) baseDocName = "여권 사본";
+          else if (cleanDocName.includes("외국인등록증")) baseDocName = "외국인등록증";
+
+          finalFileName = `${baseDocName}_${formattedDateTime}`;
+          finalSubfolder = "기본 서류";
+        } else {
+          finalFileName = `${cleanDocName}_${formattedDateTime}`;
+        }
+      }
+
+      uploadFileObj = new File([file], `${finalFileName}${ext}`, {
+        type: file.type,
+      });
+
+      const driveFile = await uploadFileToDrive(
+        uploadFileObj,
+        "업무 제출서류",
+        formData.customerName || "알수없음",
+        (progress) => {
+          setUploadProgress(progress);
+        },
+        abortController.signal,
+        finalSubfolder,
+      );
+
+      if (driveFile.folderId) {
+        setCurrentDriveFolderId(driveFile.folderId);
+      }
+
+      if (selectedTask) {
+        if (!selectedTask.driveFolderId && driveFile.folderId) {
+          await updateDoc(doc(db, "tasks", selectedTask.id), {
+            driveFolderId: driveFile.folderId,
+          });
+        }
+
+        await addDoc(collection(db, "task_files"), {
+          taskId: selectedTask.id,
+          name: uploadFileObj.name,
+          size: uploadFileObj.size,
+          type: uploadFileObj.type,
+          data: driveFile.webViewLink,
+          driveFileId: driveFile.id,
+          uploadedById: profile.uid,
+          uploadedByName: profile.displayName,
+          uploadedAt: new Date().toISOString(),
+        });
+        setToast({
+          message: "현재 업무에만 파일이 등록되었습니다.",
+          type: "success",
+        });
+      } else {
+        setPendingFiles((prev) => [
+          ...prev,
+          {
+            name: uploadFileObj.name,
+            size: uploadFileObj.size,
+            type: uploadFileObj.type,
+            driveFileId: driveFile.id,
+            driveFolderId: driveFile.folderId,
+            data: driveFile.webViewLink || "",
+            webViewLink: driveFile.webViewLink || "",
+            uploadedById: profile.uid,
+            uploadedByName: profile.displayName,
+            uploadedAt: new Date().toISOString(),
+          },
+        ]);
+        setToast({
+          message: "파일이 추가되었습니다.",
+          type: "info",
+        });
+      }
+
+      updateChecklistProgressForFile(uploadFileObj.name, docName);
+      await syncCustomerPhotoIfApplicable(uploadFileObj.name, driveFile.id, driveFile.webViewLink);
+    } catch (err: any) {
+      console.error("Failed to upload as task file only:", err);
+      setToast({ message: err.message || "파일 업로드 중 오류가 발생했습니다.", type: "error" });
+    } finally {
+      setIsUploading(false);
+      setUploadProgress(0);
+      uploadAbortControllerRef.current = null;
+      setUploadChoiceModal(null);
+    }
+  };
+
+  const uploadFile = async (file: File, docName?: string) => {
+    // Check file size (1GB)
+    const MAX_SIZE = 1000 * 1024 * 1024;
+    if (file.size > MAX_SIZE) {
+      setToast({
+        message: `파일 크기가 너무 큽니다. (최대 1GB 지원. 현재: ${(file.size / (1024 * 1024)).toFixed(1)}MB)`,
+        type: "error",
+      });
+      return;
+    }
+
+    const isPassport = (docName && docName.includes("여권") && !docName.includes("사진")) || 
+                     (!docName && file.name.includes("여권") && !file.name.includes("사진"));
+    const isArc = (docName && docName.includes("외국인등록증")) || 
+                  (!docName && file.name.includes("외국인등록증"));
+
+    const documentType = isPassport ? "passport" : (isArc ? "alien_registration_card" : null);
+
+    if (formData.customerId && documentType) {
+      const existingDoc = documentType === "passport" ? customerDocs.passport : customerDocs.alien_registration_card;
+      if (existingDoc) {
+        // Show choice modal!
+        setUploadChoiceModal({
+          file,
+          documentType,
+          docName,
+          existingDoc
+        });
+        return;
+      } else {
+        // First upload for this customer - register as latest!
+        await uploadAsLatestDocument(file, documentType, docName);
+        return;
+      }
+    }
+
+    // Default standard task file upload (when no customer selected or not a basic doc)
+    await uploadAsTaskFileOnly(file, docName);
+  };
+
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await uploadFile(file);
+    // Reset input value to allow uploading same file again
+    e.target.value = "";
+  };
+
+  const handleSpecificFileUpload = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+    docName: string,
+  ) => {
+    if (isUploading) return;
+    const file = e.target.files?.[0];
+    if (!file) return;
+    await uploadFile(file, docName);
+    e.target.value = "";
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+
+    // Block creating new customer while cache/loading is in progress
+    if (loading && !formData.customerId) {
+      setToast({
+        message: "고객 정보를 로딩하는 중입니다. 완료 후 다시 시도해주세요.",
+        type: "error",
+      });
+      return;
+    }
+
+    // Validation for submissionDeadline
+    if (formData.status === "preparation" && !formData.submissionDeadline) {
+      setToast({
+        message: "서류준비 단계에서는 제출마감일을 반드시 설정해야 합니다.",
+        type: "error",
+      });
+      return;
+    }
+
+    if (!saveConfirm) {
+      setSaveConfirm(true);
+      return;
+    }
+
+    if (isSaving) return;
+    setIsSaving(true);
+
+    try {
+      // Build linkedDocuments
+      const linkedDocsObj: any = {};
+      if (customerDocs.passport) {
+        linkedDocsObj.passport = {
+          customerDocumentId: customerDocs.passport.id,
+          version: customerDocs.passport.version,
+          linkedAt: customerDocs.passport.uploadedAt || new Date().toISOString(),
+        };
+      }
+      const arcDoc = customerDocs.alien_registration_card || customerDocs.alien_registration_card_back;
+      if (arcDoc) {
+        linkedDocsObj.alien_registration_card = {
+          customerDocumentId: arcDoc.id,
+          version: arcDoc.version,
+          linkedAt: arcDoc.uploadedAt || new Date().toISOString(),
+        };
+      }
+
+      // Uncheck required documents if an uploaded file was deleted and is no longer present
+      const allTaskFiles = [...taskFiles, ...pendingFiles];
+      const newCheckedDocs = (
+        formData.checklistProgress?.requiredDocuments || []
+      ).filter((docId) => {
+        const docItem = (formData.requiredDocuments || []).find(
+          (d) => d.id === docId,
+        );
+        if (!docItem) return false;
+
+        // We only uncheck if we assume the checkbox was checked automatically by file upload.
+        // The safest way is to see if any file matches docItem.text.
+        const hasFile = allTaskFiles.some((file) =>
+          isUploadedFileMatch(file.name, docItem.text),
+        ) || (docItem.text.includes("여권") && !docItem.text.includes("사진") && !!customerDocs.passport)
+          || (docItem.text.includes("외국인등록증") && (!!customerDocs.alien_registration_card || !!customerDocs.alien_registration_card_back));
+        return hasFile;
+      });
+
+      const updatedChecklistProgress = {
+        ...formData.checklistProgress,
+        requiredDocuments: newCheckedDocs,
+      };
+
+      setFormData((prev) => ({
+        ...prev,
+        checklistProgress: updatedChecklistProgress,
+      }));
+
+      // 1. Save or Update Task
+      let taskId = selectedTask?.id;
+      let savedData: any;
+
+      if (selectedTask) {
+        // Check if folder rename is needed
+        if (
+          selectedTask.driveFolderId &&
+          selectedTask.taskContent !== formData.taskContent
+        ) {
+          try {
+            const createdDate = new Date(selectedTask.createdAt || Date.now());
+            const formattedDate = format(createdDate, "yyMMdd");
+            const newFolderName = `${formattedDate}_${formData.taskContent || "신규업무"}`;
+            await renameDriveFolder(selectedTask.driveFolderId, newFolderName);
+          } catch (renameErr) {
+            console.error("Failed to rename drive folder:", renameErr);
+          }
+        }
+
+        // Sanitize data to remove undefined values before sending to Firestore
+        savedData = JSON.parse(
+          JSON.stringify({
+            ...formData,
+            checklistProgress: updatedChecklistProgress,
+            linkedDocuments: Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
+          }),
+        );
+        try {
+          await updateDoc(doc(db, "tasks", selectedTask.id), savedData);
+        } catch (err) {
+          handleFirestoreError(
+            err,
+            OperationType.UPDATE,
+            `tasks/${selectedTask.id}`,
+          );
+        }
+
+        // Send notification if status changed
+        if (selectedTask.status !== formData.status) {
+          try {
+            await addDoc(collection(db, "notifications"), {
+              userId: formData.assignedStaffId,
+              taskId: selectedTask.id,
+              title: "업무 상태 변경",
+              message: `[${formData.customerName}] 고객님의 업무 상태가 '${STATUS_LABELS[formData.status as TaskStatus]}'로 변경되었습니다.`,
+              type: "info",
+              isRead: false,
+              createdAt: new Date().toISOString(),
+            });
+          } catch (err) {
+            console.error("Failed to send notification:", err);
+          }
+        }
+      } else {
+        // Generate actual serial number and increment counter on save
+        const actualSerialNumber = await generateSerialNumber(
+          formData.type || "출입국(VISA)",
+        );
+
+        // Find driveFolderId from pending files if any
+        const folderId =
+          pendingFiles.find((f) => f.driveFolderId)?.driveFolderId ||
+          currentDriveFolderId;
+
+        const finalFormData = {
+          ...formData,
+          serialNumber: actualSerialNumber,
+          driveFolderId: folderId || null,
+          createdAt: new Date().toISOString(),
+          linkedDocuments: Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
+        };
+
+        // Sanitize data
+        savedData = JSON.parse(JSON.stringify(finalFormData));
+
+        try {
+          const docRef = await addDoc(collection(db, "tasks"), savedData);
+          taskId = docRef.id;
+        } catch (err) {
+          handleFirestoreError(err, OperationType.CREATE, "tasks");
+        }
+
+        // Upload pending files metadata to Firestore
+        console.log("DEBUG: taskId=", taskId, "pendingFiles=", pendingFiles);
+        for (const file of pendingFiles) {
+          try {
+            await addDoc(collection(db, "task_files"), {
+              taskId,
+              name: file.name,
+              size: file.size,
+              type: file.type,
+              data: file.webViewLink || file.data, // Prefer webViewLink if available
+              driveFileId: file.driveFileId,
+              uploadedById: profile.uid,
+              uploadedByName: profile.displayName,
+              uploadedAt: new Date().toISOString(),
+            });
+            console.log("DEBUG: File saved success:", file.name);
+          } catch (err) {
+            console.error("Failed to save file metadata:", err);
+          }
+        }
+
+        // Send notification for new task
+        try {
+          await addDoc(collection(db, "notifications"), {
+            userId: formData.assignedStaffId,
+            taskId: taskId,
+            title: "신규 업무 배정",
+            message: `[${formData.customerName}] 고객님의 신규 업무가 배정되었습니다.`,
+            type: "success",
+            isRead: false,
+            createdAt: new Date().toISOString(),
+          });
+        } catch (err) {
+          console.error("Failed to send assignment notification:", err);
+        }
+      }
+
+      // 2. Automate Customer Registration/Update
+      const customerName = savedData.customerName?.trim();
+      const customerBirthDate = savedData.customerBirthDate;
+
+      if (customerName && customerBirthDate) {
+        try {
+          const now = new Date().toISOString();
+          let matchedCustomerId = formData.customerId;
+
+          // If no customerId is linked yet, do a final verification using name + birthDate
+          if (!matchedCustomerId) {
+            const normalizedInputName = normalizeName(customerName);
+            const normalizedInputDate = normalizeBirthDate(customerBirthDate);
+            const matches = (customers || []).filter((c) => {
+              const custDateNormalized = normalizeBirthDate(c.birthDate);
+              const normDName = normalizeName(c.normalizedName ? c.normalizedName : (c.name || ""));
+              return custDateNormalized === normalizedInputDate && normDName === normalizedInputName;
+            });
+
+            if (matches.length === 1) {
+              matchedCustomerId = matches[0].id;
+            }
+          }
+
+          // See if we have a photo in pendingFiles
+          let currentPhotoUrl = "";
+          const photoFile = pendingFiles.find(
+            (f) => f.name && f.name.includes("여권 사진"),
+          );
+          if (photoFile && photoFile.driveFileId) {
+            currentPhotoUrl = `/api/drive-image/${photoFile.driveFileId}`;
+          } else if (photoFile && photoFile.webViewLink) {
+            currentPhotoUrl = photoFile.webViewLink;
+          }
+
+          // Build customerData with non-empty/non-blank field merging
+          let existingData: any = null;
+          if (matchedCustomerId) {
+            const custDoc = await getDoc(doc(db, "customers", matchedCustomerId));
+            if (custDoc.exists()) {
+              existingData = custDoc.data();
+            }
+          }
+
+          const getMergedValue = (newVal: any, existingVal: any) => {
+            if (newVal === undefined || newVal === null || String(newVal).trim() === "") {
+              return existingVal || "";
+            }
+            return newVal;
+          };
+
+          const customerData: any = {
+            name: customerName,
+            normalizedName: normalizeName(customerName),
+            contact: getMergedValue(savedData.customerContact, existingData?.contact),
+            email: getMergedValue(savedData.customerEmail, existingData?.email),
+            birthDate: customerBirthDate,
+            gender: getMergedValue(savedData.customerGender, existingData?.gender),
+            type: getMergedValue(savedData.customerType, existingData?.type),
+            registrationNumber: getMergedValue(savedData.registrationNumber, existingData?.registrationNumber),
+            visaType: getMergedValue(savedData.visaType, existingData?.visaType),
+            visaExpiryDate: getMergedValue(savedData.stayEndDate, existingData?.visaExpiryDate),
+            stayStartDate: getMergedValue(savedData.stayStartDate, existingData?.stayStartDate),
+            address: getMergedValue(savedData.customerAddress, existingData?.address),
+            zipCode: getMergedValue(savedData.customerPostalCode, existingData?.zipCode),
+            detailedAddress: getMergedValue(savedData.customerAddressDetail, existingData?.detailedAddress),
+            passportNumber: getMergedValue(savedData.passportNumber, existingData?.passportNumber),
+            passportIssueDate: getMergedValue(savedData.passportIssueDate, existingData?.passportIssueDate),
+            passportExpiryDate: getMergedValue(savedData.passportExpiryDate, existingData?.passportExpiryDate),
+            bankName: getMergedValue(savedData.bankName, existingData?.bankName),
+            accountNumber: getMergedValue(savedData.accountNumber, existingData?.accountNumber),
+            nationality: getMergedValue(savedData.nationality, existingData?.nationality),
+            job: getMergedValue(savedData.job, existingData?.job),
+            annualIncome: getMergedValue(savedData.annualIncome, existingData?.annualIncome),
+            schoolStatus: getMergedValue(savedData.schoolStatus, existingData?.schoolStatus || "none"),
+            schoolType: getMergedValue(savedData.schoolType, existingData?.schoolType || "accredited"),
+            workplace: getMergedValue(savedData.workplace, existingData?.workplace),
+            residenceProvider: getMergedValue(savedData.residenceProvider, existingData?.residenceProvider || null),
+            identityGuarantor: getMergedValue(savedData.identityGuarantor, existingData?.identityGuarantor || null),
+            updatedAt: now,
+          };
+
+          if (currentPhotoUrl) {
+            customerData.photoUrl = currentPhotoUrl;
+          } else if (existingData?.photoUrl) {
+            customerData.photoUrl = existingData.photoUrl;
+          }
+
+          if (matchedCustomerId) {
+            // Update existing customer
+            if (existingData && !existingData.createdAt) {
+              customerData.createdAt = now;
+            }
+            await updateDoc(doc(db, "customers", matchedCustomerId), customerData);
+          } else {
+            // Create new customer
+            const newCustDoc = await addDoc(collection(db, "customers"), {
+              ...customerData,
+              createdAt: now,
+            });
+            matchedCustomerId = newCustDoc.id;
+          }
+
+           // Crucial: Update the newly created or matched customerId in the Task itself!
+          if (taskId && matchedCustomerId) {
+            await updateDoc(doc(db, "tasks", taskId), {
+              customerId: matchedCustomerId,
+            });
+            // Update local state
+            setFormData(prev => ({ ...prev, customerId: matchedCustomerId }));
+            if (selectedTask) {
+              setSelectedTask(prev => prev ? { ...prev, customerId: matchedCustomerId } : null);
+            }
+          }
+
+          // Ensure Google Drive customer folder structure exists under "고객문서"
+          if (matchedCustomerId) {
+            try {
+              const custName = customerData.name || "알수없음";
+              console.log(`Ensuring Google Drive folder structure for customer ${custName} (${matchedCustomerId})`);
+              const folderResult = await ensureCustomerFolder(matchedCustomerId, custName);
+              if (folderResult && folderResult.folderId) {
+                await updateDoc(doc(db, "customers", matchedCustomerId), {
+                  driveFolderId: folderResult.folderId
+                });
+              }
+            } catch (folderErr) {
+              console.error("Failed to ensure customer folder structure on Drive:", folderErr);
+              setToast({ message: "고객정보는 저장되었지만 문서 폴더를 준비하지 못했습니다.", type: "error" });
+            }
+          }
+
+          // Retroactively archive any newly uploaded files as Customer Documents
+          for (const pFile of pendingFiles) {
+            const isPassport = pFile.name.includes("여권") && !pFile.name.includes("사진");
+            const isArc = pFile.name.includes("외국인등록증");
+            if ((isPassport || isArc) && pFile.driveFileId) {
+              const docType = isPassport ? "passport" : "alien_registration_card";
+              await archiveCustomerDocument(
+                matchedCustomerId,
+                docType,
+                pFile.name,
+                pFile.driveFileId,
+                pFile.webViewLink || "",
+                pFile.size,
+                pFile.type || "application/octet-stream"
+              );
+            }
+          }
+        } catch (err) {
+          console.error("Failed to register/update customer:", err);
+        }
+      }
+
+      setPendingFiles([]);
+      setPassportFile(null);
+      setAlienRegistrationCardFile(null);
+      setCurrentDriveFolderId(null);
+      setSaveConfirm(false);
+      clearOcrTemporaryState();
+
+      if (selectedTask) {
+        setIsReadOnly(true);
+        setSelectedTask({ ...selectedTask, ...formData } as Task);
+      } else {
+        setIsModalOpen(false);
+      }
+
+      setToast({
+        message: selectedTask
+          ? "업무가 성공적으로 수정되었습니다."
+          : "새로운 업무가 등록되었습니다.",
+        type: "success",
+      });
+    } catch (error: any) {
+      console.error("Error saving task:", error);
+      // If it's our JSON error, it will be handled by the catch block
+      let message = "업무 저장 중 오류가 발생했습니다.";
+      try {
+        const errorData = JSON.parse(error.message);
+        if (errorData.error) {
+          message = `저장 실패: ${errorData.error}`;
+        }
+      } catch (e) {
+        if (error.code === "permission-denied") {
+          message = "권한이 없습니다. (Firestore Rules)";
+        }
+      }
+      setToast({ message, type: "error" });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handlePostcodeComplete = (data: any) => {
+    let fullAddress = data.address;
+    let extraAddress = "";
+
+    if (data.addressType === "R") {
+      if (data.bname !== "") {
+        extraAddress += data.bname;
+      }
+      if (data.buildingName !== "") {
+        extraAddress +=
+          extraAddress !== "" ? `, ${data.buildingName}` : data.buildingName;
+      }
+      fullAddress += extraAddress !== "" ? ` (${extraAddress})` : "";
+    }
+
+    setFormData({
+      ...formData,
+      customerPostalCode: data.zonecode,
+      customerAddress: fullAddress,
+    });
+    setIsPostcodeOpen(false);
+  };
+
+  const handleDelete = async (id: string) => {
+    if (isDeleting) return;
+    const taskToDelete = tasks.find((t) => t.id === id);
+    if (!taskToDelete) return;
+
+    setIsDeleting(true);
+    try {
+      if (taskToDelete.isDeleted) {
+        // --- Permanent hard-delete via trusted backend endpoint ---
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) {
+          setToast({ message: "인증 토큰을 가져올 수 없습니다. 다시 로그인해 주세요.", type: "error" });
+          setIsDeleting(false);
+          return;
+        }
+
+        const res = await fetch("/api/task-hard-delete", {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "Authorization": `Bearer ${idToken}`
+          },
+          body: JSON.stringify({
+            taskId: id,
+            idempotencyKey: `task_hard_delete_${id}_${Date.now()}`
+          })
+        });
+
+        if (!res.ok) {
+          const errData = await res.json().catch(() => ({}));
+          throw new Error(errData.error || "업무 영구 삭제에 실패했습니다.");
+        }
+
+        const result = await res.json();
+        setDeleteConfirmId(null);
+        setIsModalOpen(false);
+        setToast({
+          message: result.message || "업무가 완전히 영구 삭제되었습니다.",
+          type: "success",
+        });
+      } else {
+        // --- Soft-delete (First click) ---
+        await updateDoc(doc(db, "tasks", id), { isDeleted: true });
+
+        setDeleteConfirmId(null);
+        setIsModalOpen(false);
+        setToast({ message: "업무가 삭제 처리되었습니다.", type: "success" });
+      }
+    } catch (error: any) {
+      console.error("Error deleting task:", error);
+      setToast({ message: error.message || "업무 삭제 중 오류가 발생했습니다.", type: "error" });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const handleRestore = async (id: string) => {
+    try {
+      await updateDoc(doc(db, "tasks", id), { isDeleted: false });
+      setIsModalOpen(false);
+      setToast({ message: "업무가 복구되었습니다.", type: "success" });
+    } catch (error) {
+      console.error("Error restoring task:", error);
+      setToast({ message: "업무 복구 중 오류가 발생했습니다.", type: "error" });
+    }
+  };
+
+  const addSchedule = () => {
+    const newSchedule: TaskSchedule = {
+      id: crypto.randomUUID(),
+      label: "",
+      date: format(new Date(), "yyyy-MM-dd"),
+      isAllDay: true,
+      type: "meeting",
+      memo: "",
+      createdById: profile.uid,
+      createdByName: profile.displayName,
+      completed: false,
+    };
+    setFormData((prev) => ({
+      ...prev,
+      schedules: [...(prev.schedules || []), newSchedule],
+    }));
+  };
+
+  const removeSchedule = (id: string) => {
+    setFormData((prev) => ({
+      ...prev,
+      schedules: (prev.schedules || []).filter((s) => s.id !== id),
+    }));
+  };
+
+  const updateSchedule = (
+    id: string,
+    field: keyof TaskSchedule,
+    value: any,
+  ) => {
+    setFormData((prev) => ({
+      ...prev,
+      schedules: (prev.schedules || []).map((s) =>
+        s.id === id ? { ...s, [field]: value } : s,
+      ),
+    }));
+  };
+
+  const formatWithCommas = (num: number | undefined) => {
+    if (num === undefined || num === null) return "";
+    return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  };
+
+  const parseCommas = (str: string) => {
+    return Number(str.replace(/,/g, ""));
+  };
+
+  const exportToExcel = () => {
+    const dataToExport = filteredTasks.map((task) => ({
+      고객명: task.customerName,
+      "고객 연락처": task.customerContact,
+      "고객 이메일": task.customerEmail || "",
+      "고객 생년월일": task.customerBirthDate || "",
+      "고객 성별": task.customerGender === "male" ? "남성" : "여성",
+      "고객 유형": task.customerType === "domestic" ? "내국인" : "외국인",
+      "업무 유형": task.type,
+      "업무 내용": task.taskContent || "",
+      "목표 체류자격": task.targetVisaType || "",
+      계약일: task.contractDate,
+      수임액: task.totalFee ? formatWithCommas(task.totalFee) : "",
+      상태: STATUS_LABELS[task.status],
+      담당자: task.assignedStaffName,
+      비고: task.taskContent || "",
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(dataToExport);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "업무목록");
+
+    // Generate filename with current month
+    const today = new Date();
+    const filename = `업무목록_${today.getFullYear()}년${today.getMonth() + 1}월.xlsx`;
+
+    XLSX.writeFile(wb, filename);
+  };
+
+  const filteredTasks = tasks.filter((t) => {
+    // Check permission
+    const viewMode =
+      profile.permissions?.tasksViewMode ||
+      (profile.role === "admin" ? "all" : "own");
+    if (viewMode === "own" && t.assignedStaffId !== profile.uid) {
+      return false;
+    }
+
+    const matchesSearch =
+      t.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      t.type.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (t.serialNumber &&
+        t.serialNumber.toLowerCase().includes(searchTerm.toLowerCase())) ||
+      (t.taskContent &&
+        t.taskContent.toLowerCase().includes(searchTerm.toLowerCase()));
+    const matchesStatus = filterStatus === "all" || t.status === filterStatus;
+    const matchesType = filterType === "all" || t.type === filterType;
+    return matchesSearch && matchesStatus && matchesType;
+  });
+
+  const getProgressWidth = (status: TaskStatus) => {
+    const index = STATUS_STEPS.indexOf(status);
+    return `${((index + 1) / STATUS_STEPS.length) * 100}%`;
+  };
+
+  const renderExtendedChecklist = (
+    reqs: ChecklistItem[] | undefined,
+    docs: ChecklistItem[] | undefined,
+    progress: Task["checklistProgress"],
+    onProgressUpdate: (p: any) => void,
+    isDeletedFlag: boolean,
+    masterChecklist?: any,
+  ) => {
+    const getRequirementPath = (requiredIfGroupId: string | undefined) => {
+      if (!requiredIfGroupId) return "";
+      const parts = requiredIfGroupId
+        .split("&")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return parts.join(" > ");
+    };
+
+    // Sort docs according to reqs group order
+    const sortedDocs = [...(docs || [])].sort((a, b) => {
+      const getBaseGroup = (g: string) => {
+        const parts = g
+          .split("&")
+          .map((s) => s.trim())
+          .filter(Boolean);
+        const pos = parts.filter((p) => !p.startsWith("-"));
+        return pos.length > 0 ? pos[0] : parts.length > 0 ? parts[0] : g;
+      };
+
+      const groupOrder: string[] = [];
+      const fullGroupOrder: string[] = [];
+      (reqs || []).forEach((item) => {
+        if (!item || !item.id) return;
+        const text = (item.text || "").trim();
+        const parent = item.requiredIfGroupId
+          ? item.requiredIfGroupId.trim()
+          : "";
+        const fullText = parent ? `${parent}&${text}` : text;
+        if (!groupOrder.includes(text)) {
+          groupOrder.push(text);
+        }
+        if (!fullGroupOrder.includes(fullText)) {
+          fullGroupOrder.push(fullText);
+        }
+      });
+
+      const getPrimaryGroup = (doc: any) => {
+        if (!doc || !doc.requiredIfGroupId) return "공통";
+        const explicitGroups = doc.requiredIfGroupId
+          .split("@")
+          .map((g: string) => g.trim())
+          .filter(Boolean);
+        const positiveGroups = explicitGroups.filter(
+          (g: string) => !g.startsWith("-"),
+        );
+        if (positiveGroups.length === 0) return "공통";
+        positiveGroups.sort((gA: string, gB: string) => {
+          const baseA = getBaseGroup(gA);
+          const baseB = getBaseGroup(gB);
+          const iA = groupOrder.indexOf(baseA);
+          const iB = groupOrder.indexOf(baseB);
+          if (iA !== -1 && iB !== -1) {
+            if (iA !== iB) return iA - iB;
+            if (!gA.includes("&") && gB.includes("&")) return -1;
+            if (gA.includes("&") && !gB.includes("&")) return 1;
+
+            const fullIdxA = fullGroupOrder.indexOf(gA);
+            const fullIdxB = fullGroupOrder.indexOf(gB);
+            if (fullIdxA !== -1 && fullIdxB !== -1) {
+              return fullIdxA - fullIdxB;
+            }
+
+            return gA.localeCompare(gB);
+          }
+          if (iA !== -1) return -1;
+          if (iB !== -1) return 1;
+          return gA.localeCompare(gB);
+        });
+        return positiveGroups[0];
+      };
+
+      const groupA = getPrimaryGroup(a);
+      const groupB = getPrimaryGroup(b);
+
+      if (groupA === groupB) return 0;
+      if (groupA === "공통") return -1;
+      if (groupB === "공통") return 1;
+
+      const baseA = getBaseGroup(groupA);
+      const baseB = getBaseGroup(groupB);
+      const idxA = groupOrder.indexOf(baseA);
+      const idxB = groupOrder.indexOf(baseB);
+
+      if (idxA !== -1 && idxB !== -1) {
+        if (idxA !== idxB) return idxA - idxB;
+        if (!groupA.includes("&") && groupB.includes("&")) return -1;
+        if (groupA.includes("&") && !groupB.includes("&")) return 1;
+
+        const fullIdxA = fullGroupOrder.indexOf(groupA);
+        const fullIdxB = fullGroupOrder.indexOf(groupB);
+        if (fullIdxA !== -1 && fullIdxB !== -1) {
+          return fullIdxA - fullIdxB;
+        }
+
+        return groupA.localeCompare(groupB);
+      }
+      if (idxA !== -1) return -1;
+      if (idxB !== -1) return 1;
+      return groupA.localeCompare(groupB);
+    });
+
+    const getResolvedTemplateId = (item: {
+      text: string;
+      templateId?: string;
+    }) => {
+      let resolvedId = item.templateId;
+      if (masterChecklist) {
+        const masterItem = [
+          ...(masterChecklist.requirements || []),
+          ...(masterChecklist.requiredDocuments || []),
+        ].find((m: any) => m.text === item.text);
+        if (masterItem && masterItem.templateId) {
+          resolvedId = masterItem.templateId;
+        } else if (masterItem && !masterItem.templateId) {
+          resolvedId = undefined; // Sync removal
+        }
+      }
+
+      if (resolvedId && !templates.find((t) => t.id === resolvedId)) {
+        // Fallback if template is not found by ID (maybe deleted and re-uploaded), try to match by name
+        const matchedTemplate = templates.find(
+          (t) => t.name === item.text || t.fileName === item.text,
+        );
+        if (matchedTemplate) {
+          return matchedTemplate.id;
+        }
+        return undefined; // Template ID is broken and no name match found
+      }
+
+      // If no resolvedId, check if there's a template with the same name
+      if (!resolvedId) {
+        const matchedTemplate = templates.find(
+          (t) => t.name === item.text || t.fileName === item.text,
+        );
+        if (matchedTemplate) {
+          return matchedTemplate.id;
+        }
+      }
+
+      return resolvedId;
+    };
+
+    const renderItemText = (item: {
+      text: string;
+      description?: string;
+      templateId?: string;
+    }) => {
+      let uploadedFile = [...taskFiles, ...pendingFiles].find((f) =>
+        isUploadedFileMatch(f.name, item.text),
+      );
+
+      const isPassportDoc = item.text.includes("여권") && !item.text.includes("사진");
+      const isArcDoc = item.text.includes("외국인등록증");
+      let isCommonDoc = false;
+
+      if (!uploadedFile) {
+        if (isPassportDoc && customerDocs.passport) {
+          uploadedFile = {
+            id: customerDocs.passport.id,
+            name: customerDocs.passport.fileName,
+            size: customerDocs.passport.size,
+            type: customerDocs.passport.mimeType,
+            data: customerDocs.passport.webViewLink,
+            driveFileId: customerDocs.passport.driveFileId,
+            isCommonDoc: true,
+          } as any;
+          isCommonDoc = true;
+        } else if (isArcDoc && customerDocs.alien_registration_card) {
+          uploadedFile = {
+            id: customerDocs.alien_registration_card.id,
+            name: customerDocs.alien_registration_card.fileName,
+            size: customerDocs.alien_registration_card.size,
+            type: customerDocs.alien_registration_card.mimeType,
+            data: customerDocs.alien_registration_card.webViewLink,
+            driveFileId: customerDocs.alien_registration_card.driveFileId,
+            isCommonDoc: true,
+          } as any;
+          isCommonDoc = true;
+        }
+      }
+
+      const resolvedTemplateId = getResolvedTemplateId(item);
+      const linkedTemplate = resolvedTemplateId
+        ? templates.find((t) => t.id === resolvedTemplateId)
+        : null;
+      const previewFile =
+        linkedTemplate?.files?.find(
+          (f: any) => f.useFor === "preview" || f.useFor === "both",
+        ) || linkedTemplate?.files?.[0];
+      const previewUrl = previewFile?.fileData || linkedTemplate?.fileData;
+
+      const isClickable = uploadedFile || previewUrl;
+      const hoverClass = linkedTemplate
+        ? "cursor-pointer transition-colors hover:text-black hover:font-bold dark:hover:text-white"
+        : uploadedFile
+          ? "cursor-pointer transition-colors hover:text-neutral-400 dark:hover:text-neutral-300"
+          : "";
+
+      return (
+        <span className="flex-1 whitespace-pre-wrap">
+          <span
+            className={`relative ${hoverClass}`}
+            title={
+              linkedTemplate
+                ? "서식 미리보기"
+                : uploadedFile
+                  ? isCommonDoc ? "공통서류 미리보기" : "파일 미리보기"
+                  : ""
+            }
+            onClick={(e) => {
+              e.stopPropagation();
+              if (linkedTemplate && previewUrl) {
+                window.open(previewUrl, "_blank");
+              } else if (uploadedFile) {
+                handleFileDownload(uploadedFile, false);
+              }
+            }}
+          >
+            {item.text.split(/\\n|\n/).map((line, i, arr) => (
+              <React.Fragment key={i}>
+                {line}
+                {i < arr.length - 1 && <br />}
+              </React.Fragment>
+            ))}
+          </span>
+          {isCommonDoc && (
+            <span className="inline-flex items-center gap-1 ml-1.5 px-1.5 py-0.5 text-[9px] font-bold text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded">
+              <CheckCircle2 size={10} className="text-emerald-500 shrink-0" />
+              공통서류
+            </span>
+          )}
+          {item.description && (
+            <span title="설명 보기">
+              <Info
+                size={14}
+                className="inline-block ml-1 text-blue-500 cursor-pointer opacity-70 hover:opacity-100 transition-opacity"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setSelectedDescriptionModal({
+                    title: item.text,
+                    content: item.description,
+                  });
+                }}
+              />
+            </span>
+          )}
+        </span>
+      );
+    };
+
+    return (
+      <>
+        {(reqs && reqs.length > 0) || (sortedDocs && sortedDocs.length > 0) ? (
+          <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-6 p-5 bg-neutral-50 dark:bg-neutral-800/50 rounded-2xl border border-neutral-100 dark:border-neutral-800">
+            {reqs && reqs.length > 0 && (
+              <div className="space-y-4">
+                <h4 className="text-sm font-bold text-neutral-800 dark:text-neutral-300 flex items-center gap-2">
+                  <CheckCircle2 size={16} className="text-neutral-400" /> 요건
+                </h4>
+
+                {/* Mandatory Requirements */}
+                {reqs.some((r) => r.isMandatory) && (
+                  <div className="space-y-2">
+                    <div className="text-[10px] font-bold text-red-500 dark:text-red-400 uppercase tracking-wider">
+                      필수 요건
+                    </div>
+                    <ul className="space-y-1.5">
+                      {(() => {
+                        const activeGroupIds = calculateActiveGroupIds(
+                          reqs || [],
+                          progress?.requirements || [],
+                        );
+                        const renderedGroups = new Set<string>();
+                        const sortedRequirements = buildHierarchy(reqs || []);
+                        return (
+                          <>
+                            {sortedRequirements.map((req) => {
+                              if (!req.isMandatory) return null;
+                              if (
+                                !checkVisibility(
+                                  req.requiredIfGroupId,
+                                  activeGroupIds,
+                                )
+                              )
+                                return null;
+
+                              if (req.groupId) {
+                                if (renderedGroups.has(req.groupId))
+                                  return null;
+                                renderedGroups.add(req.groupId);
+                                const groupItems = (reqs || []).filter(
+                                  (r) =>
+                                    r.groupId === req.groupId &&
+                                    r.isMandatory &&
+                                    checkVisibility(
+                                      r.requiredIfGroupId,
+                                      activeGroupIds,
+                                    ),
+                                );
+                                if (groupItems.length === 0) return null;
+                                const isGroupChecked = groupItems.some((item) => progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id));
+                                const isAccordion = !req.groupId?.startsWith("+");
+                                const isExpanded = isAccordion ? (expandedReqGroups.has(req.groupId) || !isGroupChecked) : true;
+                                return (
+                                  <li
+                                    key={req.groupId}
+                                    className={cn(
+                                      "p-2 rounded-lg border space-y-1.5",
+                                      req.groupId?.startsWith("+")
+                                        ? "bg-amber-50/50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-900/30"
+                                        : "bg-purple-50/50 dark:bg-purple-900/10 border-purple-100 dark:border-purple-900/30",
+                                    )}
+                                  >
+                                    <div
+                                      className={cn(
+                                        "text-[9px] font-bold mb-1 w-full text-left flex items-center justify-between", isAccordion && "cursor-pointer",
+                                        req.groupId?.startsWith("+")
+                                          ? "text-amber-600 dark:text-amber-400"
+                                          : "text-purple-600 dark:text-purple-400",
+                                      )}
+                                      onClick={() => { if (isAccordion) setExpandedReqGroups(prev => { const next = new Set(prev); if (next.has(req.groupId!)) next.delete(req.groupId!); else next.add(req.groupId!); return next; }) }}
+                                    >
+                                      <div className="flex items-center gap-1 flex-1"><Info size={10} />{" "}
+                                      {req.groupId?.startsWith("+")
+                                        ? req.groupId.substring(1)
+                                        : `다음 중 하나 필수 (${req.groupId})`}
+                                      </div>{isAccordion && (
+                                        <ChevronDown size={12} className={cn("transition-transform duration-200", isExpanded && "rotate-180")} />
+                                      )}
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupReq) => (
+                                      <div
+                                        key={groupReq.id}
+                                        className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={
+                                            progress?.requirements?.includes(
+                                              groupReq.id,
+                                            ) || false
+                                          }
+                                          onChange={(e) => {
+                                            // @ts-ignore
+if (typeof isAccordion !== 'undefined' && isAccordion) {
+                                              setExpandedReqGroups(prev => {
+                                                const next = new Set(prev);
+                                                // @ts-ignore
+if (typeof req !== 'undefined' && req.groupId) next.delete(req.groupId);
+                                                // @ts-ignore
+if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.groupId);
+                                                return next;
+                                              });
+                                            }
+                                            const newReqs = e.target.checked
+                                              ? [
+                                                  ...(progress?.requirements ||
+                                                    []),
+                                                  groupReq.id,
+                                                ]
+                                              : (
+                                                  progress?.requirements || []
+                                                ).filter(
+                                                  (id) => id !== groupReq.id,
+                                                );
+                                            onProgressUpdate({
+                                              ...progress,
+                                              requirements: newReqs,
+                                            });
+                                          }}
+                                          disabled={isDeletedFlag}
+                                          className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                        />
+                                        {renderItemText(groupReq)}
+
+                                        {( () => {
+                                          const writableKey = getWritableTemplateKey(groupReq, getResolvedTemplateId(groupReq));
+                                          if (writableKey) {
+                                            return (
+                                              <button
+                                                type='button'
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleOpenWritableForm(writableKey);
+                                                }}
+                                                className='p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors mr-1'
+                                                title='작성폼 열기'
+                                                aria-label='작성폼 열기'
+                                              >
+                                                <Edit2 size={14} />
+                                              </button>
+                                            );
+                                          }
+                                          return null;
+                                        })()}
+                                        {getResolvedTemplateId(groupReq) && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              downloadTemplate(
+                                                getResolvedTemplateId(
+                                                  groupReq,
+                                                )!,
+                                              );
+                                            }}
+                                            className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                                            title="서식 다운로드"
+                                          >
+                                            <Download size={14} />
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                      </div>
+                                  </li>
+                                );
+                              } else {
+                                return (
+                                  <li
+                                    key={req.id}
+                                    className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        progress?.requirements?.includes(
+                                          req.id,
+                                        ) || false
+                                      }
+                                      onChange={(e) => {
+                                            // @ts-ignore
+if (typeof isAccordion !== 'undefined' && isAccordion) {
+                                              setExpandedReqGroups(prev => {
+                                                const next = new Set(prev);
+                                                // @ts-ignore
+if (typeof req !== 'undefined' && req.groupId) next.delete(req.groupId);
+                                                // @ts-ignore
+if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.groupId);
+                                                return next;
+                                              });
+                                            }
+                                            const newReqs = e.target.checked
+                                          ? [
+                                              ...(progress?.requirements || []),
+                                              req.id,
+                                            ]
+                                          : (
+                                              progress?.requirements || []
+                                            ).filter((id) => id !== req.id);
+                                        onProgressUpdate({
+                                          ...progress,
+                                          requirements: newReqs,
+                                        });
+                                      }}
+                                      disabled={isDeletedFlag}
+                                      className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    />
+                                    {renderItemText(req)}
+                                    {( () => {
+                                      const writableKey = getWritableTemplateKey(req, getResolvedTemplateId(req));
+                                      if (writableKey) {
+                                        return (
+                                          <button
+                                            type='button'
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleOpenWritableForm(writableKey);
+                                            }}
+                                            className='p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors mr-1'
+                                            title='작성폼 열기'
+                                            aria-label='작성폼 열기'
+                                          >
+                                            <Edit2 size={14} />
+                                          </button>
+                                        );
+                                      }
+                                      return null;
+                                    })()}
+                                    {getResolvedTemplateId(req) && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          downloadTemplate(
+                                            getResolvedTemplateId(req)!,
+                                          );
+                                        }}
+                                        className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                                        title="서식 다운로드"
+                                      >
+                                        <Download size={14} />
+                                      </button>
+                                    )}
+                                  </li>
+                                );
+                              }
+                            })}
+                          </>
+                        );
+                      })()}
+                    </ul>
+                  </div>
+                )}
+
+                {/* Secondary Requirements */}
+                {reqs.some((r) => !r.isMandatory) && (
+                  <div className="space-y-2">
+                    <div className="text-[10px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
+                      선택 요건
+                    </div>
+                    <ul className="space-y-1.5">
+                      {(() => {
+                        const activeGroupIds = calculateActiveGroupIds(
+                          reqs || [],
+                          progress?.requirements || [],
+                        );
+                        const renderedGroups = new Set<string>();
+                        const sortedRequirements = buildHierarchy(reqs || []);
+                        return (
+                          <>
+                            {sortedRequirements.map((req) => {
+                              if (req.isMandatory) return null;
+                              if (
+                                !checkVisibility(
+                                  req.requiredIfGroupId,
+                                  activeGroupIds,
+                                )
+                              )
+                                return null;
+
+                              if (req.groupId) {
+                                if (renderedGroups.has(req.groupId))
+                                  return null;
+                                renderedGroups.add(req.groupId);
+                                const groupItems = (reqs || []).filter(
+                                  (r) =>
+                                    r.groupId === req.groupId &&
+                                    !r.isMandatory &&
+                                    checkVisibility(
+                                      r.requiredIfGroupId,
+                                      activeGroupIds,
+                                    ),
+                                );
+                                if (groupItems.length === 0) return null;
+                                const isGroupChecked = groupItems.some((item) => progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id));
+                                const isAccordion = !req.groupId?.startsWith("+");
+                                const isExpanded = isAccordion ? (expandedReqGroups.has(req.groupId) || !isGroupChecked) : true;
+                                return (
+                                  <li
+                                    key={req.groupId}
+                                    className={cn(
+                                      "p-2 rounded-lg border space-y-1.5",
+                                      req.groupId?.startsWith("+")
+                                        ? "bg-amber-50/50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-900/30"
+                                        : "bg-neutral-50/50 dark:bg-neutral-900/10 border-neutral-200 dark:border-neutral-800",
+                                    )}
+                                  >
+                                    <div
+                                      className={cn(
+                                        "text-[9px] font-bold mb-1 w-full text-left flex items-center justify-between", isAccordion && "cursor-pointer",
+                                        req.groupId?.startsWith("+")
+                                          ? "text-amber-600 dark:text-amber-400"
+                                          : "text-neutral-500 dark:text-neutral-400",
+                                      )}
+                                      onClick={() => { if (isAccordion) setExpandedReqGroups(prev => { const next = new Set(prev); if (next.has(req.groupId!)) next.delete(req.groupId!); else next.add(req.groupId!); return next; }) }}
+                                    >
+                                      <div className="flex items-center gap-1 flex-1"><Info size={10} />{" "}
+                                      {req.groupId?.startsWith("+")
+                                        ? `모두 선택 (${req.groupId.substring(1)})`
+                                        : `다음 중 하나 선택 (${req.groupId})`}
+                                      </div>{isAccordion && (
+                                        <ChevronDown size={12} className={cn("transition-transform duration-200", isExpanded && "rotate-180")} />
+                                      )}
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupReq) => (
+                                      <div
+                                        key={groupReq.id}
+                                        className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={
+                                            progress?.requirements?.includes(
+                                              groupReq.id,
+                                            ) || false
+                                          }
+                                          onChange={(e) => {
+                                            // @ts-ignore
+if (typeof isAccordion !== 'undefined' && isAccordion) {
+                                              setExpandedReqGroups(prev => {
+                                                const next = new Set(prev);
+                                                // @ts-ignore
+if (typeof req !== 'undefined' && req.groupId) next.delete(req.groupId);
+                                                // @ts-ignore
+if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.groupId);
+                                                return next;
+                                              });
+                                            }
+                                            const newReqs = e.target.checked
+                                              ? [
+                                                  ...(progress?.requirements ||
+                                                    []),
+                                                  groupReq.id,
+                                                ]
+                                              : (
+                                                  progress?.requirements || []
+                                                ).filter(
+                                                  (id) => id !== groupReq.id,
+                                                );
+                                            onProgressUpdate({
+                                              ...progress,
+                                              requirements: newReqs,
+                                            });
+                                          }}
+                                          disabled={isDeletedFlag}
+                                          className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                        />
+                                        {renderItemText(groupReq)}
+                                        {( () => {
+                                          const writableKey = getWritableTemplateKey(groupReq, getResolvedTemplateId(groupReq));
+                                          if (writableKey) {
+                                            return (
+                                              <button
+                                                type='button'
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleOpenWritableForm(writableKey);
+                                                }}
+                                                className='p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors mr-1'
+                                                title='작성폼 열기'
+                                                aria-label='작성폼 열기'
+                                              >
+                                                <Edit2 size={14} />
+                                              </button>
+                                            );
+                                          }
+                                          return null;
+                                        })()}
+                                        {getResolvedTemplateId(groupReq) && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              downloadTemplate(
+                                                getResolvedTemplateId(
+                                                  groupReq,
+                                                )!,
+                                              );
+                                            }}
+                                            className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                                            title="서식 다운로드"
+                                          >
+                                            <Download size={14} />
+                                          </button>
+                                        )}
+                                      </div>
+                                    ))}
+                                      </div>
+                                  </li>
+                                );
+                              } else {
+                                return (
+                                  <li
+                                    key={req.id}
+                                    className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        progress?.requirements?.includes(
+                                          req.id,
+                                        ) || false
+                                      }
+                                      onChange={(e) => {
+                                            // @ts-ignore
+if (typeof isAccordion !== 'undefined' && isAccordion) {
+                                              setExpandedReqGroups(prev => {
+                                                const next = new Set(prev);
+                                                // @ts-ignore
+if (typeof req !== 'undefined' && req.groupId) next.delete(req.groupId);
+                                                // @ts-ignore
+if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.groupId);
+                                                return next;
+                                              });
+                                            }
+                                            const newReqs = e.target.checked
+                                          ? [
+                                              ...(progress?.requirements || []),
+                                              req.id,
+                                            ]
+                                          : (
+                                              progress?.requirements || []
+                                            ).filter((id) => id !== req.id);
+                                        onProgressUpdate({
+                                          ...progress,
+                                          requirements: newReqs,
+                                        });
+                                      }}
+                                      disabled={isDeletedFlag}
+                                      className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    />
+                                    {renderItemText(req)}
+                                    {( () => {
+                                      const writableKey = getWritableTemplateKey(req, getResolvedTemplateId(req));
+                                      if (writableKey) {
+                                        return (
+                                          <button
+                                            type='button'
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleOpenWritableForm(writableKey);
+                                            }}
+                                            className='p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors mr-1'
+                                            title='작성폼 열기'
+                                            aria-label='작성폼 열기'
+                                          >
+                                            <Edit2 size={14} />
+                                          </button>
+                                        );
+                                      }
+                                      return null;
+                                    })()}
+                                    {getResolvedTemplateId(req) && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          downloadTemplate(
+                                            getResolvedTemplateId(req)!,
+                                          );
+                                        }}
+                                        className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                                        title="서식 다운로드"
+                                      >
+                                        <Download size={14} />
+                                      </button>
+                                    )}
+                                  </li>
+                                );
+                              }
+                            })}
+                          </>
+                        );
+                      })()}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {sortedDocs && sortedDocs.length > 0 && (
+              <div className="space-y-4">
+                <div className="flex items-center gap-2">
+                  <h4 className="text-sm font-bold text-neutral-800 dark:text-neutral-300 flex items-center gap-2">
+                    <FileText size={16} className="text-neutral-400" /> 제출서류
+                  </h4>
+                  {[...taskFiles, ...pendingFiles].length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setIsDocumentViewerOpen(true)}
+                      className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                      title="제출서류 연속 미리보기"
+                    >
+                      <Eye size={16} />
+                    </button>
+                  )}
+                </div>
+
+                {sortedDocs.some((d) => d.isMandatory) && (
+                  <div className="space-y-2">
+                    <div className="text-[10px] font-bold text-red-500 dark:text-red-400 uppercase tracking-wider">
+                      필수 서류
+                    </div>
+                    <ul className="space-y-1.5">
+                      {(() => {
+                        const activeGroupIds = calculateActiveGroupIds(
+                          reqs || [],
+                          progress?.requirements || [],
+                        );
+                        const renderedGroups = new Set<string>();
+                        return (
+                          <>
+                            {buildHierarchy(sortedDocs).map((docItem) => { // mandatory
+                              if (!docItem.isMandatory) return null;
+                              if (
+                                !checkVisibility(
+                                  docItem.requiredIfGroupId,
+                                  activeGroupIds,
+                                )
+                              )
+                                return null;
+
+                              if (docItem.groupId) {
+                                if (renderedGroups.has(docItem.groupId))
+                                  return null;
+                                renderedGroups.add(docItem.groupId);
+                                const groupItems = sortedDocs.filter(
+                                  (d) =>
+                                    d.groupId === docItem.groupId &&
+                                    d.isMandatory &&
+                                    checkVisibility(
+                                      d.requiredIfGroupId,
+                                      activeGroupIds,
+                                    ),
+                                );
+                                if (groupItems.length === 0) return null;
+                                const isGroupChecked = groupItems.some((item) => progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id));
+                                const isAccordion = !docItem.groupId?.startsWith("+");
+                                const isExpanded = isAccordion ? (expandedReqGroups.has(docItem.groupId) || !isGroupChecked) : true;
+                                return (
+                                  <li
+                                    key={docItem.groupId}
+                                    className={cn(
+                                      "p-2 rounded-lg border space-y-1.5",
+                                      docItem.groupId?.startsWith("+")
+                                        ? "bg-amber-50/50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-900/30"
+                                        : "bg-purple-50/50 dark:bg-purple-900/10 border-purple-100 dark:border-purple-900/30",
+                                    )}
+                                  >
+                                    <div
+                                      className={cn(
+                                        "text-[9px] font-bold mb-1 w-full text-left flex items-center justify-between", isAccordion && "cursor-pointer",
+                                        docItem.groupId?.startsWith("+")
+                                          ? "text-amber-600 dark:text-amber-400"
+                                          : "text-purple-600 dark:text-purple-400",
+                                      )}
+                                      onClick={() => { if (isAccordion) setExpandedReqGroups(prev => { const next = new Set(prev); if (next.has(docItem.groupId!)) next.delete(docItem.groupId!); else next.add(docItem.groupId!); return next; }) }}
+                                    >
+                                      <div className="flex items-center gap-1 flex-1"><Info size={10} />{" "}
+                                      {docItem.groupId?.startsWith("+")
+                                        ? docItem.groupId.substring(1)
+                                        : `다음 중 하나 필수 (${docItem.groupId})`}
+                                      </div>{isAccordion && (
+                                        <ChevronDown size={12} className={cn("transition-transform duration-200", isExpanded && "rotate-180")} />
+                                      )}
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupDoc) => (
+                                      <div
+                                        key={groupDoc.id}
+                                        className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={
+                                            progress?.requiredDocuments?.includes(
+                                              groupDoc.id,
+                                            ) || false
+                                          }
+                                          onChange={(e) => {
+                                            // @ts-ignore
+if (typeof isAccordion !== 'undefined' && isAccordion) {
+                                              setExpandedReqGroups(prev => {
+                                                const next = new Set(prev);
+                                                // @ts-ignore
+if (typeof req !== 'undefined' && req.groupId) next.delete(req.groupId);
+                                                // @ts-ignore
+if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.groupId);
+                                                return next;
+                                              });
+                                            }
+                                            const newDocs = e.target.checked
+                                              ? [
+                                                  ...(progress?.requiredDocuments ||
+                                                    []),
+                                                  groupDoc.id,
+                                                ]
+                                              : (
+                                                  progress?.requiredDocuments ||
+                                                  []
+                                                ).filter(
+                                                  (id) => id !== groupDoc.id,
+                                                );
+                                            onProgressUpdate({
+                                              ...progress,
+                                              requiredDocuments: newDocs,
+                                            });
+                                          }}
+                                          disabled={isDeletedFlag}
+                                          className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                        />
+                                        {renderItemText(groupDoc)}
+
+                                        {( () => {
+                                          const writableKey = getWritableTemplateKey(groupDoc, getResolvedTemplateId(groupDoc));
+                                          if (writableKey) {
+                                            return (
+                                              <button
+                                                type='button'
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleOpenWritableForm(writableKey);
+                                                }}
+                                                className='p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors mr-1'
+                                                title='작성폼 열기'
+                                                aria-label='작성폼 열기'
+                                              >
+                                                <Edit2 size={14} />
+                                              </button>
+                                            );
+                                          }
+                                          return null;
+                                        })()}
+                                        {getResolvedTemplateId(groupDoc) && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              downloadTemplate(
+                                                getResolvedTemplateId(
+                                                  groupDoc,
+                                                )!,
+                                              );
+                                            }}
+                                            className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                                            title="서식 다운로드"
+                                          >
+                                            <Download size={14} />
+                                          </button>
+                                        )}
+                                        <label
+                                          className="cursor-pointer p-1 text-green-600 hover:bg-green-50 dark:hover:bg-green-900/30 rounded transition-colors ml-1"
+                                          title="파일 업로드"
+                                        >
+                                          <Upload size={14} />
+                                          <input
+                                            type="file"
+                                            className="hidden"
+                                            onChange={(e) =>
+                                              handleSpecificFileUpload(
+                                                e,
+                                                groupDoc.text,
+                                              )
+                                            }
+                                            disabled={isUploading}
+                                          />
+                                        </label>
+                                        {(() => {
+                                          const isPassport = groupDoc.text.includes("여권") && !groupDoc.text.includes("사진");
+                                          const isArc = groupDoc.text.includes("외국인등록증");
+                                          if (formData.customerId && (isPassport || isArc)) {
+                                            return (
+                                              <button
+                                                type="button"
+                                                onClick={async (e) => {
+                                                  e.stopPropagation();
+                                                  const type = isPassport ? "passport" : "alien_registration_card";
+                                                  const q = query(
+                                                    collection(db, "customer_documents"),
+                                                    where("customerId", "==", formData.customerId),
+                                                    where("documentType", "==", type),
+                                                    orderBy("uploadedAt", "desc")
+                                                  );
+                                                  const snap = await getDocs(q);
+                                                  const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as CustomerDocument[];
+                                                  setDocHistoryModal({
+                                                    isOpen: true,
+                                                    documentType: type,
+                                                    docs
+                                                  });
+                                                }}
+                                                className="p-1 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded transition-colors ml-1"
+                                                title="문서 이력 보기"
+                                              >
+                                                <History size={14} />
+                                              </button>
+                                            );
+                                          }
+                                          return null;
+                                        })()}
+                                      </div>
+                                    ))}
+                                      </div>
+                                  </li>
+                                );
+                              } else {
+                                if (docItem.isHeader) {
+                                  const pathText = getRequirementPath(docItem.requiredIfGroupId);
+                                  return (
+                                    <li
+                                      key={docItem.id}
+                                      className="w-full pt-4 pb-1.5 mt-3 border-b border-neutral-200/60 dark:border-neutral-800/60 list-none"
+                                    >
+                                      <div className="flex flex-col gap-0.5">
+                                        <div className="flex items-center gap-2 font-bold text-neutral-800 dark:text-neutral-100 text-[11px]">
+                                          <div className="w-1.5 h-3.5 bg-emerald-500 dark:bg-emerald-600 rounded-sm shrink-0" />
+                                          <span>{docItem.text}</span>
+                                        </div>
+                                        {pathText && (
+                                          <div className="text-[10px] text-neutral-400 dark:text-neutral-500 font-medium pl-3.5">
+                                            {pathText}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </li>
+                                  );
+                                }
+                                return (
+                                  <li
+                                    key={docItem.id}
+                                    className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        progress?.requiredDocuments?.includes(
+                                          docItem.id,
+                                        ) || false
+                                      }
+                                      onChange={(e) => {
+                                            // @ts-ignore
+if (typeof isAccordion !== 'undefined' && isAccordion) {
+                                              setExpandedReqGroups(prev => {
+                                                const next = new Set(prev);
+                                                // @ts-ignore
+if (typeof req !== 'undefined' && req.groupId) next.delete(req.groupId);
+                                                // @ts-ignore
+if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.groupId);
+                                                return next;
+                                              });
+                                            }
+                                            const newDocs = e.target.checked
+                                          ? [
+                                              ...(progress?.requiredDocuments ||
+                                                []),
+                                              docItem.id,
+                                            ]
+                                          : (
+                                              progress?.requiredDocuments || []
+                                            ).filter((id) => id !== docItem.id);
+                                        onProgressUpdate({
+                                          ...progress,
+                                          requiredDocuments: newDocs,
+                                        });
+                                      }}
+                                      disabled={isDeletedFlag}
+                                      className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    />
+                                    {renderItemText(docItem)}
+
+                                    {( () => {
+                                      const writableKey = getWritableTemplateKey(docItem, getResolvedTemplateId(docItem));
+                                      if (writableKey) {
+                                        return (
+                                          <button
+                                            type='button'
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleOpenWritableForm(writableKey);
+                                            }}
+                                            className='p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors mr-1'
+                                            title='작성폼 열기'
+                                            aria-label='작성폼 열기'
+                                          >
+                                            <Edit2 size={14} />
+                                          </button>
+                                        );
+                                      }
+                                      return null;
+                                    })()}
+                                    {getResolvedTemplateId(docItem) && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          downloadTemplate(
+                                            getResolvedTemplateId(docItem)!,
+                                          );
+                                        }}
+                                        className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                                        title="서식 다운로드"
+                                      >
+                                        <Download size={14} />
+                                      </button>
+                                    )}
+                                    <label
+                                      className="cursor-pointer p-1 text-green-600 hover:bg-green-50 dark:hover:bg-green-900/30 rounded transition-colors ml-1"
+                                      title="파일 업로드"
+                                    >
+                                      <Upload size={14} />
+                                      <input
+                                        type="file"
+                                        className="hidden"
+                                        onChange={(e) =>
+                                          handleSpecificFileUpload(
+                                            e,
+                                            docItem.text,
+                                          )
+                                        }
+                                        disabled={isUploading}
+                                      />
+                                    </label>
+                                    {(() => {
+                                      const isPassport = docItem.text.includes("여권") && !docItem.text.includes("사진");
+                                      const isArc = docItem.text.includes("외국인등록증");
+                                      if (formData.customerId && (isPassport || isArc)) {
+                                        return (
+                                          <button
+                                            type="button"
+                                            onClick={async (e) => {
+                                              e.stopPropagation();
+                                              const type = isPassport ? "passport" : "alien_registration_card";
+                                              const q = query(
+                                                collection(db, "customer_documents"),
+                                                where("customerId", "==", formData.customerId),
+                                                where("documentType", "==", type),
+                                                orderBy("uploadedAt", "desc")
+                                              );
+                                              const snap = await getDocs(q);
+                                              const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as CustomerDocument[];
+                                              setDocHistoryModal({
+                                                isOpen: true,
+                                                documentType: type,
+                                                docs
+                                              });
+                                            }}
+                                            className="p-1 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded transition-colors ml-1"
+                                            title="문서 이력 보기"
+                                          >
+                                            <History size={14} />
+                                          </button>
+                                        );
+                                      }
+                                      return null;
+                                    })()}
+                                  </li>
+                                );
+                              }
+                            })}
+                          </>
+                        );
+                      })()}
+                    </ul>
+                  </div>
+                )}
+
+                {sortedDocs.some((d) => !d.isMandatory) && (
+                  <div className="space-y-2">
+                    <div className="text-[10px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
+                      선택 서류
+                    </div>
+                    <ul className="space-y-1.5">
+                      {(() => {
+                        const activeGroupIds = calculateActiveGroupIds(
+                          reqs || [],
+                          progress?.requirements || [],
+                        );
+                        const renderedGroups = new Set<string>();
+                        return (
+                          <>
+                            {buildHierarchy(sortedDocs).map((docItem) => { // optional
+                              if (docItem.isMandatory) return null;
+                              if (
+                                !checkVisibility(
+                                  docItem.requiredIfGroupId,
+                                  activeGroupIds,
+                                )
+                              )
+                                return null;
+
+                              if (docItem.groupId) {
+                                if (renderedGroups.has(docItem.groupId))
+                                  return null;
+                                renderedGroups.add(docItem.groupId);
+                                const groupItems = sortedDocs.filter(
+                                  (d) =>
+                                    d.groupId === docItem.groupId &&
+                                    !d.isMandatory &&
+                                    checkVisibility(
+                                      d.requiredIfGroupId,
+                                      activeGroupIds,
+                                    ),
+                                );
+                                if (groupItems.length === 0) return null;
+                                const isGroupChecked = groupItems.some((item) => progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id));
+                                const isAccordion = !docItem.groupId?.startsWith("+");
+                                const isExpanded = isAccordion ? (expandedReqGroups.has(docItem.groupId) || !isGroupChecked) : true;
+                                return (
+                                  <li
+                                    key={docItem.groupId}
+                                    className={cn(
+                                      "p-2 rounded-lg border space-y-1.5",
+                                      docItem.groupId?.startsWith("+")
+                                        ? "bg-amber-50/50 dark:bg-amber-900/10 border-amber-200 dark:border-amber-900/30"
+                                        : "bg-neutral-50/50 dark:bg-neutral-900/10 border-neutral-200 dark:border-neutral-800",
+                                    )}
+                                  >
+                                    <div
+                                      className={cn(
+                                        "text-[9px] font-bold mb-1 w-full text-left flex items-center justify-between", isAccordion && "cursor-pointer",
+                                        docItem.groupId?.startsWith("+")
+                                          ? "text-amber-600 dark:text-amber-400"
+                                          : "text-neutral-500 dark:text-neutral-400",
+                                      )}
+                                      onClick={() => { if (isAccordion) setExpandedReqGroups(prev => { const next = new Set(prev); if (next.has(docItem.groupId!)) next.delete(docItem.groupId!); else next.add(docItem.groupId!); return next; }) }}
+                                    >
+                                      <div className="flex items-center gap-1 flex-1"><Info size={10} />{" "}
+                                      {docItem.groupId?.startsWith("+")
+                                        ? `모두 선택 (${docItem.groupId.substring(1)})`
+                                        : `다음 중 하나 선택 (${docItem.groupId})`}
+                                      </div>{isAccordion && (
+                                        <ChevronDown size={12} className={cn("transition-transform duration-200", isExpanded && "rotate-180")} />
+                                      )}
+                                    </div>
+                                    <div className="space-y-1.5">
+                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupDoc) => (
+                                      <div
+                                        key={groupDoc.id}
+                                        className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
+                                      >
+                                        <input
+                                          type="checkbox"
+                                          checked={
+                                            progress?.requiredDocuments?.includes(
+                                              groupDoc.id,
+                                            ) || false
+                                          }
+                                          onChange={(e) => {
+                                            // @ts-ignore
+if (typeof isAccordion !== 'undefined' && isAccordion) {
+                                              setExpandedReqGroups(prev => {
+                                                const next = new Set(prev);
+                                                // @ts-ignore
+if (typeof req !== 'undefined' && req.groupId) next.delete(req.groupId);
+                                                // @ts-ignore
+if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.groupId);
+                                                return next;
+                                              });
+                                            }
+                                            const newDocs = e.target.checked
+                                              ? [
+                                                  ...(progress?.requiredDocuments ||
+                                                    []),
+                                                  groupDoc.id,
+                                                ]
+                                              : (
+                                                  progress?.requiredDocuments ||
+                                                  []
+                                                ).filter(
+                                                  (id) => id !== groupDoc.id,
+                                                );
+                                            onProgressUpdate({
+                                              ...progress,
+                                              requiredDocuments: newDocs,
+                                            });
+                                          }}
+                                          disabled={isDeletedFlag}
+                                          className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                        />
+                                        {renderItemText(groupDoc)}
+
+                                        {( () => {
+                                          const writableKey = getWritableTemplateKey(groupDoc, getResolvedTemplateId(groupDoc));
+                                          if (writableKey) {
+                                            return (
+                                              <button
+                                                type='button'
+                                                onClick={(e) => {
+                                                  e.stopPropagation();
+                                                  handleOpenWritableForm(writableKey);
+                                                }}
+                                                className='p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors mr-1'
+                                                title='작성폼 열기'
+                                                aria-label='작성폼 열기'
+                                              >
+                                                <Edit2 size={14} />
+                                              </button>
+                                            );
+                                          }
+                                          return null;
+                                        })()}
+                                        {getResolvedTemplateId(groupDoc) && (
+                                          <button
+                                            type="button"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              downloadTemplate(
+                                                getResolvedTemplateId(
+                                                  groupDoc,
+                                                )!,
+                                              );
+                                            }}
+                                            className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                                            title="서식 다운로드"
+                                          >
+                                            <Download size={14} />
+                                          </button>
+                                        )}
+                                        <label
+                                          className="cursor-pointer p-1 text-green-600 hover:bg-green-50 dark:hover:bg-green-900/30 rounded transition-colors ml-1"
+                                          title="파일 업로드"
+                                        >
+                                          <Upload size={14} />
+                                          <input
+                                            type="file"
+                                            className="hidden"
+                                            onChange={(e) =>
+                                              handleSpecificFileUpload(
+                                                e,
+                                                groupDoc.text,
+                                              )
+                                            }
+                                            disabled={isUploading}
+                                          />
+                                        </label>
+                                        {(() => {
+                                          const isPassport = groupDoc.text.includes("여권") && !groupDoc.text.includes("사진");
+                                          const isArc = groupDoc.text.includes("외국인등록증");
+                                          if (formData.customerId && (isPassport || isArc)) {
+                                            return (
+                                              <button
+                                                type="button"
+                                                onClick={async (e) => {
+                                                  e.stopPropagation();
+                                                  const type = isPassport ? "passport" : "alien_registration_card";
+                                                  const q = query(
+                                                    collection(db, "customer_documents"),
+                                                    where("customerId", "==", formData.customerId),
+                                                    where("documentType", "==", type),
+                                                    orderBy("uploadedAt", "desc")
+                                                  );
+                                                  const snap = await getDocs(q);
+                                                  const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as CustomerDocument[];
+                                                  setDocHistoryModal({
+                                                    isOpen: true,
+                                                    documentType: type,
+                                                    docs
+                                                  });
+                                                }}
+                                                className="p-1 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded transition-colors ml-1"
+                                                title="문서 이력 보기"
+                                              >
+                                                <History size={14} />
+                                              </button>
+                                            );
+                                          }
+                                          return null;
+                                        })()}
+                                      </div>
+                                    ))}
+                                      </div>
+                                  </li>
+                                );
+                              } else {
+                                if (docItem.isHeader) {
+                                  const pathText = getRequirementPath(docItem.requiredIfGroupId);
+                                  return (
+                                    <li
+                                      key={docItem.id}
+                                      className="w-full pt-4 pb-1.5 mt-3 border-b border-neutral-200/60 dark:border-neutral-800/60 list-none"
+                                    >
+                                      <div className="flex flex-col gap-0.5">
+                                        <div className="flex items-center gap-2 font-bold text-neutral-800 dark:text-neutral-100 text-[11px]">
+                                          <div className="w-1.5 h-3.5 bg-emerald-500 dark:bg-emerald-600 rounded-sm shrink-0" />
+                                          <span>{docItem.text}</span>
+                                        </div>
+                                        {pathText && (
+                                          <div className="text-[10px] text-neutral-400 dark:text-neutral-500 font-medium pl-3.5">
+                                            {pathText}
+                                          </div>
+                                        )}
+                                      </div>
+                                    </li>
+                                  );
+                                }
+                                return (
+                                  <li
+                                    key={docItem.id}
+                                    className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
+                                  >
+                                    <input
+                                      type="checkbox"
+                                      checked={
+                                        progress?.requiredDocuments?.includes(
+                                          docItem.id,
+                                        ) || false
+                                      }
+                                      onChange={(e) => {
+                                            // @ts-ignore
+if (typeof isAccordion !== 'undefined' && isAccordion) {
+                                              setExpandedReqGroups(prev => {
+                                                const next = new Set(prev);
+                                                // @ts-ignore
+if (typeof req !== 'undefined' && req.groupId) next.delete(req.groupId);
+                                                // @ts-ignore
+if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.groupId);
+                                                return next;
+                                              });
+                                            }
+                                            const newDocs = e.target.checked
+                                          ? [
+                                              ...(progress?.requiredDocuments ||
+                                                []),
+                                              docItem.id,
+                                            ]
+                                          : (
+                                              progress?.requiredDocuments || []
+                                            ).filter((id) => id !== docItem.id);
+                                        onProgressUpdate({
+                                          ...progress,
+                                          requiredDocuments: newDocs,
+                                        });
+                                      }}
+                                      disabled={isDeletedFlag}
+                                      className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                                    />
+                                    {renderItemText(docItem)}
+
+                                    {( () => {
+                                      const writableKey = getWritableTemplateKey(docItem, getResolvedTemplateId(docItem));
+                                      if (writableKey) {
+                                        return (
+                                          <button
+                                            type='button'
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleOpenWritableForm(writableKey);
+                                            }}
+                                            className='p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors mr-1'
+                                            title='작성폼 열기'
+                                            aria-label='작성폼 열기'
+                                          >
+                                            <Edit2 size={14} />
+                                          </button>
+                                        );
+                                      }
+                                      return null;
+                                    })()}
+                                    {getResolvedTemplateId(docItem) && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => {
+                                          e.stopPropagation();
+                                          downloadTemplate(
+                                            getResolvedTemplateId(docItem)!,
+                                          );
+                                        }}
+                                        className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                                        title="서식 다운로드"
+                                      >
+                                        <Download size={14} />
+                                      </button>
+                                    )}
+                                    <label
+                                      className="cursor-pointer p-1 text-green-600 hover:bg-green-50 dark:hover:bg-green-900/30 rounded transition-colors ml-1"
+                                      title="파일 업로드"
+                                    >
+                                      <Upload size={14} />
+                                      <input
+                                        type="file"
+                                        className="hidden"
+                                        onChange={(e) =>
+                                          handleSpecificFileUpload(
+                                            e,
+                                            docItem.text,
+                                          )
+                                        }
+                                        disabled={isUploading}
+                                      />
+                                    </label>
+                                    {(() => {
+                                      const isPassport = docItem.text.includes("여권") && !docItem.text.includes("사진");
+                                      const isArc = docItem.text.includes("외국인등록증");
+                                      if (formData.customerId && (isPassport || isArc)) {
+                                        return (
+                                          <button
+                                            type="button"
+                                            onClick={async (e) => {
+                                              e.stopPropagation();
+                                              const type = isPassport ? "passport" : "alien_registration_card";
+                                              const q = query(
+                                                collection(db, "customer_documents"),
+                                                where("customerId", "==", formData.customerId),
+                                                where("documentType", "==", type),
+                                                orderBy("uploadedAt", "desc")
+                                              );
+                                              const snap = await getDocs(q);
+                                              const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as CustomerDocument[];
+                                              setDocHistoryModal({
+                                                isOpen: true,
+                                                documentType: type,
+                                                docs
+                                              });
+                                            }}
+                                            className="p-1 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded transition-colors ml-1"
+                                            title="문서 이력 보기"
+                                          >
+                                            <History size={14} />
+                                          </button>
+                                        );
+                                      }
+                                      return null;
+                                    })()}
+                                  </li>
+                                );
+                              }
+                            })}
+                          </>
+                        );
+                      })()}
+                    </ul>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        ) : null}
+      </>
+    );
+  };
+  const isPermanentDelete = React.useMemo(() => {
+    if (!deleteConfirmId) return false;
+    const task = tasks.find((t) => t.id === deleteConfirmId);
+    return task?.isDeleted === true;
+  }, [deleteConfirmId, tasks]);
+
+  const currentContractTask = React.useMemo(() => {
+    if (!selectedTask) return null;
+    return tasks.find((t) => t.id === selectedTask.id) || selectedTask;
+  }, [selectedTask, tasks]);
+
+  return (
+    <div className="space-y-6">
+      {/* Header Actions */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="flex flex-1 gap-4 max-w-3xl">
+          <div className="relative">
+            <Filter
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
+              size={16}
+            />
+            <select
+              className="pl-9 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none appearance-none text-sm font-medium dark:text-neutral-300"
+              value={filterType}
+              onChange={(e) => setFilterType(e.target.value)}
+            >
+              <option value="all">전체 유형</option>
+              {TASK_TYPES.map((t) => (
+                <option key={t} value={t}>
+                  {t}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="relative">
+            <Filter
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
+              size={16}
+            />
+            <select
+              className="pl-9 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none appearance-none text-sm font-medium dark:text-neutral-300"
+              value={filterStatus}
+              onChange={(e) => setFilterStatus(e.target.value)}
+            >
+              <option value="all">전체 상태</option>
+              {STATUS_STEPS.map((s) => (
+                <option key={s} value={s}>
+                  {STATUS_LABELS[s]}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="relative flex-1">
+            <Search
+              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
+              size={18}
+            />
+            <input
+              type="text"
+              placeholder="고객명, 업무명으로 검색..."
+              className="w-full pl-10 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-sm dark:text-white dark:placeholder:text-neutral-600"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+          </div>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            onClick={exportToExcel}
+            title="엑셀 다운로드"
+            className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
+          >
+            <Download size={20} />
+          </button>
+          <button
+            onClick={() => handleOpenModal()}
+            className="flex items-center justify-center gap-2 bg-blue-600 text-white font-semibold py-2 px-6 rounded-xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200 dark:shadow-none"
+          >
+            <Plus size={20} />
+            신규 업무 등록
+          </button>
+        </div>
+      </div>
+
+      {/* Task List */}
+      <div className="space-y-4">
+        {filteredTasks.map((task) => (
+          <motion.div
+            layout
+            key={task.id}
+            onClick={() => handleOpenModal(task, true)}
+            className={cn(
+              "bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-all group relative cursor-pointer",
+              task.isDeleted && "opacity-60 grayscale-[0.5]",
+            )}
+          >
+            {task.isDeleted && (
+              <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+                <div className="bg-rose-500/10 text-rose-600 px-4 py-2 rounded-full font-bold text-sm border border-rose-500/20 backdrop-blur-sm flex items-center gap-2 pointer-events-auto">
+                  삭제된 업무
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRestore(task.id);
+                    }}
+                    className="ml-1 p-1.5 hover:bg-rose-500/20 rounded-full transition-colors"
+                    title="복구하기"
+                  >
+                    <RotateCcw size={14} />
+                  </button>
+                  <button
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDeleteConfirmId(task.id);
+                    }}
+                    className="p-1.5 hover:bg-rose-500/20 rounded-full transition-colors text-rose-600"
+                    title="영구 삭제하기"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                </div>
+              </div>
+            )}
+            <div className="flex flex-col lg:flex-row lg:items-center gap-6">
+              {/* Basic Info */}
+              <div className="flex-1 min-w-0">
+                <div className="flex flex-wrap items-center gap-2 mb-2">
+                  {task.serialNumber && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400">
+                      {task.serialNumber}
+                    </span>
+                  )}
+                  <span
+                    className={cn(
+                      "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase",
+                      task.isDeleted
+                        ? "bg-neutral-100 text-neutral-400"
+                        : STATUS_COLORS[task.status],
+                    )}
+                  >
+                    {STATUS_LABELS[task.status]}
+                  </span>
+                  {task.customerType === "foreigner" && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
+                      외국인 {task.visaType && `(${task.visaType})`}
+                    </span>
+                  )}
+                  <span className="text-xs text-neutral-400 dark:text-neutral-500 font-medium">
+                    {task.status === "contract" ? "계약일" : "접수일"}:{" "}
+                    {formatDate(
+                      task.status === "contract"
+                        ? task.contractDate
+                        : task.receptionDate || task.contractDate,
+                    )}
+                  </span>
+                </div>
+                <h3
+                  className={cn(
+                    "text-lg font-bold truncate dark:text-white",
+                    task.isDeleted && "line-through",
+                  )}
+                >
+                  {task.type}
+                  {task.taskContent && (
+                    <span className="text-sm font-normal text-neutral-500 dark:text-neutral-400 ml-2">
+                      | {task.taskContent}
+                    </span>
+                  )}
+                </h3>
+                <div className="flex flex-col gap-1 mt-1">
+                  <p className="text-sm text-neutral-700 dark:text-neutral-300 font-bold flex items-center gap-2">
+                    <User
+                      size={14}
+                      className="text-neutral-400 dark:text-neutral-500"
+                    />{" "}
+                    {task.customerName}
+                  </p>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
+                    <Phone
+                      size={12}
+                      className="text-neutral-400 dark:text-neutral-500"
+                    />{" "}
+                    {task.customerContact}
+                  </p>
+                  {task.customerType === "foreigner" && task.stayEndDate && (
+                    <p className="text-[10px] text-amber-600 dark:text-amber-400 font-medium flex items-center gap-2 mt-1">
+                      <Clock size={10} /> 체류만료:{" "}
+                      {formatDate(task.stayEndDate)}
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {/* Progress Bar */}
+              <div className="flex-[1.5] space-y-3">
+                <div className="space-y-1">
+                  <div className="flex justify-between text-[10px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
+                    {STATUS_STEPS.map((step, i) => (
+                      <span
+                        key={step}
+                        className={cn(
+                          STATUS_STEPS.indexOf(task.status) >= i
+                            ? "text-blue-600 dark:text-blue-400"
+                            : "",
+                        )}
+                      >
+                        {STATUS_LABELS[step]}
+                      </span>
+                    ))}
+                  </div>
+                  <div className="h-2 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden relative">
+                    <motion.div
+                      initial={{ width: 0 }}
+                      animate={{ width: getProgressWidth(task.status) }}
+                      className="h-full bg-blue-600 dark:bg-blue-500 rounded-full shadow-[0_0_10px_rgba(37,99,235,0.3)]"
+                    />
+                  </div>
+                </div>
+
+                {/* Requirements Progress Bar */}
+                {(() => {
+                  const checkedRequirementGroupIds = (task.requirements || [])
+                    .filter((r) =>
+                      (task.checklistProgress?.requirements || []).includes(
+                        r.id,
+                      ),
+                    )
+                    .flatMap(
+                      (r) =>
+                        [r.groupId, r.text.trim()].filter(Boolean) as string[],
+                    );
+
+                  const { total, percentage } = calculateProgress(
+                    task.requirements || [],
+                    task.checklistProgress?.requirements || [],
+                    checkedRequirementGroupIds,
+                  );
+
+                  if (total === 0) return null;
+
+                  return (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[10px] font-bold text-neutral-500 dark:text-neutral-400">
+                        <span>요건 충족률</span>
+                        <span>{percentage}%</span>
+                      </div>
+                      <div className="h-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
+                        <motion.div
+                          initial={{ width: 0 }}
+                          animate={{ width: `${percentage}%` }}
+                          className="h-full bg-blue-500 dark:bg-blue-600 rounded-full"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Document Preparation Progress Bar */}
+                {(() => {
+                  const checkedRequirementGroupIds = (task.requirements || [])
+                    .filter((r) =>
+                      (task.checklistProgress?.requirements || []).includes(
+                        r.id,
+                      ),
+                    )
+                    .flatMap(
+                      (r) =>
+                        [r.groupId, r.text.trim()].filter(Boolean) as string[],
+                    );
+
+                  const { total, percentage } = calculateProgress(
+                    task.requiredDocuments || [],
+                    task.checklistProgress?.requiredDocuments || [],
+                    checkedRequirementGroupIds,
+                  );
+
+                  if (total === 0) return null;
+
+                  return (
+                    <div className="space-y-1">
+                      <div className="flex justify-between text-[10px] font-bold text-neutral-500 dark:text-neutral-400">
+                        <span>제출서류 준비율</span>
+                        <span>{percentage}%</span>
+                      </div>
+                      <div className="h-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
+                        <motion.div
+                          initial={{ width: 0 }}
+                          animate={{ width: `${percentage}%` }}
+                          className="h-full bg-emerald-500 dark:bg-emerald-500 rounded-full"
+                        />
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Payment Info */}
+              <div className="flex-1 bg-neutral-50 dark:bg-neutral-800/50 p-3 rounded-xl space-y-1">
+                <div className="flex justify-between text-xs">
+                  <span className="text-neutral-500 dark:text-neutral-400">
+                    총 수임료:
+                  </span>
+                  <span className="font-bold text-neutral-900 dark:text-neutral-100">
+                    {formatCurrency(task.totalFee || 0)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-neutral-500 dark:text-neutral-400">
+                    계약금:
+                  </span>
+                  <span
+                    className={cn(
+                      "font-bold",
+                      task.isDownPaymentPaid
+                        ? "text-green-600 dark:text-green-400"
+                        : "text-red-500 dark:text-red-400",
+                    )}
+                  >
+                    {formatCurrency(task.downPayment)}
+                  </span>
+                </div>
+                <div className="flex justify-between text-xs">
+                  <span className="text-neutral-500 dark:text-neutral-400">
+                    잔금:
+                  </span>
+                  <span
+                    className={cn(
+                      "font-bold",
+                      task.isBalancePaid
+                        ? "text-green-600 dark:text-green-400"
+                        : "text-red-500 dark:text-red-400",
+                    )}
+                  >
+                    {formatCurrency(task.balance)}
+                  </span>
+                </div>
+              </div>
+
+              {/* Actions */}
+              <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
+                {canEditTask(task) && (
+                  <>
+                    <button
+                      onClick={() => handleOpenModal(task)}
+                      className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 dark:text-neutral-400"
+                    >
+                      <Edit2 size={18} />
+                    </button>
+                    <button
+                      onClick={() => setDeleteConfirmId(task.id)}
+                      className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-red-500 dark:text-red-400"
+                    >
+                      <Trash2 size={18} />
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </motion.div>
+        ))}
+      </div>
+
+      {/* Task Form Modal */}
+      <AnimatePresence>
+        {isModalOpen && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-4xl rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800"
+            >
+              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <h3 className="text-xl font-bold dark:text-white flex items-center gap-3">
+                  {isReadOnly
+                    ? "업무 정보 상세"
+                    : selectedTask
+                      ? "업무 정보 수정"
+                      : "신규 업무 등록"}
+                  {formData.serialNumber && (
+                    <span className="text-xs px-2 py-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 rounded-lg font-mono">
+                      {formData.serialNumber}
+                    </span>
+                  )}
+                </h3>
+                <div className="flex items-center gap-3">
+                  {isReadOnly &&
+                    selectedTask &&
+                    !formData.isDeleted &&
+                    canEditTask(selectedTask) && (
+                      <button
+                        type="button"
+                        onClick={() => setIsReadOnly(false)}
+                        className="flex items-center gap-2 px-6 py-2.5 bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400 rounded-xl font-bold text-sm hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors whitespace-nowrap min-w-[120px] justify-center"
+                      >
+                        <Edit2 size={16} />
+                        수정하기
+                      </button>
+                    )}
+                  {selectedTask && canEditTask(selectedTask) && (
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setIsContractModalOpen(true)}
+                        className="flex items-center gap-2 px-6 py-2.5 bg-indigo-50 text-indigo-600 dark:bg-indigo-900/20 dark:text-indigo-400 rounded-xl font-bold text-sm hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors whitespace-nowrap min-w-[150px] justify-center"
+                      >
+                        <FileText size={16} />
+                        위임계약서 작성
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (selectedTask && onNavigateToLogs) {
+                            onNavigateToLogs(selectedTask.id);
+                            setIsModalOpen(false);
+                          } else {
+                            setToast({
+                              message:
+                                "업무처리부 탭으로 이동하여 작성해주세요.",
+                              type: "info",
+                            });
+                          }
+                        }}
+                        className="flex items-center gap-2 px-6 py-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl font-bold text-sm hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors whitespace-nowrap min-w-[150px] justify-center"
+                      >
+                        <FileText size={16} />
+                        업무처리부 작성
+                      </button>
+                    </div>
+                  )}
+                  <button
+                    onClick={handleCancel}
+                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+              </div>
+              <form
+                onSubmit={handleSubmit}
+                onDragOver={handleDragOver}
+                onDragLeave={handleDragLeave}
+                onDrop={handleDrop}
+                className="p-6 space-y-6 max-h-[80vh] overflow-y-auto relative"
+              >
+                {isDragging && !isReadOnly && (
+                  <div className="absolute inset-0 z-50 bg-blue-500/10 backdrop-blur-[2px] border-2 border-dashed border-blue-500 m-2 rounded-3xl flex flex-col items-center justify-center pointer-events-none">
+                    <div className="bg-white dark:bg-neutral-900 p-4 rounded-full shadow-xl mb-4">
+                      <Plus
+                        size={32}
+                        className="text-blue-500 animate-bounce"
+                      />
+                    </div>
+                    <p className="text-lg font-bold text-blue-600 dark:text-blue-400">
+                      여기에 파일을 드롭하여 업로드
+                    </p>
+                    <p className="text-sm text-blue-500/70">
+                      최대 1GB까지 지원
+                    </p>
+                  </div>
+                )}
+                {formData.isDeleted && (
+                  <div className="bg-rose-50 dark:bg-rose-900/20 border border-rose-100 dark:border-rose-800 p-4 rounded-2xl flex items-center gap-3 text-rose-600 dark:text-rose-400">
+                    <AlertCircle size={20} />
+                    <p className="text-sm font-bold">
+                      이 업무는 삭제 처리되어 수정이 불가능합니다.
+                    </p>
+                  </div>
+                )}
+
+                {formData.customerId && (customerNewerDocAlerts.passport || customerNewerDocAlerts.alien_registration_card) && (
+                  <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 p-4 rounded-2xl space-y-3 text-amber-800 dark:text-amber-400">
+                    <div className="flex items-start gap-3">
+                      <AlertCircle size={20} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-500" />
+                      <div className="space-y-1">
+                        <p className="text-sm font-bold">
+                          고객 최신 서류 업데이트 알림
+                        </p>
+                        <p className="text-xs text-amber-700/90 dark:text-amber-400/90 leading-relaxed">
+                          현재 업무에 연결된 서류보다 더 최신의 고객 공통서류가 등록되어 있습니다. 업무에 반영하거나 최신 상태를 확인하십시오.
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                      {customerNewerDocAlerts.passport && (
+                        <div className="p-3 bg-white dark:bg-neutral-900/60 rounded-xl border border-amber-100 dark:border-neutral-800/80 flex flex-col justify-between gap-2.5">
+                          <div>
+                            <span className="px-2 py-0.5 text-[9px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 rounded">여권</span>
+                            <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 mt-1.5 break-all">
+                              {customerNewerDocAlerts.passport.fileName}
+                            </p>
+                            <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
+                              버전: {customerNewerDocAlerts.passport.version} (현재 연결: v{formData.linkedDocuments?.passport?.version || "없음"})
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateTaskDocumentLink("passport", customerNewerDocAlerts.passport!.id, customerNewerDocAlerts.passport!.version)}
+                            className="w-full py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600 text-white rounded-lg transition-colors text-center"
+                          >
+                            최신 버전으로 업데이트
+                          </button>
+                        </div>
+                      )}
+
+                      {customerNewerDocAlerts.alien_registration_card && (
+                        <div className="p-3 bg-white dark:bg-neutral-900/60 rounded-xl border border-amber-100 dark:border-neutral-800/80 flex flex-col justify-between gap-2.5">
+                          <div>
+                            <span className="px-2 py-0.5 text-[9px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 rounded">외국인등록증</span>
+                            <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 mt-1.5 break-all">
+                              {customerNewerDocAlerts.alien_registration_card.fileName}
+                            </p>
+                            <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
+                              버전: {customerNewerDocAlerts.alien_registration_card.version} (현재 연결: v{formData.linkedDocuments?.alien_registration_card?.version || "없음"})
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleUpdateTaskDocumentLink("alien_registration_card", customerNewerDocAlerts.alien_registration_card!.id, customerNewerDocAlerts.alien_registration_card!.version)}
+                            className="w-full py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600 text-white rounded-lg transition-colors text-center"
+                          >
+                            최신 버전으로 업데이트
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div
+                  className={cn(
+                    "space-y-6",
+                    (formData.isDeleted || isReadOnly) && "opacity-90",
+                  )}
+                >
+                  {/* Customer Details Section */}
+                  <div className="space-y-6">
+                    <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
+                      <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
+                        <User size={18} /> 고객 기본 정보
+                      </h4>
+                      <div className="flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl">
+                        <button
+                          type="button"
+                          disabled={formData.isDeleted || isReadOnly}
+                          onClick={() =>
+                            setFormData({
+                              ...formData,
+                              customerType: "domestic",
+                            })
+                          }
+                          className={cn(
+                            "px-4 py-1.5 text-xs font-bold rounded-lg transition-all",
+                            formData.customerType === "domestic"
+                              ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                              : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200",
+                          )}
+                        >
+                          내국인
+                        </button>
+                        <button
+                          type="button"
+                          disabled={formData.isDeleted || isReadOnly}
+                          onClick={() =>
+                            setFormData({
+                              ...formData,
+                              customerType: "foreigner",
+                            })
+                          }
+                          className={cn(
+                            "px-4 py-1.5 text-xs font-bold rounded-lg transition-all",
+                            formData.customerType === "foreigner"
+                              ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                              : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200",
+                          )}
+                        >
+                          외국인
+                        </button>
+                      </div>
+                    </div>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-5">
+                      <div className="space-y-1.5 relative">
+                        <div className="relative text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center gap-1.5 flex-wrap w-full min-h-[24px]">
+                          <label>고객명</label>
+                          {formData.customerType === "foreigner" && !isReadOnly && (
+                            <div className="absolute right-0 top-0 bottom-0 flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => document.getElementById("passport-upload-input")?.click()}
+                                className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium transition-all cursor-pointer ${passportFile ? "text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30" : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
+                                aria-pressed={!!passportFile}
+                                title={passportFile ? "여권 선택됨" : "여권 선택"}
+                              >
+                                <Plus size={12} /> 여권
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setShowResidenceCardModal(true)}
+                                className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium transition-all cursor-pointer text-neutral-400 dark:text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800`}
+                                title="등록증 추가"
+                              >
+                                <Plus size={12} /> 등록증
+                              </button>
+                            </div>
+                          )}
+                          {formData.customerId && (
+                            <>
+                              <span className="text-[9px] text-emerald-600 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 rounded font-bold shrink-0">
+                                기존 고객 연결됨
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFormData(prev => ({
+                                    ...prev,
+                                    customerId: undefined,
+                                  }));
+                                  setIsNewCustomerSelected(false);
+                                  setCustomerCandidates([]);
+                                  setToast({ message: "고객 연결이 해제되었습니다. 새로운 검색이 가능합니다.", type: "info" });
+                                }}
+                                className="text-[9px] text-red-600 bg-red-50 dark:text-red-400 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-1.5 py-0.5 rounded font-bold shrink-0 hover:bg-red-100 dark:hover:bg-red-900 transition-colors"
+                              >
+                                연결 해제
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setFormData(prev => ({
+                                    ...prev,
+                                    customerId: undefined,
+                                  }));
+                                  setIsNewCustomerSelected(false);
+                                  setCustomerCandidates([]);
+                                  setToast({ message: "다른 고객을 찾기 위해 검색을 재시작합니다.", type: "info" });
+                                }}
+                                className="text-[9px] text-blue-600 bg-blue-50 dark:text-blue-400 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-1.5 py-0.5 rounded font-bold shrink-0 hover:bg-blue-100 dark:hover:bg-blue-900 transition-colors"
+                              >
+                                다른 고객 찾기
+                              </button>
+                            </>
+                          )}
+                        </div>
+                        <div className="relative">
+                          <User
+                            className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
+                            size={16}
+                          />
+                          <input
+                            required
+                            type="text"
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
+                            placeholder=""
+                            value={formData.customerName || ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                customerName: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                        {loading && formData.customerName && formData.customerBirthDate && (
+                          <div className="absolute z-50 left-0 right-0 mt-2 p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-xl flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 font-medium">
+                            <div className="w-3.5 h-3.5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
+                            <span>고객정보를 불러오는 중입니다.</span>
+                          </div>
+                        )}
+
+                        {customerCandidates.length > 1 && !isNewCustomerSelected && (
+                          <div className="absolute z-50 left-0 right-0 mt-2 p-4 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-xl space-y-3">
+                            <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5 leading-snug">
+                              <AlertCircle size={14} className="shrink-0" />
+                              동일한 이름과 생년월일을 가진 고객이 {customerCandidates.length}명 검색되었습니다. 대상을 선택해 주세요:
+                            </p>
+                            <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
+                              {customerCandidates.map((cand) => (
+                                <button
+                                  key={cand.id}
+                                  type="button"
+                                  onClick={() => handleSelectCandidate(cand)}
+                                  className="w-full flex items-center justify-between p-2.5 text-left text-xs rounded-xl bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-900/60 dark:hover:bg-neutral-900 border border-neutral-100 dark:border-neutral-800 transition-colors"
+                                >
+                                  <div>
+                                    <span className="font-bold text-neutral-800 dark:text-neutral-200">{cand.name}</span>
+                                    <span className="ml-2 text-neutral-400">{cand.birthDate}</span>
+                                    {cand.nationality && (
+                                      <span className="ml-2 px-1.5 py-0.5 bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400 rounded-md font-medium text-[10px]">
+                                        {cand.nationality}
+                                      </span>
+                                    )}
+                                    {cand.contact && (
+                                      <span className="ml-2 px-1.5 py-0.5 bg-neutral-100 dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 rounded-md font-medium text-[10px] border border-neutral-200 dark:border-neutral-800">
+                                        {maskContact(cand.contact)}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <span className="text-[10px] text-blue-600 dark:text-blue-400 font-bold hover:underline">
+                                    연결하기 →
+                                  </span>
+                                </button>
+                              ))}
+                            </div>
+                            <div className="flex justify-end pt-1">
+                              <button
+                                type="button"
+                                onClick={handleSelectNewCustomer}
+                                className="px-3 py-1.5 text-xs font-bold text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors"
+                              >
+                                새로운 고객으로 등록
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Hidden inputs */}
+                        <input
+                          type="file"
+                          id="passport-upload-input"
+                          accept="image/jpeg, image/png, image/webp"
+                          className="hidden"
+                          onChange={(e) => {
+                            if (e.target.files && e.target.files[0]) {
+                              setPassportFile(e.target.files[0]);
+                              setOcrResult(null);
+                              setShowOcrReview(false);
+                              clearOcrTemporaryState();
+                            }
+                            e.target.value = "";
+                          }}
+                        />
+                        
+
+                        {passportFile && (
+                          <div className="mt-2 flex flex-col gap-2">
+                            {passportFile && (
+                              <div className="flex flex-col gap-1.5">
+                                <div className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-sm">
+                                  <div className="flex items-center gap-2 overflow-hidden">
+                                    <FileText size={14} className="text-blue-500 shrink-0" />
+                                    <span className="text-xs text-neutral-700 dark:text-neutral-200 truncate max-w-[200px] font-medium">
+                                      여권: {passportFile.name}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-2 shrink-0">
+                                    <button
+                                      type="button"
+                                      disabled={isOcrAnalyzing}
+                                      onClick={handleStartPassportOcr}
+                                      className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
+                                        isOcrAnalyzing
+                                          ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
+                                          : "text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30"
+                                      }`}
+                                    >
+                                      {isOcrAnalyzing ? "분석 중" : ocrResult ? "다시 분석" : "여권 분석"}
+                                    </button>
+                                    {ocrResult && (
+                                      <button
+                                        type="button"
+                                        disabled={isOcrAnalyzing}
+                                        onClick={() => setShowOcrReview(true)}
+                                        className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
+                                          isOcrAnalyzing
+                                            ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
+                                            : "text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 bg-blue-50 dark:bg-blue-950/30"
+                                        }`}
+                                      >
+                                        결과 보기
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() => document.getElementById("passport-upload-input")?.click()}
+                                      className="text-[11px] font-bold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
+                                    >
+                                      변경
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setPassportFile(null);
+                                        setOcrResult(null);
+                                        setShowOcrReview(false);
+                                        clearOcrTemporaryState();
+                                      }}
+                                      className="text-[11px] font-bold text-red-500 hover:text-red-600 dark:text-red-400 dark:hover:text-red-300 transition-colors"
+                                    >
+                                      삭제
+                                    </button>
+                                  </div>
+                                </div>
+                                <p className="text-[10px] text-neutral-500 ml-1">
+                                  여권 이미지는 브라우저 안에서만 분석되며 외부 OCR 서버로 전송되지 않습니다.
+                                </p>
+                              </div>
+                            )}
+                            
+                            
+                          </div>
+                        )}
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                          고객 연락처
+                        </label>
+                        <div className="relative">
+                          <Phone
+                            className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
+                            size={16}
+                          />
+                          <input
+                            required
+                            type="text"
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
+                            placeholder=""
+                            value={formData.customerContact || ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                customerContact: formatPhoneNumber(
+                                  e.target.value,
+                                ),
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                          고객 이메일
+                        </label>
+                        <div className="relative">
+                          <Mail
+                            className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
+                            size={16}
+                          />
+                          <input
+                            type="email"
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
+                            placeholder=""
+                            value={formData.customerEmail || ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                customerEmail: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                          생년월일
+                        </label>
+                        <div className="relative">
+                          <Baby
+                            className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
+                            size={16}
+                          />
+                          <DatePicker
+                            selected={parseDate(formData.customerBirthDate)}
+                            onChange={(date) =>
+                              setFormData({
+                                ...formData,
+                                customerBirthDate: date
+                                  ? format(date, "yyyy-MM-dd")
+                                  : "",
+                              })
+                            }
+                            disabled={formData.isDeleted || isReadOnly}
+                            dateFormat="yyyy-MM-dd"
+                            locale="ko"
+                            placeholderText="날짜 선택"
+                            showYearDropdown
+                            showMonthDropdown
+                            dropdownMode="select"
+                            yearDropdownItemNumber={100}
+                            scrollableYearDropdown
+                            className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                          성별
+                        </label>
+                        <div
+                          className={cn(
+                            "flex gap-2 p-1 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl h-[50px]",
+                            (formData.isDeleted || isReadOnly) &&
+                              "pointer-events-none opacity-80",
+                          )}
+                        >
+                          <button
+                            type="button"
+                            disabled={formData.isDeleted || isReadOnly}
+                            onClick={() =>
+                              setFormData({
+                                ...formData,
+                                customerGender: "male",
+                              })
+                            }
+                            className={cn(
+                              "flex-1 text-sm font-bold rounded-xl transition-all",
+                              formData.customerGender === "male"
+                                ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                                : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                            )}
+                          >
+                            남성
+                          </button>
+                          <button
+                            type="button"
+                            disabled={formData.isDeleted || isReadOnly}
+                            onClick={() =>
+                              setFormData({
+                                ...formData,
+                                customerGender: "female",
+                              })
+                            }
+                            className={cn(
+                              "flex-1 text-sm font-bold rounded-xl transition-all",
+                              formData.customerGender === "female"
+                                ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                                : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                            )}
+                          >
+                            여성
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                          계좌정보 (은행 / 계좌번호)
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="w-1/3 py-3 px-4 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
+                            value={formData.bankName || ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                bankName: e.target.value,
+                              })
+                            }
+                            placeholder="은행"
+                          />
+                          <input
+                            type="text"
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="flex-1 py-3 px-4 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
+                            value={formData.accountNumber || ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                accountNumber: e.target.value,
+                              })
+                            }
+                            placeholder="계좌번호"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-1.5 md:col-span-2">
+                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">
+                          주소
+                        </label>
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            className="w-24 p-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none transition-all dark:text-white"
+                            placeholder="우편번호"
+                            value={formData.customerPostalCode || ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                customerPostalCode: e.target.value,
+                              })
+                            }
+                            readOnly
+                          />
+                          <div className="relative flex-1">
+                            <MapPin
+                              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
+                              size={16}
+                            />
+                            <input
+                              type="text"
+                              disabled={formData.isDeleted || isReadOnly}
+                              className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
+                              placeholder="도로명 주소 또는 지번 주소"
+                              value={formData.customerAddress || ""}
+                              onChange={(e) =>
+                                setFormData({
+                                  ...formData,
+                                  customerAddress: e.target.value,
+                                })
+                              }
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            disabled={formData.isDeleted || isReadOnly}
+                            onClick={() => setIsPostcodeOpen(true)}
+                            className="px-4 py-3 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-all text-sm whitespace-nowrap disabled:opacity-50"
+                          >
+                            주소 검색
+                          </button>
+                        </div>
+                        <div className="relative mt-2">
+                          <input
+                            type="text"
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="w-full px-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
+                            placeholder="상세 주소 입력"
+                            value={formData.customerAddressDetail || ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                customerAddressDetail: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+
+                      {formData.customerType === "foreigner" && (
+                        <motion.div
+                          initial={{ opacity: 0, height: 0 }}
+                          animate={{ opacity: 1, height: "auto" }}
+                          className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-5 p-6 bg-amber-50/40 dark:bg-amber-900/10 rounded-3xl border border-amber-100/60 dark:border-amber-900/30"
+                        >
+                          <div className="md:col-span-2 flex items-center gap-2 mb-2">
+                            <div className="w-1.5 h-1.5 bg-amber-500 rounded-full" />
+                            <span className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-widest">
+                              외국인 체류 정보
+                            </span>
+                          </div>
+
+                          <div
+                            className={cn(
+                              "grid gap-3",
+                              !nationalities.some(
+                                (n) => n.name === (formData.nationality || ""),
+                              ) && formData.nationality !== ""
+                                ? "grid-cols-2"
+                                : "grid-cols-1",
+                            )}
+                          >
+                            <div className="space-y-1.5">
+                              <div className="flex items-center gap-2 mb-1">
+                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                  국적
+                                </label>
+                                {nationalities.find(
+                                  (n) =>
+                                    n.name === (formData.nationality || ""),
+                                )?.isTuberculosisRisk && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (badgeDescriptions['tuberculosisDescription']) {
+                                        setSelectedDescriptionModal({
+                                          title: '결핵진단서',
+                                          content: badgeDescriptions['tuberculosisDescription']
+                                        });
+                                      }
+                                    }}
+                                    className="cursor-pointer bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-normal inline-block transition-colors hover:bg-emerald-200 dark:hover:bg-emerald-900/50"
+                                  >
+                                    결핵진단서
+                                  </button>
+                                )}
+                                {nationalities.find(
+                                  (n) =>
+                                    n.name === (formData.nationality || ""),
+                                )?.isHighRisk && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (badgeDescriptions['highRiskDescription']) {
+                                        setSelectedDescriptionModal({
+                                          title: '불법체류 다발국가',
+                                          content: badgeDescriptions['highRiskDescription']
+                                        });
+                                      }
+                                    }}
+                                    className="cursor-pointer bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-normal inline-block transition-colors hover:bg-red-200 dark:hover:bg-red-900/50"
+                                  >
+                                    불법체류 다발국가
+                                  </button>
+                                )}
+                                {nationalities.find(
+                                  (n) =>
+                                    n.name === (formData.nationality || ""),
+                                )?.isApostille && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (badgeDescriptions['apostilleDescription']) {
+                                        setSelectedDescriptionModal({
+                                          title: '아포스티유',
+                                          content: badgeDescriptions['apostilleDescription']
+                                        });
+                                      }
+                                    }}
+                                    className="cursor-pointer bg-purple-100 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-normal inline-block transition-colors hover:bg-purple-200 dark:hover:bg-purple-900/50"
+                                  >
+                                    아포스티유 국가
+                                  </button>
+                                )}
+                              </div>
+                              <SearchableSelect
+                                options={[
+                                  ...nationalities.map((n) => ({
+                                    value: n.name,
+                                    label: n.englishName
+                                      ? `${n.name}(${n.englishName})`
+                                      : n.name,
+                                    id: n.id,
+                                  })),
+                                  { value: "기타", label: "기타" },
+                                ]}
+                                value={
+                                  nationalities.some(
+                                    (n) =>
+                                      n.name === (formData.nationality || ""),
+                                  )
+                                    ? formData.nationality || ""
+                                    : formData.nationality
+                                      ? "기타"
+                                      : ""
+                                }
+                                onChange={(val, selectedOption) => {
+                                  handleNationalityChange(val, selectedOption);
+                                }}
+                                disabled={formData.isDeleted || isReadOnly}
+                                placeholder="국적 검색 또는 선택"
+                              />
+                            </div>
+                            {!nationalities.some(
+                              (n) => n.name === (formData.nationality || ""),
+                            ) &&
+                              formData.nationality !== "" && (
+                                <div className="space-y-1.5">
+                                  <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1 opacity-0 hidden md:block">
+                                    국적 입력
+                                  </label>
+                                  <input
+                                    type="text"
+                                    disabled={formData.isDeleted || isReadOnly}
+                                    className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
+                                    value={
+                                      formData.nationality === "기타"
+                                        ? ""
+                                        : formData.nationality || ""
+                                    }
+                                    onChange={(e) =>
+                                      setFormData((prev) => ({
+                                        ...prev,
+                                        nationality: e.target.value,
+                                        nationalityId: undefined,
+                                      }))
+                                    }
+                                    placeholder="국적 입력"
+                                  />
+                                </div>
+                              )}
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                              직업
+                            </label>
+                            <input
+                              type="text"
+                              disabled={formData.isDeleted || isReadOnly}
+                              className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
+                              value={formData.job || ""}
+                              onChange={(e) =>
+                                setFormData({
+                                  ...formData,
+                                  job: e.target.value,
+                                })
+                              }
+                              placeholder="예: 회사원, 학생 등"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                              근무처
+                            </label>
+                            <input
+                              type="text"
+                              disabled={formData.isDeleted || isReadOnly}
+                              className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
+                              value={formData.workplace || ""}
+                              onChange={(e) =>
+                                setFormData({
+                                  ...formData,
+                                  workplace: e.target.value,
+                                })
+                              }
+                              placeholder="회사명"
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                              연 소득금액
+                            </label>
+                            <div className="relative">
+                              <input
+                                type="text"
+                                disabled={formData.isDeleted || isReadOnly}
+                                className="w-full p-3 pr-12 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
+                                value={
+                                  formData.annualIncome
+                                    ? Number(
+                                        formData.annualIncome,
+                                      ).toLocaleString()
+                                    : ""
+                                }
+                                onChange={(e) => {
+                                  const val = e.target.value.replace(
+                                    /[^\d]/g,
+                                    "",
+                                  );
+                                  setFormData({
+                                    ...formData,
+                                    annualIncome: val,
+                                  });
+                                }}
+                                placeholder="금액 입력"
+                              />
+                              <span className="absolute right-4 top-1/2 -translate-y-1/2 text-neutral-500 pointer-events-none">
+                                만원
+                              </span>
+                            </div>
+                          </div>
+
+                          <div className="grid grid-cols-2 gap-3">
+                            <div className="space-y-1.5">
+                              <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                재학 여부
+                              </label>
+                              <div className="relative">
+                                <select
+                                  disabled={formData.isDeleted || isReadOnly}
+                                  className="w-full p-3 pr-10 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70 appearance-none"
+                                  value={formData.schoolStatus || "none"}
+                                  onChange={(e) =>
+                                    setFormData({
+                                      ...formData,
+                                      schoolStatus: e.target.value as any,
+                                    })
+                                  }
+                                >
+                                  <option value="none">재학 아님</option>
+                                  <option value="preschool">미취학</option>
+                                  <option value="elementary">초등학교</option>
+                                  <option value="middle">중학교</option>
+                                  <option value="high">고등학교</option>
+                                </select>
+                                <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400">
+                                  <ChevronDown className="w-4 h-4" />
+                                </div>
+                              </div>
+                            </div>
+                            {["elementary", "middle", "high"].includes(
+                              formData.schoolStatus || "none",
+                            ) ? (
+                              <div className="space-y-1.5">
+                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                  학교 종류
+                                </label>
+                                <div
+                                  className={cn(
+                                    "flex gap-2 p-1 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl h-[50px]",
+                                    (formData.isDeleted || isReadOnly) &&
+                                      "pointer-events-none opacity-50 bg-neutral-100 dark:bg-neutral-900",
+                                  )}
+                                >
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFormData({
+                                        ...formData,
+                                        schoolType: "accredited",
+                                      })
+                                    }
+                                    className={cn(
+                                      "flex-1 text-[10px] font-bold rounded-lg transition-all",
+                                      formData.schoolType === "accredited"
+                                        ? "bg-amber-100 text-amber-700 shadow-sm"
+                                        : "text-neutral-400 hover:text-neutral-600",
+                                    )}
+                                  >
+                                    인가
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      setFormData({
+                                        ...formData,
+                                        schoolType: "non-accredited",
+                                      })
+                                    }
+                                    className={cn(
+                                      "flex-1 text-[10px] font-bold rounded-lg transition-all text-center leading-tight",
+                                      formData.schoolType === "non-accredited"
+                                        ? "bg-amber-100 text-amber-700 shadow-sm"
+                                        : "text-neutral-400 hover:text-neutral-600",
+                                    )}
+                                  >
+                                    비인가,
+                                    <br />
+                                    대안학교
+                                  </button>
+                                </div>
+                              </div>
+                            ) : (
+                              <div className="hidden md:block"></div>
+                            )}
+                          </div>
+                          {["elementary", "middle", "high"].includes(
+                            formData.schoolStatus || "none",
+                          ) ? (
+                            <div className="grid grid-cols-2 gap-3">
+                              <div className="space-y-1.5">
+                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                  학교명
+                                </label>
+                                <input
+                                  type="text"
+                                  disabled={
+                                    formData.isDeleted ||
+                                    isReadOnly ||
+                                    formData.schoolStatus === "none"
+                                  }
+                                  className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-50 disabled:bg-neutral-100 dark:disabled:bg-neutral-900"
+                                  value={
+                                    formData.schoolStatus === "none"
+                                      ? ""
+                                      : formData.schoolName || ""
+                                  }
+                                  onChange={(e) =>
+                                    setFormData({
+                                      ...formData,
+                                      schoolName: e.target.value,
+                                    })
+                                  }
+                                  placeholder="학교명"
+                                />
+                              </div>
+                              <div className="space-y-1.5">
+                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                  학교 전화번호
+                                </label>
+                                <input
+                                  type="text"
+                                  disabled={
+                                    formData.isDeleted ||
+                                    isReadOnly ||
+                                    formData.schoolStatus === "none"
+                                  }
+                                  className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-50 disabled:bg-neutral-100 dark:disabled:bg-neutral-900"
+                                  value={
+                                    formData.schoolStatus === "none"
+                                      ? ""
+                                      : formData.schoolPhoneNumber || ""
+                                  }
+                                  onChange={(e) =>
+                                    setFormData({
+                                      ...formData,
+                                      schoolPhoneNumber: e.target.value,
+                                    })
+                                  }
+                                  placeholder="숫자만 입력"
+                                />
+                              </div>
+                            </div>
+                          ) : (
+                            <div className="hidden md:block"></div>
+                          )}
+
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                              여권번호
+                            </label>
+                            <input
+                              type="text"
+                              disabled={formData.isDeleted || isReadOnly}
+                              className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
+                              value={formData.passportNumber || ""}
+                              onChange={(e) =>
+                                setFormData({
+                                  ...formData,
+                                  passportNumber: e.target.value,
+                                })
+                              }
+                            />
+                          </div>
+                          <div className="space-y-1.5">
+                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                              외국인등록번호
+                            </label>
+                            <input
+                              type="text"
+                              disabled={formData.isDeleted || isReadOnly}
+                              className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
+                              value={formData.registrationNumber || ""}
+                              onChange={(e) =>
+                                setFormData({
+                                  ...formData,
+                                  registrationNumber: formatRegistrationNumber(
+                                    e.target.value,
+                                  ),
+                                })
+                              }
+                            />
+                          </div>
+
+                          {/* 여권 및 체류기간 정보 */}
+                          <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-5">
+                            <div className="grid grid-cols-2 gap-3">
+                              <div className="space-y-1.5">
+                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                  여권 발급일자
+                                </label>
+                                <div className="w-full">
+                                  <DatePicker
+                                    selected={parseDate(
+                                      formData.passportIssueDate,
+                                    )}
+                                    onChange={(date) =>
+                                      setFormData({
+                                        ...formData,
+                                        passportIssueDate: date
+                                          ? format(date, "yyyy-MM-dd")
+                                          : "",
+                                      })
+                                    }
+                                    disabled={formData.isDeleted || isReadOnly}
+                                    dateFormat="yyyy-MM-dd"
+                                    locale="ko"
+                                    showYearDropdown
+                                    showMonthDropdown
+                                    dropdownMode="select"
+                                    yearDropdownItemNumber={100}
+                                    scrollableYearDropdown
+                                    className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
+                                    placeholderText="발급일자"
+                                  />
+                                </div>
+                              </div>
+                              <div className="space-y-1.5">
+                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                  여권 유효기간
+                                </label>
+                                <div className="w-full">
+                                  <DatePicker
+                                    selected={parseDate(
+                                      formData.passportExpiryDate,
+                                    )}
+                                    onChange={(date) =>
+                                      setFormData({
+                                        ...formData,
+                                        passportExpiryDate: date
+                                          ? format(date, "yyyy-MM-dd")
+                                          : "",
+                                      })
+                                    }
+                                    disabled={formData.isDeleted || isReadOnly}
+                                    dateFormat="yyyy-MM-dd"
+                                    locale="ko"
+                                    showYearDropdown
+                                    showMonthDropdown
+                                    dropdownMode="select"
+                                    yearDropdownItemNumber={100}
+                                    scrollableYearDropdown
+                                    className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
+                                    placeholderText="만료일자"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+
+                            <div className="grid grid-cols-2 gap-3">
+                              <div className="space-y-1.5">
+                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                  체류기간 시작일
+                                </label>
+                                <div className="w-full">
+                                  <DatePicker
+                                    selected={parseDate(formData.stayStartDate)}
+                                    onChange={(date) =>
+                                      setFormData({
+                                        ...formData,
+                                        stayStartDate: date
+                                          ? format(date, "yyyy-MM-dd")
+                                          : "",
+                                      })
+                                    }
+                                    disabled={formData.isDeleted || isReadOnly}
+                                    dateFormat="yyyy-MM-dd"
+                                    locale="ko"
+                                    showYearDropdown
+                                    showMonthDropdown
+                                    dropdownMode="select"
+                                    yearDropdownItemNumber={100}
+                                    scrollableYearDropdown
+                                    className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
+                                    placeholderText="시작일자"
+                                  />
+                                </div>
+                              </div>
+                              <div className="space-y-1.5">
+                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                  체류기간 만료일
+                                </label>
+                                <div className="w-full">
+                                  <DatePicker
+                                    selected={parseDate(formData.stayEndDate)}
+                                    onChange={(date) =>
+                                      setFormData({
+                                        ...formData,
+                                        stayEndDate: date
+                                          ? format(date, "yyyy-MM-dd")
+                                          : "",
+                                      })
+                                    }
+                                    disabled={formData.isDeleted || isReadOnly}
+                                    dateFormat="yyyy-MM-dd"
+                                    locale="ko"
+                                    showYearDropdown
+                                    showMonthDropdown
+                                    dropdownMode="select"
+                                    yearDropdownItemNumber={100}
+                                    scrollableYearDropdown
+                                    className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
+                                    placeholderText="만료일자"
+                                  />
+                                </div>
+                              </div>
+                            </div>
+                          </div>
+                          <div className="space-y-1.5 md:col-span-2">
+                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                              체류자격 (VISA)
+                            </label>
+                            <SearchableSelect
+                              options={visaTypes.map((v) => ({
+                                value: v.code,
+                                label: v.name,
+                                description: v.description,
+                              }))}
+                              value={formData.visaType || ""}
+                              onChange={(val) => {
+                                const visaCodeForChecklist =
+                                  formData.taskContent?.includes(
+                                    "체류자격 부여",
+                                  ) ||
+                                  formData.taskContent?.includes(
+                                    "체류자격 변경",
+                                  ) ||
+                                  formData.taskContent?.includes(
+                                    "체류자격 외 활동",
+                                  )
+                                    ? formData.targetVisaType
+                                    : val;
+                                const checklist = findChecklistWithFallback(
+                                  formData.taskContent || "",
+                                  visaCodeForChecklist,
+                                );
+
+                                const feeUpdate = calculateFeeUpdate(
+                                  formData.taskContent,
+                                  formData.visaType,
+                                  formData.targetVisaType,
+                                  formData.additionalTasks,
+                                  formData.taskContent,
+                                  val,
+                                  formData.targetVisaType,
+                                  formData.additionalTasks,
+                                  formData.totalFee,
+                                  formData.downPayment
+                                );
+
+                                setFormData({
+                                  ...formData,
+                                  visaType: val,
+                                  requirements: checklist
+                                    ? normalizeChecklistItems(
+                                        checklist.requirements,
+                                      )
+                                    : formData.requirements || [],
+                                  requiredDocuments: checklist
+                                    ? normalizeChecklistItems(
+                                        checklist.requiredDocuments,
+                                      )
+                                    : formData.requiredDocuments || [],
+                                  checklistProgress: checklist
+                                    ? {
+                                        requirements: [],
+                                        requiredDocuments: [],
+                                      }
+                                    : formData.checklistProgress || {
+                                        requirements: [],
+                                        requiredDocuments: [],
+                                      },
+                                  ...feeUpdate,
+                                });
+                              }}
+                              disabled={formData.isDeleted || isReadOnly}
+                              placeholder="체류자격 검색 또는 입력"
+                            />
+                            {formData.visaType &&
+                              (() => {
+                                const selectedVisa = visaTypes.find(
+                                  (v) => v.code === formData.visaType,
+                                );
+                                return (
+                                  <div className="mt-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800/50">
+                                    <div className="flex items-center justify-between gap-2">
+                                      <div className="flex items-center gap-2">
+                                        <p className="text-xs font-bold text-amber-800 dark:text-amber-400">
+                                          {selectedVisa?.name ||
+                                            "직접 입력한 체류자격"}
+                                        </p>
+                                        {(selectedVisa?.activityScope ||
+                                          selectedVisa?.applicablePersons ||
+                                          selectedVisa?.description) && (
+                                          <span title="설명 보기">
+                                            <Info
+                                              size={14}
+                                              className="text-amber-600 dark:text-amber-500 cursor-pointer hover:opacity-80 transition-opacity"
+                                              onClick={() =>
+                                                setSelectedDescriptionModal({
+                                                  title: selectedVisa.name,
+                                                  content:
+                                                    formatVisaInfoModal(
+                                                      selectedVisa,
+                                                    ),
+                                                })
+                                              }
+                                            />
+                                          </span>
+                                        )}
+                                      </div>
+                                      {selectedVisa && (
+                                        <div className="flex items-center gap-2">
+                                          {selectedVisa.stayPeriod && (
+                                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                                              {selectedVisa.stayPeriod}
+                                            </span>
+                                          )}
+                                          <span
+                                            className={cn(
+                                              "text-[10px] font-bold px-2 py-0.5 rounded-full",
+                                              selectedVisa.stayType === "short"
+                                                ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                                                : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
+                                            )}
+                                          >
+                                            {selectedVisa.stayType === "short"
+                                              ? "단기"
+                                              : "장기"}
+                                          </span>
+                                        </div>
+                                      )}
+                                    </div>
+                                    {selectedVisa &&
+                                      formatVisaCardContent(selectedVisa) && (
+                                        <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
+                                          <Markdown
+                                            remarkPlugins={[
+                                              [
+                                                remarkGfm,
+                                                { singleTilde: false },
+                                              ],
+                                              remarkBreaks,
+                                            ]}
+                                            components={{
+                                              a: ({ node, ...props }) => (
+                                                <a
+                                                  {...props}
+                                                  target="_blank"
+                                                  rel="noopener noreferrer"
+                                                  className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
+                                                />
+                                              ),
+                                            }}
+                                          >
+                                            {escapeMarkdownLists(
+                                              formatVisaCardContent(
+                                                selectedVisa,
+                                              ),
+                                            )}
+                                          </Markdown>
+                                        </div>
+                                      )}
+                                  </div>
+                                );
+                              })()}
+                          </div>
+
+                          <div className="md:col-span-2 flex gap-3 mt-2">
+                            <button
+                              type="button"
+                              disabled={formData.isDeleted}
+                              onClick={() =>
+                                setIsIdentityGuarantorModalOpen(true)
+                              }
+                              className="flex-1 py-2.5 bg-amber-100 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 rounded-xl text-sm font-bold hover:bg-amber-200 dark:hover:bg-amber-900/50 transition-colors disabled:opacity-50"
+                            >
+                              신원보증인 {isReadOnly ? "조회" : "입력"}
+                            </button>
+                          </div>
+                        </motion.div>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
+
+                  {/* Task General Info Section */}
+                  <div className="space-y-4">
+                    <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
+                      <Briefcase size={16} /> 업무 기본 정보
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1">
+                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                          현재 상태
+                        </label>
+                        <div className="flex gap-2">
+                          <select
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="flex-1 p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white disabled:opacity-70"
+                            value={formData.status || "consultation"}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                status: e.target.value as TaskStatus,
+                              })
+                            }
+                          >
+                            {STATUS_STEPS.map((s) => (
+                              <option key={s} value={s}>
+                                {STATUS_LABELS[s]}
+                              </option>
+                            ))}
+                          </select>
+                          {formData.status !== "consultation" && (
+                            <div className="relative flex-1">
+                              <Calendar
+                                className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
+                                size={14}
+                              />
+                              <DatePicker
+                                selected={parseDate(formData.contractDate)}
+                                onChange={(date) =>
+                                  setFormData({
+                                    ...formData,
+                                    contractDate: date
+                                      ? format(date, "yyyy-MM-dd")
+                                      : "",
+                                  })
+                                }
+                                disabled={
+                                  formData.isDeleted ||
+                                  isReadOnly ||
+                                  [
+                                    "preparation",
+                                    "submission",
+                                    "supplement",
+                                    "completion",
+                                  ].includes(formData.status || "consultation")
+                                }
+                                dateFormat="yyyy-MM-dd"
+                                locale="ko"
+                                showYearDropdown
+                                showMonthDropdown
+                                dropdownMode="select"
+                                yearDropdownItemNumber={100}
+                                scrollableYearDropdown
+                                className={cn(
+                                  "w-full pl-9 pr-3 py-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-sm dark:text-white",
+                                  (formData.isDeleted ||
+                                    isReadOnly ||
+                                    [
+                                      "preparation",
+                                      "submission",
+                                      "supplement",
+                                      "completion",
+                                    ].includes(
+                                      formData.status || "consultation",
+                                    )) &&
+                                    "opacity-60 cursor-not-allowed",
+                                )}
+                              />
+                              <div className="absolute -top-2 left-2 bg-white dark:bg-neutral-900 px-1 text-[9px] font-bold text-blue-500 dark:text-blue-400 uppercase tracking-tighter z-10">
+                                계약일
+                              </div>
+                            </div>
+                          )}
+                          {formData.status === "preparation" && (
+                            <div className="relative flex-1">
+                              <Calendar
+                                className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
+                                size={14}
+                              />
+                              <DatePicker
+                                selected={parseDate(
+                                  formData.submissionDeadline,
+                                )}
+                                onChange={(date) =>
+                                  setFormData({
+                                    ...formData,
+                                    submissionDeadline: date
+                                      ? format(date, "yyyy-MM-dd")
+                                      : "",
+                                  })
+                                }
+                                disabled={formData.isDeleted || isReadOnly}
+                                dateFormat="yyyy-MM-dd"
+                                locale="ko"
+                                placeholderText="제출마감일 선택"
+                                showYearDropdown
+                                showMonthDropdown
+                                dropdownMode="select"
+                                yearDropdownItemNumber={100}
+                                scrollableYearDropdown
+                                className="w-full pl-9 pr-3 py-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-sm dark:text-white disabled:opacity-70"
+                              />
+                              <div className="absolute -top-2 left-2 bg-white dark:bg-neutral-900 px-1 text-[9px] font-bold text-rose-500 dark:text-rose-400 uppercase tracking-tighter z-10">
+                                제출마감일 *
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="space-y-1 md:col-span-1">
+                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                          담당자 및 이관
+                        </label>
+                        <div className="flex flex-col gap-2">
+                          <select
+                            disabled={
+                              (profile.role !== "admin" &&
+                                profile.role !== "manager") ||
+                              isReadOnly
+                            }
+                            className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white disabled:opacity-70"
+                            value={formData.assignedStaffId || ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                assignedStaffId: e.target.value,
+                              })
+                            }
+                          >
+                            {staff.map((s) => (
+                              <option key={s.uid} value={s.uid}>
+                                {s.displayName}
+                              </option>
+                            ))}
+                          </select>
+
+                          {selectedTask &&
+                            !["admin", "manager"].includes(profile.role) &&
+                            formData.assignedStaffId === profile.uid &&
+                            !isReadOnly && (
+                              <div className="flex flex-col gap-2 w-full p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl mt-2">
+                                <span className="text-[10px] font-bold text-neutral-400 uppercase">
+                                  이관 요청
+                                </span>
+                                <select
+                                  className="w-full bg-white dark:bg-neutral-700 border border-neutral-200 dark:border-neutral-600 rounded-lg px-2 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-500 dark:text-white"
+                                  value={selectedTransferStaffId}
+                                  onChange={(e) =>
+                                    setSelectedTransferStaffId(e.target.value)
+                                  }
+                                >
+                                  <option value="">이관할 직원 선택</option>
+                                  {staff
+                                    .filter((s) => s.uid !== profile.uid)
+                                    .map((s) => (
+                                      <option key={s.uid} value={s.uid}>
+                                        {s.displayName}
+                                      </option>
+                                    ))}
+                                </select>
+                                <div className="flex gap-2">
+                                  <input
+                                    type="text"
+                                    placeholder="이관 사유"
+                                    className="flex-1 bg-white dark:bg-neutral-700 border border-neutral-200 dark:border-neutral-600 rounded-lg px-2 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-500 dark:text-white"
+                                    value={transferMessage}
+                                    onChange={(e) =>
+                                      setTransferMessage(e.target.value)
+                                    }
+                                  />
+                                  <button
+                                    type="button"
+                                    onClick={handleTransferRequest}
+                                    disabled={!selectedTransferStaffId}
+                                    className="px-3 py-2 bg-indigo-600 text-white rounded-lg font-bold text-[10px] hover:bg-indigo-700 transition-colors disabled:opacity-50 whitespace-nowrap"
+                                  >
+                                    요청
+                                  </button>
+                                </div>
+                              </div>
+                            )}
+                        </div>
+                      </div>
+                    </div>
+                    <div className="bg-white dark:bg-neutral-900 rounded-3xl border-2 border-indigo-100 dark:border-indigo-900/40 p-6 shadow-sm space-y-6 relative mt-6">
+                      <h4 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
+                        <Briefcase size={18} />{" "}
+                        {formData.type && formData.taskContent
+                          ? `[${formData.type}] ${formData.taskContent}`
+                          : "본 업무"}
+                      </h4>
+                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                        <div className="space-y-1">
+                          <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                            업무 유형
+                          </label>
+                          <select
+                            required
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none dark:text-white disabled:opacity-70"
+                            value={formData.type || "출입국(VISA)"}
+                            onChange={(e) => {
+                              const newType = e.target.value as any;
+                              let newSerial = formData.serialNumber;
+                              if (!selectedTask && newSerial) {
+                                const typeMap: Record<string, string> = {
+                                  "출입국(VISA)": "0",
+                                  인허가: "1",
+                                  기업인증: "2",
+                                  토지보상: "3",
+                                  기타: "4",
+                                };
+                                const typeChar = typeMap[newType] || "4";
+                                newSerial =
+                                  newSerial.substring(0, 6) +
+                                  typeChar +
+                                  newSerial.substring(7);
+                              }
+                              setFormData({
+                                ...formData,
+                                type: newType,
+                                taskContent: "",
+                                serialNumber: newSerial,
+                              });
+                            }}
+                          >
+                            {TASK_TYPES.map((type) => (
+                              <option key={type} value={type}>
+                                {type}
+                              </option>
+                            ))}
+                          </select>
+                        </div>
+                      </div>
+
+                      {formData.type === "출입국(VISA)" && (
+                        <motion.div
+                          initial={{ opacity: 0, y: -10 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          className={cn(
+                            "md:col-span-2 grid gap-4",
+                            formData.taskContent?.includes("체류자격 부여") ||
+                              formData.taskContent?.includes("체류자격 변경") ||
+                              formData.taskContent?.includes("체류자격 외 활동")
+                              ? "grid-cols-1 md:grid-cols-2"
+                              : "grid-cols-1",
+                          )}
+                        >
+                          <div className="space-y-1">
+                            <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                              업무 내용
+                            </label>
+                            <SearchableSelect
+                              options={allTaskContents
+                                .filter((content) => {
+                                  if (
+                                    content?.includes("체류자격 부여") ||
+                                    content?.includes("체류자격 변경") ||
+                                    content?.includes("체류자격 외 활동")
+                                  ) {
+                                    return taskChecklists.some(
+                                      (c) => c.taskContent === content,
+                                    );
+                                  }
+                                  const checklist = findChecklistWithFallback(
+                                    content,
+                                    formData.visaType,
+                                  );
+                                  return !!checklist;
+                                })
+                                .map((content) => ({
+                                  value: content,
+                                  label: content,
+                                }))}
+                              value={formData.taskContent || ""}
+                              onChange={(val) => {
+                                const content = val;
+                                // 체류자격 부여/변경/외활동인 경우, 선택된 비자 코드와 일치하는 체크리스트를 찾음
+                                const visaCode =
+                                  content?.includes("체류자격 부여") ||
+                                  content?.includes("체류자격 변경") ||
+                                  content?.includes("체류자격 외 활동")
+                                    ? formData.targetVisaType
+                                    : formData.visaType;
+
+                                const checklist = findChecklistWithFallback(
+                                  content,
+                                  visaCode,
+                                );
+
+                                const feeUpdate = calculateFeeUpdate(
+                                  formData.taskContent,
+                                  formData.visaType,
+                                  formData.targetVisaType,
+                                  formData.additionalTasks,
+                                  content,
+                                  formData.visaType,
+                                  formData.targetVisaType,
+                                  formData.additionalTasks,
+                                  formData.totalFee,
+                                  formData.downPayment
+                                );
+
+                                setFormData({
+                                  ...formData,
+                                  taskContent: content,
+                                  requirements: checklist
+                                    ? normalizeChecklistItems(
+                                        checklist.requirements,
+                                      )
+                                    : [],
+                                  requiredDocuments: checklist
+                                    ? normalizeChecklistItems(
+                                        checklist.requiredDocuments,
+                                      )
+                                    : [],
+                                  checklistProgress: {
+                                    requirements: [],
+                                    requiredDocuments: [],
+                                  },
+                                  ...feeUpdate,
+                                });
+                              }}
+                              disabled={formData.isDeleted || isReadOnly}
+                              placeholder="업무 내용 검색 또는 선택"
+                            />
+                          </div>
+
+                          {(formData.taskContent?.includes("체류자격 부여") ||
+                            formData.taskContent?.includes("체류자격 변경") ||
+                            formData.taskContent?.includes(
+                              "체류자격 외 활동",
+                            )) && (
+                            <div className="space-y-1">
+                              <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                희망 체류자격
+                              </label>
+                              <SearchableSelect
+                                options={visaTypes.map((v) => ({
+                                  value: v.code,
+                                  label: v.name,
+                                  description: v.description,
+                                }))}
+                                value={formData.targetVisaType || ""}
+                                onChange={(val) => {
+                                  const visaCodeForChecklist =
+                                    formData.taskContent?.includes(
+                                      "체류자격 부여",
+                                    ) ||
+                                    formData.taskContent?.includes(
+                                      "체류자격 변경",
+                                    ) ||
+                                    formData.taskContent?.includes(
+                                      "체류자격 외 활동",
+                                    )
+                                      ? val
+                                      : formData.visaType;
+                                  const checklist = findChecklistWithFallback(
+                                    formData.taskContent || "",
+                                    visaCodeForChecklist,
+                                  );
+
+                                  const feeUpdate = calculateFeeUpdate(
+                                    formData.taskContent,
+                                    formData.visaType,
+                                    formData.targetVisaType,
+                                    formData.additionalTasks,
+                                    formData.taskContent,
+                                    formData.visaType,
+                                    val,
+                                    formData.additionalTasks,
+                                    formData.totalFee,
+                                    formData.downPayment
+                                  );
+
+                                  setFormData({
+                                    ...formData,
+                                    targetVisaType: val,
+                                    requirements: checklist
+                                      ? normalizeChecklistItems(
+                                          checklist.requirements,
+                                        )
+                                      : [],
+                                    requiredDocuments: checklist
+                                      ? normalizeChecklistItems(
+                                          checklist.requiredDocuments,
+                                        )
+                                      : [],
+                                    checklistProgress: {
+                                      requirements: [],
+                                      requiredDocuments: [],
+                                    },
+                                    ...feeUpdate,
+                                  });
+                                }}
+                                disabled={formData.isDeleted || isReadOnly}
+                                placeholder="체류자격 검색 또는 입력"
+                              />
+                            </div>
+                          )}
+
+                          {(formData.taskContent?.includes("체류자격 부여") ||
+                            formData.taskContent?.includes("체류자격 변경") ||
+                            formData.taskContent?.includes(
+                              "체류자격 외 활동",
+                            )) &&
+                            formData.targetVisaType &&
+                            (() => {
+                              const selectedVisa = visaTypes.find(
+                                (v) => v.code === formData.targetVisaType,
+                              );
+                              return (
+                                <div className="md:col-span-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800/50">
+                                  <div className="flex items-center justify-between gap-2">
+                                    <div className="flex items-center gap-2">
+                                      <p className="text-xs font-bold text-amber-800 dark:text-amber-400">
+                                        {selectedVisa?.name ||
+                                          "직접 입력한 체류자격"}
+                                      </p>
+                                      {(selectedVisa?.activityScope ||
+                                        selectedVisa?.applicablePersons ||
+                                        selectedVisa?.description) && (
+                                        <span title="설명 보기">
+                                          <Info
+                                            size={14}
+                                            className="text-amber-600 dark:text-amber-500 cursor-pointer hover:opacity-80 transition-opacity"
+                                            onClick={() =>
+                                              setSelectedDescriptionModal({
+                                                title: selectedVisa.name,
+                                                content:
+                                                  formatVisaInfoModal(
+                                                    selectedVisa,
+                                                  ),
+                                              })
+                                            }
+                                          />
+                                        </span>
+                                      )}
+                                    </div>
+                                    {selectedVisa && (
+                                      <div className="flex items-center gap-2">
+                                        {selectedVisa.stayPeriod && (
+                                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                                            {selectedVisa.stayPeriod}
+                                          </span>
+                                        )}
+                                        <span
+                                          className={cn(
+                                            "text-[10px] font-bold px-2 py-0.5 rounded-full",
+                                            selectedVisa.stayType === "short"
+                                              ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                                              : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
+                                          )}
+                                        >
+                                          {selectedVisa.stayType === "short"
+                                            ? "단기"
+                                            : "장기"}
+                                        </span>
+                                      </div>
+                                    )}
+                                  </div>
+                                  {selectedVisa &&
+                                    formatVisaCardContent(selectedVisa) && (
+                                      <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
+                                        <Markdown
+                                          remarkPlugins={[
+                                            [remarkGfm, { singleTilde: false }],
+                                            remarkBreaks,
+                                          ]}
+                                          components={{
+                                            a: ({ node, ...props }) => (
+                                              <a
+                                                {...props}
+                                                target="_blank"
+                                                rel="noopener noreferrer"
+                                                className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
+                                              />
+                                            ),
+                                          }}
+                                        >
+                                          {escapeMarkdownLists(
+                                            formatVisaCardContent(selectedVisa),
+                                          )}
+                                        </Markdown>
+                                      </div>
+                                    )}
+                                </div>
+                              );
+                            })()}
+
+                          {formData.taskContent ===
+                            "체류기간 연장허가 (Extension of Stay)" &&
+                            (() => {
+                              const checklist = findChecklistWithFallback(
+                                formData.taskContent || "",
+                                formData.visaType || "",
+                              );
+                              if (!checklist?.maxExtensionPeriod) return null;
+                              return (
+                                <div className="md:col-span-2 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-100 dark:border-blue-800/50">
+                                  <p className="text-xs font-bold text-blue-800 dark:text-blue-400 flex items-center gap-2">
+                                    <Info size={14} /> 최대 연장기간:{" "}
+                                    {checklist.maxExtensionPeriod}
+                                  </p>
+                                </div>
+                              );
+                            })()}
+
+                          {renderExtendedChecklist(
+                            formData.requirements,
+                            formData.requiredDocuments,
+                            formData.checklistProgress,
+                            (updatedProgress) => {
+                              setFormData({
+                                ...formData,
+                                checklistProgress: updatedProgress,
+                              });
+                              if (isReadOnly && selectedTask) {
+                                updateDoc(doc(db, "tasks", selectedTask.id), {
+                                  checklistProgress: updatedProgress,
+                                });
+                              }
+                            },
+                            formData.isDeleted || false,
+                            findChecklistWithFallback(
+                              formData.taskContent || "",
+                              formData.visaType || "",
+                            ),
+                          )}
+                        </motion.div>
+                      )}
+                      <div className="grid grid-cols-1 gap-4">
+                        <div className="space-y-1 md:col-span-2">
+                          <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                            그 밖에 처리에 필요한 사항
+                          </label>
+                          <textarea
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none min-h-[100px] resize-none dark:text-white disabled:opacity-70"
+                            placeholder="그 밖에 처리에 필요한 사항을 상세히 기록해주세요."
+                            value={formData.description || ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                description: e.target.value,
+                              })
+                            }
+                          />
+                        </div>
+                      </div>
+                    </div>{" "}
+                    {/* End of Main Task Card */}
+                    {/* Additional Tasks Rendering Section */}
+                    {formData.additionalTasks &&
+                      formData.additionalTasks.length > 0 && (
+                        <div className="space-y-6 pt-6">
+                          <h4 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
+                            <Briefcase size={18} /> 추가 진행 업무
+                          </h4>
+                          {formData.additionalTasks.map((subTask, idx) => (
+                            <motion.div
+                              key={subTask.id || idx}
+                              initial={{ opacity: 0, y: 10 }}
+                              animate={{ opacity: 1, y: 0 }}
+                              className="bg-white dark:bg-neutral-900 rounded-3xl border-2 border-indigo-100 dark:border-indigo-900/40 p-6 shadow-sm space-y-6 relative"
+                            >
+                              <h4 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2 pr-8">
+                                <Briefcase size={18} />{" "}
+                                {subTask.type && subTask.taskContent
+                                  ? `[${subTask.type}] ${subTask.taskContent}`
+                                  : "추가 업무"}
+                              </h4>
+                              <div className="absolute top-4 right-4">
+                                {!isReadOnly && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      const newAdditional =
+                                        formData.additionalTasks!.filter(
+                                          (_, i) => i !== idx,
+                                        );
+
+                                      const feeUpdate = calculateFeeUpdate(
+                                        formData.taskContent,
+                                        formData.visaType,
+                                        formData.targetVisaType,
+                                        formData.additionalTasks,
+                                        formData.taskContent,
+                                        formData.visaType,
+                                        formData.targetVisaType,
+                                        newAdditional,
+                                        formData.totalFee,
+                                        formData.downPayment
+                                      );
+
+                                      setFormData({
+                                        ...formData,
+                                        additionalTasks: newAdditional,
+                                        ...feeUpdate
+                                      });
+                                    }}
+                                    className="text-red-500 hover:text-red-600 p-2 rounded-lg hover:bg-red-50 dark:hover:bg-red-900/20 transition-colors"
+                                    title="추가 업무 삭제"
+                                  >
+                                    <X size={16} />
+                                  </button>
+                                )}
+                              </div>
+
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2">
+                                <div className="space-y-1">
+                                  <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                    업무 유형
+                                  </label>
+                                  <select
+                                    disabled={formData.isDeleted || isReadOnly}
+                                    className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none dark:text-white disabled:opacity-70"
+                                    value={subTask.type || ""}
+                                    onChange={(e) => {
+                                      const newAdd = [
+                                        ...formData.additionalTasks!,
+                                      ];
+                                      newAdd[idx] = {
+                                        ...newAdd[idx],
+                                        type: e.target.value,
+                                        taskContent: "",
+                                      };
+                                      setFormData({
+                                        ...formData,
+                                        additionalTasks: newAdd,
+                                      });
+                                    }}
+                                  >
+                                    {TASK_TYPES.map((type) => (
+                                      <option key={type} value={type}>
+                                        {type}
+                                      </option>
+                                    ))}
+                                  </select>
+                                </div>
+                                <div className="space-y-1">
+                                  <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                    업무 내용
+                                  </label>
+                                  <SearchableSelect
+                                    disabled={formData.isDeleted || isReadOnly}
+                                    options={allTaskContents
+                                      .filter((content) => {
+                                        if (subTask.type === "출입국(VISA)") {
+                                          if (
+                                            content?.includes(
+                                              "체류자격 부여",
+                                            ) ||
+                                            content?.includes(
+                                              "체류자격 변경",
+                                            ) ||
+                                            content?.includes(
+                                              "체류자격 외 활동",
+                                            )
+                                          ) {
+                                            return taskChecklists.some(
+                                              (c) => c.taskContent === content,
+                                            );
+                                          }
+                                          const checklist =
+                                            findChecklistWithFallback(
+                                              content,
+                                              formData.visaType,
+                                            );
+                                          return !!checklist;
+                                        }
+                                        return true;
+                                      })
+                                      .map((content) => ({
+                                        value: content,
+                                        label: content,
+                                      }))}
+                                    value={subTask.taskContent || ""}
+                                    onChange={(val) => {
+                                      const content = val;
+                                      const visaCodeForChecklist =
+                                        content?.includes("체류자격 부여") ||
+                                        content?.includes("체류자격 변경") ||
+                                        content?.includes("체류자격 외 활동")
+                                          ? subTask.targetVisaType
+                                          : formData.visaType;
+                                      const checklist =
+                                        findChecklistWithFallback(
+                                          content,
+                                          visaCodeForChecklist,
+                                        );
+
+                                      const newAdd = [
+                                        ...formData.additionalTasks!,
+                                      ];
+                                      newAdd[idx] = {
+                                        ...newAdd[idx],
+                                        taskContent: content || "",
+                                        requirements: checklist
+                                          ? normalizeChecklistItems(
+                                              checklist.requirements,
+                                            )
+                                          : [],
+                                        requiredDocuments: checklist
+                                          ? normalizeChecklistItems(
+                                              checklist.requiredDocuments,
+                                            )
+                                          : [],
+                                        checklistProgress: {
+                                          requirements: [],
+                                          requiredDocuments: [],
+                                        },
+                                      };
+
+                                      const feeUpdate = calculateFeeUpdate(
+                                        formData.taskContent,
+                                        formData.visaType,
+                                        formData.targetVisaType,
+                                        formData.additionalTasks,
+                                        formData.taskContent,
+                                        formData.visaType,
+                                        formData.targetVisaType,
+                                        newAdd,
+                                        formData.totalFee,
+                                        formData.downPayment
+                                      );
+
+                                      setFormData({
+                                        ...formData,
+                                        additionalTasks: newAdd,
+                                        ...feeUpdate
+                                      });
+                                    }}
+                                    placeholder="업무 내용 검색 또는 선택"
+                                  />
+                                </div>
+                                {(subTask.taskContent?.includes(
+                                  "체류자격 부여",
+                                ) ||
+                                  subTask.taskContent?.includes(
+                                    "체류자격 변경",
+                                  ) ||
+                                  subTask.taskContent?.includes(
+                                    "체류자격 외 활동",
+                                  )) && (
+                                  <div className="space-y-1 md:col-span-2">
+                                    <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                      희망 체류자격
+                                    </label>
+                                    <SearchableSelect
+                                      disabled={
+                                        formData.isDeleted || isReadOnly
+                                      }
+                                      options={visaTypes.map((v) => ({
+                                        value: v.code,
+                                        label: v.name,
+                                        description: v.description,
+                                      }))}
+                                      value={subTask.targetVisaType || ""}
+                                      onChange={(val) => {
+                                        const checklist =
+                                          findChecklistWithFallback(
+                                            subTask.taskContent || "",
+                                            val,
+                                          );
+                                        const newAdd = [
+                                          ...formData.additionalTasks!,
+                                        ];
+                                        newAdd[idx] = {
+                                          ...newAdd[idx],
+                                          targetVisaType: val || "",
+                                          requirements: checklist
+                                            ? normalizeChecklistItems(
+                                                checklist.requirements,
+                                              )
+                                            : [],
+                                          requiredDocuments: checklist
+                                            ? normalizeChecklistItems(
+                                                checklist.requiredDocuments,
+                                              )
+                                            : [],
+                                          checklistProgress: {
+                                            requirements: [],
+                                            requiredDocuments: [],
+                                          },
+                                        };
+
+                                        const feeUpdate = calculateFeeUpdate(
+                                          formData.taskContent,
+                                          formData.visaType,
+                                          formData.targetVisaType,
+                                          formData.additionalTasks,
+                                          formData.taskContent,
+                                          formData.visaType,
+                                          formData.targetVisaType,
+                                          newAdd,
+                                          formData.totalFee,
+                                          formData.downPayment
+                                        );
+
+                                        setFormData({
+                                          ...formData,
+                                          additionalTasks: newAdd,
+                                          ...feeUpdate
+                                        });
+                                      }}
+                                      placeholder="체류자격 선택"
+                                    />
+
+                                    {subTask.targetVisaType &&
+                                      (() => {
+                                        const selectedVisa = visaTypes.find(
+                                          (v) =>
+                                            v.code === subTask.targetVisaType,
+                                        );
+                                        return (
+                                          <div className="mt-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800/50">
+                                            <div className="flex items-center justify-between gap-2">
+                                              <div className="flex items-center gap-2">
+                                                <p className="text-xs font-bold text-amber-800 dark:text-amber-400">
+                                                  {selectedVisa?.name ||
+                                                    "직접 입력한 체류자격"}
+                                                </p>
+                                                {(selectedVisa?.activityScope ||
+                                                  selectedVisa?.applicablePersons ||
+                                                  selectedVisa?.description) && (
+                                                  <span title="설명 보기">
+                                                    <Info
+                                                      size={14}
+                                                      className="text-amber-600 dark:text-amber-500 cursor-pointer hover:opacity-80 transition-opacity"
+                                                      onClick={() =>
+                                                        setSelectedDescriptionModal(
+                                                          {
+                                                            title:
+                                                              selectedVisa.name,
+                                                            content:
+                                                              formatVisaInfoModal(
+                                                                selectedVisa,
+                                                              ),
+                                                          },
+                                                        )
+                                                      }
+                                                    />
+                                                  </span>
+                                                )}
+                                              </div>
+                                              {selectedVisa && (
+                                                <div className="flex items-center gap-2">
+                                                  {selectedVisa.stayPeriod && (
+                                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                                                      {selectedVisa.stayPeriod}
+                                                    </span>
+                                                  )}
+                                                  <span
+                                                    className={cn(
+                                                      "text-[10px] font-bold px-2 py-0.5 rounded-full",
+                                                      selectedVisa.stayType ===
+                                                        "short"
+                                                        ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                                                        : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
+                                                    )}
+                                                  >
+                                                    {selectedVisa.stayType ===
+                                                    "short"
+                                                      ? "단기"
+                                                      : "장기"}
+                                                  </span>
+                                                </div>
+                                              )}
+                                            </div>
+                                            {selectedVisa &&
+                                              formatVisaCardContent(
+                                                selectedVisa,
+                                              ) && (
+                                                <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
+                                                  <Markdown
+                                                    remarkPlugins={[
+                                                      [
+                                                        remarkGfm,
+                                                        { singleTilde: false },
+                                                      ],
+                                                      remarkBreaks,
+                                                    ]}
+                                                    components={{
+                                                      a: ({
+                                                        node,
+                                                        ...props
+                                                      }) => (
+                                                        <a
+                                                          {...props}
+                                                          target="_blank"
+                                                          rel="noopener noreferrer"
+                                                          className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
+                                                        />
+                                                      ),
+                                                    }}
+                                                  >
+                                                    {escapeMarkdownLists(
+                                                      formatVisaCardContent(
+                                                        selectedVisa,
+                                                      ),
+                                                    )}
+                                                  </Markdown>
+                                                </div>
+                                              )}
+                                          </div>
+                                        );
+                                      })()}
+                                  </div>
+                                )}
+                              </div>
+
+                              {subTask.taskContent ===
+                                "체류기간 연장허가 (Extension of Stay)" &&
+                                (() => {
+                                  const checklist = findChecklistWithFallback(
+                                    subTask.taskContent || "",
+                                    formData.visaType || "",
+                                  );
+                                  if (!checklist?.maxExtensionPeriod)
+                                    return null;
+                                  return (
+                                    <div className="md:col-span-2 p-3 bg-blue-50 dark:bg-blue-900/20 rounded-xl border border-blue-100 dark:border-blue-800/50 mt-4">
+                                      <p className="text-xs font-bold text-blue-800 dark:text-blue-400 flex items-center gap-2">
+                                        <Info size={14} /> 최대 연장기간:{" "}
+                                        {checklist.maxExtensionPeriod}
+                                      </p>
+                                    </div>
+                                  );
+                                })()}
+
+                              {/* Simplified Checklist for Subtask */}
+                              {renderExtendedChecklist(
+                                subTask.requirements,
+                                subTask.requiredDocuments,
+                                subTask.checklistProgress,
+                                (newProgress) => {
+                                  const newAdd = [...formData.additionalTasks!];
+                                  newAdd[idx].checklistProgress = newProgress;
+                                  setFormData({
+                                    ...formData,
+                                    additionalTasks: newAdd,
+                                  });
+                                  if (isReadOnly && selectedTask) {
+                                    updateDoc(
+                                      doc(db, "tasks", selectedTask.id),
+                                      { additionalTasks: newAdd },
+                                    );
+                                  }
+                                },
+                                formData.isDeleted || false,
+                                findChecklistWithFallback(
+                                  subTask.taskContent || "",
+                                  formData.visaType || "",
+                                ),
+                              )}
+
+                              <div className="space-y-1">
+                                <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                  그 밖에 처리에 필요한 사항
+                                </label>
+                                <textarea
+                                  disabled={formData.isDeleted || isReadOnly}
+                                  className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none min-h-[100px] resize-none dark:text-white disabled:opacity-70"
+                                  placeholder="추가 업무에 관한 기타 사항을 기록해주세요."
+                                  value={subTask.description || ""}
+                                  onChange={(e) => {
+                                    const newAdd = [
+                                      ...formData.additionalTasks!,
+                                    ];
+                                    newAdd[idx] = {
+                                      ...newAdd[idx],
+                                      description: e.target.value,
+                                    };
+                                    setFormData({
+                                      ...formData,
+                                      additionalTasks: newAdd,
+                                    });
+                                  }}
+                                />
+                              </div>
+                            </motion.div>
+                          ))}
+                        </div>
+                      )}
+                    {!isReadOnly && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const newTask = {
+                            id: "add_" + Date.now(),
+                            type: "출입국(VISA)",
+                            taskContent: "",
+                            targetVisaType: "",
+                            requirements: [],
+                            requiredDocuments: [],
+                            checklistProgress: {
+                              requirements: [],
+                              requiredDocuments: [],
+                            },
+                            description: "",
+                          };
+                          setFormData({
+                            ...formData,
+                            additionalTasks: [
+                              ...(formData.additionalTasks || []),
+                              newTask,
+                            ],
+                          });
+                        }}
+                        className="w-full py-3 mt-6 border-2 border-dashed border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-500 dark:text-neutral-400 text-sm font-bold hover:border-indigo-400 hover:text-indigo-500 dark:hover:border-indigo-500 dark:hover:text-indigo-400 hover:bg-indigo-50/50 dark:hover:bg-indigo-900/10 transition-colors flex items-center justify-center gap-2"
+                      >
+                        <Plus size={18} /> 업무 추가
+                      </button>
+                    )}
+                    {selectedTask && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCurrentApplicationTask(selectedTask);
+                          setIsAgencyReceiptLedgerModalOpen(true);
+                        }}
+                        className="w-full py-3 mt-6 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 text-sm font-bold rounded-xl hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors flex items-center justify-center gap-2"
+                      >
+                        <FileText size={18} /> 출입국민원 대행 접수대장 작성
+                      </button>
+                    )}
+                    {/* File Attachments Section */}
+                    <div className="space-y-4 pt-6 border-t border-neutral-100 dark:border-neutral-800">
+                      <div className="flex items-center justify-between">
+                        <div className="flex items-center gap-3">
+                          <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
+                            <FileText size={18} /> 첨부파일
+                          </h4>
+                          <div
+                            className={cn(
+                              "flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold",
+                              "bg-green-50 text-green-600 dark:bg-green-900/20 dark:text-green-400",
+                            )}
+                          >
+                            <div
+                              className={cn(
+                                "w-1.5 h-1.5 rounded-full bg-green-500",
+                              )}
+                            />
+                            구글 드라이브 연결됨
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {!isReadOnly && (
+                            <label className="cursor-pointer bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors flex items-center gap-1">
+                              <Plus size={14} />
+                              파일 추가
+                              <input
+                                type="file"
+                                className="hidden"
+                                onChange={handleFileUpload}
+                                disabled={isUploading}
+                              />
+                            </label>
+                          )}
+                        </div>
+                      </div>
+                      <div className="space-y-2">
+                        {isUploading && (
+                          <div className="space-y-1.5 p-3 bg-blue-50/50 dark:bg-blue-900/10 border border-blue-100 dark:border-blue-900/30 rounded-xl">
+                            <div className="flex justify-between text-xs font-semibold text-blue-600 dark:text-blue-400">
+                              <span className="flex items-center gap-1">
+                                파일 업로드 중...
+                                <button
+                                  type="button"
+                                  onClick={cancelUpload}
+                                  className="text-neutral-400 hover:text-red-500 transition-colors ml-1"
+                                  title="업로드 취소"
+                                >
+                                  <X size={14} />
+                                </button>
+                              </span>
+                              <span>{Math.round(uploadProgress)}%</span>
+                            </div>
+                            <div className="w-full h-2 bg-blue-100 dark:bg-blue-900/50 rounded-full overflow-hidden">
+                              <div
+                                className="h-full bg-blue-500 transition-all duration-300 ease-out"
+                                style={{ width: `${uploadProgress}%` }}
+                              />
+                            </div>
+                          </div>
+                        )}
+
+                        {/* Pending Files (for new tasks) */}
+                        {(() => {
+                          const getFileSortScore = (file: any) => {
+                            let score = 9999;
+                            const reqDocs = formData.requiredDocuments || [];
+                            for (let i = 0; i < reqDocs.length; i++) {
+                              if (
+                                file.name.includes(reqDocs[i].text) ||
+                                (reqDocs[i].text.includes("표준규격사진") &&
+                                  file.name.includes("여권 사진"))
+                              )
+                                return i;
+                            }
+                            const reqs = formData.requirements || [];
+                            for (let i = 0; i < reqs.length; i++) {
+                              if (file.name.includes(reqs[i].text))
+                                return 1000 + i;
+                            }
+                            return score;
+                          };
+                          const pendingWithIndex = pendingFiles
+                            .map((f, idx) => ({ f, idx }))
+                            .sort(
+                              (a, b) =>
+                                getFileSortScore(a.f) - getFileSortScore(b.f),
+                            );
+                          return pendingWithIndex.map(
+                            ({ f: file, idx: originalIndex }, index) => (
+                              <div
+                                key={`pending-${originalIndex}`}
+                                className="flex items-center justify-between p-3 bg-blue-50/50 dark:bg-blue-900/10 rounded-xl border border-blue-100 dark:border-blue-800"
+                              >
+                                <div className="flex items-center gap-3 overflow-hidden">
+                                  <span className="text-xs font-bold text-blue-500 shrink-0">
+                                    {index + 1}
+                                  </span>
+                                  <FileText
+                                    size={16}
+                                    className="text-blue-400 shrink-0"
+                                  />
+                                  <span className="text-sm font-medium truncate dark:text-white">
+                                    {file.name}
+                                  </span>
+                                  <span className="text-xs text-neutral-400 shrink-0">
+                                    ({Math.round(file.size / 1024)} KB)
+                                  </span>
+                                  <span className="text-[10px] bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 px-1.5 py-0.5 rounded font-bold shrink-0">
+                                    대기 중
+                                  </span>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    handleFileDelete("", originalIndex)
+                                  }
+                                  className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-500 transition-all"
+                                >
+                                  <X size={14} />
+                                </button>
+                              </div>
+                            ),
+                          );
+                        })()}
+
+                        {/* Uploaded Files */}
+                        {(() => {
+                          const getFileSortScore = (file: any) => {
+                            let score = 9999;
+                            const reqDocs = formData.requiredDocuments || [];
+                            for (let i = 0; i < reqDocs.length; i++) {
+                              if (
+                                file.name.includes(reqDocs[i].text) ||
+                                (reqDocs[i].text.includes("표준규격사진") &&
+                                  file.name.includes("여권 사진"))
+                              )
+                                return i;
+                            }
+                            const reqs = formData.requirements || [];
+                            for (let i = 0; i < reqs.length; i++) {
+                              if (file.name.includes(reqs[i].text))
+                                return 1000 + i;
+                            }
+                            return score;
+                          };
+                          const sortedTaskFiles = [...taskFiles].sort(
+                            (a, b) => getFileSortScore(a) - getFileSortScore(b),
+                          );
+                          const commonFilesList: any[] = [];
+                          if (customerDocs.passport) {
+                            commonFilesList.push({
+                              id: customerDocs.passport.id,
+                              name: `[공통서류] ${customerDocs.passport.fileName}`,
+                              size: customerDocs.passport.size,
+                              type: customerDocs.passport.mimeType,
+                              data: customerDocs.passport.webViewLink,
+                              driveFileId: customerDocs.passport.driveFileId,
+                              isCommonDoc: true,
+                              version: customerDocs.passport.version,
+                            });
+                          }
+                           if (customerDocs.alien_registration_card) {
+                            commonFilesList.push({
+                              id: customerDocs.alien_registration_card.id,
+                              name: `[공통서류/앞면] ${customerDocs.alien_registration_card.fileName}`,
+                              size: customerDocs.alien_registration_card.size,
+                              type: customerDocs.alien_registration_card.mimeType,
+                              data: customerDocs.alien_registration_card.webViewLink,
+                              driveFileId: customerDocs.alien_registration_card.driveFileId,
+                              isCommonDoc: true,
+                              version: customerDocs.alien_registration_card.version,
+                            });
+                          }
+                          if (customerDocs.alien_registration_card_back) {
+                            commonFilesList.push({
+                              id: customerDocs.alien_registration_card_back.id,
+                              name: `[공통서류/뒷면] ${customerDocs.alien_registration_card_back.fileName}`,
+                              size: customerDocs.alien_registration_card_back.size,
+                              type: customerDocs.alien_registration_card_back.mimeType,
+                              data: customerDocs.alien_registration_card_back.webViewLink,
+                              driveFileId: customerDocs.alien_registration_card_back.driveFileId,
+                              isCommonDoc: true,
+                              version: customerDocs.alien_registration_card_back.version,
+                            });
+                          }
+                          const allFilesToRender = [
+                            ...sortedTaskFiles,
+                            ...commonFilesList,
+                          ];
+                          return allFilesToRender.map((file, index) => (
+                            <div
+                              key={file.id}
+                              className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl border border-neutral-100 dark:border-neutral-700"
+                            >
+                              <div className="flex items-center gap-3 overflow-hidden">
+                                <span className="text-xs font-bold text-neutral-400 shrink-0">
+                                  {pendingFiles.length + index + 1}
+                                </span>
+                                <FileText
+                                  size={16}
+                                  className="text-neutral-400 shrink-0"
+                                />
+                                <span
+                                  className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors"
+                                  onClick={() =>
+                                    handleFileDownload(file, false)
+                                  }
+                                >
+                                  {file.name}
+                                </span>
+                                <span className="text-xs text-neutral-400 shrink-0">
+                                  ({Math.round(file.size / 1024)} KB)
+                                </span>
+                                {file.isCommonDoc && (
+                                  <span className="text-[10px] bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 rounded border border-emerald-100 dark:border-emerald-800 font-bold shrink-0">
+                                    공통서류 v{file.version || 1}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => handleFileDownload(file, true)}
+                                  className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all"
+                                >
+                                  <Download size={14} />
+                                </button>
+                                {!isReadOnly && !file.isCommonDoc && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleFileDelete(file.id)}
+                                    className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-500 transition-all"
+                                  >
+                                    <Trash2 size={14} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ));
+                        })()}
+
+                        {taskFiles.length === 0 &&
+                          pendingFiles.length === 0 &&
+                          !customerDocs.passport &&
+                          !customerDocs.alien_registration_card &&
+                          !customerDocs.alien_registration_card_back &&
+                          !isUploading && (
+                            <p className="text-center py-4 text-sm text-neutral-400 italic">
+                              첨부된 파일이 없습니다.
+                            </p>
+                          )}
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
+
+                  {/* Payment Info Section */}
+                  <div className="space-y-4">
+                    <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
+                      <Coins size={16} /> 수임료 정보
+                    </h4>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="space-y-2 p-4 rounded-2xl bg-neutral-50/50 dark:bg-neutral-800/50">
+                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                          총 수임료 (₩)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="text"
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold dark:text-white disabled:opacity-70"
+                            value={formatWithCommas(formData.totalFee)}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => {
+                              const val = parseCommas(e.target.value);
+                              if (isNaN(val)) return;
+                              setFormData({
+                                ...formData,
+                                totalFee: val,
+                                balance: val - (formData.downPayment || 0),
+                              });
+                            }}
+                            placeholder="0"
+                          />
+                          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                            원
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold">
+                          {numberToKorean(formData.totalFee || 0)}
+                        </p>
+                      </div>
+                      <div className="space-y-2 p-4 rounded-2xl bg-neutral-50/50 dark:bg-neutral-800/50">
+                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                          계약금 (₩)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="text"
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold dark:text-white disabled:opacity-70"
+                            value={formatWithCommas(formData.downPayment)}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => {
+                              const val = parseCommas(e.target.value);
+                              if (isNaN(val)) return;
+                              const cappedVal = Math.min(
+                                val,
+                                formData.totalFee || 0,
+                              );
+                              setFormData({
+                                ...formData,
+                                downPayment: cappedVal,
+                                balance: (formData.totalFee || 0) - cappedVal,
+                              });
+                            }}
+                            placeholder="0"
+                          />
+                          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                            원
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold">
+                          {numberToKorean(formData.downPayment || 0)}
+                        </p>
+                        <div className="space-y-2 mt-2">
+                          <div className="relative">
+                            <DatePicker
+                              selected={parseDate(formData.downPaymentDate)}
+                              onChange={(date) => {
+                                const dateStr = date
+                                  ? format(date, "yyyy-MM-dd")
+                                  : "";
+                                setFormData({
+                                  ...formData,
+                                  downPaymentDate: dateStr,
+                                  isDownPaymentPaid: !!dateStr,
+                                });
+                                if (selectedTask) {
+                                  updateDoc(doc(db, "tasks", selectedTask.id), {
+                                    downPaymentDate: dateStr,
+                                    isDownPaymentPaid: !!dateStr,
+                                  }).catch((err) => {
+                                    console.error(
+                                      "Down payment update failed",
+                                      err,
+                                    );
+                                    handleFirestoreError(
+                                      err,
+                                      OperationType.UPDATE,
+                                      `tasks/${selectedTask.id}`,
+                                    );
+                                  });
+                                }
+                              }}
+                              dateFormat="yyyy-MM-dd"
+                              locale="ko"
+                              disabled={
+                                formData.isDeleted || profile.role !== "admin"
+                              }
+                              className="w-full text-[10px] p-2 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg outline-none dark:text-white"
+                              placeholderText="입금일자 선택"
+                            />
+                            {formData.downPaymentDate && (
+                              <CheckCircle2
+                                size={14}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-green-500"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                      <div className="space-y-2 p-4 rounded-2xl bg-neutral-50/50 dark:bg-neutral-800/50">
+                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                          잔금 (₩)
+                        </label>
+                        <div className="relative">
+                          <input
+                            type="text"
+                            disabled={formData.isDeleted || isReadOnly}
+                            className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold dark:text-white disabled:opacity-70"
+                            value={formatWithCommas(formData.balance)}
+                            onFocus={(e) => e.target.select()}
+                            onChange={(e) => {
+                              const val = parseCommas(e.target.value);
+                              if (isNaN(val)) return;
+                              setFormData({ ...formData, balance: val });
+                            }}
+                            placeholder="0"
+                          />
+                          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                            원
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold">
+                          {numberToKorean(formData.balance || 0)}
+                        </p>
+                        <div className="space-y-2 mt-2">
+                          <div className="relative">
+                            <DatePicker
+                              selected={parseDate(formData.balanceDate)}
+                              onChange={(date) => {
+                                const dateStr = date
+                                  ? format(date, "yyyy-MM-dd")
+                                  : "";
+                                setFormData({
+                                  ...formData,
+                                  balanceDate: dateStr,
+                                  isBalancePaid: !!dateStr,
+                                });
+                                if (selectedTask) {
+                                  updateDoc(doc(db, "tasks", selectedTask.id), {
+                                    balanceDate: dateStr,
+                                    isBalancePaid: !!dateStr,
+                                  }).catch((err) => {
+                                    console.error("Balance update failed", err);
+                                    handleFirestoreError(
+                                      err,
+                                      OperationType.UPDATE,
+                                      `tasks/${selectedTask.id}`,
+                                    );
+                                  });
+                                }
+                              }}
+                              dateFormat="yyyy-MM-dd"
+                              locale="ko"
+                              disabled={
+                                formData.isDeleted || profile.role !== "admin"
+                              }
+                              className="w-full text-[10px] p-2 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg outline-none dark:text-white"
+                              placeholderText="입금일자 선택"
+                            />
+                            {formData.balanceDate && (
+                              <CheckCircle2
+                                size={14}
+                                className="absolute right-2 top-1/2 -translate-y-1/2 text-green-500"
+                              />
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="h-px bg-neutral-100" />
+
+                  {/* Schedules Section */}
+                  <div className="space-y-4">
+                    <div className="flex items-center justify-between">
+                      <h4 className="text-sm font-bold text-blue-600 flex items-center gap-2">
+                        <Calendar size={16} /> 주요 일정
+                      </h4>
+                      {!isReadOnly && (
+                        <button
+                          type="button"
+                          onClick={addSchedule}
+                          className="text-xs font-bold text-blue-600 hover:bg-blue-50 px-2 py-1 rounded-lg flex items-center gap-1"
+                        >
+                          <Plus size={14} /> 일정 추가
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="space-y-3">
+                      {formData.schedules?.map((schedule, index) => (
+                        <div
+                          key={`${schedule.id}-${index}`}
+                          className={cn(
+                            "bg-neutral-50 p-4 rounded-2xl border border-neutral-100 space-y-3 transition-all",
+                            schedule.completed && "opacity-60 grayscale-[0.5]",
+                          )}
+                        >
+                          <div className="flex items-center gap-3">
+                            <select
+                              disabled={schedule.completed || isReadOnly}
+                              className="w-32 bg-white border border-neutral-200 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100"
+                              value={schedule.type || "meeting"}
+                              onChange={(e) =>
+                                updateSchedule(
+                                  schedule.id,
+                                  "type",
+                                  e.target.value,
+                                )
+                              }
+                            >
+                              {Object.entries(SCHEDULE_TYPES).map(
+                                ([val, label]) => (
+                                  <option key={val} value={val}>
+                                    {label}
+                                  </option>
+                                ),
+                              )}
+                            </select>
+                            <input
+                              disabled={schedule.completed || isReadOnly}
+                              type="text"
+                              placeholder="일정 제목"
+                              className="flex-1 bg-white border border-neutral-200 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100"
+                              value={schedule.label || ""}
+                              onChange={(e) =>
+                                updateSchedule(
+                                  schedule.id,
+                                  "label",
+                                  e.target.value,
+                                )
+                              }
+                            />
+                            {!isReadOnly && (
+                              <button
+                                type="button"
+                                onClick={() => removeSchedule(schedule.id)}
+                                className="p-2 text-red-500 hover:bg-red-50 rounded-lg"
+                              >
+                                <Trash2 size={16} />
+                              </button>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-between gap-4">
+                            <div className="flex items-center gap-4 flex-1">
+                              <div className="flex items-center gap-2">
+                                <DatePicker
+                                  selected={parseDate(schedule.date)}
+                                  onChange={(date) =>
+                                    updateSchedule(
+                                      schedule.id,
+                                      "date",
+                                      date ? format(date, "yyyy-MM-dd") : "",
+                                    )
+                                  }
+                                  disabled={schedule.completed || isReadOnly}
+                                  dateFormat="yyyy-MM-dd"
+                                  locale="ko"
+                                  className="w-32 bg-white border border-neutral-200 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100"
+                                />
+                                {!schedule.isAllDay && (
+                                  <DatePicker
+                                    selected={parseDate(
+                                      `2000-01-01T${schedule.time}`,
+                                    )}
+                                    onChange={(date) =>
+                                      updateSchedule(
+                                        schedule.id,
+                                        "time",
+                                        date
+                                          ? date
+                                              .toTimeString()
+                                              .split(" ")[0]
+                                              .substring(0, 5)
+                                          : "",
+                                      )
+                                    }
+                                    showTimeSelect
+                                    showTimeSelectOnly
+                                    timeIntervals={15}
+                                    timeCaption="시간"
+                                    dateFormat="HH:mm"
+                                    disabled={schedule.completed || isReadOnly}
+                                    locale="ko"
+                                    className="w-24 bg-white border border-neutral-200 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100"
+                                  />
+                                )}
+                              </div>
+                              <label
+                                className={cn(
+                                  "flex items-center gap-2 text-xs font-medium cursor-pointer text-neutral-500",
+                                  schedule.completed && "pointer-events-none",
+                                )}
+                              >
+                                <input
+                                  disabled={schedule.completed || isReadOnly}
+                                  type="checkbox"
+                                  checked={schedule.isAllDay}
+                                  onChange={(e) =>
+                                    updateSchedule(
+                                      schedule.id,
+                                      "isAllDay",
+                                      e.target.checked,
+                                    )
+                                  }
+                                  className="w-4 h-4 rounded border-neutral-300 text-blue-600"
+                                />
+                                종일
+                              </label>
+                            </div>
+                          </div>
+
+                          <textarea
+                            disabled={schedule.completed || isReadOnly}
+                            placeholder="메모를 입력하세요..."
+                            className={cn(
+                              "w-full bg-white border border-neutral-200 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-blue-500 min-h-[60px] resize-none disabled:bg-neutral-100",
+                              schedule.completed &&
+                                "line-through text-neutral-400 dark:text-neutral-600",
+                            )}
+                            value={schedule.memo || ""}
+                            onChange={(e) =>
+                              updateSchedule(
+                                schedule.id,
+                                "memo",
+                                e.target.value,
+                              )
+                            }
+                          />
+                        </div>
+                      ))}
+                      {(!formData.schedules ||
+                        formData.schedules.length === 0) && (
+                        <p className="text-center py-4 text-sm text-neutral-400 italic">
+                          추가된 일정이 없습니다.
+                        </p>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                <div className="pt-6 flex gap-3">
+                  <button
+                    type="button"
+                    onClick={handleCancel}
+                    className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+                  >
+                    {formData.isDeleted || isReadOnly ? "닫기" : "취소"}
+                  </button>
+                  {selectedTask && formData.isDeleted && !isReadOnly && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => handleRestore(selectedTask.id)}
+                        className="flex-1 bg-emerald-50 dark:bg-emerald-900/10 text-emerald-500 dark:text-emerald-400 font-bold py-4 rounded-2xl hover:bg-emerald-100 dark:hover:bg-emerald-900/20 transition-colors"
+                      >
+                        복구
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setDeleteConfirmId(selectedTask.id)}
+                        className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors"
+                      >
+                        영구 삭제
+                      </button>
+                    </>
+                  )}
+                  {selectedTask && !formData.isDeleted && !isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => setDeleteConfirmId(selectedTask.id)}
+                      className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors"
+                    >
+                      삭제
+                    </button>
+                  )}
+                  {!formData.isDeleted && !isReadOnly && (
+                    <button
+                      type="submit"
+                      disabled={isSaving}
+                      className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Save size={20} />
+                      {isSaving ? "저장 중..." : "저장"}
+                    </button>
+                  )}
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Daum Postcode Modal */}
+      <AnimatePresence>
+        {isPostcodeOpen && (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden"
+            >
+              <div className="p-4 border-b border-neutral-100 flex items-center justify-between">
+                <h3 className="font-bold">주소 검색</h3>
+                <button
+                  onClick={() => setIsPostcodeOpen(false)}
+                  className="p-2 hover:bg-neutral-100 rounded-full"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="p-2">
+                <DaumPostcodeEmbed onComplete={handlePostcodeComplete} />
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+      <ConfirmModal
+        isOpen={isCancelConfirmOpen}
+        title="업무 등록 취소"
+        message="정말 업무 등록을 취소하시겠습니까? 업로드된 파일과 생성된 폴더가 모두 삭제됩니다."
+        confirmText="취소하기"
+        cancelText="계속 작성"
+        onConfirm={handleCancelConfirm}
+        onCancel={() => setIsCancelConfirmOpen(false)}
+        type="danger"
+        isLoading={isDeleting}
+      />
+
+      {/* Delete Confirmation Modal */}
+      <ConfirmModal
+        isOpen={!!deleteConfirmId}
+        title={isPermanentDelete ? "업무 영구 삭제" : "업무 삭제"}
+        message={
+          isPermanentDelete
+            ? "정말 이 업무를 영구적으로 완전히 삭제하시겠습니까?\n\n이 작업은 되돌릴 수 없으며 복구가 불가능합니다.\n\n※ 안전 보호 규정에 따라 아래 항목들은 보존됩니다:\n- 고객 기본 정보 및 기록\n- 고객 공통 서류 (여권, 외국인등록증 등)\n- 해당 고객의 다른 업무 내역\n- 고객 구글 드라이브 전용 루트 폴더\n- 소유권이 불분명한 파일"
+            : "정말 이 업무를 삭제하시겠습니까?"
+        }
+        confirmText={isPermanentDelete ? "영구 삭제" : "삭제"}
+        onConfirm={() => deleteConfirmId && handleDelete(deleteConfirmId)}
+        onCancel={() => setDeleteConfirmId(null)}
+        type="danger"
+        isLoading={isDeleting}
+      />
+
+      <ConfirmModal
+        isOpen={saveConfirm}
+        title="업무 저장"
+        message="입력하신 내용으로 업무를 저장하시겠습니까?"
+        confirmText="저장"
+        onConfirm={() => handleSubmit()}
+        onCancel={() => setSaveConfirm(false)}
+        type="info"
+        isLoading={isSaving}
+      />
+
+      <ConfirmModal
+        isOpen={!!fileToDelete}
+        title="첨부파일 삭제"
+        message="해당 제출서류를 삭제하시겠습니까?"
+        confirmText="삭제"
+        onConfirm={() => {
+          if (fileToDelete) {
+            executeFileDelete(fileToDelete.id, fileToDelete.index);
+          }
+        }}
+        onCancel={() => setFileToDelete(null)}
+        type="danger"
+        isLoading={isDeleting}
+      />
+
+      {isWarrantModalOpen && currentApplicationTask && profile && (
+        <WarrantModal
+          isOpen={isWarrantModalOpen}
+          onClose={() => setIsWarrantModalOpen(false)}
+          task={currentApplicationTask}
+          profile={profile}
+          isImmigration={warrantType === "immigration"}
+        />
+      )}
+
+      {isAgencyConfirmationModalOpen && currentApplicationTask && profile && (
+        <AgencyConfirmationModal
+          isOpen={isAgencyConfirmationModalOpen}
+          onClose={() => setIsAgencyConfirmationModalOpen(false)}
+          task={currentApplicationTask}
+          profile={profile}
+        />
+      )}
+
+      {isAgencyReceiptLedgerModalOpen && profile && (
+        <AgencyReceiptLedgerModal
+          isOpen={isAgencyReceiptLedgerModalOpen}
+          onClose={() => setIsAgencyReceiptLedgerModalOpen(false)}
+          tasks={tasks}
+          profile={profile}
+          initialSelectedTaskId={currentApplicationTask?.id}
+        />
+      )}
+
+      {isIntegratedApplicationModalOpen &&
+        currentApplicationTask &&
+        profile && (
+          <IntegratedApplicationModal
+            isOpen={isIntegratedApplicationModalOpen}
+            onClose={() => setIsIntegratedApplicationModalOpen(false)}
+            task={currentApplicationTask}
+            profile={profile}
+          />
+        )}
+
+      {isContractModalOpen && currentContractTask && (
+        <DelegationContractModal
+          isOpen={isContractModalOpen}
+          onClose={() => setIsContractModalOpen(false)}
+          task={currentContractTask}
+          profile={profile}
+        />
+      )}
+
+      <ResidenceProviderModal
+        isOpen={isResidenceProviderModalOpen}
+        onClose={() => setIsResidenceProviderModalOpen(false)}
+        onSave={(data) => setFormData({ ...formData, residenceProvider: data })}
+        initialData={
+          formData.residenceProvider || {
+            id: crypto.randomUUID(),
+            name: "",
+            nationality: "",
+            gender: "male",
+            registrationNumber: "",
+            contact: "",
+            relationship: "relative",
+            ownershipType: "self",
+            housingType: "house",
+            providerDate: "",
+            foreignerName: formData.customerName || "",
+            foreignerRegistrationNumber: formData.registrationNumber || "",
+            foreignerNationality: formData.nationality || "",
+            foreignerContact: formData.customerContact || "",
+            foreignerAddress:
+              [formData.customerAddress, formData.customerAddressDetail]
+                .filter(Boolean)
+                .join(" ") || "",
+            companyName: "",
+          }
+        }
+      />
+
+      <IdentityGuarantorModal
+        isOpen={isIdentityGuarantorModalOpen}
+        onClose={() => setIsIdentityGuarantorModalOpen(false)}
+        onSave={(data) => setFormData({ ...formData, identityGuarantor: data })}
+        initialData={formData.identityGuarantor}
+      />
+
+      {selectedDescriptionModal && (
+        <AnimatePresence>
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-2xl rounded-2xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
+            >
+              <div className="p-4 sm:p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <h3 className="text-lg font-bold text-neutral-900 dark:text-white">
+                  {selectedDescriptionModal.title}
+                </h3>
+                <button
+                  onClick={() => setSelectedDescriptionModal(null)}
+                  className="p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="p-4 sm:p-6 overflow-y-auto custom-scrollbar">
+                <div className="prose dark:prose-invert max-w-none prose-sm sm:prose-base prose-img:rounded-xl prose-img:border prose-img:border-neutral-200 dark:prose-img:border-neutral-800">
+                  <Markdown
+                    remarkPlugins={[
+                      [remarkGfm, { singleTilde: false }],
+                      remarkBreaks,
+                    ]}
+                    components={{
+                      img: ({ node, ...props }) =>
+                        props.src ? (
+                          <img
+                            {...props}
+                            src={props.src}
+                            referrerPolicy="no-referrer"
+                            className="cursor-pointer hover:opacity-90 transition-opacity"
+                            onClick={(e) => {
+                              const markdownContainer =
+                                e.currentTarget.closest(".prose");
+                              const allImages = Array.from(
+                                markdownContainer?.querySelectorAll("img") ||
+                                  [],
+                              ).map((img) => img.src);
+                              const src = props.src || "";
+                              const index = allImages.indexOf(src);
+                              setSelectedImage({
+                                src,
+                                index: Math.max(0, index),
+                                images:
+                                  allImages.length > 0 ? allImages : [src],
+                              });
+                            }}
+                          />
+                        ) : null,
+                      a: ({ node, ...props }) => (
+                        <a
+                          {...props}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all inline-flex items-center gap-1"
+                        />
+                      ),
+                    }}
+                  >
+                    {escapeMarkdownLists(selectedDescriptionModal.content)}
+                  </Markdown>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        </AnimatePresence>
+      )}
+
+      {/* Target Image Modal */}
+      <AnimatePresence>
+        {selectedImage && (
+          <ImageViewerModal
+            selectedImage={selectedImage}
+            onClose={() => setSelectedImage(null)}
+            onNavigate={(newIndex) => {
+              setSelectedImage((prev) =>
+                prev
+                  ? {
+                      ...prev,
+                      index: newIndex,
+                      src: prev.images[newIndex],
+                    }
+                  : null,
+              );
+            }}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Document Viewer Modal */}
+      <AnimatePresence>
+        {isDocumentViewerOpen && (
+          <DocumentViewerModal
+            files={[...taskFiles, ...pendingFiles].sort((a, b) => {
+              const getFileSortScore = (file: any) => {
+                let score = 9999;
+                const reqDocs = formData?.requiredDocuments || [];
+                for (let i = 0; i < reqDocs.length; i++) {
+                  if (
+                    file.name.includes(reqDocs[i].text) ||
+                    (reqDocs[i].text.includes("표준규격사진") &&
+                      file.name.includes("여권 사진"))
+                  )
+                    return i;
+                }
+                const reqs = formData?.requirements || [];
+                for (let i = 0; i < reqs.length; i++) {
+                  if (file.name.includes(reqs[i].text)) return 1000 + i;
+                }
+                return score;
+              };
+              return getFileSortScore(a) - getFileSortScore(b);
+            })}
+            onClose={() => setIsDocumentViewerOpen(false)}
+          />
+        )}
+      </AnimatePresence>
+
+      {/* Upload Choice Modal */}
+      <AnimatePresence>
+        {uploadChoiceModal && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-800 w-full max-w-md overflow-hidden"
+            >
+              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex justify-between items-center bg-neutral-50 dark:bg-neutral-900/50">
+                <h3 className="text-lg font-bold text-neutral-950 dark:text-neutral-50 flex items-center gap-2">
+                  <Upload className="w-5 h-5 text-emerald-500" />
+                  새로운 문서 업로드 선택
+                </h3>
+                <button
+                  onClick={() => setUploadChoiceModal(null)}
+                  className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded text-neutral-500 transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <p className="text-sm text-neutral-600 dark:text-neutral-400">
+                  고객 보관함에 이미 등록된{" "}
+                  <span className="font-semibold text-neutral-900 dark:text-neutral-100">
+                    {uploadChoiceModal.documentType === "passport" ? "여권" : "외국인등록증"}
+                  </span>{" "}
+                  문서가 존재합니다. 어떤 방식으로 업로드하시겠습니까?
+                </p>
+
+                <div className="space-y-3">
+                  {/* Option 1: Register as Latest */}
+                  <button
+                    onClick={() =>
+                      uploadAsLatestDocument(
+                        uploadChoiceModal.file,
+                        uploadChoiceModal.documentType,
+                        uploadChoiceModal.docName
+                      )
+                    }
+                    className="w-full text-left p-4 border border-emerald-200 hover:border-emerald-500 bg-emerald-50/30 hover:bg-emerald-50/60 dark:border-emerald-900/30 dark:hover:border-emerald-800 dark:bg-emerald-950/10 dark:hover:bg-emerald-950/20 rounded-lg transition group"
+                  >
+                    <div className="font-semibold text-sm text-emerald-900 dark:text-emerald-300 group-hover:text-emerald-700 dark:group-hover:text-emerald-200 flex items-center gap-1.5">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-500" />
+                      고객 최신 문서로 등록
+                    </div>
+                    <p className="mt-1 text-xs text-emerald-700/80 dark:text-emerald-400/80 leading-relaxed">
+                      고객 보관함의 기존 문서를 보관(Archived) 처리하고 새 문서를 최신(Current) 대표 문서로 설정합니다. 현재 업무에도 이 새 문서가 연결됩니다.
+                    </p>
+                  </button>
+
+                  {/* Option 2: Use for task only */}
+                  <button
+                    onClick={() =>
+                      uploadAsTaskFileOnly(
+                        uploadChoiceModal.file,
+                        uploadChoiceModal.docName
+                      )
+                    }
+                    className="w-full text-left p-4 border border-neutral-200 hover:border-neutral-400 bg-neutral-50/50 hover:bg-neutral-50 dark:border-neutral-800 dark:hover:border-neutral-700 dark:bg-neutral-900/30 dark:hover:bg-neutral-900/50 rounded-lg transition"
+                  >
+                    <div className="font-semibold text-sm text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
+                      <FileText className="w-4 h-4 text-neutral-500" />
+                      현재 업무에만 사용
+                    </div>
+                    <p className="mt-1 text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                      고객 보관함의 문서를 변경하지 않고, 업로드한 파일을 현재 업무의 제출서류로만 사용합니다.
+                    </p>
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-4 bg-neutral-50 dark:bg-neutral-900/50 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUploadChoiceModal(null)}
+                  className="px-4 py-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-sm text-neutral-700 dark:text-neutral-300 transition"
+                >
+                  취소
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Document History Modal */}
+      <AnimatePresence>
+        {docHistoryModal?.isOpen && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-800 w-full max-w-lg overflow-hidden flex flex-col max-h-[85vh]"
+            >
+              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex justify-between items-center bg-neutral-50 dark:bg-neutral-900/50 shrink-0">
+                <h3 className="text-lg font-bold text-neutral-950 dark:text-neutral-50 flex items-center gap-2">
+                  <History className="w-5 h-5 text-neutral-500" />
+                  {docHistoryModal.documentType === "passport" ? "여권" : "외국인등록증"} 이력 관리
+                </h3>
+                <button
+                  onClick={() => setDocHistoryModal(null)}
+                  className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded text-neutral-500 transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4 overflow-y-auto flex-1 bg-neutral-50/50 dark:bg-neutral-950/20">
+                {docHistoryModal.docs.length === 0 ? (
+                  <div className="text-center py-12 text-neutral-500 dark:text-neutral-400">
+                    등록된 문서 이력이 없습니다.
+                  </div>
+                ) : (
+                  <div className="space-y-4">
+                    {docHistoryModal.docs.map((doc, idx) => {
+                      const isCurrent = doc.isCurrent;
+                      const uploadedDate = doc.uploadedAt 
+                        ? format(new Date(doc.uploadedAt), "yyyy.MM.dd HH:mm")
+                        : "알수없음";
+                        
+                      return (
+                        <div
+                          key={doc.id}
+                          className={`p-4 border rounded-xl transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
+                            isCurrent
+                              ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50/10"
+                              : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900"
+                          }`}
+                        >
+                          <div className="space-y-1.5 flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="font-semibold text-sm text-neutral-900 dark:text-neutral-100 break-all">
+                                {doc.fileName}
+                              </span>
+                              {isCurrent ? (
+                                <span className="px-2 py-0.5 text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 rounded-full">
+                                  현재 사용 중
+                                </span>
+                              ) : (
+                                <span className="px-2 py-0.5 text-[10px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 rounded-full">
+                                  이전 문서 (v{doc.version})
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-neutral-500 dark:text-neutral-400 space-y-0.5">
+                              <div><strong>등록일:</strong> {uploadedDate}</div>
+                              <div><strong>등록자:</strong> {doc.uploadedByName || "알수없음"}</div>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2 shrink-0">
+                            {/* Document OCR Button */}
+                            <DocumentOcrButton
+                              isAdmin={profile.role === "admin"}
+                              documentId={doc.id}
+                              documentType={docHistoryModal.documentType}
+                              driveFileId={doc.driveFileId}
+                              mimeType={doc.mimeType || "image/jpeg"}
+                              ocrStatus={doc.ocrStatus || null}
+                              ocrData={doc.ocrData || null}
+                              customerData={formData}
+                              onOcrComplete={(status, data, conf, errs) =>
+                                handleOcrComplete(doc.id, status, data, conf, errs)
+                              }
+                              onApplyToCustomer={handleApplyOcrToCustomer}
+                            />
+
+                            {/* Preview */}
+                            {doc.webViewLink && (
+                              <a
+                                href={doc.webViewLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="p-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition bg-white dark:bg-neutral-900"
+                                title="미리보기"
+                              >
+                                <Eye className="w-4 h-4" />
+                              </a>
+                            )}
+                            {/* Download */}
+                            {doc.webViewLink && (
+                              <a
+                                href={doc.webViewLink}
+                                download
+                                className="p-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition bg-white dark:bg-neutral-900"
+                                title="다운로드"
+                              >
+                                <Download className="w-4 h-4" />
+                              </a>
+                            )}
+                            {/* Set as Current */}
+                            {!isCurrent && (
+                              <button
+                                onClick={() => handleSetRepresentativeDoc(doc.id, docHistoryModal.documentType)}
+                                className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition border ${
+                                  profile.role === "admin" || profile.role === "manager"
+                                    ? "bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 border-neutral-200 dark:border-neutral-700"
+                                    : "bg-neutral-100 text-neutral-400 border-neutral-200 cursor-not-allowed dark:bg-neutral-800/50 dark:text-neutral-500"
+                                }`}
+                                disabled={profile.role !== "admin" && profile.role !== "manager"}
+                                title={profile.role !== "admin" && profile.role !== "manager" ? "관리자 권한 필요" : "대표 문서로 설정"}
+                              >
+                                {profile.role !== "admin" && profile.role !== "manager" ? "권한없음" : "대표 설정"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <div className="p-4 bg-neutral-50 dark:bg-neutral-900/50 border-t border-neutral-100 dark:border-neutral-800 flex justify-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDocHistoryModal(null)}
+                  className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-100 dark:hover:bg-neutral-200 rounded-lg text-sm font-semibold text-white dark:text-neutral-950 transition"
+                >
+                  닫기
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* OCR Suggestion Modal */}
+      <AnimatePresence>
+        {postUploadOcrModal && (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-800 w-full max-w-sm p-6 overflow-hidden space-y-4"
+            >
+              <div className="flex items-center gap-2.5 text-blue-600 dark:text-blue-400">
+                <Sparkles className="w-5 h-5 animate-pulse" />
+                <h3 className="font-bold text-lg text-neutral-950 dark:text-neutral-50">
+                  문서 업로드 완료
+                </h3>
+              </div>
+              <p className="text-sm text-neutral-600 dark:text-neutral-300 leading-relaxed">
+                문서 업로드가 완료되었습니다.<br />
+                문서 정보를 자동으로 인식하시겠습니까?
+              </p>
+              <div className="flex flex-col gap-2 pt-2">
+                <div onClick={() => setPostUploadOcrModal(null)}>
+                  <DocumentOcrButton
+                              isAdmin={profile.role === "admin"}
+                    documentId={postUploadOcrModal.documentId}
+                    documentType={postUploadOcrModal.documentType}
+                    driveFileId={postUploadOcrModal.driveFileId}
+                    mimeType={postUploadOcrModal.mimeType}
+                    file={postUploadOcrModal.file}
+                    ocrStatus={null}
+                    ocrData={null}
+                    customerData={formData}
+                    variant="primary"
+                    onOcrComplete={(status, data, conf, errs) => 
+                      handleOcrComplete(postUploadOcrModal.documentId, status, data, conf, errs)
+                    }
+                    onApplyToCustomer={handleApplyOcrToCustomer}
+                  />
+                </div>
+                <div className="flex gap-2">
+                  <button
+                    onClick={() => setPostUploadOcrModal(null)}
+                    className="flex-1 py-2 px-3 font-sans text-xs font-medium text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg transition"
+                  >
+                    나중에 분석
+                  </button>
+                  <button
+                    onClick={() => setPostUploadOcrModal(null)}
+                    className="flex-1 py-2 px-3 font-sans text-xs font-medium text-neutral-600 hover:bg-neutral-100 dark:text-neutral-400 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg transition"
+                  >
+                    닫기
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <ResidenceCardUploadModal
+        isOpen={showResidenceCardModal}
+        onClose={() => setShowResidenceCardModal(false)}
+        onSave={handleResidenceCardSave}
+        frontStatus={frontStatus}
+        backStatus={backStatus}
+        setFrontStatus={setFrontStatus}
+        setBackStatus={setBackStatus}
+        existingValues={{
+          customerName: formData.customerName,
+          customerBirthDate: formData.customerBirthDate,
+          nationality: formData.nationality,
+          registrationNumber: formData.registrationNumber,
+          visaType: formData.visaType,
+          stayEndDate: formData.stayEndDate,
+        }}
+      />
+      <OcrProgressModal
+        isOpen={isOcrAnalyzing}
+        step={ocrStep}
+        progress={ocrProgress}
+        onCancel={() => {
+          if (ocrAbortController) ocrAbortController.abort();
+          setIsOcrAnalyzing(false);
+          setOcrAbortController(null);
+        }}
+        documentType={ocrDocumentType}
+      />
+
+      {showOcrReview && ocrResult && (
+        <OcrReviewModal
+          isAdmin={profile.role === "admin"}
+          isOpen={showOcrReview}
+          onClose={() => setShowOcrReview(false)}
+          documentType="passport"
+          ocrStatus={ocrResult.ocrStatus || ""}
+          ocrData={ocrResult.ocrData}
+          diagnostic={ocrResult.ocrDiagnostic}
+          customerData={formData}
+          sourceFile={passportFile}
+          onNationalityChange={resolveOcrNationality}
+          onGenderChange={resolveOcrGender}
+          ocrNationalityCandidates={ocrNationalityCandidates}
+          ocrNationalityStatus={ocrNationalityStatus}
+          ocrSelectedNationalityId={ocrSelectedNationalityId}
+          onOcrSelectedNationalityIdChange={setOcrSelectedNationalityId}
+          ocrResolvedGender={ocrResolvedGender}
+          ocrFields={ocrFields}
+          onOcrFieldsChange={setOcrFields}
+          ocrEditedValues={ocrEditedValues}
+          onOcrEditedValuesChange={setOcrEditedValues}
+          onApply={(selectedFields, saveOnlyOcr) => {
+            if (saveOnlyOcr) {
+              setToast({ message: "여권 OCR 원본 인식 결과가 보관되었습니다.", type: "info" });
+              setShowOcrReview(false);
+              return;
+            }
+
+            const checkedFields = ocrFields.filter(f => f.shouldApply);
+            if (checkedFields.length === 0) {
+              setToast({ message: "선택된 반영 항목이 없습니다.", type: "error" });
+              return;
+            }
+
+            const updates: Partial<Task> = {};
+            const appliedList: string[] = [];
+            const skippedList: { label: string; reason: string }[] = [];
+
+            checkedFields.forEach(f => {
+              const rawValue = ocrEditedValues[f.key];
+              if (f.key === "customerName") {
+                const val = (rawValue || "").trim();
+                if (val) {
+                  updates.customerName = val;
+                  appliedList.push("영문성명/이름");
+                } else {
+                  skippedList.push({ label: "영문성명/이름", reason: "인식된 영문성명이 비어있습니다." });
+                }
+              } else if (f.key === "customerBirthDate") {
+                const normalized = normalizeBirthDate(rawValue);
+                if (normalized) {
+                  updates.customerBirthDate = normalized;
+                  appliedList.push("생년월일");
+                } else {
+                  skippedList.push({ label: "생년월일", reason: "유효하지 않은 날짜 형식입니다." });
+                }
+              } else if (f.key === "passportNumber") {
+                const val = (rawValue || "").trim();
+                if (val) {
+                  updates.passportNumber = val;
+                  appliedList.push("여권번호");
+                } else {
+                  skippedList.push({ label: "여권번호", reason: "인식된 여권번호가 비어있습니다." });
+                }
+              } else if (f.key === "passportExpiryDate") {
+                const normalized = normalizeBirthDate(rawValue);
+                if (normalized) {
+                  updates.passportExpiryDate = normalized;
+                  appliedList.push("여권만료일");
+                } else {
+                  skippedList.push({ label: "여권만료일", reason: "유효하지 않은 날짜 형식입니다." });
+                }
+              } else if (f.key === "passportIssueDate") {
+                const normalized = normalizeBirthDate(rawValue);
+                if (!normalized) {
+                  skippedList.push({ label: "여권발급일", reason: "유효하지 않은 날짜 형식입니다." });
+                } else {
+                  const todayStr = format(new Date(), "yyyy-MM-dd");
+                  let targetExpiryDate = updates.passportExpiryDate;
+                  if (!targetExpiryDate) {
+                    const expiryField = checkedFields.find(cf => cf.key === "passportExpiryDate");
+                    if (expiryField) {
+                      const rawExpiry = ocrEditedValues["passportExpiryDate"];
+                      const normalizedExpiry = normalizeBirthDate(rawExpiry);
+                      if (normalizedExpiry) {
+                        targetExpiryDate = normalizedExpiry;
+                      }
+                    }
+                  }
+                  if (!targetExpiryDate) {
+                    targetExpiryDate = normalizeBirthDate(formData.passportExpiryDate) || undefined;
+                  }
+
+                  if (normalized > todayStr) {
+                    skippedList.push({ label: "여권발급일", reason: "미래의 날짜는 발급일이 될 수 없습니다." });
+                  } else if (targetExpiryDate && normalized >= targetExpiryDate) {
+                    skippedList.push({ label: "여권발급일", reason: "발급일은 만료일보다 이전이어야 합니다." });
+                  } else {
+                    updates.passportIssueDate = normalized;
+                    appliedList.push("여권발급일");
+                  }
+                }
+              } else if (f.key === "nationality") {
+                if (ocrNationalityStatus === "invalid") {
+                  skippedList.push({ label: "국적", reason: "유효하지 않은 MRZ 국적 코드입니다." });
+                } else if (ocrNationalityStatus === "no_match") {
+                  skippedList.push({ label: "국적", reason: "일치하는 관리자 국적 설정이 없습니다." });
+                } else if (ocrNationalityStatus === "multiple" && !ocrSelectedNationalityId) {
+                  skippedList.push({ label: "국적", reason: "복수 후보 중 선택된 국적이 없습니다." });
+                } else {
+                  const candidate = ocrNationalityCandidates.find(c => c.id === ocrSelectedNationalityId);
+                  if (candidate) {
+                    updates.nationality = candidate.name;
+                    updates.nationalityId = candidate.id;
+                    appliedList.push("국적");
+                  } else {
+                    skippedList.push({ label: "국적", reason: "선택한 국적 후보를 찾을 수 없습니다." });
+                  }
+                }
+              } else if (f.key === "customerGender") {
+                if (ocrResolvedGender === "male" || ocrResolvedGender === "female") {
+                  updates.customerGender = ocrResolvedGender;
+                  appliedList.push("성별");
+                } else {
+                  skippedList.push({ label: "성별", reason: "성별이 매칭되지 않았습니다." });
+                }
+              }
+            });
+
+            if (Object.keys(updates).length > 0) {
+              setFormData(prev => ({
+                ...prev,
+                ...updates
+              }));
+            }
+
+            let toastMessage = "";
+            if (appliedList.length > 0) {
+              toastMessage += `적용 완료:\n- 적용: ${appliedList.join(", ")}\n`;
+            }
+            if (skippedList.length > 0) {
+              toastMessage += `제외됨:\n` + skippedList.map(s => `- ${s.label}: ${s.reason}`).join("\n");
+            }
+
+            setToast({
+              message: toastMessage.trim() || "정보 반영을 완료했습니다.",
+              type: appliedList.length > 0 ? "success" : "info"
+            });
+
+            setShowOcrReview(false);
+          }}
+        />
+      )}
+
+      <AnimatePresence>
+        {toast && (
+          <Toast
+            message={toast.message}
+            type={toast.type}
+            onClose={() => setToast(null)}
+          />
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

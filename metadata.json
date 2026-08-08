@@ -1,0 +1,6 @@
+{
+  "name": "NAMU",
+  "description": "통합 업무 관리 시스템",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

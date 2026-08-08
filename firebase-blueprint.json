@@ -1,0 +1,389 @@
+{
+  "entities": {
+    "User": {
+      "title": "User",
+      "description": "System user (Admin, Manager, or Employee)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "email": { "type": "string", "format": "email" },
+        "displayName": { "type": "string" },
+        "role": { "type": "string", "enum": ["admin", "manager", "employee"] },
+        "contact": { "type": "string" },
+        "address": { "type": "string" },
+        "permissions": {
+          "type": "object",
+          "properties": {
+            "customers": { "type": "string", "enum": ["read", "write"] },
+            "tasks": { "type": "string", "enum": ["read", "write"] },
+            "sns": { "type": "string", "enum": ["read", "write"] }
+          }
+        }
+      },
+      "required": ["uid", "email", "role"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer information",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "type": { "type": "string", "enum": ["domestic", "foreigner"] },
+        "registrationNumber": { "type": "string" },
+        "visaType": { "type": "string" },
+        "contact": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "type"]
+    },
+    "CustomerDocument": {
+      "title": "CustomerDocument",
+      "description": "Shared customer documents for OCR, AI extraction, and reuse",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerId": { "type": "string" },
+        "documentType": { "type": "string", "enum": ["passport", "alien_registration_card"] },
+        "fileName": { "type": "string" },
+        "driveFileId": { "type": "string" },
+        "webViewLink": { "type": "string" },
+        "size": { "type": "number" },
+        "mimeType": { "type": "string" },
+        "version": { "type": "integer" },
+        "isCurrent": { "type": "boolean" },
+        "status": { "type": "string" },
+        "uploadedById": { "type": "string" },
+        "uploadedByName": { "type": "string" },
+        "uploadedAt": { "type": "string", "format": "date-time" },
+        "issueDate": { "type": "string" },
+        "expiryDate": { "type": "string" },
+        "ocrData": {
+          "type": "object",
+          "properties": {
+            "name": { "type": "string" },
+            "birthDate": { "type": "string" },
+            "nationality": { "type": "string" },
+            "passportNumber": { "type": "string" },
+            "passportExpiryDate": { "type": "string" },
+            "alienRegistrationNumber": { "type": "string" },
+            "visaType": { "type": "string" },
+            "stayExpiryDate": { "type": "string" }
+          }
+        },
+        "ocrStatus": { "type": "string", "enum": ["pending", "completed", "failed"] },
+        "ocrConfidence": { "type": "number" },
+        "documentExpiryDate": { "type": "string" },
+        "lastUsedTaskId": { "type": "string" },
+        "lastUsedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["customerId", "documentType", "fileName", "driveFileId", "version", "isCurrent", "status"]
+    },
+    "Task": {
+      "title": "Task",
+      "description": "Administrative task/case",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "serialNumber": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerContact": { "type": "string" },
+        "customerBirthDate": { "type": "string" },
+        "customerGender": { "type": "string", "enum": ["male", "female"] },
+        "customerAddress": { "type": "string" },
+        "customerType": { "type": "string", "enum": ["domestic", "foreigner"] },
+        "registrationNumber": { "type": "string" },
+        "visaType": { "type": "string" },
+        "targetVisaType": { "type": "string" },
+        "stayStartDate": { "type": "string", "format": "date" },
+        "stayEndDate": { "type": "string", "format": "date" },
+        "type": { "type": "string", "enum": ["출입국(VISA)", "인허가", "기업인증", "토지보상", "기타"] },
+        "taskContent": { "type": "string" },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "text": { "type": "string" },
+              "isMandatory": { "type": "boolean" },
+              "description": { "type": "string" },
+              "templateId": { "type": "string", "description": "Reference to DocumentTemplate" }
+            }
+          }
+        },
+        "requiredDocuments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "text": { "type": "string" },
+              "isMandatory": { "type": "boolean" },
+              "description": { "type": "string" },
+              "templateId": { "type": "string", "description": "Reference to DocumentTemplate" }
+            }
+          }
+        },
+        "status": { "type": "string", "enum": ["consultation", "contract", "preparation", "submission", "supplement", "completion"] },
+        "contractDate": { "type": "string", "format": "date-time" },
+        "totalFee": { "type": "number" },
+        "downPayment": { "type": "number" },
+        "balance": { "type": "number" },
+        "isDownPaymentPaid": { "type": "boolean" },
+        "isBalancePaid": { "type": "boolean" },
+        "assignedStaffId": { "type": "string" },
+        "description": { "type": "string" },
+        "driveFolderId": { "type": "string" },
+        "checklistProgress": {
+          "type": "object",
+          "properties": {
+            "requirements": { "type": "array", "items": { "type": "string" } },
+            "requiredDocuments": { "type": "array", "items": { "type": "string" } }
+          }
+        }
+      },
+      "required": ["customerName", "customerContact", "type", "status"]
+    },
+    "DocumentTemplate": {
+      "title": "DocumentTemplate",
+      "description": "Common document templates for tasks",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "fileName": { "type": "string" },
+        "fileType": { "type": "string" },
+        "fileData": { "type": "string", "description": "Base64 encoded file content" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "fileName", "fileData"]
+    },
+    "TaskChecklist": {
+      "title": "TaskChecklist",
+      "description": "Predefined checklist for task types",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "taskContent": { "type": "string" },
+        "visaCode": { "type": "string" },
+        "requirements": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "text": { "type": "string" },
+              "isMandatory": { "type": "boolean" },
+              "description": { "type": "string" },
+              "templateId": { "type": "string", "description": "Reference to DocumentTemplate" }
+            }
+          }
+        },
+        "requiredDocuments": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string" },
+              "text": { "type": "string" },
+              "isMandatory": { "type": "boolean" },
+              "description": { "type": "string" },
+              "templateId": { "type": "string", "description": "Reference to DocumentTemplate" }
+            }
+          }
+        },
+        "maxExtensionPeriod": { "type": "string", "description": "Maximum extension period for stay extension tasks" }
+      },
+      "required": ["taskContent"]
+    },
+    "SNSPost": {
+      "title": "SNSPost",
+      "description": "Social media content schedule",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "channel": { "type": "string", "enum": ["blog", "youtube", "instagram"] },
+        "date": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["idea", "writing", "uploaded"] },
+        "title": { "type": "string" }
+      },
+      "required": ["channel", "date", "status", "title"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "System notification for a user",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "userId": { "type": "string" },
+        "title": { "type": "string" },
+        "message": { "type": "string" },
+        "type": { "type": "string", "enum": ["info", "warning", "success", "error"] },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "title", "message", "type", "isRead", "createdAt"]
+    },
+    "MessageLog": {
+      "title": "MessageLog",
+      "description": "Log of sent messages",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerContact": { "type": "string" },
+        "content": { "type": "string" },
+        "sentAt": { "type": "string", "format": "date-time" },
+        "status": { "type": "string", "enum": ["sent", "failed"] },
+        "type": { "type": "string", "enum": ["sms", "kakao"] },
+        "sentById": { "type": "string" },
+        "sentByName": { "type": "string" }
+      },
+      "required": ["customerName", "customerContact", "content", "sentAt", "status", "type"]
+    },
+    "TaskTransferRequest": {
+      "title": "TaskTransferRequest",
+      "description": "Request to transfer task ownership",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "taskId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "taskType": { "type": "string" },
+        "fromUserId": { "type": "string" },
+        "fromUserName": { "type": "string" },
+        "toUserId": { "type": "string" },
+        "toUserName": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected"] },
+        "message": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "fromUserId", "toUserId", "status", "createdAt"]
+    },
+    "Counter": {
+      "title": "Counter",
+      "description": "Counter for generating serial numbers",
+      "type": "object",
+      "properties": {
+        "count": { "type": "integer" }
+      },
+      "required": ["count"]
+    },
+    "VisaType": {
+      "title": "VisaType",
+      "description": "Residence status (Visa) type information",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "code": { "type": "string", "description": "Visa code (e.g., C-3-1)" },
+        "category": { "type": "string", "description": "Visa category" },
+        "name": { "type": "string", "description": "Visa name" },
+        "stayPeriod": { "type": "string", "description": "Stay period" },
+        "description": { "type": "string", "description": "Detailed description of the visa" }
+      },
+      "required": ["code", "name"]
+    },
+    "VisaTaskContent": {
+      "title": "VisaTaskContent",
+      "description": "Task content options for Visa tasks",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "content": { "type": "string" },
+        "order": { "type": "integer" }
+      },
+      "required": ["content", "order"]
+    },
+    "Job": {
+      "title": "Job",
+      "description": "Job listing imported from external sites (e.g., Work24)",
+      "type": "object",
+      "properties": {
+        "site": { "type": "string" },
+        "wantedAuthNo": { "type": "string" },
+        "title": { "type": "string" },
+        "company": { "type": "string" },
+        "location": { "type": "string" },
+        "salary": { "type": "string" },
+        "employmentType": { "type": "string" },
+        "description": { "type": "string" },
+        "workTime": { "type": "string" },
+        "benefits": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "dormitory": { "type": "boolean" },
+        "meal": { "type": "boolean" },
+        "foreigner": { "type": "boolean" },
+        "visa": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "detailUrl": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["site", "wantedAuthNo", "title", "company"]
+    }
+  },
+  "firestore": {
+    "/jobs/{jobId}": {
+      "schema": "Job",
+      "description": "Job listings collection"
+    },
+    "/users/{uid}": {
+      "schema": "User",
+      "description": "User profiles and permissions"
+    },
+    "/customers/{customerId}": {
+      "schema": "Customer",
+      "description": "Customer database"
+    },
+    "/customer_documents/{documentId}": {
+      "schema": "CustomerDocument",
+      "description": "Shared customer documents for OCR, AI extraction, and reuse"
+    },
+    "/tasks/{taskId}": {
+      "schema": "Task",
+      "description": "Work/Case management"
+    },
+    "/sns_posts/{postId}": {
+      "schema": "SNSPost",
+      "description": "Marketing schedule"
+    },
+    "/notifications/{notificationId}": {
+      "schema": "Notification",
+      "description": "User notifications"
+    },
+    "/message_logs/{logId}": {
+      "schema": "MessageLog",
+      "description": "Message sending logs"
+    },
+    "/task_transfer_requests/{requestId}": {
+      "schema": "TaskTransferRequest",
+      "description": "Task transfer requests"
+    },
+    "/counters/{counterId}": {
+      "schema": "Counter",
+      "description": "Counters for serial numbers"
+    },
+    "/visa_types/{visaId}": {
+      "schema": "VisaType",
+      "description": "Visa type database"
+    },
+    "/visa_task_contents/{contentId}": {
+      "schema": "VisaTaskContent",
+      "description": "Visa task content options"
+    },
+    "/task_checklists/{checklistId}": {
+      "schema": "TaskChecklist",
+      "description": "Predefined checklists for tasks"
+    },
+    "/document_templates/{templateId}": {
+      "schema": "DocumentTemplate",
+      "description": "Common document templates"
+    }
+  }
+}

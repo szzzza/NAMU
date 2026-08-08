@@ -1,0 +1,36 @@
+      <div className="flex space-x-1 p-1 bg-neutral-100 dark:bg-neutral-800 rounded-xl mb-4 max-w-sm">
+        <button
+          onClick={() => setActiveTab('visa')}
+          className={cn(
+            "flex-1 py-2 text-sm font-bold rounded-lg transition-all",
+            activeTab === 'visa' 
+              ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-sm" 
+              : "text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-300"
+          )}
+        >
+          전체
+        </button>
+        <button
+          onClick={() => setActiveTab('e74r')}
+          className={cn(
+            "flex-1 py-2 text-sm font-bold rounded-lg transition-all",
+            activeTab === 'e74r' 
+              ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-sm" 
+              : "text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-300"
+          )}
+        >
+          E-7-4R (인구감소지역)
+        </button>
+        <button
+          onClick={() => setActiveTab('favorites')}
+          className={cn(
+            "flex-none px-4 py-2 text-sm font-bold rounded-lg transition-all flex items-center justify-center",
+            activeTab === 'favorites' 
+              ? "bg-white dark:bg-neutral-900 text-pink-500 shadow-sm" 
+              : "text-neutral-500 hover:text-pink-500 dark:text-neutral-400 dark:hover:text-pink-400"
+          )}
+        >
+          <Heart size={18} className={activeTab === 'favorites' ? "fill-pink-500" : ""} />
+        </button>
+      </div>
+

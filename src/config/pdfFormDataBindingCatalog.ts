@@ -1,0 +1,355 @@
+import { getPdfFieldMetadata } from "./pdfFieldMetadata";
+
+export interface PdfFormDataBindingDefinition {
+  key: string;
+  labelKo: string;
+  descriptionKo: string;
+  sourcePathKo: string;
+  categoryKo: string;
+  sampleValue?: string;
+  valueType: "text" | "boolean" | "list";
+  defaultMappingType: string;
+  supportedMappingTypes: string[];
+}
+
+// 1. Static keys used in standard warrant (warrant_general)
+const warrantGeneralKeys = [
+  "std_delegatorName",
+  "std_delegatorName_bottom",
+  "std_delegatorBirthDate",
+  "std_delegatorAddress_multi",
+  "std_delegatorAddress_single",
+  "std_delegatorPhone",
+  "std_delegateeName",
+  "std_delegateeBirthDate",
+  "std_relationToDelegator",
+  "std_delegateeAddress_multi",
+  "std_delegateeAddress_single",
+  "std_delegateePhone",
+  "std_delegatedMatters",
+  "std_warrantYear",
+  "std_warrantMonth",
+  "std_warrantDay"
+];
+
+// 2. Static keys used in immigration warrant (warrant_immigration)
+const warrantImmigrationKeys = [
+  "imm_delegatorName1",
+  "imm_delegatorName2",
+  "imm_delegatorName_bottom",
+  "imm_alienRegNumber",
+  "imm_delegatorPhone",
+  "imm_delegatorAddress",
+  "imm_delegateeName1",
+  "imm_delegateeName2",
+  "imm_delegateeBirthDate",
+  "imm_delegateePhone",
+  "imm_delegateeAddress",
+  "imm_relationToDelegator",
+  "imm_immigrationMatters",
+  "imm_warrantYear",
+  "imm_warrantMonth",
+  "imm_warrantDay"
+];
+
+// 3. Static keys used in agency confirmation
+const agencyConfirmationKeys = [
+  "foreignerName",
+  "foreignerBirthDate",
+  "foreignerPassportNo",
+  "foreignerAlienRegNo",
+  "foreignerPhone",
+  "foreignerVisaStatus",
+  "tasksStr"
+];
+
+// 4. Static keys used in delegation contract
+const delegationContractKeys = [
+  "gapRepresentative_erase1",
+  "gapRepresentative",
+  "gapName_withRep",
+  "gapName_erase1_noRep",
+  "gapName_erase2_noRep",
+  "gapName_noRep",
+  "eulRepresentative",
+  "article1",
+  "amountStr",
+  "payDateStr",
+  "article14",
+  "contractYear",
+  "contractMonth",
+  "contractDay",
+  "gapName_sign_withRep",
+  "gapRepresentative_sign",
+  "gapName_erase_sign_noRep",
+  "gapName_sign_noRep",
+  "gapAddress",
+  "eulName_sign_withRep",
+  "eulRepresentative_sign",
+  "eulName_erase_sign_noRep",
+  "eulName_sign_noRep",
+  "eulAddress"
+];
+
+// 5. Static keys used in residence provider
+const residenceProviderKeys = [
+  "foreignerName",
+  "foreignerRegistrationNumber",
+  "name",
+  "nationality",
+  "contact",
+  "registrationNumber",
+  "gender_male",
+  "gender_female",
+  "relationshipText",
+  "ownershipType_self",
+  "ownershipType_rent",
+  "ownershipType_other",
+  "ownershipTypeOtherText",
+  "housingType_house",
+  "housingType_dormitory",
+  "housingType_lodging",
+  "housingType_other",
+  "housingTypeOtherText",
+  "pDate_year",
+  "pDate_month",
+  "pDate_day",
+  "bDate_year",
+  "bDate_month",
+  "bDate_day",
+  "signature_name",
+  "confirmation_name"
+];
+
+// 6. Static keys used in integrated application
+const integratedApplicationKeysBase = [
+  "surname",
+  "givenNames",
+  "birthYear",
+  "birthMonth",
+  "birthDay",
+  "appDate",
+  "gender_male",
+  "gender_female",
+  "nationality",
+  "nationality_multiline",
+  "passportNumber",
+  "passportIssueDate",
+  "passportExpiryDate",
+  "address",
+  "address_multiline",
+  "address_fallback",
+  "mobilePhoneNumber",
+  "phoneNumber",
+  "homeCountryAddress",
+  "homeCountryAddress_multiline",
+  "homeCountryAddress_fallback",
+  "homeCountryPhone",
+  "homeCountryPhone_multiline",
+  "annualIncome",
+  "job",
+  "reentryDate",
+  "email",
+  "bankAccountStr",
+  "fullName",
+  "adminSurname",
+  "adminGivenNames",
+  "adminFullName",
+  "preschool",
+  "elementary",
+  "middle",
+  "high",
+  "schoolType_in",
+  "schoolType_out",
+  "schoolName_1line",
+  "schoolName_l1",
+  "schoolName_l2",
+  "schoolPhone_1line",
+  "schoolPhone_l1",
+  "schoolPhone_l2",
+  "currentWorkplaceName_1line",
+  "currentWorkplaceName_l1",
+  "currentWorkplaceName_l2",
+  "currentWorkplaceRegNum_1line",
+  "currentWorkplaceRegNum_l1",
+  "currentWorkplaceRegNum_l2",
+  "currentWorkplacePhone_1line",
+  "currentWorkplacePhone_l1",
+  "currentWorkplacePhone_l2",
+  "plannedWorkplaceName_1line",
+  "plannedWorkplaceName_l1",
+  "plannedWorkplaceName_l2",
+  "plannedWorkplaceRegNum_1line",
+  "plannedWorkplaceRegNum_l1",
+  "plannedWorkplaceRegNum_l2",
+  "plannedWorkplacePhone_1line",
+  "plannedWorkplacePhone_l1",
+  "plannedWorkplacePhone_l2",
+  "appType_1",
+  "appType_2",
+  "appType_3",
+  "appType_4",
+  "appType_5",
+  "appType_6",
+  "appType_7",
+  "appType_8",
+  "appType_9",
+  "appType_10",
+  "targetVisaType_4_1",
+  "targetVisaType_4_2",
+  "targetVisaType_5_1",
+  "targetVisaType_5_2",
+  "targetVisaType_6_1",
+  "targetVisaType_6_2"
+];
+
+// Insert alienReg_0 to alienReg_12 programmatically to avoid code length issues
+const integratedApplicationKeys = [
+  ...integratedApplicationKeysBase.slice(0, 10),
+  ...Array.from({ length: 13 }, (_, i) => `alienReg_${i}`),
+  ...integratedApplicationKeysBase.slice(10)
+];
+
+// Specific metadata overrides for fields that need custom labels or missing ones
+const customMetadataOverrides: Record<string, Partial<PdfFormDataBindingDefinition>> = {
+  homeCountryAddress_fallback: {
+    labelKo: "본국 주소 (대체 레이아웃)",
+    descriptionKo: "본국 주소 출력이 길어지는 경우 하단에 보완 출력하는 주소",
+    sourcePathKo: "고객정보 > 본국 주소",
+    categoryKo: "주소",
+    sampleValue: "123 Main Street, New York, NY, USA"
+  }
+};
+
+// Map template key to its list of fields
+const templateKeysMap: Record<string, string[]> = {
+  warrant_general: warrantGeneralKeys,
+  warrant_immigration: warrantImmigrationKeys,
+  agency_confirmation: agencyConfirmationKeys,
+  delegation_contract: delegationContractKeys,
+  residence_provider: residenceProviderKeys,
+  integrated_application: integratedApplicationKeys
+};
+
+// Helper to resolve type classification for a binding key
+function getBindingTypeInfo(key: string): {
+  valueType: "text" | "boolean" | "list";
+  defaultMappingType: string;
+  supportedMappingTypes: string[];
+} {
+  // 1. Erase fields
+  if (key.includes("_erase")) {
+    return {
+      valueType: "boolean",
+      defaultMappingType: "erase",
+      supportedMappingTypes: ["erase"]
+    };
+  }
+
+  // 2. Check fields (Boolean)
+  if (
+    key.startsWith("gender_") ||
+    key.startsWith("ownershipType_") ||
+    key.startsWith("housingType_") ||
+    key === "preschool" ||
+    key === "elementary" ||
+    key === "middle" ||
+    key === "high" ||
+    key.startsWith("schoolType_") ||
+    key.startsWith("appType_")
+  ) {
+    return {
+      valueType: "boolean",
+      defaultMappingType: "check",
+      supportedMappingTypes: ["check"]
+    };
+  }
+
+  // 3. List fields
+  if (
+    key === "std_delegatedMatters" ||
+    key === "imm_immigrationMatters" ||
+    key.endsWith("_multiline") ||
+    key.endsWith("_multi")
+  ) {
+    if (key === "std_delegatedMatters") {
+      return {
+        valueType: "list",
+        defaultMappingType: "table",
+        supportedMappingTypes: ["table", "text-array", "numbered-list"]
+      };
+    }
+    return {
+      valueType: "list",
+      defaultMappingType: "text-array",
+      supportedMappingTypes: ["text-array"]
+    };
+  }
+
+  // 4. Default: Text fields
+  return {
+    valueType: "text",
+    defaultMappingType: "text",
+    supportedMappingTypes: ["text", "text-array"]
+  };
+}
+
+// Build the fully serializable catalog
+export const pdfFormDataBindingCatalog: Record<string, PdfFormDataBindingDefinition[]> = {};
+
+Object.entries(templateKeysMap).forEach(([templateKey, keys]) => {
+  pdfFormDataBindingCatalog[templateKey] = keys.map(key => {
+    const meta = getPdfFieldMetadata(templateKey, key);
+    const typeInfo = getBindingTypeInfo(key);
+
+    const override = customMetadataOverrides[key];
+
+    return {
+      key,
+      labelKo: override?.labelKo || meta.labelKo,
+      descriptionKo: override?.descriptionKo || meta.descriptionKo,
+      sourcePathKo: override?.sourcePathKo || meta.sourcePathKo || "알 수 없음",
+      categoryKo: override?.categoryKo || meta.categoryKo || "미분류",
+      sampleValue: override?.sampleValue || meta.sampleValue,
+      ...typeInfo
+    };
+  });
+});
+
+/**
+ * Returns all registered form data bindings for a specific template key.
+ * Unknown template keys return an empty array.
+ */
+export function getPdfFormDataBindings(templateKey: string): PdfFormDataBindingDefinition[] {
+  if (!templateKey) return [];
+  const normalizedKey = templateKey.trim();
+  return pdfFormDataBindingCatalog[normalizedKey] || [];
+}
+
+/**
+ * Returns a specific binding definition for a template key and binding key.
+ * Returns undefined if template key or binding key is unknown.
+ */
+export function getPdfFormDataBinding(
+  templateKey: string,
+  bindingKey: string
+): PdfFormDataBindingDefinition | undefined {
+  if (!templateKey || !bindingKey) return undefined;
+  const bindings = getPdfFormDataBindings(templateKey);
+  return bindings.find(b => b.key === bindingKey.trim());
+}
+
+/**
+ * Checks if a specific mapping type is compatible with a binding's value type.
+ * Unknown templates or binding keys return false.
+ */
+export function isBindingTypeCompatible(
+  templateKey: string,
+  bindingKey: string,
+  mappingType: string
+): boolean {
+  if (!templateKey || !bindingKey || !mappingType) return false;
+  const binding = getPdfFormDataBinding(templateKey, bindingKey);
+  if (!binding) return false;
+  return binding.supportedMappingTypes.includes(mappingType.trim());
+}

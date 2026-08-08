@@ -1,0 +1,1691 @@
+     1	import React, { useState, useRef, useEffect } from "react";
+     2	import { X, Upload, FileText, CheckCircle2, AlertCircle, Loader2, ArrowLeft, RotateCw, Sparkles, Save } from "lucide-react";
+     3	import { motion } from "motion/react";
+     4	import { createPortal } from "react-dom";
+     5	import { processAlienCardOcr } from "../../services/ocr/alienCardOcrService";
+     6	import * as pdfjsLib from "pdfjs-dist";
+     7	
+     8	// Set PDFJS worker matching the installed major version for stability
+     9	// @ts-ignore
+    10	import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
+    11	pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
+    12	
+    13	export type ArcStatus = 
+    14	  | 'idle' 
+    15	  | 'selected' 
+    16	  | 'uploading' 
+    17	  | 'saved' 
+    18	  | 'upload_failed' 
+    19	  | 'recognizing' 
+    20	  | 'recognition_success' 
+    21	  | 'recognition_partial' 
+    22	  | 'recognition_failed' 
+    23	  | 'recognition_skipped'
+    24	  | 'not_started'
+    25	  | 'preparing'
+    26	  | 'success'
+    27	  | 'partial'
+    28	  | 'failed'
+    29	  | 'skipped';
+    30	
+    31	export interface OcrReviewFields {
+    32	  customerName: string;
+    33	  customerBirthDate: string;
+    34	  nationality: string;
+    35	  registrationNumber: string;
+    36	  visaType: string;
+    37	  stayEndDate: string;
+    38	}
+    39	
+    40	// Helper to render a specific page of a PDF file to an image Blob
+    41	async function renderPdfPageToBlob(
+    42	  file: File,
+    43	  pageNum: number
+    44	): Promise<{ blob: Blob; width: number; height: number }> {
+    45	  const arrayBuffer = await file.arrayBuffer();
+    46	  const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+    47	  const pdf = await loadingTask.promise;
+    48	  const page = await pdf.getPage(pageNum);
+    49	  
+    50	  const baseViewport = page.getViewport({ scale: 1.0 });
+    51	  let scale = 1.5;
+    52	  const maxDim = Math.max(baseViewport.width, baseViewport.height);
+    53	  if (maxDim * scale > 2400) {
+    54	    scale = 2400 / maxDim;
+    55	  }
+    56	  if (scale < 1.0) {
+    57	    scale = 1.0;
+    58	  }
+    59	
+    60	  const viewport = page.getViewport({ scale });
+    61	  const canvas = document.createElement("canvas");
+    62	  canvas.width = viewport.width;
+    63	  canvas.height = viewport.height;
+    64	  
+    65	  const context = canvas.getContext("2d");
+    66	  if (!context) {
+    67	    throw new Error("Could not get canvas context");
+    68	  }
+    69	
+    70	  const renderContext = {
+    71	    canvasContext: context,
+    72	    viewport: viewport,
+    73	  };
+    74	
+    75	  await page.render(renderContext as any).promise;
+    76	
+    77	  const blob = await new Promise<Blob | null>((resolve) => {
+    78	    canvas.toBlob((b) => resolve(b), "image/png");
+    79	  });
+    80	
+    81	  if (!blob) {
+    82	    throw new Error("Failed to convert canvas to blob");
+    83	  }
+    84	
+    85	  return { blob, width: viewport.width, height: viewport.height };
+    86	}
+    87	
+    88	export interface ResidenceCardUploadModalProps {
+    89	  isOpen: boolean;
+    90	  onClose: () => void;
+    91	  onSave: (
+    92	    cardType: "alien_registration_card_blue" | "overseas_korean_resident_card_yellow" | "permanent_resident_card_green",
+    93	    frontFile: File | null,
+    94	    backFile: File | null,
+    95	    performOcr: boolean,
+    96	    reviewedFields?: OcrReviewFields | null
+    97	  ) => Promise<boolean>;
+    98	  frontStatus: ArcStatus;
+    99	  backStatus: ArcStatus;
+   100	  setFrontStatus: (status: ArcStatus) => void;
+   101	  setBackStatus: (status: ArcStatus) => void;
+   102	  existingValues?: {
+   103	    customerName?: string;
+   104	    customerBirthDate?: string;
+   105	    nationality?: string;
+   106	    registrationNumber?: string;
+   107	    visaType?: string;
+   108	    stayEndDate?: string;
+   109	  };
+   110	}
+   111	
+   112	async function blobToImage(blob: Blob): Promise<HTMLImageElement> {
+   113	  return new Promise((resolve, reject) => {
+   114	    const url = URL.createObjectURL(blob);
+   115	    const img = new Image();
+   116	    img.onload = () => {
+   117	      URL.revokeObjectURL(url);
+   118	      resolve(img);
+   119	    };
+   120	    img.onerror = () => reject(new Error("Failed to load image"));
+   121	    img.src = url;
+   122	  });
+   123	}
+   124	
+   125	async function detectAndCropCard(blob: Blob, isBackSide: boolean = false): Promise<{ blob: Blob; isCropped: boolean }> {
+   126	  return new Promise((resolve, reject) => {
+   127	    const url = URL.createObjectURL(blob);
+   128	    const img = new Image();
+   129	    img.onload = () => {
+   130	      URL.revokeObjectURL(url);
+   131	      const canvas = document.createElement("canvas");
+   132	      const ctx = canvas.getContext("2d");
+   133	      if (!ctx) return reject(new Error("No 2d context"));
+   134	      canvas.width = img.width;
+   135	      canvas.height = img.height;
+   136	      ctx.drawImage(img, 0, 0);
+   137	
+   138	      const imageData = ctx.getImageData(0, 0, canvas.width, canvas.height);
+   139	      const data = imageData.data;
+   140	      const width = canvas.width;
+   141	      const height = canvas.height;
+   142	
+   143	      // Estimate background from 4 corners
+   144	      const bgColors: {r: number, g: number, b: number}[] = [];
+   145	      const corners = [
+   146	        0,
+   147	        (width - 1) * 4,
+   148	        ((height - 1) * width) * 4,
+   149	        ((height - 1) * width + width - 1) * 4
+   150	      ];
+   151	      for (const c of corners) {
+   152	        if (data[c + 3] > 50) {
+   153	          bgColors.push({ r: data[c], g: data[c+1], b: data[c+2] });
+   154	        }
+   155	      }
+   156	
+   157	      const threshold = 35;
+   158	      const rowProj = new Int32Array(height);
+   159	      const colProj = new Int32Array(width);
+   160	
+   161	      for (let y = 0; y < height; y += 4) {
+   162	        for (let x = 0; x < width; x += 4) {
+   163	          const i = (y * width + x) * 4;
+   164	          const r = data[i], g = data[i+1], b = data[i+2], a = data[i+3];
+   165	          
+   166	          if (a < 50) continue;
+   167	          if (r > 240 && g > 240 && b > 240) continue;
+   168	
+   169	          let isBg = false;
+   170	          for (const bg of bgColors) {
+   171	            if (Math.abs(r - bg.r) < threshold && Math.abs(g - bg.g) < threshold && Math.abs(b - bg.b) < threshold) {
+   172	              isBg = true;
+   173	              break;
+   174	            }
+   175	          }
+   176	          if (isBg) continue;
+   177	
+   178	          rowProj[y]++;
+   179	          colProj[x]++;
+   180	        }
+   181	      }
+   182	
+   183	      const rowThresh = Math.max(2, (width / 4) * 0.05);
+   184	      const colThresh = Math.max(2, (height / 4) * 0.05);
+   185	
+   186	      let minX = width, maxX = 0, minY = height, maxY = 0;
+   187	
+   188	      for (let y = 0; y < height; y++) {
+   189	        if (rowProj[y] > rowThresh) {
+   190	          if (y < minY) minY = y;
+   191	          if (y > maxY) maxY = y;
+   192	        }
+   193	      }
+   194	      for (let x = 0; x < width; x++) {
+   195	        if (colProj[x] > colThresh) {
+   196	          if (x < minX) minX = x;
+   197	          if (x > maxX) maxX = x;
+   198	        }
+   199	      }
+   200	
+   201	      if (maxX > 0) maxX = Math.min(width, maxX + 3);
+   202	      if (maxY > 0) maxY = Math.min(height, maxY + 3);
+   203	
+   204	      let isCropped = true;
+   205	      let cropW = maxX - minX;
+   206	      let cropH = maxY - minY;
+   207	
+   208	      const longSide = Math.max(cropW, cropH);
+   209	      const shortSide = Math.min(cropW, cropH);
+   210	      const ratio = longSide / shortSide;
+   211	      
+   212	      const areaRatio = (cropW * cropH) / (width * height);
+   213	      
+   214	      if (
+   215	        minX >= maxX || minY >= maxY || 
+   216	        shortSide < 100 || 
+   217	        ratio < 1.30 || ratio > 1.90 ||
+   218	        areaRatio < 0.05
+   219	      ) {
+   220	        isCropped = false;
+   221	      }
+   222	
+   223	      let shouldRotate = false;
+   224	      let rotateAngle = Math.PI / 2;
+   225	      if (isCropped) {
+   226	         if (isBackSide) {
+   227	            if (cropW > cropH) {
+   228	               shouldRotate = true;
+   229	               rotateAngle = -Math.PI / 2;
+   230	            }
+   231	         } else {
+   232	            if (cropH > cropW) {
+   233	               shouldRotate = true;
+   234	               rotateAngle = Math.PI / 2;
+   235	            }
+   236	         }
+   237	         
+   238	         const margin = Math.max(10, Math.floor(longSide * 0.02));
+   239	         minX = Math.max(0, minX - margin);
+   240	         minY = Math.max(0, minY - margin);
+   241	         maxX = Math.min(width, maxX + margin);
+   242	         maxY = Math.min(height, maxY + margin);
+   243	         cropW = maxX - minX;
+   244	         cropH = maxY - minY;
+   245	      }
+   246	
+   247	      if (!isCropped) {
+   248	        return resolve({ blob, isCropped: false });
+   249	      }
+   250	
+   251	      const cropCanvas = document.createElement("canvas");
+   252	      const cropCtx = cropCanvas.getContext("2d")!;
+   253	
+   254	      if (shouldRotate) {
+   255	        cropCanvas.width = cropH;
+   256	        cropCanvas.height = cropW;
+   257	        cropCtx.translate(cropH / 2, cropW / 2);
+   258	        cropCtx.rotate(rotateAngle);
+   259	        cropCtx.drawImage(canvas, minX, minY, cropW, cropH, -cropW / 2, -cropH / 2, cropW, cropH);
+   260	      } else {
+   261	        cropCanvas.width = cropW;
+   262	        cropCanvas.height = cropH;
+   263	        cropCtx.drawImage(canvas, minX, minY, cropW, cropH, 0, 0, cropW, cropH);
+   264	      }
+   265	
+   266	      cropCanvas.toBlob((b) => {
+   267	        if (b) resolve({ blob: b, isCropped });
+   268	        else reject(new Error("Failed to create blob from crop"));
+   269	      }, "image/jpeg", 0.95);
+   270	    };
+   271	    img.onerror = () => reject(new Error("Failed to load image"));
+   272	    img.src = url;
+   273	  });
+   274	}
+   275	
+   276	async function composeA4(frontBlob: Blob | null, backBlob: Blob | null): Promise<File> {
+   277	  const A4_WIDTH = 1240;
+   278	  const A4_HEIGHT = 1754;
+   279	  const a4Canvas = document.createElement("canvas");
+   280	  a4Canvas.width = A4_WIDTH;
+   281	  a4Canvas.height = A4_HEIGHT;
+   282	  const ctx = a4Canvas.getContext("2d")!;
+   283	  ctx.fillStyle = "white";
+   284	  ctx.fillRect(0, 0, A4_WIDTH, A4_HEIGHT);
+   285	
+   286	  const drawCentered = (img: HTMLImageElement, targetY: number, targetWidth: number, targetHeight: number) => {
+   287	    const scale = Math.min(targetWidth / img.width, targetHeight / img.height);
+   288	    const w = img.width * scale;
+   289	    const h = img.height * scale;
+   290	    const x = (A4_WIDTH - w) / 2;
+   291	    const y = targetY - (h / 2);
+   292	    ctx.drawImage(img, x, y, w, h);
+   293	  };
+   294	
+   295	  const SLOT_HEIGHT = A4_HEIGHT / 2;
+   296	  const MAX_CROP_WIDTH = A4_WIDTH * 0.8;
+   297	  const MAX_CROP_HEIGHT = SLOT_HEIGHT * 0.8;
+   298	
+   299	  if (frontBlob && backBlob) {
+   300	    const [frontImg, backImg] = await Promise.all([
+   301	      blobToImage(frontBlob),
+   302	      blobToImage(backBlob)
+   303	    ]);
+   304	    drawCentered(frontImg, SLOT_HEIGHT / 2, MAX_CROP_WIDTH, MAX_CROP_HEIGHT);
+   305	    drawCentered(backImg, SLOT_HEIGHT + SLOT_HEIGHT / 2, MAX_CROP_WIDTH, MAX_CROP_HEIGHT);
+   306	  } else if (frontBlob) {
+   307	    const frontImg = await blobToImage(frontBlob);
+   308	    drawCentered(frontImg, A4_HEIGHT / 2, MAX_CROP_WIDTH, MAX_CROP_HEIGHT * 1.5);
+   309	  } else if (backBlob) {
+   310	    const backImg = await blobToImage(backBlob);
+   311	    drawCentered(backImg, A4_HEIGHT / 2, MAX_CROP_WIDTH, MAX_CROP_HEIGHT * 1.5);
+   312	  } else {
+   313	    throw new Error("No files to compose");
+   314	  }
+   315	
+   316	  return new Promise((resolve, reject) => {
+   317	    a4Canvas.toBlob((blob) => {
+   318	      if (blob) {
+   319	        resolve(new File([blob], "residence-card-composition.jpg", { type: "image/jpeg" }));
+   320	      } else {
+   321	        reject(new Error("Failed to create A4 composition"));
+   322	      }
+   323	    }, "image/jpeg", 0.92);
+   324	  });
+   325	}
+   326	
+   327	export function ResidenceCardUploadModal({
+   328	  isOpen,
+   329	  onClose,
+   330	  onSave,
+   331	  frontStatus,
+   332	  backStatus,
+   333	  setFrontStatus,
+   334	  setBackStatus,
+   335	  existingValues
+   336	}: ResidenceCardUploadModalProps) {
+   337	  const [step, setStep] = useState<"selection" | "review">("selection");
+   338	  const [cardType, setCardType] = useState<"alien_registration_card_blue" | "overseas_korean_resident_card_yellow" | "permanent_resident_card_green">("alien_registration_card_blue");
+   339	  
+   340	  const [frontFile, setFrontFile] = useState<File | null>(null);
+   341	  const [backFile, setBackFile] = useState<File | null>(null);
+   342	  
+   343	  const [frontPreview, setFrontPreview] = useState<string | null>(null);
+   344	  const [backPreview, setBackPreview] = useState<string | null>(null);
+   345	  
+   346	  const [frontCropStatus, setFrontCropStatus] = useState<"idle" | "loading" | "success" | "fallback" | "failed">("idle");
+   347	  const [backCropStatus, setBackCropStatus] = useState<"idle" | "loading" | "success" | "fallback" | "failed">("idle");
+   348	
+   349	  const frontInputRef = useRef<HTMLInputElement>(null);
+   350	  const backInputRef = useRef<HTMLInputElement>(null);
+   351	  const previousActiveElementRef = useRef<HTMLElement | null>(null);
+   352	  
+   353	  const [isSubmitting, setIsSubmitting] = useState(false);
+   354	  const [hasSaved, setHasSaved] = useState(false);
+   355	
+   356	  // Local OCR progress state
+   357	  const [ocrStepText, setOcrStepText] = useState<string>("");
+   358	  const [ocrProgressVal, setOcrProgressVal] = useState<number>(0);
+   359	  const [isLocalOcrRunning, setIsLocalOcrRunning] = useState<boolean>(false);
+   360	
+   361	  // Editable fields in review step
+   362	  const [reviewedFields, setReviewedFields] = useState<OcrReviewFields>({
+   363	    customerName: "",
+   364	    customerBirthDate: "",
+   365	    nationality: "",
+   366	    registrationNumber: "",
+   367	    visaType: "",
+   368	    stayEndDate: "",
+   369	  });
+   370	  const [userEditedKeys, setUserEditedKeys] = useState<Record<string, boolean>>({});
+   371	  const [showConfirmClose, setShowConfirmClose] = useState<boolean>(false);
+   372	  const currentOcrSessionRef = useRef<number>(0);
+   373	
+   374	  // PDF processing states
+   375	  const [frontPdfPage, setFrontPdfPage] = useState<number>(1);
+   376	  const [backPdfPage, setBackPdfPage] = useState<number>(1);
+   377	  const [frontPdfPageCount, setFrontPdfPageCount] = useState<number>(0);
+   378	  const [backPdfPageCount, setBackPdfPageCount] = useState<number>(0);
+   379	  const [frontPdfLoading, setFrontPdfLoading] = useState<boolean>(false);
+   380	  const [backPdfLoading, setBackPdfLoading] = useState<boolean>(false);
+   381	  const [frontPdfError, setFrontPdfError] = useState<string | null>(null);
+   382	  const [backPdfError, setBackPdfError] = useState<string | null>(null);
+   383	
+   384	  // Prepared image files (used only for local preview and OCR)
+   385	  const [frontPreparedFile, setFrontPreparedFile] = useState<File | null>(null);
+   386	  const [backPreparedFile, setBackPreparedFile] = useState<File | null>(null);
+   387	
+   388	  // Load front PDF page count
+   389	  useEffect(() => {
+   390	    if (!frontFile) {
+   391	      setFrontPdfPageCount(0);
+   392	      setFrontPdfPage(1);
+   393	      setFrontPdfError(null);
+   394	      setFrontPdfLoading(false);
+   395	      return;
+   396	    }
+   397	
+   398	    if (frontFile.type === "application/pdf" || frontFile.name.toLowerCase().endsWith(".pdf")) {
+   399	      let active = true;
+   400	      setFrontPdfLoading(true);
+   401	      setFrontPdfError(null);
+   402	
+   403	      const loadPdfMeta = async () => {
+   404	        try {
+   405	          const arrayBuffer = await frontFile.arrayBuffer();
+   406	          if (!active) return;
+   407	          const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+   408	          const pdf = await loadingTask.promise;
+   409	          if (!active) return;
+   410	          setFrontPdfPageCount(pdf.numPages);
+   411	          setFrontPdfPage(1);
+   412	        } catch (err) {
+   413	          console.error("Failed to load front PDF metadata:", err);
+   414	          if (active) {
+   415	            setFrontPdfError("PDF 페이지를 불러오지 못했습니다.");
+   416	          }
+   417	        } finally {
+   418	          if (active) {
+   419	            setFrontPdfLoading(false);
+   420	          }
+   421	        }
+   422	      };
+   423	
+   424	      loadPdfMeta();
+   425	      return () => {
+   426	        active = false;
+   427	      };
+   428	    } else {
+   429	      setFrontPdfPageCount(0);
+   430	      setFrontPdfPage(1);
+   431	      setFrontPdfError(null);
+   432	      setFrontPdfLoading(false);
+   433	    }
+   434	  }, [frontFile]);
+   435	
+   436	  // Load back PDF page count
+   437	  useEffect(() => {
+   438	    if (!backFile) {
+   439	      setBackPdfPageCount(0);
+   440	      setBackPdfPage(1);
+   441	      setBackPdfError(null);
+   442	      setBackPdfLoading(false);
+   443	      return;
+   444	    }
+   445	
+   446	    if (backFile.type === "application/pdf" || backFile.name.toLowerCase().endsWith(".pdf")) {
+   447	      let active = true;
+   448	      setBackPdfLoading(true);
+   449	      setBackPdfError(null);
+   450	
+   451	      const loadPdfMeta = async () => {
+   452	        try {
+   453	          const arrayBuffer = await backFile.arrayBuffer();
+   454	          if (!active) return;
+   455	          const loadingTask = pdfjsLib.getDocument({ data: arrayBuffer });
+   456	          const pdf = await loadingTask.promise;
+   457	          if (!active) return;
+   458	          setBackPdfPageCount(pdf.numPages);
+   459	          setBackPdfPage(1);
+   460	        } catch (err) {
+   461	          console.error("Failed to load back PDF metadata:", err);
+   462	          if (active) {
+   463	            setBackPdfError("PDF 페이지를 불러오지 못했습니다.");
+   464	          }
+   465	        } finally {
+   466	          if (active) {
+   467	            setBackPdfLoading(false);
+   468	          }
+   469	        }
+   470	      };
+   471	
+   472	      loadPdfMeta();
+   473	      return () => {
+   474	        active = false;
+   475	      };
+   476	    } else {
+   477	      setBackPdfPageCount(0);
+   478	      setBackPdfPage(1);
+   479	      setBackPdfError(null);
+   480	      setBackPdfLoading(false);
+   481	    }
+   482	  }, [backFile]);
+   483	
+   484	  // Handle front file preview and prepared image representation
+   485	  useEffect(() => {
+   486	    if (!frontFile) {
+   487	      setFrontPreview(null);
+   488	      setFrontPreparedFile(null);
+   489	      setFrontCropStatus("idle");
+   490	      return;
+   491	    }
+   492	    let active = true;
+   493	    let createdUrl: string | null = null;
+   494	
+   495	    const processFile = async (blob: Blob, baseName: string) => {
+   496	      setFrontCropStatus("loading");
+   497	      try {
+   498	        const { blob: croppedBlob, isCropped } = await detectAndCropCard(blob);
+   499	        if (!active) return;
+   500	        
+   501	        if (!isCropped) {
+   502	          setFrontCropStatus("failed");
+   503	          setFrontPdfError("등록증 영역을 정확히 분리하지 못했습니다. 다른 파일을 선택하거나 다시 시도해 주세요.");
+   504	          setFrontPreview(null);
+   505	          setFrontPreparedFile(null);
+   506	          return;
+   507	        }
+   508	
+   509	        createdUrl = URL.createObjectURL(croppedBlob);
+   510	        setFrontPreview(createdUrl);
+   511	        setFrontPreparedFile(new File([croppedBlob], `${baseName}_cropped.jpg`, { type: "image/jpeg" }));
+   512	        setFrontCropStatus("success");
+   513	        setFrontPdfError(null);
+   514	      } catch (err) {
+   515	        console.error("Failed to process front image:", err);
+   516	        if (active) {
+   517	          setFrontCropStatus("failed");
+   518	          setFrontPdfError("등록증 영역을 정확히 분리하지 못했습니다. 다른 파일을 선택하거나 다시 시도해 주세요.");
+   519	          setFrontPreview(null);
+   520	          setFrontPreparedFile(null);
+   521	        }
+   522	      } finally {
+   523	        if (active) {
+   524	          setFrontPdfLoading(false);
+   525	        }
+   526	      }
+   527	    };
+   528	
+   529	    if (frontFile.type === "application/pdf" || frontFile.name.toLowerCase().endsWith(".pdf")) {
+   530	      setFrontPdfLoading(true);
+   531	      setFrontPdfError(null);
+   532	      const render = async () => {
+   533	        try {
+   534	          const { blob } = await renderPdfPageToBlob(frontFile, frontPdfPage);
+   535	          if (!active) return;
+   536	          await processFile(blob, `front_page_${frontPdfPage}`);
+   537	        } catch (err) {
+   538	          console.error("Failed to render front PDF page:", err);
+   539	          if (active) {
+   540	            setFrontPdfError("PDF 페이지를 불러오지 못했습니다.");
+   541	            setFrontPreview(null);
+   542	            setFrontPreparedFile(null);
+   543	            setFrontPdfLoading(false);
+   544	            setFrontCropStatus("failed");
+   545	          }
+   546	        }
+   547	      };
+   548	      render();
+   549	    } else {
+   550	      processFile(frontFile, frontFile.name.replace(/\.[^/.]+$/, ""));
+   551	    }
+   552	
+   553	    return () => {
+   554	      active = false;
+   555	      if (createdUrl) {
+   556	        URL.revokeObjectURL(createdUrl);
+   557	      }
+   558	    };
+   559	  }, [frontFile, frontPdfPage]);
+   560	
+   561	  // Handle back file preview and prepared image representation
+   562	  useEffect(() => {
+   563	    if (!backFile) {
+   564	      setBackPreview(null);
+   565	      setBackPreparedFile(null);
+   566	      setBackCropStatus("idle");
+   567	      return;
+   568	    }
+   569	    let active = true;
+   570	    let createdUrl: string | null = null;
+   571	
+   572	    const processFile = async (blob: Blob, baseName: string) => {
+   573	      setBackCropStatus("loading");
+   574	      try {
+   575	        const { blob: croppedBlob, isCropped } = await detectAndCropCard(blob, true);
+   576	        if (!active) return;
+   577	        
+   578	        if (!isCropped) {
+   579	          setBackCropStatus("failed");
+   580	          setBackPdfError("등록증 영역을 정확히 분리하지 못했습니다. 다른 파일을 선택하거나 다시 시도해 주세요.");
+   581	          setBackPreview(null);
+   582	          setBackPreparedFile(null);
+   583	          return;
+   584	        }
+   585	
+   586	        createdUrl = URL.createObjectURL(croppedBlob);
+   587	        setBackPreview(createdUrl);
+   588	        setBackPreparedFile(new File([croppedBlob], `${baseName}_cropped.jpg`, { type: "image/jpeg" }));
+   589	        setBackCropStatus("success");
+   590	        setBackPdfError(null);
+   591	      } catch (err) {
+   592	        console.error("Failed to process back image:", err);
+   593	        if (active) {
+   594	          setBackCropStatus("failed");
+   595	          setBackPdfError("등록증 영역을 정확히 분리하지 못했습니다. 다른 파일을 선택하거나 다시 시도해 주세요.");
+   596	          setBackPreview(null);
+   597	          setBackPreparedFile(null);
+   598	        }
+   599	      } finally {
+   600	        if (active) {
+   601	          setBackPdfLoading(false);
+   602	        }
+   603	      }
+   604	    };
+   605	
+   606	    if (backFile.type === "application/pdf" || backFile.name.toLowerCase().endsWith(".pdf")) {
+   607	      setBackPdfLoading(true);
+   608	      setBackPdfError(null);
+   609	      const render = async () => {
+   610	        try {
+   611	          const { blob } = await renderPdfPageToBlob(backFile, backPdfPage);
+   612	          if (!active) return;
+   613	          await processFile(blob, `back_page_${backPdfPage}`);
+   614	        } catch (err) {
+   615	          console.error("Failed to render back PDF page:", err);
+   616	          if (active) {
+   617	            setBackPdfError("PDF 페이지를 불러오지 못했습니다.");
+   618	            setBackPreview(null);
+   619	            setBackPreparedFile(null);
+   620	            setBackPdfLoading(false);
+   621	            setBackCropStatus("failed");
+   622	          }
+   623	        }
+   624	      };
+   625	      render();
+   626	    } else {
+   627	      processFile(backFile, backFile.name.replace(/\.[^/.]+$/, ""));
+   628	    }
+   629	
+   630	    return () => {
+   631	      active = false;
+   632	      if (createdUrl) {
+   633	        URL.revokeObjectURL(createdUrl);
+   634	      }
+   635	    };
+   636	  }, [backFile, backPdfPage]);
+   637	
+   638	  useEffect(() => {
+   639	    if (isOpen) {
+   640	      setStep("selection");
+   641	      setCardType("alien_registration_card_blue");
+   642	      setFrontFile(null);
+   643	      setBackFile(null);
+   644	      setFrontStatus("idle");
+   645	      setBackStatus("idle");
+   646	      setHasSaved(false);
+   647	      setUserEditedKeys({});
+   648	      setShowConfirmClose(false);
+   649	      currentOcrSessionRef.current = 0;
+   650	      setReviewedFields({
+   651	        customerName: "",
+   652	        customerBirthDate: "",
+   653	        nationality: "",
+   654	        registrationNumber: "",
+   655	        visaType: "",
+   656	        stayEndDate: "",
+   657	      });
+   658	      setFrontPdfPage(1);
+   659	      setBackPdfPage(1);
+   660	      setFrontPdfPageCount(0);
+   661	      setBackPdfPageCount(0);
+   662	      setFrontPdfError(null);
+   663	      setBackPdfError(null);
+   664	      setFrontPdfLoading(false);
+   665	      setBackPdfLoading(false);
+   666	      previousActiveElementRef.current = document.activeElement as HTMLElement;
+   667	    } else {
+   668	      currentOcrSessionRef.current = 0; // Invalidate any running OCR session
+   669	      setShowConfirmClose(false);
+   670	      setFrontFile(null);
+   671	      setBackFile(null);
+   672	      setStep("selection");
+   673	      setFrontStatus("idle");
+   674	      setBackStatus("idle");
+   675	      setHasSaved(false);
+   676	      setUserEditedKeys({});
+   677	      setReviewedFields({
+   678	        customerName: "",
+   679	        customerBirthDate: "",
+   680	        nationality: "",
+   681	        registrationNumber: "",
+   682	        visaType: "",
+   683	        stayEndDate: "",
+   684	      });
+   685	      setFrontPdfPage(1);
+   686	      setBackPdfPage(1);
+   687	      setFrontPdfPageCount(0);
+   688	      setBackPdfPageCount(0);
+   689	      setFrontPdfError(null);
+   690	      setBackPdfError(null);
+   691	      setFrontPdfLoading(false);
+   692	      setBackPdfLoading(false);
+   693	      if (previousActiveElementRef.current) {
+   694	        previousActiveElementRef.current.focus();
+   695	      }
+   696	    }
+   697	  }, [isOpen, setFrontStatus, setBackStatus]);
+   698	
+   699	  // Lock and restore body overflow
+   700	  useEffect(() => {
+   701	    if (isOpen) {
+   702	      const originalOverflow = document.body.style.overflow;
+   703	      document.body.style.overflow = "hidden";
+   704	      return () => {
+   705	        document.body.style.overflow = originalOverflow;
+   706	      };
+   707	    }
+   708	  }, [isOpen]);
+   709	
+   710	  type CloseReason = "close_button" | "backdrop" | "escape" | "cancel" | "save_success" | "parent_unmount";
+   711	
+   712	  const hasUnsavedChanges = (): boolean => {
+   713	    if (hasSaved) return false;
+   714	    
+   715	    if (frontFile !== null || backFile !== null) return true;
+   716	    
+   717	    const hasAnyFieldVal = 
+   718	      reviewedFields.customerName !== "" ||
+   719	      reviewedFields.customerBirthDate !== "" ||
+   720	      reviewedFields.nationality !== "" ||
+   721	      reviewedFields.registrationNumber !== "" ||
+   722	      reviewedFields.visaType !== "" ||
+   723	      reviewedFields.stayEndDate !== "";
+   724	      
+   725	    if (hasAnyFieldVal) return true;
+   726	    if (step === "review") return true;
+   727	    if (frontStatus === "upload_failed" || backStatus === "upload_failed") return true;
+   728	    
+   729	    return false;
+   730	  };
+   731	
+   732	  const requestClose = (reason: CloseReason) => {
+   733	    if (reason === "save_success" || reason === "parent_unmount") {
+   734	      onClose();
+   735	      return;
+   736	    }
+   737	
+   738	    if (isSubmitting) {
+   739	      alert("저장 중에는 창을 닫을 수 없습니다.");
+   740	      return;
+   741	    }
+   742	
+   743	    if (hasUnsavedChanges()) {
+   744	      setShowConfirmClose(true);
+   745	    } else {
+   746	      onClose();
+   747	    }
+   748	  };
+   749	
+   750	  // Handle Escape key
+   751	  useEffect(() => {
+   752	    if (!isOpen) return;
+   753	    const handleKeyDown = (e: KeyboardEvent) => {
+   754	      if (e.key === "Escape") {
+   755	        e.preventDefault();
+   756	        e.stopPropagation();
+   757	        
+   758	        if (showConfirmClose) {
+   759	          setShowConfirmClose(false);
+   760	        } else {
+   761	          requestClose("escape");
+   762	        }
+   763	      }
+   764	    };
+   765	    window.addEventListener("keydown", handleKeyDown, true);
+   766	    return () => {
+   767	      window.removeEventListener("keydown", handleKeyDown, true);
+   768	    };
+   769	  }, [isOpen, frontFile, backFile, step, hasSaved, showConfirmClose, isSubmitting, frontStatus, backStatus, reviewedFields]);
+   770	
+   771	  const handleCardTypeChange = (type: "alien_registration_card_blue" | "overseas_korean_resident_card_yellow" | "permanent_resident_card_green") => {
+   772	    setCardType(type);
+   773	    // Invalidate OCR results affected by card type assumptions
+   774	    setReviewedFields({
+   775	      customerName: "",
+   776	      customerBirthDate: "",
+   777	      nationality: "",
+   778	      registrationNumber: "",
+   779	      visaType: "",
+   780	      stayEndDate: "",
+   781	    });
+   782	    setUserEditedKeys({});
+   783	    if (frontFile) setFrontStatus("not_started");
+   784	    if (backFile) setBackStatus("not_started");
+   785	  };
+   786	
+   787	  const handleOcrClick = async (isRetry = false) => {
+   788	    if (!frontFile && !backFile) return;
+   789	    
+   790	    currentOcrSessionRef.current += 1;
+   791	    const sessionId = currentOcrSessionRef.current;
+   792	    
+   793	    setIsLocalOcrRunning(true);
+   794	    setOcrStepText("이미지 분석(OCR) 준비 중...");
+   795	    setOcrProgressVal(5);
+   796	    
+   797	    if (frontFile) setFrontStatus("preparing");
+   798	    if (backFile) setBackStatus("preparing");
+   799	    
+   800	    try {
+   801	      if (sessionId !== currentOcrSessionRef.current) return;
+   802	
+   803	      if (frontFile) {
+   804	        setFrontStatus("recognizing");
+   805	      }
+   806	
+   807	      let resultOcrData: any = null;
+   808	      if (frontFile && frontPreparedFile) {
+   809	        setOcrStepText("외국인등록증 문자 인식 중 (한국어+영어)...");
+   810	        setOcrProgressVal(20);
+   811	        const result = await processAlienCardOcr(frontPreparedFile, (stepText, progressVal) => {
+   812	          if (sessionId === currentOcrSessionRef.current) {
+   813	            setOcrStepText(stepText);
+   814	            setOcrProgressVal(Math.min(95, Math.max(10, Math.round(progressVal * 100))));
+   815	          }
+   816	        });
+   817	        if (sessionId !== currentOcrSessionRef.current) return;
+   818	        
+   819	        if (result.ocrStatus === "failed") {
+   820	          setFrontStatus("failed");
+   821	        } else if (result.ocrStatus === "needs_review") {
+   822	          setFrontStatus("partial");
+   823	        } else {
+   824	          setFrontStatus("success");
+   825	        }
+   826	        resultOcrData = result.ocrData;
+   827	      } else if (frontFile && !frontPreparedFile) {
+   828	        setFrontStatus("failed");
+   829	      }
+   830	
+   831	      if (sessionId !== currentOcrSessionRef.current) return;
+   832	      
+   833	      // Implement back OCR if required, but currently the code skips it.
+   834	      // The instruction says: "Back OCR receives only backCroppedFile."
+   835	      // If we implement back OCR, we can do it here. For now, let's keep the skipped behavior
+   836	      // or implement back OCR if backPreparedFile is present.
+   837	      // Wait, "Preserve: ... front/back independence, current OCR parsing". I'll keep the skipped behavior
+   838	      // for back OCR but ensure it would use backPreparedFile. Actually, I can just do:
+   839	      if (backFile) {
+   840	        setBackStatus("skipped");
+   841	      }
+   842	
+   843	      // Populate editable fields with merge priority:
+   844	      // 1. user-edited non-empty review value
+   845	      // 2. recognized non-empty OCR value
+   846	      // 3. existing non-empty task/customer value
+   847	      // 4. empty
+   848	      setReviewedFields(prev => {
+   849	        const merged = { ...prev };
+   850	        const ocrName = resultOcrData?.fullName || "";
+   851	        const ocrBirth = resultOcrData?.birthDate || "";
+   852	        const ocrNat = resultOcrData?.nationality || "";
+   853	        const ocrRegNum = resultOcrData?.alienRegistrationNumber || "";
+   854	        const ocrVisa = resultOcrData?.visaType || "";
+   855	        const ocrExpiry = resultOcrData?.stayExpiryDate || "";
+   856	
+   857	        if (isRetry) {
+   858	          if (ocrName && (!userEditedKeys.customerName || prev.customerName === "")) merged.customerName = ocrName;
+   859	          if (ocrBirth && (!userEditedKeys.customerBirthDate || prev.customerBirthDate === "")) merged.customerBirthDate = ocrBirth;
+   860	          if (ocrNat && (!userEditedKeys.nationality || prev.nationality === "")) merged.nationality = ocrNat;
+   861	          if (ocrRegNum && (!userEditedKeys.registrationNumber || prev.registrationNumber === "")) merged.registrationNumber = ocrRegNum;
+   862	          if (ocrVisa && (!userEditedKeys.visaType || prev.visaType === "")) merged.visaType = ocrVisa;
+   863	          if (ocrExpiry && (!userEditedKeys.stayEndDate || prev.stayEndDate === "")) merged.stayEndDate = ocrExpiry;
+   864	        } else {
+   865	          merged.customerName = ocrName || existingValues?.customerName || "";
+   866	          merged.customerBirthDate = ocrBirth || existingValues?.customerBirthDate || "";
+   867	          merged.nationality = ocrNat || existingValues?.nationality || "";
+   868	          merged.registrationNumber = ocrRegNum || existingValues?.registrationNumber || "";
+   869	          merged.visaType = ocrVisa || existingValues?.visaType || "";
+   870	          merged.stayEndDate = ocrExpiry || existingValues?.stayEndDate || "";
+   871	        }
+   872	        return merged;
+   873	      });
+   874	
+   875	      setStep("review");
+   876	    } catch (err) {
+   877	      console.error("Local OCR processing failed:", err);
+   878	      if (sessionId === currentOcrSessionRef.current) {
+   879	        setFrontStatus("failed");
+   880	        if (backFile) {
+   881	          setBackStatus("skipped");
+   882	        }
+   883	        setStep("review");
+   884	      }
+   885	    } finally {
+   886	      if (sessionId === currentOcrSessionRef.current) {
+   887	        setIsLocalOcrRunning(false);
+   888	      }
+   889	    }
+   890	  };
+   891	  const resolveFileToSave = async (side: "front" | "back"): Promise<File | null> => {
+   892	    const file = side === "front" ? frontFile : backFile;
+   893	    if (!file) return null;
+   894	    const preparedFile = side === "front" ? frontPreparedFile : backPreparedFile;
+   895	    return preparedFile;
+   896	  };
+   897	
+   898	  const handleSelectionSave = async () => {
+   899	    if (isSubmitting) return;
+   900	    setIsSubmitting(true);
+   901	    try {
+   902	      const resolvedFront = await resolveFileToSave("front");
+   903	      const resolvedBack = await resolveFileToSave("back");
+   904	
+   905	      if (!resolvedFront && !resolvedBack) {
+   906	        throw new Error("저장할 파일이 없습니다.");
+   907	      }
+   908	
+   909	      const finalFile = await composeA4(resolvedFront, resolvedBack);
+   910	      const success = await onSave(cardType, finalFile, null, false, null);
+   911	      if (success) {
+   912	        setHasSaved(true);
+   913	        requestClose("save_success");
+   914	      }
+   915	    } catch (err: any) {
+   916	      console.error(err);
+   917	      alert(err.message || "PDF 페이지를 PNG로 변환하지 못했습니다.");
+   918	    } finally {
+   919	      setIsSubmitting(false);
+   920	    }
+   921	  };
+   922	
+   923	  const handleReviewSave = async () => {
+   924	    if (isSubmitting) return;
+   925	    setIsSubmitting(true);
+   926	    try {
+   927	      const resolvedFront = await resolveFileToSave("front");
+   928	      const resolvedBack = await resolveFileToSave("back");
+   929	
+   930	      if (!resolvedFront && !resolvedBack) {
+   931	        throw new Error("저장할 파일이 없습니다.");
+   932	      }
+   933	
+   934	      const finalFile = await composeA4(resolvedFront, resolvedBack);
+   935	      const success = await onSave(cardType, finalFile, null, true, reviewedFields);
+   936	      if (success) {
+   937	        setHasSaved(true);
+   938	        requestClose("save_success");
+   939	      }
+   940	    } catch (err: any) {
+   941	      console.error(err);
+   942	      alert(err.message || "PDF 페이지를 PNG로 변환하지 못했습니다.");
+   943	    } finally {
+   944	      setIsSubmitting(false);
+   945	    }
+   946	  };
+   947	
+   948	  const handleFieldChange = (key: keyof OcrReviewFields, value: string) => {
+   949	    setReviewedFields(prev => ({ ...prev, [key]: value }));
+   950	    setUserEditedKeys(prev => ({ ...prev, [key]: true }));
+   951	  };
+   952	
+   953	  const getFrontStatusLabel = () => {
+   954	    if (!frontFile) return "파일 없음";
+   955	    if (frontStatus === "not_started") return "인식 대기 중";
+   956	    if (frontStatus === "preparing") return "준비 중...";
+   957	    if (frontStatus === "recognizing") return "인식 중...";
+   958	    if (frontStatus === "success" || frontStatus === "recognition_success") return "인식 성공";
+   959	    if (frontStatus === "partial" || frontStatus === "recognition_partial") return "일부 항목 확인 필요";
+   960	    if (frontStatus === "failed" || frontStatus === "recognition_failed") return "인식 실패";
+   961	    if (frontStatus === "skipped" || frontStatus === "recognition_skipped") return "인식 안 함";
+   962	    return "인식 기능 준비 중";
+   963	  };
+   964	
+   965	  const getBackStatusLabel = () => {
+   966	    if (!backFile) return "파일 없음";
+   967	    if (backStatus === "not_started") return "인식 대기 중";
+   968	    if (backStatus === "preparing") return "준비 중...";
+   969	    if (backStatus === "recognizing") return "인식 중...";
+   970	    if (backStatus === "success" || backStatus === "recognition_success") return "인식 성공";
+   971	    if (backStatus === "partial" || backStatus === "recognition_partial") return "일부 항목 확인 필요";
+   972	    if (backStatus === "failed" || backStatus === "recognition_failed") return "인식 실패";
+   973	    if (backStatus === "skipped" || backStatus === "recognition_skipped") return "인식 안 함";
+   974	    return "인식 기능 준비 중";
+   975	  };
+   976	
+   977	  const getFieldWarning = (key: keyof OcrReviewFields, value: string): string | null => {
+   978	    if (!value || value.trim() === "") {
+   979	      return "필수 입력 항목입니다.";
+   980	    }
+   981	    if (key === "customerBirthDate") {
+   982	      const cleanBirth = value.replace(/[^0-9]/g, "");
+   983	      if (cleanBirth.length !== 6 && cleanBirth.length !== 8) {
+   984	        return "생년월일 형식이 올바르지 않습니다 (예: 900101 또는 1990-01-01).";
+   985	      }
+   986	    }
+   987	    if (key === "registrationNumber") {
+   988	      const cleanReg = value.replace(/[^0-9]/g, "");
+   989	      if (cleanReg.length !== 13) {
+   990	        return "외국인등록번호는 13자리 숫자여야 합니다.";
+   991	      }
+   992	    }
+   993	    if (key === "nationality") {
+   994	      if (value.length !== 3 || !/^[A-Z]{3}$/.test(value)) {
+   995	        return "국적 코드는 3자리 영문 대문자여야 합니다 (예: CHN, VNM).";
+   996	      }
+   997	    }
+   998	    if (key === "stayEndDate") {
+   999	      const cleanDate = value.replace(/[^0-9]/g, "");
+  1000	      if (cleanDate.length !== 8) {
+  1001	        return "만료일 형식이 올바르지 않습니다 (예: 2025-12-31).";
+  1002	      }
+  1003	    }
+  1004	    return null;
+  1005	  };
+  1006	
+  1007	  const renderFileSlot = (
+  1008	    side: "front" | "back",
+  1009	    file: File | null,
+  1010	    setFile: (f: File | null) => void,
+  1011	    inputRef: React.RefObject<HTMLInputElement | null>,
+  1012	    status: ArcStatus,
+  1013	    setStatus: (s: ArcStatus) => void
+  1014	  ) => {
+  1015	    const sideLabel = side === "front" ? "앞면" : "뒷면";
+  1016	    const selectFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+  1017	      const selected = e.target.files?.[0];
+  1018	      if (selected) {
+  1019	        setFile(selected);
+  1020	        setStatus("not_started");
+  1021	        if (side === "front") {
+  1022	          setFrontPdfPage(1);
+  1023	          setFrontPdfPageCount(0);
+  1024	          setFrontPdfError(null);
+  1025	          setFrontPdfLoading(false);
+  1026	          setFrontPreparedFile(null);
+  1027	          setReviewedFields(prev => ({
+  1028	            ...prev,
+  1029	            customerName: "",
+  1030	            customerBirthDate: "",
+  1031	            nationality: "",
+  1032	            registrationNumber: "",
+  1033	            visaType: "",
+  1034	            stayEndDate: "",
+  1035	          }));
+  1036	          setUserEditedKeys({});
+  1037	        } else {
+  1038	          setBackPdfPage(1);
+  1039	          setBackPdfPageCount(0);
+  1040	          setBackPdfError(null);
+  1041	          setBackPdfLoading(false);
+  1042	          setBackPreparedFile(null);
+  1043	        }
+  1044	      }
+  1045	      if (inputRef.current) {
+  1046	        inputRef.current.value = "";
+  1047	      }
+  1048	    };
+  1049	
+  1050	    const handleClear = (e: React.MouseEvent) => {
+  1051	      e.stopPropagation();
+  1052	      setFile(null);
+  1053	      setStatus("idle");
+  1054	      if (side === "front") {
+  1055	        setFrontPdfPage(1);
+  1056	        setFrontPdfPageCount(0);
+  1057	        setFrontPdfError(null);
+  1058	        setFrontPdfLoading(false);
+  1059	        setFrontPreparedFile(null);
+  1060	        setReviewedFields(prev => ({
+  1061	          ...prev,
+  1062	          customerName: "",
+  1063	          customerBirthDate: "",
+  1064	          nationality: "",
+  1065	          registrationNumber: "",
+  1066	          visaType: "",
+  1067	          stayEndDate: "",
+  1068	        }));
+  1069	        setUserEditedKeys({});
+  1070	      } else {
+  1071	        setBackPdfPage(1);
+  1072	        setBackPdfPageCount(0);
+  1073	        setBackPdfError(null);
+  1074	        setBackPdfLoading(false);
+  1075	        setBackPreparedFile(null);
+  1076	      }
+  1077	    };
+  1078	
+  1079	    const triggerSelect = () => {
+  1080	      if (status !== 'uploading' && status !== 'recognizing') {
+  1081	        inputRef.current?.click();
+  1082	      }
+  1083	    };
+  1084	
+  1085	    const handleDragOver = (e: React.DragEvent) => {
+  1086	      e.preventDefault();
+  1087	    };
+  1088	
+  1089	    const handleDrop = (e: React.DragEvent) => {
+  1090	      e.preventDefault();
+  1091	      if (status === 'uploading' || status === 'recognizing') return;
+  1092	      const droppedFile = e.dataTransfer.files?.[0];
+  1093	      if (droppedFile) {
+  1094	        setFile(droppedFile);
+  1095	        setStatus("not_started");
+  1096	        if (side === "front") {
+  1097	          setFrontPdfPage(1);
+  1098	          setFrontPdfPageCount(0);
+  1099	          setFrontPdfError(null);
+  1100	          setFrontPdfLoading(false);
+  1101	          setFrontPreparedFile(null);
+  1102	          setReviewedFields(prev => ({
+  1103	            ...prev,
+  1104	            customerName: "",
+  1105	            customerBirthDate: "",
+  1106	            nationality: "",
+  1107	            registrationNumber: "",
+  1108	            visaType: "",
+  1109	            stayEndDate: "",
+  1110	          }));
+  1111	          setUserEditedKeys({});
+  1112	        } else {
+  1113	          setBackPdfPage(1);
+  1114	          setBackPdfPageCount(0);
+  1115	          setBackPdfError(null);
+  1116	          setBackPdfLoading(false);
+  1117	          setBackPreparedFile(null);
+  1118	        }
+  1119	      }
+  1120	    };
+  1121	
+  1122	    return (
+  1123	      <div className="flex flex-col h-full border border-neutral-200 dark:border-neutral-800 rounded-2xl p-4 bg-white dark:bg-neutral-900 shadow-sm">
+  1124	        <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 mb-2 uppercase tracking-wide">
+  1125	          등록증 {sideLabel}
+  1126	        </span>
+  1127	        <input
+  1128	          type="file"
+  1129	          ref={inputRef}
+  1130	          onChange={selectFile}
+  1131	          accept="image/*,application/pdf"
+  1132	          className="hidden"
+  1133	        />
+  1134	
+  1135	        {file ? (
+  1136	          <div className="flex-1 flex flex-col justify-between border border-neutral-200 dark:border-neutral-700 rounded-xl p-4 bg-neutral-50/50 dark:bg-neutral-800/30">
+  1137	            <div className="flex items-start gap-3">
+  1138	              <div className="p-2 bg-neutral-100 dark:bg-neutral-800 rounded-lg shrink-0">
+  1139	                <FileText className="w-5 h-5 text-neutral-500" />
+  1140	              </div>
+  1141	              <div className="flex-1 min-w-0">
+  1142	                <p className="text-sm font-semibold text-neutral-800 dark:text-neutral-200 truncate flex items-center gap-1.5" title={file.name}>
+  1143	                  {file.name}
+  1144	                  {(file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) && (
+  1145	                    <span className="px-1 py-0.5 text-[9px] font-bold text-rose-600 bg-rose-100 dark:text-rose-400 dark:bg-rose-950/40 rounded shrink-0">
+  1146	                      PDF
+  1147	                    </span>
+  1148	                  )}
+  1149	                </p>
+  1150	                <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-0.5">
+  1151	                  {(file.size / 1024).toFixed(1)} KB
+  1152	                  {(file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) && (
+  1153	                    ` · ${(side === "front" ? frontPdfPage : backPdfPage)} / ${(side === "front" ? frontPdfPageCount : backPdfPageCount)} 페이지`
+  1154	                  )}
+  1155	                </p>
+  1156	              </div>
+  1157	            </div>
+  1158	
+  1159	            {/* Render PDF page selector if PDF page count > 1 */}
+  1160	            {(file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) && (side === "front" ? frontPdfPageCount : backPdfPageCount) > 1 && (
+  1161	              <div className="mt-3 flex items-center gap-2 bg-neutral-100/60 dark:bg-neutral-800/60 p-2 rounded-lg">
+  1162	                <label htmlFor={`${side}-pdf-page`} className="text-xs font-semibold text-neutral-600 dark:text-neutral-400">
+  1163	                  인식할 페이지
+  1164	                </label>
+  1165	                <select
+  1166	                  id={`${side}-pdf-page`}
+  1167	                  value={side === "front" ? frontPdfPage : backPdfPage}
+  1168	                  onChange={(e) => {
+  1169	                    const val = parseInt(e.target.value, 10);
+  1170	                    if (side === "front") {
+  1171	                      setFrontPdfPage(val);
+  1172	                      setFrontStatus("not_started");
+  1173	                      setReviewedFields(prev => ({
+  1174	                        ...prev,
+  1175	                        customerName: "",
+  1176	                        customerBirthDate: "",
+  1177	                        nationality: "",
+  1178	                        registrationNumber: "",
+  1179	                        visaType: "",
+  1180	                        stayEndDate: "",
+  1181	                      }));
+  1182	                      setUserEditedKeys({});
+  1183	                    } else {
+  1184	                      setBackPdfPage(val);
+  1185	                      setBackStatus("not_started");
+  1186	                    }
+  1187	                  }}
+  1188	                  className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 bg-white dark:bg-neutral-700 border border-neutral-300 dark:border-neutral-600 rounded px-2 py-1 outline-none animate-none"
+  1189	                >
+  1190	                  {Array.from({ length: side === "front" ? frontPdfPageCount : backPdfPageCount }, (_, i) => (
+  1191	                    <option key={i + 1} value={i + 1}>
+  1192	                      {i + 1} 페이지
+  1193	                    </option>
+  1194	                  ))}
+  1195	                </select>
+  1196	              </div>
+  1197	            )}
+  1198	
+  1199	            {/* Status Display */}
+  1200	            <div className="mt-4 py-2 border-t border-neutral-100 dark:border-neutral-800/60 flex flex-col gap-1.5">
+  1201	              {(side === "front" ? frontPdfLoading : backPdfLoading) && (
+  1202	                <div className="flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 px-2 py-1 rounded">
+  1203	                  <Loader2 className="w-3.5 h-3.5 animate-spin" />
+  1204	                  PDF 페이지를 준비하고 있습니다.
+  1205	                </div>
+  1206	              )}
+  1207	              {!(side === "front" ? frontPdfLoading : backPdfLoading) && (side === "front" ? frontPdfError : backPdfError) && (
+  1208	                <div className="flex items-center gap-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded">
+  1209	                  <AlertCircle className="w-3.5 h-3.5 shrink-0 animate-none" />
+  1210	                  PDF 페이지를 불러오지 못했습니다.
+  1211	                </div>
+  1212	              )}
+  1213	              {!(side === "front" ? frontPdfLoading : backPdfLoading) && !(side === "front" ? frontPdfError : backPdfError) && (
+  1214	                <>
+  1215	                  {(status === "selected" || status === "not_started") && (
+  1216	                    <div className="flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/20 px-2 py-1 rounded">
+  1217	                      <div className="w-1.5 h-1.5 bg-amber-500 rounded-full animate-pulse" />
+  1218	                      인식 대기 중
+  1219	                    </div>
+  1220	                  )}
+  1221	                  {status === "preparing" && (
+  1222	                    <div className="flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 px-2 py-1 rounded">
+  1223	                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+  1224	                      준비 중...
+  1225	                    </div>
+  1226	                  )}
+  1227	                  {status === "uploading" && (
+  1228	                    <div className="flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 px-2 py-1 rounded">
+  1229	                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+  1230	                      파일 업로드 중...
+  1231	                    </div>
+  1232	                  )}
+  1233	                  {status === "saved" && (
+  1234	                    <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/20 px-2 py-1 rounded">
+  1235	                      <CheckCircle2 className="w-3.5 h-3.5" />
+  1236	                      파일 저장 성공
+  1237	                    </div>
+  1238	                  )}
+  1239	                  {status === "upload_failed" && (
+  1240	                    <div className="flex items-center gap-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded">
+  1241	                      <AlertCircle className="w-3.5 h-3.5" />
+  1242	                      업로드 실패
+  1243	                    </div>
+  1244	                  )}
+  1245	                  {status === "recognizing" && (
+  1246	                    <div className="flex items-center gap-1.5 text-xs font-medium text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 px-2 py-1 rounded">
+  1247	                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+  1248	                      텍스트 분석(OCR) 중...
+  1249	                    </div>
+  1250	                  )}
+  1251	                  {(status === "success" || status === "recognition_success") && (
+  1252	                    <div className="flex items-center gap-1.5 text-xs font-medium text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/20 px-2 py-1 rounded">
+  1253	                      <CheckCircle2 className="w-3.5 h-3.5 animate-none" />
+  1254	                      인식 완료
+  1255	                    </div>
+  1256	                  )}
+  1257	                  {(status === "partial" || status === "recognition_partial") && (
+  1258	                    <div className="flex items-center gap-1.5 text-xs font-medium text-amber-600 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/20 px-2 py-1 rounded">
+  1259	                      <CheckCircle2 className="w-3.5 h-3.5 animate-none" />
+  1260	                      인식 완료 (검토 필요)
+  1261	                    </div>
+  1262	                  )}
+  1263	                  {(status === "failed" || status === "recognition_failed") && (
+  1264	                    <div className="flex items-center gap-1.5 text-xs font-medium text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded">
+  1265	                      <AlertCircle className="w-3.5 h-3.5 animate-none" />
+  1266	                      텍스트 인식 실패
+  1267	                    </div>
+  1268	                  )}
+  1269	                  {(status === "skipped" || status === "recognition_skipped") && (
+  1270	                    <div className="flex items-center gap-1.5 text-xs font-medium text-neutral-600 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-800/20 px-2 py-1 rounded">
+  1271	                      <CheckCircle2 className="w-3.5 h-3.5 animate-none" />
+  1272	                      인식 안 함
+  1273	                    </div>
+  1274	                  )}
+  1275	                </>
+  1276	              )}
+  1277	
+  1278	              {(status !== 'uploading' && status !== 'recognizing' && status !== 'preparing' && !(side === "front" ? frontPdfLoading : backPdfLoading)) && (
+  1279	                <div className="flex gap-2 mt-2">
+  1280	                  <button
+  1281	                    type="button"
+  1282	                    onClick={triggerSelect}
+  1283	                    className="flex-1 py-1 px-3 text-xs font-semibold text-neutral-700 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700/50"
+  1284	                  >
+  1285	                    변경
+  1286	                  </button>
+  1287	                  <button
+  1288	                    type="button"
+  1289	                    onClick={handleClear}
+  1290	                    className="flex-1 py-1 px-3 text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/10 hover:bg-rose-100 dark:hover:bg-rose-950/20 rounded-lg"
+  1291	                  >
+  1292	                    삭제
+  1293	                  </button>
+  1294	                </div>
+  1295	              )}
+  1296	            </div>
+  1297	          </div>
+  1298	        ) : (
+  1299	          <div
+  1300	            onClick={triggerSelect}
+  1301	            onDragOver={handleDragOver}
+  1302	            onDrop={handleDrop}
+  1303	            className="flex-1 min-h-[140px] border-2 border-dashed border-neutral-200 dark:border-neutral-700 hover:border-emerald-500 hover:bg-emerald-50/30 dark:hover:bg-emerald-950/10 rounded-xl p-6 flex flex-col items-center justify-center cursor-pointer transition-colors"
+  1304	          >
+  1305	            <Upload className="w-6 h-6 text-neutral-400 mb-2" />
+  1306	            <p className="text-xs font-bold text-neutral-700 dark:text-neutral-300">
+  1307	              {sideLabel} 파일 선택
+  1308	            </p>
+  1309	            <p className="text-[10px] text-neutral-400 dark:text-neutral-500 mt-1">
+  1310	              이미지 혹은 PDF
+  1311	            </p>
+  1312	          </div>
+  1313	        )}
+  1314	      </div>
+  1315	    );
+  1316	  };
+  1317	
+  1318	  if (!isOpen) return null;
+  1319	
+  1320	  return createPortal(
+  1321	    <div 
+  1322	      className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+  1323	      onPointerDown={(e) => e.stopPropagation()}
+  1324	      onMouseDown={(e) => e.stopPropagation()}
+  1325	      onMouseUp={(e) => e.stopPropagation()}
+  1326	      onTouchStart={(e) => e.stopPropagation()}
+  1327	      onWheel={(e) => e.stopPropagation()}
+  1328	      onClick={(e) => {
+  1329	        if (e.target === e.currentTarget) {
+  1330	          requestClose("backdrop");
+  1331	        }
+  1332	      }}
+  1333	    >
+  1334	      <motion.div
+  1335	        initial={{ opacity: 0, scale: 0.95 }}
+  1336	        animate={{ opacity: 1, scale: 1 }}
+  1337	        exit={{ opacity: 0, scale: 0.95 }}
+  1338	        onClick={(e) => e.stopPropagation()}
+  1339	        className="bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl w-full max-w-2xl overflow-hidden flex flex-col max-h-[90vh] relative"
+  1340	      >
+  1341	        {/* Local OCR Loader Overlay */}
+  1342	        {isLocalOcrRunning && (
+  1343	          <div className="absolute inset-0 bg-white/85 dark:bg-neutral-900/85 z-50 flex flex-col items-center justify-center p-6 space-y-4">
+  1344	            <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
+  1345	            <div className="text-center space-y-1">
+  1346	              <p className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">{ocrStepText}</p>
+  1347	              <p className="text-xs text-neutral-400">{ocrProgressVal}% 완료</p>
+  1348	            </div>
+  1349	            <div className="w-48 h-1.5 bg-neutral-100 rounded-full overflow-hidden">
+  1350	              <div className="h-full bg-blue-600 transition-all duration-300" style={{ width: `${ocrProgressVal}%` }} />
+  1351	            </div>
+  1352	          </div>
+  1353	        )}
+  1354	
+  1355	        {/* Header */}
+  1356	        <div className="p-5 border-b border-neutral-100 dark:border-neutral-800 flex justify-between items-center bg-neutral-50 dark:bg-neutral-900/50">
+  1357	          <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
+  1358	            외국인 등록증 업로드 {step === "review" && "· 정보 검토"}
+  1359	          </h2>
+  1360	          <button 
+  1361	            type="button"
+  1362	            onClick={() => requestClose("close_button")} 
+  1363	            className="p-1.5 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-lg text-neutral-500 dark:text-neutral-400 transition-colors"
+  1364	            aria-label="등록증 OCR 창 닫기"
+  1365	          >
+  1366	            <X size={20} />
+  1367	          </button>
+  1368	        </div>
+  1369	        
+  1370	        {/* Body */}
+  1371	        <div className="p-6 overflow-y-auto flex-1">
+  1372	          {step === "selection" ? (
+  1373	            <div className="space-y-6">
+  1374	              {/* Card Type Selector */}
+  1375	              <div className="flex gap-2 p-1 bg-neutral-100 dark:bg-neutral-800 rounded-xl">
+  1376	                {[
+  1377	                  { id: "alien_registration_card_blue", label: "등록증" },
+  1378	                  { id: "overseas_korean_resident_card_yellow", label: "거소증" },
+  1379	                  { id: "permanent_resident_card_green", label: "영주증" }
+  1380	                ].map(type => (
+  1381	                  <button
+  1382	                    key={type.id}
+  1383	                    type="button"
+  1384	                    onClick={() => handleCardTypeChange(type.id as any)}
+  1385	                    className={`flex-1 py-2 text-sm font-bold rounded-lg transition-colors ${
+  1386	                      cardType === type.id 
+  1387	                        ? "bg-white dark:bg-neutral-700 shadow text-neutral-900 dark:text-neutral-100" 
+  1388	                        : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300"
+  1389	                    }`}
+  1390	                  >
+  1391	                    {type.label}
+  1392	                  </button>
+  1393	                ))}
+  1394	              </div>
+  1395	
+  1396	              {/* Slots Container */}
+  1397	              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+  1398	                {renderFileSlot("front", frontFile, setFrontFile, frontInputRef, frontStatus, setFrontStatus)}
+  1399	                {renderFileSlot("back", backFile, setBackFile, backInputRef, backStatus, setBackStatus)}
+  1400	              </div>
+  1401	            </div>
+  1402	          ) : (
+  1403	            // Review Step Layout
+  1404	            <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+  1405	              {/* Previews Left */}
+  1406	              <div className="lg:col-span-5 space-y-4">
+  1407	                <h3 className="text-xs font-bold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+  1408	                  등록증 이미지 미리보기
+  1409	                </h3>
+  1410	                
+  1411	                {frontFile && (
+  1412	                  <div className="border border-neutral-200 dark:border-neutral-800 rounded-xl p-3 bg-neutral-50/50 dark:bg-neutral-800/30">
+  1413	                    <span className="text-[10px] uppercase font-bold text-neutral-400">앞면</span>
+  1414	                    <div className="mt-1 aspect-[1.586/1] bg-neutral-100 dark:bg-neutral-800 rounded-lg overflow-hidden flex flex-col items-center justify-center border border-neutral-200/50 relative p-2">
+  1415	                      {frontPdfLoading ? (
+  1416	                        <div className="flex flex-col items-center justify-center text-center space-y-2 p-4">
+  1417	                          <Loader2 className="w-6 h-6 text-blue-600 animate-spin" />
+  1418	                          <span className="text-xs text-neutral-500 dark:text-neutral-400">PDF 페이지를 준비하고 있습니다.</span>
+  1419	                        </div>
+  1420	                      ) : frontPdfError ? (
+  1421	                        <div className="flex flex-col items-center justify-center text-center space-y-2 p-4 text-rose-600 dark:text-rose-400">
+  1422	                          <AlertCircle className="w-6 h-6 shrink-0" />
+  1423	                          <span className="text-xs font-semibold">{frontPdfError}</span>
+  1424	                        </div>
+  1425	                      ) : frontPreview ? (
+  1426	                        <img referrerPolicy="no-referrer" src={frontPreview} alt="Front Card" className="w-full h-full object-contain animate-none" />
+  1427	                      ) : (
+  1428	                        <FileText className="w-8 h-8 text-neutral-400" />
+  1429	                      )}
+  1430	                    </div>
+  1431	                    <div className="mt-2 flex flex-col gap-1 text-xs">
+  1432	                      <div className="flex items-center justify-between gap-1.5">
+  1433	                        <span className="text-neutral-500 truncate max-w-[150px]" title={frontFile.name}>
+  1434	                          {frontFile.name}
+  1435	                        </span>
+  1436	                        {(frontFile.type === "application/pdf" || frontFile.name.toLowerCase().endsWith(".pdf")) && (
+  1437	                          <span className="px-1 py-0.5 text-[9px] font-bold text-rose-600 bg-rose-100 dark:text-rose-400 dark:bg-rose-950/40 rounded shrink-0">
+  1438	                            PDF ({frontPdfPage} / {frontPdfPageCount} 페이지)
+  1439	                          </span>
+  1440	                        )}
+  1441	                      </div>
+  1442	                      <div className="flex items-center justify-between">
+  1443	                        <span className="text-neutral-500">인식 결과</span>
+  1444	                        <span className="font-semibold text-blue-600 dark:text-blue-400">{getFrontStatusLabel()}</span>
+  1445	                      </div>
+  1446	                      {frontCropStatus === "loading" && (
+  1447	                        <div className="flex items-center justify-between mt-1 text-[10px]">
+  1448	                          <span className="text-neutral-500">크롭 상태</span>
+  1449	                          <span className="text-neutral-500 animate-pulse">영역 분석 중...</span>
+  1450	                        </div>
+  1451	                      )}
+  1452	                      {frontCropStatus === "success" && (
+  1453	                        <div className="flex items-center justify-between mt-1 text-[10px]">
+  1454	                          <span className="text-neutral-500">크롭 상태</span>
+  1455	                          <span className="text-emerald-600">등록증 영역 자동 크롭 완료</span>
+  1456	                        </div>
+  1457	                      )}
+  1458	                      {frontCropStatus === "fallback" && (
+  1459	                        <div className="flex flex-col gap-1 mt-1">
+  1460	                          <div className="flex items-center justify-between text-[10px]">
+  1461	                            <span className="text-neutral-500">크롭 상태</span>
+  1462	                            <span className="text-amber-600 font-medium flex items-center gap-1"><AlertCircle className="w-3 h-3"/>원본 이미지 사용 중</span>
+  1463	                          </div>
+  1464	                          <div className="text-[9px] text-amber-600/80 leading-tight bg-amber-50 dark:bg-amber-950/30 p-1.5 rounded">
+  1465	                            등록증 영역을 정확히 찾지 못했습니다. 원본 이미지로 인식합니다.
+  1466	                          </div>
+  1467	                        </div>
+  1468	                      )}
+  1469	                    </div>
+  1470	                  </div>
+  1471	                )}
+  1472	
+  1473	                {backFile && (
+  1474	                  <div className="border border-neutral-200 dark:border-neutral-800 rounded-xl p-3 bg-neutral-50/50 dark:bg-neutral-800/30">
+  1475	                    <span className="text-[10px] uppercase font-bold text-neutral-400">뒷면</span>
+  1476	                    <div className="mt-1 aspect-[1.586/1] bg-neutral-100 dark:bg-neutral-800 rounded-lg overflow-hidden flex flex-col items-center justify-center border border-neutral-200/50 relative p-2">
+  1477	                      {backPdfLoading ? (
+  1478	                        <div className="flex flex-col items-center justify-center text-center space-y-2 p-4">
+  1479	                          <Loader2 className="w-6 h-6 text-blue-600 animate-spin" />
+  1480	                          <span className="text-xs text-neutral-500 dark:text-neutral-400">PDF 페이지를 준비하고 있습니다.</span>
+  1481	                        </div>
+  1482	                      ) : backPdfError ? (
+  1483	                        <div className="flex flex-col items-center justify-center text-center space-y-2 p-4 text-rose-600 dark:text-rose-400">
+  1484	                          <AlertCircle className="w-6 h-6 shrink-0" />
+  1485	                          <span className="text-xs font-semibold">{backPdfError}</span>
+  1486	                        </div>
+  1487	                      ) : backPreview ? (
+  1488	                        <img referrerPolicy="no-referrer" src={backPreview} alt="Back Card" className="w-full h-full object-contain animate-none" />
+  1489	                      ) : (
+  1490	                        <FileText className="w-8 h-8 text-neutral-400" />
+  1491	                      )}
+  1492	                    </div>
+  1493	                    <div className="mt-2 flex flex-col gap-1 text-xs">
+  1494	                      <div className="flex items-center justify-between gap-1.5">
+  1495	                        <span className="text-neutral-500 truncate max-w-[150px]" title={backFile.name}>
+  1496	                          {backFile.name}
+  1497	                        </span>
+  1498	                        {(backFile.type === "application/pdf" || backFile.name.toLowerCase().endsWith(".pdf")) && (
+  1499	                          <span className="px-1 py-0.5 text-[9px] font-bold text-rose-600 bg-rose-100 dark:text-rose-400 dark:bg-rose-950/40 rounded shrink-0">
+  1500	                            PDF ({backPdfPage} / {backPdfPageCount} 페이지)
+  1501	                          </span>
+  1502	                        )}
+  1503	                      </div>
+  1504	                      <div className="flex items-center justify-between">
+  1505	                        <span className="text-neutral-500">인식 결과</span>
+  1506	                        <span className="font-semibold text-neutral-500">{getBackStatusLabel()}</span>
+  1507	                      </div>
+  1508	                      {backCropStatus === "loading" && (
+  1509	                        <div className="flex items-center justify-between mt-1 text-[10px]">
+  1510	                          <span className="text-neutral-500">크롭 상태</span>
+  1511	                          <span className="text-neutral-500 animate-pulse">영역 분석 중...</span>
+  1512	                        </div>
+  1513	                      )}
+  1514	                      {backCropStatus === "success" && (
+  1515	                        <div className="flex items-center justify-between mt-1 text-[10px]">
+  1516	                          <span className="text-neutral-500">크롭 상태</span>
+  1517	                          <span className="text-emerald-600">등록증 영역 자동 크롭 완료</span>
+  1518	                        </div>
+  1519	                      )}
+  1520	                      {backCropStatus === "fallback" && (
+  1521	                        <div className="flex flex-col gap-1 mt-1">
+  1522	                          <div className="flex items-center justify-between text-[10px]">
+  1523	                            <span className="text-neutral-500">크롭 상태</span>
+  1524	                            <span className="text-amber-600 font-medium flex items-center gap-1"><AlertCircle className="w-3 h-3"/>원본 이미지 사용 중</span>
+  1525	                          </div>
+  1526	                          <div className="text-[9px] text-amber-600/80 leading-tight bg-amber-50 dark:bg-amber-950/30 p-1.5 rounded">
+  1527	                            등록증 영역을 정확히 찾지 못했습니다. 원본 이미지로 인식합니다.
+  1528	                          </div>
+  1529	                        </div>
+  1530	                      )}
+  1531	                    </div>
+  1532	                    <p className="text-[10px] text-neutral-400 dark:text-neutral-500 mt-2 leading-relaxed">
+  1533	                      뒷면 파일이 선택되었습니다. 뒷면 상세 인식 기능은 아직 제공되지 않습니다.
+  1534	                    </p>
+  1535	                  </div>
+  1536	                )}
+  1537	              </div>
+  1538	
+  1539	              {/* Editable Fields Right */}
+  1540	              <div className="lg:col-span-7 space-y-4">
+  1541	                <h3 className="text-xs font-bold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+  1542	                  인식 정보 입력 및 검토
+  1543	                </h3>
+  1544	                
+  1545	                <div className="space-y-3 p-4 bg-neutral-50 dark:bg-neutral-800/30 border border-neutral-200/60 dark:border-neutral-800 rounded-2xl">
+  1546	                  {[
+  1547	                    { key: "customerName" as const, label: "성명" },
+  1548	                    { key: "customerBirthDate" as const, label: "생년월일" },
+  1549	                    { key: "nationality" as const, label: "국적 (3글자)" },
+  1550	                    { key: "registrationNumber" as const, label: "외국인등록번호" },
+  1551	                    { key: "visaType" as const, label: "체류자격" },
+  1552	                    { key: "stayEndDate" as const, label: "체류만료일" }
+  1553	                  ].map(field => {
+  1554	                    const value = reviewedFields[field.key];
+  1555	                    const warning = getFieldWarning(field.key, value);
+  1556	                    return (
+  1557	                      <div key={field.key} className="space-y-1">
+  1558	                        <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
+  1559	                          {field.label}
+  1560	                        </label>
+  1561	                        <input
+  1562	                          type="text"
+  1563	                          value={value}
+  1564	                          onChange={(e) => handleFieldChange(field.key, e.target.value)}
+  1565	                          className={`w-full px-3 py-1.5 text-sm bg-white dark:bg-neutral-900 border ${
+  1566	                            warning 
+  1567	                              ? "border-amber-400 focus:border-amber-500 focus:ring-1 focus:ring-amber-400" 
+  1568	                              : "border-neutral-300 dark:border-neutral-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+  1569	                          } rounded-lg outline-none transition`}
+  1570	                        />
+  1571	                        {warning && (
+  1572	                          <div className="text-[10px] text-amber-600 dark:text-amber-400 flex items-center gap-1.5 mt-0.5">
+  1573	                            <AlertCircle className="w-3 h-3 shrink-0" />
+  1574	                            <span>{warning}</span>
+  1575	                          </div>
+  1576	                        )}
+  1577	                      </div>
+  1578	                    );
+  1579	                  })}
+  1580	                </div>
+  1581	              </div>
+  1582	            </div>
+  1583	          )}
+  1584	        </div>
+  1585	
+  1586	        {/* Footer */}
+  1587	        <div className="p-4 border-t border-neutral-100 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/50 flex justify-between items-center gap-2">
+  1588	          {step === "selection" ? (
+  1589	            <>
+  1590	              {/* File selection step actions */}
+  1591	              <div></div> {/* Left spacer */}
+  1592	              <div className="flex gap-2">
+  1593	                <button
+  1594	                  type="button"
+  1595	                  onClick={() => handleOcrClick(false)}
+  1596	                  disabled={(!frontFile && !backFile) || isSubmitting || frontStatus === "uploading" || backStatus === "uploading" || frontStatus === "recognizing" || frontStatus === "preparing" || frontPdfLoading || backPdfLoading}
+  1597	                  className="px-5 py-2.5 text-sm font-bold text-neutral-700 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-700 disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors"
+  1598	                >
+  1599	                  <Sparkles size={16} className="text-amber-500" />
+  1600	                  인식
+  1601	                </button>
+  1602	                <button
+  1603	                  type="button"
+  1604	                  onClick={handleSelectionSave}
+  1605	                  disabled={(!frontFile && !backFile) || isSubmitting || frontStatus === "uploading" || backStatus === "uploading" || frontStatus === "recognizing" || frontStatus === "preparing" || frontPdfLoading || backPdfLoading}
+  1606	                  className="px-6 py-2.5 text-sm font-bold text-white bg-blue-600 rounded-xl hover:bg-blue-700 disabled:opacity-50 shadow-sm inline-flex items-center gap-1.5 transition-colors"
+  1607	                >
+  1608	                  <Save size={16} />
+  1609	                  저장
+  1610	                </button>
+  1611	              </div>
+  1612	            </>
+  1613	          ) : (
+  1614	            <>
+  1615	              {/* Review step actions */}
+  1616	              <button
+  1617	                type="button"
+  1618	                onClick={() => setStep("selection")}
+  1619	                disabled={isSubmitting}
+  1620	                className="px-4 py-2.5 text-sm font-bold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl inline-flex items-center gap-1.5 transition-colors"
+  1621	              >
+  1622	                <ArrowLeft size={16} />
+  1623	                이전
+  1624	              </button>
+  1625	              
+  1626	              <div className="flex gap-2">
+  1627	                <button
+  1628	                  type="button"
+  1629	                  onClick={() => handleOcrClick(true)}
+  1630	                  disabled={isSubmitting}
+  1631	                  className="px-4 py-2.5 text-sm font-bold text-neutral-700 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-700 inline-flex items-center gap-1.5 transition-colors"
+  1632	                >
+  1633	                  <RotateCw size={16} />
+  1634	                  다시 인식
+  1635	                </button>
+  1636	                <button
+  1637	                  type="button"
+  1638	                  onClick={handleReviewSave}
+  1639	                  disabled={isSubmitting}
+  1640	                  className="px-6 py-2.5 text-sm font-bold text-white bg-blue-600 rounded-xl hover:bg-blue-700 shadow-sm inline-flex items-center gap-1.5 transition-colors"
+  1641	                >
+  1642	                  <Save size={16} />
+  1643	                  저장
+  1644	                </button>
+  1645	              </div>
+  1646	            </>
+  1647	          )}
+  1648	        </div>
+  1649	      </motion.div>
+  1650	
+  1651	      {showConfirmClose && (
+  1652	        <div className="absolute inset-0 z-[300] bg-black/70 flex items-center justify-center p-4">
+  1653	          <motion.div
+  1654	            initial={{ opacity: 0, scale: 0.95 }}
+  1655	            animate={{ opacity: 1, scale: 1 }}
+  1656	            className="bg-white dark:bg-neutral-900 rounded-2xl shadow-xl p-6 max-w-sm w-full space-y-4 border border-neutral-100 dark:border-neutral-800 text-center"
+  1657	          >
+  1658	            <h3 className="text-base font-bold text-neutral-900 dark:text-neutral-100">
+  1659	              저장하지 않고 닫으시겠습니까?
+  1660	            </h3>
+  1661	            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+  1662	              선택한 파일과 인식 결과는 저장되지 않습니다.
+  1663	            </p>
+  1664	            <div className="flex gap-2 pt-2">
+  1665	              <button
+  1666	                type="button"
+  1667	                onClick={() => {
+  1668	                  setShowConfirmClose(false);
+  1669	                }}
+  1670	                className="flex-1 py-2 text-xs font-semibold text-neutral-600 dark:text-neutral-400 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-xl transition"
+  1671	              >
+  1672	                아니오
+  1673	              </button>
+  1674	              <button
+  1675	                type="button"
+  1676	                onClick={() => {
+  1677	                  setShowConfirmClose(false);
+  1678	                  onClose();
+  1679	                }}
+  1680	                className="flex-1 py-2 text-xs font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition shadow-xs"
+  1681	              >
+  1682	                예, 닫습니다
+  1683	              </button>
+  1684	            </div>
+  1685	          </motion.div>
+  1686	        </div>
+  1687	      )}
+  1688	    </div>,
+  1689	    document.body
+  1690	  );
+  1691	}

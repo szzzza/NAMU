@@ -1,0 +1,5 @@
+
+> react-example@0.0.0 lint
+> tsc --noEmit
+
+test_check.ts(16,94): error TS2339: Property 'source' does not exist on type '{ value: string; confidence: "high" | "medium" | "low"; warnings: string[]; multipleCandidatesFound?: boolean; }'.

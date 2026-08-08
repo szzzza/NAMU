@@ -1,0 +1,583 @@
+import { signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
+import { auth, googleProvider } from '../firebase';
+import axios from 'axios';
+
+export const getGoogleAccessToken = () => {
+  const token = localStorage.getItem('googleAccessToken');
+  const timestamp = localStorage.getItem('googleTokenTimestamp');
+  
+  if (!token || !timestamp) return null;
+  
+  // Check if token is older than 55 minutes (3300 seconds)
+  const isExpired = Date.now() - parseInt(timestamp) > 3300 * 1000;
+  if (isExpired) return null;
+  
+  return token;
+};
+
+const handleJsonResponse = async (res: Response, defaultErrorMsg: string) => {
+  const contentType = res.headers.get("content-type");
+  if (!contentType || (!contentType.includes("application/json") && !contentType.includes("text/json"))) {
+    const text = await res.text();
+    throw new Error(`[Server Restarting] 서버 상태가 불안정하거나 재시작 중입니다 (Invalid JSON response).`);
+  }
+  if (!res.ok) {
+    const errData = await res.json().catch(() => ({}));
+    throw new Error(errData.error || defaultErrorMsg);
+  }
+  return await res.json();
+};
+
+export const refreshGoogleToken = async () => {
+  // Fetch Client ID dynamically from server
+  let customClientId = '';
+  try {
+    const configRes = await fetch('/api/config');
+    const config = await configRes.json();
+    customClientId = config.googleClientId;
+  } catch (e) {
+    console.error('Failed to fetch Google Config:', e);
+  }
+
+  console.log('--- Google AuthService Check ---');
+  console.log('VITE_GOOGLE_CLIENT_ID Found:', !!customClientId);
+  if (customClientId) {
+    console.log('Using Custom Client ID:', customClientId.slice(0, 10) + '...');
+  }
+  
+  // Clear old token to avoid using stale default project token
+  localStorage.removeItem('googleAccessToken');
+  localStorage.removeItem('googleTokenTimestamp');
+
+  if (customClientId) {
+    const redirectUri = window.location.origin;
+    const scope = encodeURIComponent('https://www.googleapis.com/auth/drive https://www.googleapis.com/auth/spreadsheets https://www.googleapis.com/auth/drive.file');
+    const authUrl = `https://accounts.google.com/o/oauth2/v2/auth?client_id=${customClientId}&redirect_uri=${redirectUri}&response_type=token&scope=${scope}&prompt=consent`;
+    
+    // Help the user know what URL to register
+    console.log('--- Google OAuth Debug ---');
+    console.log('Current Redirect URI:', redirectUri);
+    console.log('If you see 400 redirect_uri_mismatch, add the above URI to your Google Console.');
+    
+    const popup = window.open(authUrl, 'google-auth', 'width=500,height=600');
+    
+    if (!popup || popup.closed || typeof popup.closed === 'undefined') {
+      alert(`인증 팝업이 차단되었습니다.\n\n해결 방법:\n1. 브라우저 주소창 오른쪽 [팝업 차단] 아이콘 클릭\n2. '항상 허용' 선택 후 다시 시도\n\n또는 구글 콘솔에 아래 URI를 등록했는지 확인하세요:\n${redirectUri}`);
+      return null;
+    }
+    
+    return new Promise<string | null>((resolve) => {
+      const checkPopup = setInterval(() => {
+        try {
+          if (!popup || popup.closed) {
+            clearInterval(checkPopup);
+            resolve(null);
+            return;
+          }
+          
+          const hash = popup.location.hash;
+          if (hash) {
+            const params = new URLSearchParams(hash.substring(1));
+            const accessToken = params.get('access_token');
+            if (accessToken) {
+              localStorage.setItem('googleAccessToken', accessToken);
+              localStorage.setItem('googleTokenTimestamp', Date.now().toString());
+              popup.close();
+              clearInterval(checkPopup);
+              resolve(accessToken);
+            }
+          }
+        } catch (e) {
+          // Cross-origin context
+        }
+      }, 500);
+    });
+  }
+
+  // Fallback to Firebase Google Auth
+  googleProvider.setCustomParameters({ prompt: 'consent' });
+  const result = await signInWithPopup(auth, googleProvider);
+  const credential = GoogleAuthProvider.credentialFromResult(result);
+  if (credential?.accessToken) {
+    localStorage.setItem('googleAccessToken', credential.accessToken);
+    localStorage.setItem('googleTokenTimestamp', Date.now().toString());
+    return credential.accessToken;
+  }
+  return null;
+};
+
+const handleGoogleApiError = (data: any, status: number, statusText: string) => {
+  const message = data?.error?.message || statusText;
+
+  if (status === 403 && (message.includes('insufficient authentication scopes') || message.includes('scope'))) {
+    return new Error('구글 드라이브 접근 권한이 부족합니다. 로그아웃 후 다시 로그인하여 [구글 드라이브 모든 파일 보기 및 관리] 권한을 반드시 체크해 주세요.');
+  }
+  
+  if (status === 403 && (message.includes('disabled') || message.includes('not been used'))) {
+    let projectId = 'Unknown';
+    try {
+      const links = data?.error?.details?.find((d: any) => d.links)?.links;
+      if (links && links[0]?.url) {
+        projectId = links[0].url.split('project=')[1] || 'Unknown';
+      } else if (message.includes('project')) {
+        const match = message.match(/project ([0-9]+)/);
+        if (match) projectId = match[1];
+      }
+    } catch (e) {}
+    
+    // Clear token if project mismatch occurs
+    localStorage.removeItem('googleAccessToken');
+    localStorage.removeItem('googleTokenTimestamp');
+
+    return new Error(`Google Drive API 프로젝트 불일치!
+      \n실제 사용된 프로젝트: [${projectId}]
+      \n설정한 프로젝트: [633230159782]
+      \n\n해결 방법:
+      \n1. AI Studio [Settings] ➔ [Environment Variables]에서 'VITE_GOOGLE_CLIENT_ID' 값이 정확한지 확인 (사용자님이 주신 값: 633230159782-4ml6vk52dqmrqrsv9enm8o656b4jspi1.apps.googleusercontent.com)
+      \n2. 설정을 저장한 후, 현재 화면을 새로고침하고 '로그아웃' ➔ '다시 로그인' 하세요.
+      \n3. 만약 여전히 안 된다면, 프로젝트[${projectId}]에서도 Drive API를 활성화해 보세요.`);
+  }
+
+  return new Error(`구글 드라이브 작업 실패 (${status}): ${message}`);
+};
+
+export const uploadFileToDrive = async (
+  file: File, 
+  category: string, 
+  userName: string,
+  onProgress?: (progress: number) => void,
+  signal?: AbortSignal,
+  taskFolder?: string,
+  targetFolderId?: string
+): Promise<{ id: string, webViewLink: string, folderId: string }> => {
+  // Client-side size limit check (e.g. 1GB)
+  const MAX_FILE_SIZE = 1000 * 1024 * 1024; 
+  if (file.size > MAX_FILE_SIZE) {
+    throw new Error(`파일 크기가 너무 큽니다. (최대 1GB까지 지원합니다. 현재: ${(file.size / (1024 * 1024)).toFixed(1)}MB)`);
+  }
+
+  try {
+    let folderId = targetFolderId;
+    
+    if (!folderId) {
+      // 1. Prepare folder structure through server (using admin credentials)
+      if (onProgress) onProgress(10);
+      const folderRes = await fetch('/api/ensure-folder', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ 
+          category, 
+          userName, 
+          taskFolder,
+          userEmail: auth.currentUser?.email 
+        }),
+        signal
+      });
+      
+      let folderData;
+      const folderText = await folderRes.text();
+      try {
+        folderData = JSON.parse(folderText);
+      } catch (e) {
+        console.error('Failed to parse folder response:', folderText);
+        throw new Error(`관리자 드라이브 서버 응답 오류 (Folder): ${folderRes.status} ${folderRes.statusText}`);
+      }
+
+      if (!folderRes.ok) {
+        throw new Error(`관리자 드라이브 폴더 준비 실패: ${folderData.error || folderRes.statusText}`);
+      }
+      folderId = folderData.folderId as string;
+    }
+    
+    if (onProgress) onProgress(30);
+
+    // 2. Get a resumable upload session URL from the server
+    const sessionRes = await fetch('/api/drive-upload-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        folderId,
+        filename: file.name,
+        contentType: file.type,
+        fileSize: file.size,
+        origin: window.location.origin // CRITICAL for CORS
+      }),
+      signal
+    });
+
+    let sessionData;
+    const sessionText = await sessionRes.text();
+    try {
+      sessionData = JSON.parse(sessionText);
+    } catch (e) {
+      console.error('Failed to parse session response:', sessionText);
+      throw new Error(`관리자 드라이브 서버 응답 오류 (Session): ${sessionRes.status} ${sessionRes.statusText}`);
+    }
+
+    if (!sessionRes.ok) {
+      throw new Error(`관리자 드라이브 세션 생성 실패: ${sessionData.error || sessionRes.statusText}`);
+    }
+    const { uploadUrl } = sessionData;
+
+    // 3. Upload file DIRECTLY to Google (via the session URL)
+    try {
+      return await uploadDirectlyToGoogle(uploadUrl, file, folderId, onProgress, signal);
+    } catch (directError: any) {
+      console.warn('Direct upload to Google failed:', directError);
+      
+      // If it's a known cancellation, don't fallback
+      if (directError.message?.includes('취소') || directError.message?.includes('aborted')) {
+        throw directError;
+      }
+
+      // Handle specific Network Error / Blocked cases
+      const isNetworkError = directError.message?.includes('네트워크') || directError.message?.includes('block');
+      if (isNetworkError) {
+        throw new Error(`구글 서버와 직접 통신 중 오류가 발생했습니다.\n\n해결 방법:\n1. 브라우저의 '광고 차단' 확장 프로그램(AdBlock, uBlock 등)을 이 사이트에서 비활성화하세요.\n2. 브라우저의 '개인정보 보호 모드(InPrivate/Incognito)'를 끄고 시도해 보세요.\n3. 회사/공공기관 네트워크라면 구글 서비스 통신이 제한되었을 수 있습니다.`);
+      }
+
+      throw directError;
+    }
+
+  } catch (error: any) {
+    if (axios.isCancel(error) || error.message?.includes('취소') || error.message?.includes('aborted')) {
+      throw new Error('업로드가 취소되었습니다.');
+    }
+    console.error('Drive upload failed detail:', error);
+    const msg = error.message || '알 수 없는 오류가 발생했습니다.';
+    throw new Error(`관리자 드라이브 업로드 실패: ${msg}`);
+  }
+};
+
+const uploadDirectlyToGoogle = async (
+  uploadUrl: string, 
+  file: File, 
+  folderId: string, 
+  onProgress?: (progress: number) => void,
+  signal?: AbortSignal
+): Promise<{ id: string, webViewLink: string, folderId: string }> => {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open('PUT', uploadUrl);
+    xhr.setRequestHeader('Content-Type', file.type);
+    
+    xhr.upload.onprogress = (event) => {
+      if (event.lengthComputable && onProgress) {
+        const percent = 30 + Math.round((event.loaded * 70) / event.total);
+        onProgress(percent);
+      }
+    };
+
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        try {
+          const response = JSON.parse(xhr.responseText);
+          resolve({ 
+            id: response.id || 'done', 
+            webViewLink: response.webViewLink || '', 
+            folderId 
+          });
+        } catch (e) {
+          resolve({ id: 'done', webViewLink: '', folderId });
+        }
+      } else {
+        try {
+          const errData = JSON.parse(xhr.responseText);
+          reject(handleGoogleApiError(errData, xhr.status, xhr.statusText));
+        } catch (e) {
+          reject(new Error(`구글 서버 업로드 응답 오류 (${xhr.status}): ${xhr.statusText}`));
+        }
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('네트워크 차단됨 (CORS/광고차단 등)'));
+    };
+
+    xhr.onabort = () => reject(new Error('업로드가 취소되었습니다.'));
+    
+    if (signal) {
+      signal.addEventListener('abort', () => xhr.abort());
+    }
+
+    xhr.send(file);
+  });
+};
+
+const uploadThroughServerProxy = async (
+  file: File,
+  folderId: string,
+  onProgress?: (progress: number) => void,
+  signal?: AbortSignal
+): Promise<{ id: string, webViewLink: string, folderId: string }> => {
+  const formData = new FormData();
+  formData.append('file', file);
+  formData.append('folderId', folderId);
+  formData.append('filename', file.name);
+
+  // Note: /api/drive-upload should be implemented in server.ts as a standard multipart upload
+  const res = await axios.post('/api/drive-upload', formData, {
+    headers: { 'Content-Type': 'multipart/form-data' },
+    onUploadProgress: (progressEvent) => {
+      if (onProgress && progressEvent.total) {
+        const percent = 40 + Math.round((progressEvent.loaded * 60) / progressEvent.total);
+        onProgress(percent);
+      }
+    },
+    signal
+  });
+
+  return { ...res.data, folderId };
+};
+
+export const deleteFileFromDrive = async (fileId: string) => {
+  try {
+    const res = await fetch(`/api/drive-file/${fileId}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      throw new Error('Failed to delete file from Drive');
+    }
+    return await res.json();
+  } catch (error) {
+    console.error('Error deleting file from Drive:', error);
+    throw error;
+  }
+};
+
+export const deleteFolderFromDrive = async (folderId: string) => {
+  try {
+    const res = await fetch(`/api/drive-folder/${folderId}`, {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      throw new Error('Failed to delete folder from Drive');
+    }
+    return await res.json();
+  } catch (error) {
+    console.error('Error deleting folder from Drive:', error);
+    throw error;
+  }
+};
+
+export const deleteRootDriveFolder = async () => {
+  try {
+    const res = await fetch('/api/drive-root-folder', {
+      method: 'DELETE',
+    });
+    if (!res.ok) {
+      throw new Error('Failed to delete root folder from Drive');
+    }
+    return await res.json();
+  } catch (error) {
+    console.error('Error deleting root folder from Drive:', error);
+    throw error;
+  }
+};
+
+export const renameDriveFolder = async (folderId: string, newName: string) => {
+  try {
+    const res = await fetch('/api/rename-drive-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ folderId, newName })
+    });
+    if (!res.ok) {
+      throw new Error('Failed to rename folder in Drive');
+    }
+    return await res.json();
+  } catch (error) {
+    console.error('Error renaming drive folder:', error);
+    throw error;
+  }
+};
+
+export const fetchTemplatesFromDrive = async () => {
+  const res = await fetch('/api/templates');
+  if (!res.ok) {
+    const errData = await res.json();
+    throw new Error(errData.error || 'Failed to fetch templates from Drive');
+  }
+  return await res.json();
+};
+
+export const uploadMarkdownImageToDrive = async (
+  file: File, 
+  title?: string,
+  onProgress?: (progress: number) => void,
+  signal?: AbortSignal,
+  paths?: string[]
+): Promise<string> => {
+  try {
+    const folderRes = await fetch('/api/ensure-markdown-images-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ subFolder: title, paths }),
+      signal
+    });
+    
+    if (!folderRes.ok) {
+      const errData = await folderRes.json();
+      throw new Error(errData.error || 'Failed to prepare image folder');
+    }
+    const { folderId } = await folderRes.json();
+
+    const baseName = title ? `${title}_${Date.now()}` : `markdown_${Date.now()}`;
+    const filename = `${baseName}_${file.name}`;
+
+    const sessionRes = await fetch('/api/drive-upload-session', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        folderId,
+        filename,
+        contentType: file.type,
+        fileSize: file.size,
+        origin: window.location.origin
+      }),
+      signal
+    });
+
+    let sessionData;
+    try {
+      sessionData = await sessionRes.json();
+    } catch {
+      throw new Error(`관리자 드라이브 서버 응답 오류 (Session)`);
+    }
+
+    if (!sessionRes.ok) {
+      throw new Error(`관리자 드라이브 세션 생성 실패: ${sessionData.error || sessionRes.statusText}`);
+    }
+    const { uploadUrl } = sessionData;
+
+    try {
+      const result = await uploadDirectlyToGoogle(uploadUrl, file, folderId, onProgress, signal);
+      
+      // Make it public manually after upload using another endpoint, or just return proxy URL.
+      if (result.id && result.id !== 'done') {
+        // We can just rely on the proxy since makePublic was only useful directly.
+        return `/api/drive-image/${result.id}`;
+      }
+      
+      return result.webViewLink;
+    } catch (directError: any) {
+      console.warn('Direct upload to Google failed:', directError);
+      
+      if (directError.message?.includes('취소') || directError.message?.includes('aborted')) {
+        throw directError;
+      }
+      throw new Error(`구글 서버 업로드 실패: ${directError.message}`);
+    }
+
+  } catch (error: any) {
+    if (axios.isCancel(error) || error.message?.includes('취소') || error.message?.includes('aborted')) {
+      throw new Error('업로드가 취소되었습니다.');
+    }
+    console.error('Markdown image upload failed:', error);
+    throw new Error(error.message || 'Failed to upload image');
+  }
+};
+
+export const extractDriveImageIds = (markdown: string): string[] => {
+  if (!markdown) return [];
+  const regex = /\/api\/drive-image\/([a-zA-Z0-9_-]+)/g;
+  const matches = [...markdown.matchAll(regex)];
+  return matches.map(m => m[1]);
+};
+
+export const cleanupMarkdownImages = async (deletedFileIds: string[], title?: string, paths?: string[]) => {
+  if (!deletedFileIds || deletedFileIds.length === 0) return;
+  try {
+    const res = await fetch('/api/cleanup-markdown-images', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ deletedFileIds, title, paths })
+    });
+    if (!res.ok) {
+      console.warn('Failed to cleanup markdown images');
+    }
+  } catch (error) {
+    console.error('Cleanup markdown images error:', error);
+  }
+};
+
+export const uploadTemplateToDrive = async (
+  file: File,
+  category: string,
+  templateName: string,
+  onProgress?: (progress: number) => void,
+  signal?: AbortSignal
+): Promise<{ id: string, webViewLink: string, folderId: string }> => {
+  try {
+    // 1. Ensure category folder in Templates
+    const folderRes = await fetch('/api/ensure-template-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ category, templateName }),
+      signal
+    });
+    
+    if (!folderRes.ok) {
+      const errData = await folderRes.json();
+      throw new Error(errData.error || 'Failed to prepare template folder');
+    }
+    const { folderId } = await folderRes.json();
+
+    // 2. Upload through server (simpler for templates)
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('folderId', folderId);
+    formData.append('filename', file.name);
+    formData.append('makePublic', 'true');
+
+    const uploadRes = await axios.post('/api/drive-upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      onUploadProgress: (progressEvent) => {
+        if (onProgress && progressEvent.total) {
+          onProgress(Math.round((progressEvent.loaded * 100) / progressEvent.total));
+        }
+      },
+      signal
+    });
+
+    return { ...uploadRes.data, folderId };
+  } catch (error: any) {
+    console.error('Template upload failed:', error);
+    throw new Error(error.message || 'Failed to upload template');
+  }
+};
+
+export const ensureCustomerFolder = async (
+  customerId: string,
+  customerName: string
+): Promise<{
+  folderId: string;
+  subfolders: {
+    passport: string;
+    alien_registration_card: string;
+    common: string;
+    etc: string;
+  };
+}> => {
+  try {
+    const res = await fetch('/api/ensure-customer-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customerId,
+        customerName,
+        userEmail: auth.currentUser?.email,
+      }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || '고객 폴더 생성에 실패했습니다.');
+    }
+    return await res.json();
+  } catch (error: any) {
+    console.error('ensureCustomerFolder failed:', error);
+    throw new Error(error.message || '고객 폴더 생성 중 오류가 발생했습니다.');
+  }
+};
+
+

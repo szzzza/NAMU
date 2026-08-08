@@ -1,0 +1,382 @@
+import { clsx, type ClassValue } from 'clsx';
+import { twMerge } from 'tailwind-merge';
+import { VisaType } from '../types';
+
+export function formatVisaInfoModal(visa: VisaType) {
+  let content = '';
+  if (visa.activityScope) content += `#### 활동범위\n${visa.activityScope}\n\n`;
+  if (visa.applicablePersons) content += `#### 해당자\n${visa.applicablePersons}\n\n`;
+  if (visa.description) content += `#### 체류자격 설명\n${visa.description}`;
+  return content.trim();
+}
+
+export function formatVisaCardContent(visa: VisaType) {
+  let content = '';
+  if (visa.activityScope) content += `**[활동범위]**\n${visa.activityScope}\n\n`;
+  if (visa.applicablePersons) content += `**[해당자]**\n${visa.applicablePersons}`;
+  return content.trim();
+}
+
+export function cn(...inputs: ClassValue[]) {
+  return twMerge(clsx(inputs));
+}
+
+export function getSafeImageUrl(url?: string | null): string {
+  if (!url) return '';
+  // Convert old format or any embedded drive URL to use our proxy
+  const match = url.match(/[\?&]id=([^&]+)/) || url.match(/\/d\/([^/]+)/);
+  if (url.includes('drive.google.com') && match) {
+    return `/api/drive-image/${match[1]}`;
+  }
+  return url;
+}
+
+export function escapeMarkdownLists(text: string) {
+  if (!text) return '';
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(/\n(?=\n)/g, '\n&nbsp;')
+    .replace(/^[ ]+/gm, (match) => '\u00A0'.repeat(match.length))
+    .replace(/  +/g, (match) => '\u00A0'.repeat(match.length - 1) + ' ')
+    .replace(/^([\s\u00A0]*)([-*+])(\s+)/gm, '$1\\$2$3')
+    .replace(/^([\s\u00A0]*)(\d+)(\.)(\s+)/gm, '$1$2\\$3$4')
+    .replace(/^([\s\u00A0]*)(\d+)(\))(\s*)/gm, '$1$2\\$3$4')
+    .replace(/^([\s\u00A0]*)(-{2,})(\s*)$/gm, '$1\\$2$3');
+}
+
+export function buildHierarchy<T extends { id: string; groupId?: string; requiredIfGroupId?: string; text: string }>(items: T[]): T[] {
+  if (!items || items.length === 0) return [];
+  
+  const groups = new Map();
+  const groupOrder: string[] = [];
+  
+  for (const item of items) {
+    const key = item.groupId || item.id;
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        items: [],
+        requiredIfGroupId: item.requiredIfGroupId,
+        texts: new Set()
+      });
+      groupOrder.push(key);
+    }
+    const g = groups.get(key);
+    g.items.push(item);
+    g.texts.add(item.text);
+  }
+
+  const childrenMap = new Map();
+  const rootKeys = new Set(groupOrder);
+
+  for (const [key, g] of Array.from(groups.entries())) {
+    if (g.requiredIfGroupId) {
+      let foundParent = null;
+      for (const [pKey, pG] of Array.from(groups.entries())) {
+        if (pKey === key) continue;
+        if (g.requiredIfGroupId === pKey || pG.texts.has(g.requiredIfGroupId)) {
+          foundParent = pKey;
+          break;
+        }
+      }
+      
+      if (foundParent) {
+        if (!childrenMap.has(foundParent)) childrenMap.set(foundParent, new Set());
+        childrenMap.get(foundParent).add(key);
+        rootKeys.delete(key);
+      }
+    }
+  }
+
+  const result: T[] = [];
+  const added = new Set();
+
+  function addGroup(key: string) {
+    if (added.has(key)) return;
+    added.add(key);
+    const g = groups.get(key);
+    result.push(...g.items);
+    
+    if (childrenMap.has(key)) {
+      const children = Array.from(childrenMap.get(key));
+      children.sort((a: any, b: any) => groupOrder.indexOf(a) - groupOrder.indexOf(b));
+      for (const childKey of children) {
+        addGroup(childKey as string);
+      }
+    }
+  }
+
+  for (const key of groupOrder) {
+    if (rootKeys.has(key)) {
+      addGroup(key);
+    }
+  }
+
+  for (const key of groupOrder) {
+    if (!added.has(key)) {
+      addGroup(key);
+    }
+  }
+
+  return result;
+}
+
+export function stripMarkdown(text: string) {
+  if (!text) return '';
+  return text
+    .replace(/^#{1,6}\s+/gm, '')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(\*|_)(.*?)\1/g, '$2')
+    .replace(/(~~)(.*?)\1/g, '$2')
+    .replace(/(`)(.*?)\1/g, '$2')
+    .replace(/!\[.*?\]\(.*?\)/g, '[이미지]')
+    .replace(/\[(.*?)\]\(.*?\)/g, '$1')
+    .replace(/```[\s\S]*?```/g, '[코드]')
+    .replace(/^>\s+/gm, '')
+    .replace(/^[\s\u00A0]*[-+*]\s+/gm, '')
+    .replace(/^[\s\u00A0]*\d+\.\s+/gm, '');
+}
+
+export function formatCurrency(amount: number) {
+  return new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW' }).format(amount);
+}
+
+export function parseDate(dateStr: string | null | undefined): Date | null {
+  if (!dateStr || String(dateStr).trim() === '') return null;
+  const d = new Date(dateStr);
+  if (isNaN(d.getTime())) return null;
+  return d;
+}
+
+export function formatDate(date: any) {
+  if (!date) return '-';
+  try {
+    let d = date;
+    if (typeof date?.toDate === 'function') {
+      d = date.toDate();
+    } else if (typeof date === 'string' || typeof date === 'number') {
+      d = new Date(date);
+    } else if (!(date instanceof Date)) {
+      d = new Date(date);
+    }
+    if (isNaN(d.getTime())) return '-';
+    return new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium' }).format(d);
+  } catch (e) {
+    return '-';
+  }
+}
+
+export function formatDateTime(date: any) {
+  if (!date) return '-';
+  try {
+    let d = date;
+    if (typeof date?.toDate === 'function') {
+      d = date.toDate();
+    } else if (typeof date === 'string' || typeof date === 'number') {
+      d = new Date(date);
+    } else if (!(date instanceof Date)) {
+      d = new Date(date);
+    }
+    if (isNaN(d.getTime())) return '-';
+    return new Intl.DateTimeFormat('ko-KR', { 
+      dateStyle: 'medium',
+      timeStyle: 'short'
+    }).format(d);
+  } catch (e) {
+    return '-';
+  }
+}
+
+export function numberToKorean(num: number): string {
+  if (!num || isNaN(num)) return '';
+  if (num === 0) return '0원';
+
+  const units = ['', '만', '억', '조'];
+  const result = [];
+  let n = num;
+  let unitIdx = 0;
+
+  while (n > 0) {
+    const chunk = n % 10000;
+    if (chunk > 0) {
+      result.unshift(`${chunk.toLocaleString()}${units[unitIdx]}`);
+    }
+    n = Math.floor(n / 10000);
+    unitIdx++;
+  }
+
+  return result.join(' ') + '원';
+}
+
+export function formatPhoneNumber(value: string) {
+  if (!value) return value;
+  const phoneNumber = value.replace(/[^\d]/g, '');
+  const len = phoneNumber.length;
+  
+  if (len < 3) return phoneNumber;
+  
+  // Seoul landline (02-XXX-XXXX or 02-XXXX-XXXX)
+  if (phoneNumber.startsWith('02')) {
+    if (len < 3) return phoneNumber;
+    if (len < 6) return `${phoneNumber.slice(0, 2)}-${phoneNumber.slice(2)}`;
+    if (len < 10) return `${phoneNumber.slice(0, 2)}-${phoneNumber.slice(2, 5)}-${phoneNumber.slice(5)}`;
+    return `${phoneNumber.slice(0, 2)}-${phoneNumber.slice(2, 6)}-${phoneNumber.slice(6, 10)}`;
+  }
+  
+  // Mobile or other area codes (010-XXX-XXXX or 010-XXXX-XXXX)
+  if (len < 4) return phoneNumber;
+  if (len < 7) return `${phoneNumber.slice(0, 3)}-${phoneNumber.slice(3)}`;
+  if (len < 11) return `${phoneNumber.slice(0, 3)}-${phoneNumber.slice(3, 6)}-${phoneNumber.slice(6)}`;
+  return `${phoneNumber.slice(0, 3)}-${phoneNumber.slice(3, 7)}-${phoneNumber.slice(7, 11)}`;
+}
+
+export function formatRegistrationNumber(value: string) {
+  if (!value) return value;
+  const regNum = value.replace(/[^\d]/g, '');
+  const len = regNum.length;
+  if (len < 7) return regNum;
+  return `${regNum.slice(0, 6)}-${regNum.slice(6, 13)}`;
+}
+
+export function normalizeName(name: string): string {
+  if (!name) return "";
+  return name
+    .toUpperCase()
+    .replace(/[^A-Z0-9가-힣\s]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+export function normalizeBirthDate(dateStr: string | null | undefined): string {
+  if (!dateStr) return "";
+  
+  // If it already matches YYYY-MM-DD and is valid, return it
+  const match = dateStr.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  if (match) {
+    const [, y, m, d] = match;
+    const year = parseInt(y, 10);
+    const month = parseInt(m, 10);
+    const day = parseInt(d, 10);
+    if (year >= 1900 && year <= 2100 && month >= 1 && month <= 12) {
+      const daysInMonth = new Date(year, month, 0).getDate();
+      if (day >= 1 && day <= daysInMonth) {
+        return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      }
+    }
+  }
+
+  const digits = dateStr.replace(/\D/g, "");
+  if (digits.length === 6) {
+    // 6-digit (YYMMDD) handling
+    const yy = parseInt(digits.slice(0, 2), 10);
+    const month = parseInt(digits.slice(2, 4), 10);
+    const day = parseInt(digits.slice(4, 6), 10);
+    
+    // Assume if YY > 30, it is 1900s, else 2000s
+    const year = yy > 30 ? 1900 + yy : 2000 + yy;
+    
+    if (month >= 1 && month <= 12) {
+      const daysInMonth = new Date(year, month, 0).getDate();
+      if (day >= 1 && day <= daysInMonth) {
+        return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      }
+    }
+  } else if (digits.length === 8) {
+    // 8-digit (YYYYMMDD) handling
+    const year = parseInt(digits.slice(0, 4), 10);
+    const month = parseInt(digits.slice(4, 6), 10);
+    const day = parseInt(digits.slice(6, 8), 10);
+    if (year >= 1900 && year <= 2100 && month >= 1 && month <= 12) {
+      const daysInMonth = new Date(year, month, 0).getDate();
+      if (day >= 1 && day <= daysInMonth) {
+        return `${year}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+      }
+    }
+  }
+  
+  return "";
+}
+
+export function maskContact(contact: string | null | undefined): string {
+  if (!contact) return "";
+  const cleaned = contact.trim();
+  if (cleaned.length < 4) return cleaned;
+  
+  if (cleaned.includes("-")) {
+    const parts = cleaned.split("-");
+    if (parts.length >= 2) {
+      parts[1] = "*".repeat(parts[1].length);
+      return parts.join("-");
+    }
+  }
+  
+  const len = cleaned.length;
+  const start = Math.floor(len / 3);
+  const end = Math.floor((len * 2) / 3);
+  return cleaned.slice(0, start) + "*".repeat(end - start) + cleaned.slice(end);
+}
+
+export function getKSTFormattedDateTime(): string {
+  const now = new Date();
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "Asia/Seoul",
+    year: "2-digit",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  });
+  const parts = formatter.formatToParts(now);
+  const partMap = Object.fromEntries(parts.map(p => [p.type, p.value]));
+  
+  const yy = partMap.year || "26";
+  const mm = partMap.month || "01";
+  const dd = partMap.day || "01";
+  const hh = partMap.hour || "00";
+  const min = partMap.minute || "00";
+  const ss = partMap.second || "00";
+  return `${yy}${mm}${dd}_${hh}${min}${ss}`;
+}
+
+
+
+
+export function findNationalityByMrzCode(code: string | null | undefined, nationalityOptions: any[]) {
+  if (!code) return null;
+  const normalizedCode = String(code).trim().toUpperCase();
+  // Valid MRZ / ICAO codes are exactly three uppercase letters
+  if (!/^[A-Z]{3}$/.test(normalizedCode)) return null;
+
+  const matches = (nationalityOptions || []).filter((n) => n && n.mrzCode && n.mrzCode.trim().toUpperCase() === normalizedCode);
+  if (matches.length > 1) {
+    console.warn("Ambiguous MRZ configuration: multiple nationalities have code " + normalizedCode);
+    return null;
+  }
+  return matches[0] || null;
+}
+
+export function findNationalitiesByMrzCode(code: string | null | undefined, nationalityOptions: any[]) {
+  if (!code) return [];
+  const normalizedCode = String(code).trim().toUpperCase();
+  // Valid MRZ / ICAO codes are exactly three uppercase letters
+  if (!/^[A-Z]{3}$/.test(normalizedCode)) return [];
+
+  const matches = (nationalityOptions || []).filter((n) => n && n.mrzCode && n.mrzCode.trim().toUpperCase() === normalizedCode);
+  // Return all matches sorted deterministically by name
+  return [...matches].sort((a, b) => String(a.name || "").localeCompare(String(b.name || "")));
+}
+
+export function resolveGenderFromMrz(mrzSex: string | null | undefined): "male" | "female" | null {
+  if (!mrzSex) return null;
+  const normalized = String(mrzSex).trim().toLowerCase();
+  
+  if (normalized === "m" || normalized === "male") {
+    return "male";
+  }
+  if (normalized === "f" || normalized === "female") {
+    return "female";
+  }
+  return null;
+}

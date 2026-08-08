@@ -1,0 +1,1399 @@
+import React, { useState, useEffect } from 'react';
+import { 
+  collection, 
+  onSnapshot, 
+  addDoc, 
+  updateDoc, 
+  doc, 
+  deleteDoc, 
+  query, 
+  orderBy, 
+  where,
+  getDocs,
+  writeBatch
+} from 'firebase/firestore';
+import { 
+  Plus, 
+  Search, 
+  MoreVertical, 
+  Edit2, 
+  Trash2, 
+  UserPlus, 
+  Globe, 
+  User,
+  ChevronRight,
+  History,
+  X,
+  Save,
+  Phone,
+  Calendar,
+  CreditCard,
+  MapPin,
+  Download,
+  Mail,
+  Baby,
+  CheckCircle,
+  AlertCircle,
+  Camera,
+  Info
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkBreaks from 'remark-breaks';
+import DaumPostcodeEmbed from 'react-daum-postcode';
+import * as XLSX from 'xlsx';
+import DatePicker, { registerLocale } from 'react-datepicker';
+import { format } from 'date-fns';
+import { ko } from 'date-fns/locale';
+import { db, auth, handleFirestoreError, OperationType } from '../firebase';
+import { uploadFileToDrive, ensureCustomerFolder } from '../services/googleApiService';
+
+registerLocale('ko', ko);
+import { useData } from '../contexts/DataContext';
+import { Customer, UserProfile, Task } from '../types';
+import { formatDate, parseDate, formatCurrency, cn, formatPhoneNumber, formatRegistrationNumber, getSafeImageUrl, escapeMarkdownLists, formatVisaInfoModal, formatVisaCardContent, normalizeName, normalizeBirthDate } from '../lib/utils';
+import ResidenceProviderModal from './ResidenceProviderModal';
+import IdentityGuarantorModal from './IdentityGuarantorModal';
+import ConfirmModal from './ConfirmModal';
+import Toast from './Toast';
+import SearchableSelect from './SearchableSelect';
+
+interface CustomerListProps {
+  profile: UserProfile;
+  onNavigateToTask?: (taskId: string) => void;
+  initialSelectedCustomerId?: string;
+  onCustomerOpened?: () => void;
+}
+
+export default function CustomerList({ profile, onNavigateToTask, initialSelectedCustomerId, onCustomerOpened }: CustomerListProps) {
+  const { customers, visaTypes, tasks, loading } = useData();
+  const [searchTerm, setSearchTerm] = useState('');
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isViewMode, setIsViewMode] = useState(false);
+  const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
+  const [deletePreview, setDeletePreview] = useState<{
+    activeTasks: number;
+    completedTasks: number;
+    archivedTasks: number;
+    softDeletedTasks: number;
+    documentsCount: number;
+    taskFilesCount: number;
+    customerName: string;
+    driveFolderName: string | null;
+  } | null>(null);
+  const [deletePreviewLoading, setDeletePreviewLoading] = useState(false);
+  const [typedConfirm, setTypedConfirm] = useState("");
+  const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
+  const [customerHistory, setCustomerHistory] = useState<Task[]>([]);
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
+  const [isResidenceProviderOpen, setIsResidenceProviderOpen] = useState(false);
+  const [isIdentityGuarantorOpen, setIsIdentityGuarantorOpen] = useState(false);
+  const [isSaving, setIsSaving] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [saveConfirm, setSaveConfirm] = useState(false);
+  const [zoomedPhotoUrl, setZoomedPhotoUrl] = useState<string | null>(null);
+  const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [imageErrorIds, setImageErrorIds] = useState<Set<string>>(new Set());
+  const [selectedDescriptionModal, setSelectedDescriptionModal] = useState<{ title: string, content: string } | null>(null);
+
+  const [toast, setToast] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
+
+  useEffect(() => {
+    if (initialSelectedCustomerId && customers.length > 0) {
+      const customer = customers.find(c => c.id === initialSelectedCustomerId);
+      if (customer) {
+        handleOpenModal(customer, true);
+        if (onCustomerOpened) onCustomerOpened();
+      }
+    }
+  }, [initialSelectedCustomerId, customers]);
+
+  useEffect(() => {
+    if (!deleteConfirmId) {
+      setDeletePreview(null);
+      setTypedConfirm("");
+      return;
+    }
+
+    const loadDeletePreview = async () => {
+      setDeletePreviewLoading(true);
+      try {
+        const customer = customers.find(c => c.id === deleteConfirmId);
+        if (!customer) return;
+
+        let active = 0;
+        let completed = 0;
+        let archived = 0;
+        let softDeleted = 0;
+
+        const tasksQuery = query(
+          collection(db, "tasks"),
+          where("customerId", "==", deleteConfirmId)
+        );
+        const tasksSnap = await getDocs(tasksQuery);
+        tasksSnap.docs.forEach(docSnap => {
+          const t = docSnap.data();
+          if (t.isDeleted) {
+            softDeleted++;
+          } else if (t.status === "completed") {
+            completed++;
+          } else if (t.status === "archived") {
+            archived++;
+          } else {
+            active++;
+          }
+        });
+
+        const docsQuery = query(
+          collection(db, "customer_documents"),
+          where("customerId", "==", deleteConfirmId)
+        );
+        const docsSnap = await getDocs(docsQuery);
+        const documentsCount = docsSnap.docs.length;
+
+        const filesQuery = query(
+          collection(db, "task_files"),
+          where("customerId", "==", deleteConfirmId)
+        );
+        const filesSnap = await getDocs(filesQuery);
+        const taskFilesCount = filesSnap.docs.length;
+
+        setDeletePreview({
+          activeTasks: active,
+          completedTasks: completed,
+          archivedTasks: archived,
+          softDeletedTasks: softDeleted,
+          documentsCount,
+          taskFilesCount,
+          customerName: customer.name,
+          driveFolderName: customer.name || null
+        });
+      } catch (err) {
+        console.error("Error loading delete preview:", err);
+        setToast({ message: "삭제 미리보기 정보를 불러오지 못했습니다.", type: "error" });
+      } finally {
+        setDeletePreviewLoading(false);
+      }
+    };
+
+    loadDeletePreview();
+  }, [deleteConfirmId, customers]);
+
+  // Form State
+  const [formData, setFormData] = useState<Partial<Customer>>({
+    name: '',
+    type: 'domestic',
+    registrationNumber: '',
+    passportNumber: '',
+    passportIssueDate: '',
+    passportExpiryDate: '',
+    contact: '',
+    email: '',
+    address: '',
+    zipCode: '',
+    detailedAddress: '',
+    residenceProvider: undefined,
+    identityGuarantor: undefined
+  });
+
+  const handleOpenModal = (customer?: Customer, viewMode: boolean = false) => {
+    if (customer) {
+      setSelectedCustomer(customer);
+      setFormData(customer);
+      setIsViewMode(viewMode);
+    } else {
+      setSelectedCustomer(null);
+      setFormData({ name: '', type: 'domestic', registrationNumber: '', visaType: '', visaExpiryDate: '', contact: '', email: '', address: '' });
+      setIsViewMode(false);
+    }
+    setIsModalOpen(true);
+  };
+
+  const handlePostcodeComplete = (data: any) => {
+    let fullAddress = data.address;
+    let extraAddress = '';
+
+    if (data.addressType === 'R') {
+      if (data.bname !== '') {
+        extraAddress += data.bname;
+      }
+      if (data.buildingName !== '') {
+        extraAddress += (extraAddress !== '' ? `, ${data.buildingName}` : data.buildingName);
+      }
+      fullAddress += (extraAddress !== '' ? ` (${extraAddress})` : '');
+    }
+
+    setFormData({ 
+      ...formData, 
+      address: fullAddress,
+      zipCode: data.zonecode
+    });
+    setIsPostcodeOpen(false);
+  };
+
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
+    setSaveConfirm(true);
+  };
+
+  const executeSave = async () => {
+    if (isSaving) return;
+
+    if (loading && !selectedCustomer) {
+      setToast({
+        message: "고객 정보를 로딩하는 중입니다. 완료 후 다시 시도해주세요.",
+        type: "error",
+      });
+      return;
+    }
+
+    setIsSaving(true);
+    try {
+      // Sanitize data to remove undefined values before sending to Firestore
+      const data = JSON.parse(JSON.stringify(formData));
+      if (data.name) {
+        data.normalizedName = normalizeName(data.name);
+      }
+      if (data.birthDate) {
+        data.birthDate = normalizeBirthDate(data.birthDate) || data.birthDate;
+      }
+      
+      if (selectedCustomer) {
+        await updateDoc(doc(db, 'customers', selectedCustomer.id), data);
+        
+        // Sync tasks with updated customer info
+        const tasksQuery = query(
+          collection(db, 'tasks'),
+          where('customerName', '==', selectedCustomer.name),
+          where('customerContact', '==', selectedCustomer.contact)
+        );
+        const tasksSnap = await getDocs(tasksQuery);
+        
+        if (!tasksSnap.empty) {
+          const batch = writeBatch(db);
+          tasksSnap.forEach((taskDoc) => {
+            batch.update(taskDoc.ref, {
+              customerName: data.name,
+              customerContact: data.contact,
+              customerType: data.type,
+              registrationNumber: data.registrationNumber || '',
+              customerEmail: data.email || '',
+              customerBirthDate: data.birthDate || '',
+              customerGender: data.gender || 'male',
+              customerAddress: data.address || '',
+              customerPostalCode: data.zipCode || '',
+              customerAddressDetail: data.detailedAddress || '',
+              visaType: data.visaType || '',
+              stayStartDate: data.stayStartDate || '',
+              stayEndDate: data.visaExpiryDate || '',
+              passportNumber: data.passportNumber || '',
+              passportIssueDate: data.passportIssueDate || '',
+              passportExpiryDate: data.passportExpiryDate || '',
+              residenceProvider: data.residenceProvider || null,
+              identityGuarantor: data.identityGuarantor || null,
+            });
+          });
+          await batch.commit();
+        }
+
+        try {
+          const folderResult = await ensureCustomerFolder(selectedCustomer.id, data.name);
+          if (folderResult && folderResult.folderId) {
+            await updateDoc(doc(db, 'customers', selectedCustomer.id), {
+              driveFolderId: folderResult.folderId
+            });
+          }
+          setToast({ message: '고객 정보가 수정되었습니다.', type: 'success' });
+        } catch (folderErr) {
+          console.error('Failed to ensure customer folder structure on edit:', folderErr);
+          setToast({ message: '고객정보는 저장되었지만 문서 폴더를 준비하지 못했습니다.', type: 'error' });
+        }
+      } else {
+        const docRef = await addDoc(collection(db, 'customers'), {
+          ...data,
+          createdAt: new Date().toISOString()
+        });
+
+        try {
+          const folderResult = await ensureCustomerFolder(docRef.id, data.name);
+          if (folderResult && folderResult.folderId) {
+            await updateDoc(doc(db, 'customers', docRef.id), {
+              driveFolderId: folderResult.folderId
+            });
+          }
+          setToast({ message: '신규 고객이 등록되었습니다.', type: 'success' });
+        } catch (folderErr) {
+          console.error('Failed to ensure customer folder structure on create:', folderErr);
+          setToast({ message: '고객정보는 저장되었지만 문서 폴더를 준비하지 못했습니다.', type: 'error' });
+        }
+      }
+      setIsModalOpen(false);
+      setSaveConfirm(false);
+    } catch (error) {
+      console.error('Error saving customer:', error);
+      setToast({ message: '저장 중 오류가 발생했습니다.', type: 'error' });
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleDelete = async (id: string) => {
+    if (isDeleting) return;
+    setIsDeleting(true);
+    try {
+      const idToken = await auth.currentUser?.getIdToken();
+      if (!idToken) {
+        setToast({ message: "인증 토큰을 가져올 수 없습니다. 다시 로그인해 주세요.", type: "error" });
+        setIsDeleting(false);
+        return;
+      }
+
+      const res = await fetch("/api/customer-hard-delete", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "Authorization": `Bearer ${idToken}`
+        },
+        body: JSON.stringify({
+          customerId: id,
+          idempotencyKey: `customer_hard_delete_${id}_${Date.now()}`
+        })
+      });
+
+      if (!res.ok) {
+        const errData = await res.json().catch(() => ({}));
+        throw new Error(errData.error || "고객 정보 삭제에 실패했습니다.");
+      }
+
+      const result = await res.json();
+      setDeleteConfirmId(null);
+      setIsModalOpen(false);
+      setToast({ message: result.message || "고객 정보가 완전히 영구 삭제되었습니다.", type: "success" });
+    } catch (error: any) {
+      console.error("Error deleting customer:", error);
+      setToast({ message: error.message || "삭제 중 오류가 발생했습니다.", type: "error" });
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  const fetchHistory = async (customer: Customer) => {
+    setSelectedCustomer(customer);
+    const q = query(
+      collection(db, 'tasks'), 
+      where('customerName', '==', customer.name),
+      where('customerContact', '==', customer.contact),
+      orderBy('contractDate', 'desc')
+    );
+    const snap = await getDocs(q);
+    setCustomerHistory(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Task)));
+    setIsHistoryOpen(true);
+  };
+
+  const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    if (isUploadingPhoto) return;
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    // Check size (10MB max for photo)
+    if (file.size > 10 * 1024 * 1024) {
+      setToast({ message: '사진 크기가 너무 큽니다. (최대 10MB)', type: 'error' });
+      return;
+    }
+
+    setIsUploadingPhoto(true);
+    // Reset input value to allow uploading same file again
+    e.target.value = '';
+
+    try {
+      // Find finalFileName 
+      const custName = formData.name || '알수없음';
+      
+      const lastDotIndex = file.name.lastIndexOf('.');
+      let ext = '';
+      if (lastDotIndex !== -1 && lastDotIndex !== 0) {
+        ext = file.name.substring(lastDotIndex);
+      }
+      
+      const fileName = `${custName}_사진${ext}`;
+      const uploadFileObj = new File([file], fileName, { type: file.type });
+
+      let driveFile;
+      try {
+        driveFile = await uploadFileToDrive(
+          uploadFileObj, 
+          '고객 사진', 
+          profile.displayName || '', 
+          undefined,
+          undefined,
+          'default'
+        );
+      } catch (uploadError: any) {
+        // Log details of the upload error
+        console.error("Upload error details:", uploadError);
+        throw new Error(`파일 업로드 실패: ${uploadError.message || JSON.stringify(uploadError)}`);
+      }
+
+      if (!driveFile) {
+        throw new Error('드라이브 파일 반환 값이 없습니다.');
+      }
+
+      const newPhotoUrl = driveFile.id ? `/api/drive-image/${driveFile.id}` : (driveFile.webViewLink || '');
+      
+      if (newPhotoUrl) {
+        setFormData(prev => ({ ...prev, photoUrl: newPhotoUrl }));
+        setImageErrorIds(prev => {
+          const next = new Set(prev);
+          next.delete('form');
+          if (selectedCustomer?.id) next.delete(selectedCustomer.id);
+          return next;
+        });
+        if (selectedCustomer?.id) {
+          await updateDoc(doc(db, 'customers', selectedCustomer.id), { photoUrl: newPhotoUrl });
+          setToast({ message: '사진이 성공적으로 업로드되었습니다.', type: 'success' });
+        }
+      }
+    } catch (error: any) {
+      setToast({ message: error.message || '사진 업로드 중 오류가 발생했습니다.', type: 'error' });
+    } finally {
+      setIsUploadingPhoto(false);
+    }
+  };
+
+  const filteredCustomers = customers.filter(c => {
+    // Check permission
+    const viewMode = profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    if (viewMode === 'own') {
+      const ownCustomerKeys = tasks
+        .filter(t => t.assignedStaffId === profile.uid)
+        .map(t => `${t.customerName}_${t.customerContact}`);
+      if (!ownCustomerKeys.includes(`${c.name}_${c.contact}`)) {
+        return false;
+      }
+    }
+
+    return c.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
+      c.contact.includes(searchTerm);
+  });
+
+  const exportToExcel = () => {
+    const dataToExport = filteredCustomers.map(c => ({
+      '고객명': c.name,
+      '고객 유형': c.type === 'domestic' ? '내국인' : '외국인',
+      '주민/외국인 등록번호': c.registrationNumber || '',
+      '연락처': c.contact,
+      '이메일': c.email || '',
+      '주소': c.address || '',
+      '체류자격': c.visaType || '',
+      '체류만료일': c.visaExpiryDate || '',
+      '등록일': c.createdAt ? formatDate(c.createdAt) : ''
+    }));
+
+    const ws = XLSX.utils.json_to_sheet(dataToExport);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, "고객목록");
+    
+    const today = new Date();
+    const filename = `고객목록_${today.getFullYear()}년${today.getMonth() + 1}월.xlsx`;
+    
+    XLSX.writeFile(wb, filename);
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Header Actions */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+        <div className="relative flex-1 max-w-md">
+          <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" size={18} />
+          <input 
+            type="text" 
+            placeholder="이름, 고객 연락처로 검색..." 
+            className="w-full pl-10 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-sm dark:text-white"
+            value={searchTerm}
+            onChange={(e) => setSearchTerm(e.target.value)}
+          />
+        </div>
+        <div className="flex items-center gap-2">
+          <button 
+            onClick={exportToExcel}
+            title="엑셀 다운로드"
+            className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
+          >
+            <Download size={20} />
+          </button>
+          <button 
+            onClick={() => handleOpenModal()}
+            className="flex items-center justify-center gap-2 bg-blue-600 text-white font-semibold py-2 px-6 rounded-xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200 dark:shadow-none"
+          >
+            <Plus size={20} />
+            신규 고객 등록
+          </button>
+        </div>
+      </div>
+
+      {/* Customer Grid */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        {filteredCustomers.map((customer) => (
+          <motion.div 
+            layout
+            key={customer.id}
+            onClick={() => handleOpenModal(customer, true)}
+            className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-all group relative cursor-pointer"
+          >
+            <div className="flex items-start justify-between mb-4">
+              <div className={cn(
+                "w-16 h-16 rounded-xl flex items-center justify-center overflow-hidden shrink-0 shadow-sm",
+                (!customer.photoUrl || imageErrorIds.has(customer.id)) ? (customer.type === 'domestic' ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400" : "bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400") : ""
+              )}>
+                {customer.photoUrl && !imageErrorIds.has(customer.id) ? (
+                  <img src={getSafeImageUrl(customer.photoUrl)} alt={customer.name} referrerPolicy="no-referrer" className="w-full h-full object-cover cursor-pointer" onClick={(e) => { e.stopPropagation(); setZoomedPhotoUrl(getSafeImageUrl(customer.photoUrl!)); }} onError={() => setImageErrorIds(prev => new Set(prev).add(customer.id))} />
+                ) : (
+                  <User size={24} />
+                )}
+              </div>
+              <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                {['admin', 'manager'].includes(profile.role) && (
+                  <>
+                    <button onClick={(e) => { e.stopPropagation(); handleOpenModal(customer, false); }} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 dark:text-neutral-400"><Edit2 size={16} /></button>
+                    <button onClick={(e) => { e.stopPropagation(); setDeleteConfirmId(customer.id); }} className="p-2 hover:bg-red-50 dark:hover:bg-red-900/10 rounded-lg text-red-500 dark:text-red-400"><Trash2 size={16} /></button>
+                  </>
+                )}
+              </div>
+            </div>
+            
+            <div className="space-y-1">
+              <h3 className="text-lg font-bold flex items-center gap-2 dark:text-white">
+                {customer.name}
+                <span className={cn(
+                  "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase",
+                  customer.type === 'domestic' ? "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300" : "bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300"
+                )}>
+                  {customer.type === 'domestic' ? '내국인' : `외국인${customer.visaType ? ` (${customer.visaType})` : ''}`}
+                </span>
+              </h3>
+              <p className="text-sm text-neutral-500 dark:text-neutral-400 flex items-center gap-2"><Phone size={14} /> {customer.contact}</p>
+              {customer.address && (
+                <p className="text-xs text-neutral-400 dark:text-neutral-500 flex items-start gap-2 pt-1">
+                  <MapPin size={14} className="mt-0.5 shrink-0" /> 
+                  <span className="line-clamp-2">{customer.address}</span>
+                </p>
+              )}
+              {customer.type === 'foreigner' && (
+                <div className="space-y-1">
+                  <p className="text-xs text-neutral-400 dark:text-neutral-500 font-medium">체류자격: {customer.visaType || '미지정'}</p>
+                  {customer.visaExpiryDate && (
+                    <p className={cn(
+                      "text-[10px] font-bold",
+                      new Date(customer.visaExpiryDate) < new Date(new Date().setMonth(new Date().getMonth() + 3)) 
+                        ? "text-rose-600 dark:text-rose-400" 
+                        : "text-neutral-400 dark:text-neutral-500"
+                    )}>
+                      만료일: {formatDate(customer.visaExpiryDate)}
+                    </p>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="mt-6 pt-4 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+              <p className="text-xs text-neutral-400 dark:text-neutral-500">등록일: {formatDate(customer.createdAt)}</p>
+              <button 
+                onClick={(e) => { e.stopPropagation(); fetchHistory(customer); }}
+                className="flex items-center gap-1 text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline"
+              >
+                <History size={14} /> 히스토리 보기
+              </button>
+            </div>
+          </motion.div>
+        ))}
+      </div>
+
+      {/* Customer Form Modal */}
+      <AnimatePresence>
+        {isModalOpen && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div 
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden"
+            >
+              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <h3 className="text-xl font-bold dark:text-white">
+                  {isViewMode ? '고객 정보 조회' : selectedCustomer ? '고객 정보 수정' : '신규 고객 등록'}
+                </h3>
+                <div className="flex items-center gap-2">
+                  {isViewMode && ['admin', 'manager'].includes(profile.role) && (
+                    <button 
+                      type="button"
+                      onClick={() => setIsViewMode(false)} 
+                      className="px-3 py-1.5 text-sm font-bold bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400 rounded-lg hover:bg-blue-100 transition-colors"
+                    >
+                      수정하기
+                    </button>
+                  )}
+                  <button onClick={() => setIsModalOpen(false)} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"><X size={20} /></button>
+                </div>
+              </div>
+              <form onSubmit={handleSubmit} className="p-6 space-y-6 max-h-[80vh] overflow-y-auto">
+                <div className="flex justify-center mb-2">
+                  <div className={cn(
+                    "relative group w-24 h-24 rounded-full border-4 border-white dark:border-neutral-900 shadow-lg overflow-hidden flex items-center justify-center",
+                    (!formData.photoUrl || imageErrorIds.has('form')) 
+                      ? (formData.type === 'domestic' ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400" : "bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400")
+                      : "bg-neutral-100 dark:bg-neutral-800"
+                  )}>
+                    {formData.photoUrl && !imageErrorIds.has('form') ? (
+                      <img src={getSafeImageUrl(formData.photoUrl)} alt="고객 사진" referrerPolicy="no-referrer" className="w-full h-full object-cover cursor-pointer" onClick={(e) => { e.stopPropagation(); setZoomedPhotoUrl(getSafeImageUrl(formData.photoUrl!)); }} onError={() => setImageErrorIds(prev => new Set(prev).add('form'))} />
+                    ) : (
+                      <User size={40} />
+                    )}
+                    
+                    {!isViewMode && (
+                      <label className="absolute inset-0 bg-black/50 flex flex-col items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer text-white">
+                        <Camera size={24} />
+                        <span className="text-[10px] mt-1 font-medium">{isUploadingPhoto ? '업로드중...' : '사진 변경'}</span>
+                        <input type="file" className="hidden" accept="image/*" onChange={handlePhotoUpload} disabled={isUploadingPhoto} />
+                      </label>
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                  <div className="space-y-1.5 md:col-span-2">
+                    <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">고객 유형</label>
+                    <div className="flex gap-2 p-1 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl h-[50px]">
+                      <button
+                        type="button"
+                        disabled={isViewMode}
+                        onClick={() => setFormData({ ...formData, type: 'domestic' })}
+                        className={cn(
+                          "flex-1 text-sm font-bold rounded-xl transition-all",
+                          formData.type === 'domestic' 
+                            ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm" 
+                            : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                          isViewMode && "opacity-70 cursor-default"
+                        )}
+                      >
+                        내국인
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isViewMode}
+                        onClick={() => setFormData({ ...formData, type: 'foreigner' })}
+                        className={cn(
+                          "flex-1 text-sm font-bold rounded-xl transition-all",
+                          formData.type === 'foreigner' 
+                            ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm" 
+                            : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                          isViewMode && "opacity-70 cursor-default"
+                        )}
+                      >
+                        외국인
+                      </button>
+                    </div>
+                  </div>
+                  <div className="space-y-1.5 md:col-span-2">
+                    <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">고객명</label>
+                    <div className="relative">
+                      <User className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600" size={16} />
+                      <input 
+                        required
+                        disabled={isViewMode}
+                        type="text"
+                        className={cn("w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white", isViewMode && "opacity-70")}
+                        placeholder=""
+                        value={formData.name || ''}
+                        onChange={(e) => setFormData({ ...formData, name: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">고객 연락처</label>
+                    <div className="relative">
+                      <Phone className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600" size={16} />
+                      <input 
+                        required
+                        disabled={isViewMode}
+                        type="text"
+                        className={cn("w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white", isViewMode && "opacity-70")}
+                        placeholder=""
+                        value={formData.contact || ''}
+                        onChange={(e) => setFormData({ ...formData, contact: formatPhoneNumber(e.target.value) })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">고객 이메일</label>
+                    <div className="relative">
+                      <Mail className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600" size={16} />
+                      <input 
+                        type="email"
+                        disabled={isViewMode}
+                        className={cn("w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white", isViewMode && "opacity-70")}
+                        placeholder=""
+                        value={formData.email || ''}
+                        onChange={(e) => setFormData({ ...formData, email: e.target.value })}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">생년월일</label>
+                    <div className="relative">
+                      <Baby className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10" size={16} />
+                      <DatePicker
+                        selected={parseDate(formData.birthDate)}
+                        onChange={(date) => setFormData({ ...formData, birthDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                        dateFormat="yyyy-MM-dd"
+                        locale="ko"
+                        disabled={isViewMode}
+                        placeholderText="날짜 선택"
+                        showYearDropdown
+                        showMonthDropdown
+                        dropdownMode="select"
+                        yearDropdownItemNumber={100}
+                        scrollableYearDropdown
+                        className={cn("w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white", isViewMode && "opacity-70")}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">성별</label>
+                    <div className="flex gap-2 p-1 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl h-[50px]">
+                      <button
+                        type="button"
+                        disabled={isViewMode}
+                        onClick={() => setFormData({ ...formData, gender: 'male' })}
+                        className={cn(
+                          "flex-1 text-sm font-bold rounded-xl transition-all",
+                          formData.gender === 'male' 
+                            ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm" 
+                            : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                          isViewMode && "opacity-70 cursor-default"
+                        )}
+                      >
+                        남성
+                      </button>
+                      <button
+                        type="button"
+                        disabled={isViewMode}
+                        onClick={() => setFormData({ ...formData, gender: 'female' })}
+                        className={cn(
+                          "flex-1 text-sm font-bold rounded-xl transition-all",
+                          formData.gender === 'female' 
+                            ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm" 
+                            : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                          isViewMode && "opacity-70 cursor-default"
+                        )}
+                      >
+                        여성
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5 md:col-span-2">
+                    <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">주소</label>
+                    <div className="flex gap-2">
+                      <input 
+                        type="text"
+                        className={cn("w-24 p-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none transition-all dark:text-white", isViewMode && "opacity-70")}
+                        placeholder="우편번호"
+                        value={formData.zipCode || ''}
+                        onChange={(e) => setFormData({ ...formData, zipCode: e.target.value })}
+                        readOnly
+                      />
+                      <div className="relative flex-1">
+                        <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600" size={16} />
+                        <input 
+                          type="text"
+                          disabled={isViewMode}
+                          className={cn("w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white", isViewMode && "opacity-70")}
+                          placeholder="도로명 주소 또는 지번 주소"
+                          value={formData.address || ''}
+                          onChange={(e) => setFormData({ ...formData, address: e.target.value })}
+                        />
+                      </div>
+                      {!isViewMode && (
+                        <button
+                          type="button"
+                          onClick={() => setIsPostcodeOpen(true)}
+                          className="px-4 py-3 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-all text-sm whitespace-nowrap"
+                        >
+                          주소 검색
+                        </button>
+                      )}
+                    </div>
+                    <div className="relative mt-2">
+                      <input 
+                        type="text"
+                        disabled={isViewMode}
+                        className={cn("w-full px-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white", isViewMode && "opacity-70")}
+                        placeholder="상세 주소 입력"
+                        value={formData.detailedAddress || ''}
+                        onChange={(e) => setFormData({ ...formData, detailedAddress: e.target.value })}
+                      />
+                    </div>
+                  </div>
+                  
+                  {/* Conditional Fields for Foreigners */}
+                  <AnimatePresence>
+                    {formData.type === 'foreigner' && (
+                      <motion.div 
+                        initial={{ opacity: 0, height: 0 }}
+                        animate={{ opacity: 1, height: 'auto' }}
+                        className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-5 p-6 bg-amber-50/40 dark:bg-amber-900/10 rounded-3xl border border-amber-100/60 dark:border-amber-900/30"
+                      >
+                        <div className="md:col-span-2 flex items-center gap-2 mb-2">
+                          <div className="w-1.5 h-1.5 bg-amber-500 rounded-full" />
+                          <span className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-widest">외국인 체류 정보</span>
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">여권번호</label>
+                          <input 
+                            type="text"
+                            disabled={isViewMode}
+                            className={cn("w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white", isViewMode && "opacity-70")}
+                            value={formData.passportNumber || ''}
+                            onChange={(e) => setFormData({ ...formData, passportNumber: e.target.value })}
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">외국인등록번호</label>
+                          <input 
+                            type="text"
+                            disabled={isViewMode}
+                            className={cn("w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white", isViewMode && "opacity-70")}
+                            value={formData.registrationNumber || ''}
+                            onChange={(e) => setFormData({ ...formData, registrationNumber: formatRegistrationNumber(e.target.value) })}
+                          />
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">여권 발급일자</label>
+                          <div className="w-full">
+                            <DatePicker
+                              selected={parseDate(formData.passportIssueDate)}
+                              onChange={(date) => setFormData({ ...formData, passportIssueDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                              dateFormat="yyyy-MM-dd"
+                              locale="ko"
+                              disabled={isViewMode}
+                              showYearDropdown
+                              showMonthDropdown
+                              dropdownMode="select"
+                              yearDropdownItemNumber={100}
+                              scrollableYearDropdown
+                              className={cn("w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white", isViewMode && "opacity-70")}
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">여권 유효기간</label>
+                          <div className="w-full">
+                            <DatePicker
+                              selected={parseDate(formData.passportExpiryDate)}
+                              onChange={(date) => setFormData({ ...formData, passportExpiryDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                              dateFormat="yyyy-MM-dd"
+                              locale="ko"
+                              disabled={isViewMode}
+                              showYearDropdown
+                              showMonthDropdown
+                              dropdownMode="select"
+                              yearDropdownItemNumber={100}
+                              scrollableYearDropdown
+                              className={cn("w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white", isViewMode && "opacity-70")}
+                            />
+                          </div>
+                        </div>
+                        <div className="space-y-1.5 md:col-span-2">
+                          <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">체류자격 (VISA)</label>
+                          <SearchableSelect
+                            options={visaTypes.map(v => ({ value: v.code, label: v.name, description: v.description }))}
+                            value={formData.visaType || ''}
+                            onChange={(val) => setFormData({ ...formData, visaType: val })}
+                            disabled={isViewMode}
+                            placeholder="체류자격 검색 또는 입력"
+                            className={cn(isViewMode && "opacity-70")}
+                          />
+                          {formData.visaType && (() => {
+                            const selectedVisa = visaTypes.find(v => v.code === formData.visaType);
+                            return (
+                              <div className="mt-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800/50">
+                                <div className="flex items-center justify-between gap-2">
+                                  <div className="flex items-center gap-2">
+                                    <p className="text-xs font-bold text-amber-800 dark:text-amber-400">
+                                      {selectedVisa?.name || '직접 입력한 체류자격'}
+                                    </p>
+                                    {(selectedVisa?.activityScope || selectedVisa?.applicablePersons || selectedVisa?.description) && (
+                                      <span title="설명 보기">
+                                        <Info 
+                                          size={14} 
+                                          className="text-amber-600 dark:text-amber-500 cursor-pointer hover:opacity-80 transition-opacity" 
+                                          onClick={() => setSelectedDescriptionModal({ title: selectedVisa.name, content: formatVisaInfoModal(selectedVisa) })} 
+                                        />
+                                      </span>
+                                    )}
+                                  </div>
+                                  {selectedVisa && (
+                                    <div className="flex items-center gap-2">
+                                      {selectedVisa.stayPeriod && (
+                                        <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                                          {selectedVisa.stayPeriod}
+                                        </span>
+                                      )}
+                                      <span className={cn(
+                                        "text-[10px] font-bold px-2 py-0.5 rounded-full",
+                                        selectedVisa.stayType === 'short' 
+                                          ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400" 
+                                          : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400"
+                                      )}>
+                                        {selectedVisa.stayType === 'short' ? '단기' : '장기'}
+                                      </span>
+                                    </div>
+                                  )}
+                                </div>
+                                {selectedVisa && formatVisaCardContent(selectedVisa) && (
+                                  <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
+                                    <Markdown 
+                                      remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkBreaks]}
+                                      components={{
+                                        a: ({node, ...props}) => (
+                                          <a 
+                                            {...props} 
+                                            target="_blank" 
+                                            rel="noopener noreferrer" 
+                                            className="text-black dark:text-white hover:text-neutral-500 dark:hover:text-neutral-300 transition-colors duration-150 inline-flex items-center gap-1"
+                                          />
+                                        )
+                                      }}
+                                    >
+                                      {escapeMarkdownLists(formatVisaCardContent(selectedVisa))}
+                                    </Markdown>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })()}
+                        </div>
+                        <div className="space-y-1.5 md:col-span-2">
+                          <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">체류만료일</label>
+                          <div className="w-full">
+                            <DatePicker
+                              selected={parseDate(formData.visaExpiryDate)}
+                              onChange={(date) => setFormData({ ...formData, visaExpiryDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                              dateFormat="yyyy-MM-dd"
+                              locale="ko"
+                              disabled={isViewMode}
+                              showYearDropdown
+                              showMonthDropdown
+                              dropdownMode="select"
+                              yearDropdownItemNumber={100}
+                              scrollableYearDropdown
+                              className={cn("w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white", isViewMode && "opacity-70")}
+                            />
+                          </div>
+                        </div>
+                        <div className="col-span-2 flex gap-2 pt-2">
+                          <button
+                            type="button"
+                            onClick={() => setIsIdentityGuarantorOpen(true)}
+                            className="flex-1 p-3 bg-blue-50 text-blue-600 font-bold rounded-xl hover:bg-blue-100 dark:bg-blue-900/20 dark:text-blue-400"
+                          >
+                            신원보증인 {isViewMode ? '조회' : '입력'}
+                          </button>
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
+                <div className="pt-6 flex gap-3">
+                  <button 
+                    type="button"
+                    onClick={() => setIsModalOpen(false)}
+                    className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+                  >
+                    {isViewMode ? '닫기' : '취소'}
+                  </button>
+                  {!isViewMode && selectedCustomer && (
+                    <button 
+                      type="button"
+                      onClick={() => {
+                        setDeleteConfirmId(selectedCustomer.id);
+                      }}
+                      className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors"
+                    >
+                      삭제
+                    </button>
+                  )}
+                  {!isViewMode && (
+                    <button 
+                      type="submit"
+                      disabled={isSaving}
+                      className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Save size={20} />
+                      {isSaving ? '저장 중...' : '저장하기'}
+                    </button>
+                  )}
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <ResidenceProviderModal 
+        isOpen={isResidenceProviderOpen} 
+        onClose={() => setIsResidenceProviderOpen(false)} 
+        onSave={(data) => setFormData({ ...formData, residenceProvider: data })}
+        initialData={formData.residenceProvider || {
+          id: crypto.randomUUID(),
+          name: '',
+          nationality: '',
+          gender: 'male',
+          registrationNumber: '',
+          contact: '',
+          relationship: 'relative',
+          ownershipType: 'self',
+          housingType: 'house',
+          providerDate: '',
+          foreignerName: formData.name || '',
+          foreignerRegistrationNumber: formData.registrationNumber || '',
+          foreignerNationality: formData.nationality || '',
+          foreignerContact: formData.contact || '',
+          foreignerAddress: [formData.address, formData.detailedAddress].filter(Boolean).join(' ') || '',
+          companyName: ''
+        }}
+      />
+      <IdentityGuarantorModal 
+        isOpen={isIdentityGuarantorOpen} 
+        onClose={() => setIsIdentityGuarantorOpen(false)} 
+        onSave={(data) => setFormData({ ...formData, identityGuarantor: data })}
+        initialData={formData.identityGuarantor}
+      />
+
+      {/* Daum Postcode Modal */}
+      <AnimatePresence>
+        {isPostcodeOpen && (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.9, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.9, opacity: 0 }}
+              className="bg-white w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden"
+            >
+              <div className="p-4 border-b border-neutral-100 flex items-center justify-between">
+                <h3 className="font-bold">주소 검색</h3>
+                <button onClick={() => setIsPostcodeOpen(false)} className="p-2 hover:bg-neutral-100 rounded-full"><X size={20} /></button>
+              </div>
+              <div className="p-2">
+                <DaumPostcodeEmbed onComplete={handlePostcodeComplete} />
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* History Timeline Drawer */}
+      <AnimatePresence>
+        {isHistoryOpen && (
+          <div className="fixed inset-0 z-[110] flex justify-end bg-black/30 backdrop-blur-sm">
+            <motion.div 
+              initial={{ x: '100%' }}
+              animate={{ x: 0 }}
+              exit={{ x: '100%' }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-md h-full shadow-2xl flex flex-col"
+            >
+              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <div>
+                  <h3 className="text-xl font-bold dark:text-white">{selectedCustomer?.name}님 히스토리</h3>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">과거 업무 진행 이력</p>
+                </div>
+                <button onClick={() => setIsHistoryOpen(false)} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"><X size={20} /></button>
+              </div>
+              <div className="flex-1 overflow-y-auto p-6 space-y-8">
+                {customerHistory.length > 0 ? (
+                  <div className="relative border-l-2 border-neutral-100 dark:border-neutral-800 ml-3 pl-8 space-y-10">
+                    {customerHistory.map((task, i) => (
+                      <div 
+                        key={task.id} 
+                        className="relative cursor-pointer group/item"
+                        onClick={() => {
+                          if (onNavigateToTask) {
+                            onNavigateToTask(task.id);
+                            setIsHistoryOpen(false);
+                          }
+                        }}
+                      >
+                        <div className="absolute -left-[41px] top-0 w-6 h-6 bg-white dark:bg-neutral-900 border-4 border-blue-600 dark:border-blue-400 rounded-full group-hover/item:scale-110 transition-transform" />
+                        <div className="space-y-2">
+                          <div className="flex items-center justify-between">
+                            <p className="text-xs font-bold text-neutral-400 dark:text-neutral-500">{formatDate(task.contractDate)}</p>
+                            <ChevronRight size={14} className="text-neutral-300 group-hover/item:text-blue-500 transition-colors" />
+                          </div>
+                          <h4 className="font-bold text-lg dark:text-white group-hover/item:text-blue-600 dark:group-hover/item:text-blue-400 transition-colors">{task.type}</h4>
+                          <div className="flex flex-wrap gap-2">
+                            <span className="text-[10px] px-2 py-0.5 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-full font-bold uppercase">{task.status}</span>
+                            {task.isBalancePaid && <span className="text-[10px] px-2 py-0.5 bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400 rounded-full font-bold">완납</span>}
+                          </div>
+                          <div className="bg-neutral-50 dark:bg-neutral-800 p-3 rounded-xl text-sm text-neutral-600 dark:text-neutral-300">
+                            <div className="flex justify-between mb-1">
+                              <span>계약금:</span>
+                              <span className="font-bold">{formatCurrency(task.downPayment)}</span>
+                            </div>
+                            <div className="flex justify-between">
+                              <span>잔금:</span>
+                              <span className="font-bold">{formatCurrency(task.balance)}</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="text-center py-20 text-neutral-400">
+                    <History size={48} className="mx-auto mb-4 opacity-10" />
+                    <p>진행된 업무 이력이 없습니다.</p>
+                  </div>
+                )}
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Custom Safe Customer Deletion Modal */}
+      <AnimatePresence>
+        {!!deleteConfirmId && (
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 rounded-3xl p-6 max-w-lg w-full shadow-2xl border border-neutral-100 dark:border-neutral-800"
+            >
+              <h3 className="text-xl font-extrabold text-neutral-950 dark:text-white mb-4 flex items-center gap-2">
+                <AlertCircle className="text-red-500" size={24} />
+                고객 정보 영구 삭제
+              </h3>
+
+              {deletePreviewLoading ? (
+                <div className="py-12 flex flex-col items-center justify-center gap-4">
+                  <div className="w-8 h-8 border-4 border-blue-600 border-t-transparent rounded-full animate-spin"></div>
+                  <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">삭제 가능 여부 및 연관 데이터 확인 중...</p>
+                </div>
+              ) : deletePreview ? (
+                (() => {
+                  const hasTasks =
+                    deletePreview.activeTasks > 0 ||
+                    deletePreview.completedTasks > 0 ||
+                    deletePreview.archivedTasks > 0 ||
+                    deletePreview.softDeletedTasks > 0;
+
+                  return (
+                    <div className="space-y-4">
+                      {hasTasks ? (
+                        <>
+                          <div className="p-4 bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 rounded-2xl text-red-700 dark:text-red-300">
+                            <h4 className="font-bold mb-1 flex items-center gap-2 text-sm">
+                              <X size={18} />
+                              삭제가 불가능합니다 (업무 연관 보호)
+                            </h4>
+                            <p className="text-xs leading-relaxed">
+                              이 고객은 연결된 업무({deletePreview.activeTasks + deletePreview.completedTasks + deletePreview.archivedTasks + deletePreview.softDeletedTasks}개)가 남아있어 삭제할 수 없습니다. 모든 업무를 먼저 휴지통에서 완전히 영구 삭제해 주세요.
+                            </p>
+                          </div>
+
+                          <div className="p-4 bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl space-y-2">
+                            <p className="text-xs font-bold text-neutral-500 dark:text-neutral-400">남아있는 업무 내역:</p>
+                            <div className="grid grid-cols-2 gap-2 text-xs">
+                              <div className="flex justify-between border-b pb-1 dark:border-neutral-800">
+                                <span className="text-neutral-500">진행중인 업무</span>
+                                <span className="font-bold text-neutral-900 dark:text-white">{deletePreview.activeTasks}개</span>
+                              </div>
+                              <div className="flex justify-between border-b pb-1 dark:border-neutral-800">
+                                <span className="text-neutral-500">완료된 업무</span>
+                                <span className="font-bold text-neutral-900 dark:text-white">{deletePreview.completedTasks}개</span>
+                              </div>
+                              <div className="flex justify-between border-b pb-1 dark:border-neutral-800">
+                                <span className="text-neutral-500">보관된 업무</span>
+                                <span className="font-bold text-neutral-900 dark:text-white">{deletePreview.archivedTasks}개</span>
+                              </div>
+                              <div className="flex justify-between border-b pb-1 dark:border-neutral-800">
+                                <span className="text-neutral-500">휴지통 내 업무</span>
+                                <span className="font-bold text-neutral-900 dark:text-white">{deletePreview.softDeletedTasks}개</span>
+                              </div>
+                            </div>
+                          </div>
+
+                          <div className="flex gap-3 mt-6">
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirmId(null)}
+                              className="w-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-3 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors text-sm"
+                            >
+                              닫기
+                            </button>
+                          </div>
+                        </>
+                      ) : (
+                        <>
+                          <div className="p-4 bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-900/40 rounded-2xl text-amber-800 dark:text-amber-300 text-xs leading-relaxed space-y-1">
+                            <p className="font-bold">⚠️ 경고: 영구 삭제 시 복구가 절대 불가능합니다.</p>
+                            <p>선택하신 고객 &apos;{deletePreview.customerName}&apos; 관련 모든 정보와 구글 드라이브 상의 개인 폴더가 영구 소멸됩니다.</p>
+                          </div>
+
+                          <div className="p-4 bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl space-y-2">
+                            <p className="text-xs font-bold text-neutral-500 dark:text-neutral-400">삭제 예정 항목:</p>
+                            <ul className="text-xs space-y-1 text-neutral-600 dark:text-neutral-400 list-disc list-inside">
+                              <li>고객 기본 인적사항 및 데이터베이스 정보</li>
+                              <li>고객 업로드 문서 ({deletePreview.documentsCount}개)</li>
+                              <li>구글 드라이브 파일 및 개인 전용 루트 폴더 ({deletePreview.driveFolderName || "N/A"})</li>
+                            </ul>
+                          </div>
+
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                              삭제하려면 아래에 <span className="text-red-500 font-extrabold">&ldquo;영구 삭제&rdquo;</span>를 정확히 입력하세요:
+                            </label>
+                            <input
+                              type="text"
+                              value={typedConfirm}
+                              onChange={(e) => setTypedConfirm(e.target.value)}
+                              placeholder="영구 삭제"
+                              className="w-full px-4 py-3 bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-red-500 outline-none text-sm dark:text-white"
+                            />
+                          </div>
+
+                          <div className="flex gap-3 mt-6">
+                            <button
+                              type="button"
+                              onClick={() => setDeleteConfirmId(null)}
+                              className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-3 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors text-sm"
+                            >
+                              취소
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isDeleting || typedConfirm !== "영구 삭제"}
+                              onClick={() => handleDelete(deleteConfirmId)}
+                              className="flex-1 bg-red-600 text-white font-bold py-3 rounded-2xl hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed transition-colors text-sm shadow-lg shadow-red-100 dark:shadow-none flex items-center justify-center gap-2"
+                            >
+                              {isDeleting ? "삭제 중..." : "영구 삭제"}
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })()
+              ) : (
+                <div className="py-6 text-center text-sm text-neutral-500">삭제 정보를 불러올 수 없습니다.</div>
+              )}
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <ConfirmModal
+        isOpen={saveConfirm}
+        title="저장 확인"
+        message="입력하신 고객 정보를 저장하시겠습니까?"
+        confirmText="저장"
+        onConfirm={executeSave}
+        onCancel={() => setSaveConfirm(false)}
+        type="info"
+        isLoading={isSaving}
+      />
+
+      <AnimatePresence>
+        {toast && (
+          <Toast 
+            message={toast.message} 
+            type={toast.type} 
+            onClose={() => setToast(null)} 
+          />
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {selectedDescriptionModal && (
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95 }}
+              animate={{ opacity: 1, scale: 1 }}
+              exit={{ opacity: 0, scale: 0.95 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-2xl rounded-2xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
+            >
+              <div className="p-4 sm:p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <h3 className="text-lg font-bold text-neutral-900 dark:text-white">
+                  {selectedDescriptionModal.title}
+                </h3>
+                <button
+                  onClick={() => setSelectedDescriptionModal(null)}
+                  className="p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="p-4 sm:p-6 overflow-y-auto custom-scrollbar">
+                <div className="prose prose-sm sm:prose-base dark:prose-invert max-w-none prose-headings:text-neutral-800 dark:prose-headings:text-neutral-200 prose-p:text-neutral-600 dark:prose-p:text-neutral-400 prose-strong:text-neutral-900 dark:prose-strong:text-white prose-li:text-neutral-600 dark:prose-li:text-neutral-400">
+                  <Markdown 
+                    remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkBreaks]}
+                    components={{
+                      a: ({node, ...props}) => (
+                        <a 
+                          {...props} 
+                          target="_blank" 
+                          rel="noopener noreferrer" 
+                          className="text-black dark:text-white hover:text-neutral-500 dark:hover:text-neutral-300 transition-colors duration-150 inline-flex items-center gap-1"
+                        />
+                      )
+                    }}
+                  >
+                    {escapeMarkdownLists(selectedDescriptionModal.content)}
+                  </Markdown>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {zoomedPhotoUrl && (
+          <motion.div 
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            style={{ zIndex: 9999 }}
+            className="fixed inset-0 flex items-center justify-center p-4 bg-black/80"
+            onClick={() => setZoomedPhotoUrl(null)}
+          >
+            <motion.img 
+              initial={{ scale: 0.9 }}
+              animate={{ scale: 1 }}
+              exit={{ scale: 0.9 }}
+              src={zoomedPhotoUrl} 
+              alt="확대된 사진" 
+              referrerPolicy="no-referrer"
+              className="max-w-full max-h-full object-contain rounded-xl shadow-2xl relative"
+              style={{ zIndex: 10000 }}
+              onClick={(e) => e.stopPropagation()}
+            />
+            <button 
+              className="absolute top-4 right-4 p-2 bg-black/50 text-white rounded-full hover:bg-black/70 transition-colors"
+              onClick={() => setZoomedPhotoUrl(null)}
+              style={{ zIndex: 10001 }}
+            >
+              <X size={24} />
+            </button>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

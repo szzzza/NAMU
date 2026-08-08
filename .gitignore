@@ -1,0 +1,15 @@
+node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+temp_namu/
+fix_server.py
+fix_tsconfig.py
+hikorea_cache.json
+test_env.ts
+test_project_id.ts
+
