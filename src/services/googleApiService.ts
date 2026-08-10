@@ -129,13 +129,12 @@ const handleGoogleApiError = (data: any, status: number, statusText: string) => 
     localStorage.removeItem('googleAccessToken');
     localStorage.removeItem('googleTokenTimestamp');
 
-    return new Error(`Google Drive API 프로젝트 불일치!
+    return new Error(`Google Drive API 프로젝트 설정 오류 발생!
       \n실제 사용된 프로젝트: [${projectId}]
-      \n설정한 프로젝트: [633230159782]
       \n\n해결 방법:
-      \n1. AI Studio [Settings] ➔ [Environment Variables]에서 'VITE_GOOGLE_CLIENT_ID' 값이 정확한지 확인 (사용자님이 주신 값: 633230159782-4ml6vk52dqmrqrsv9enm8o656b4jspi1.apps.googleusercontent.com)
+      \n1. AI Studio [Settings] ➔ [Environment Variables]에서 'VITE_GOOGLE_CLIENT_ID' 값이 구글 클라우드 콘솔의 사용자 설정 값과 정확히 일치하는지 확인하세요.
       \n2. 설정을 저장한 후, 현재 화면을 새로고침하고 '로그아웃' ➔ '다시 로그인' 하세요.
-      \n3. 만약 여전히 안 된다면, 프로젝트[${projectId}]에서도 Drive API를 활성화해 보세요.`);
+      \n3. 구글 클라우드 프로젝트에서 Drive API가 활성화되어 있는지 확인해 주세요.`);
   }
 
   return new Error(`구글 드라이브 작업 실패 (${status}): ${message}`);

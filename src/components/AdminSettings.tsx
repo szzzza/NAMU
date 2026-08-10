@@ -5894,7 +5894,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                       >
                         {user.role === "admin"
                           ? "행정사"
-                          : "행정사(관리자+사원)"}
+                          : "행정사"}
                       </span>
                     </td>
                     <td className="py-4 px-4 text-right">
@@ -8209,13 +8209,15 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                           className={cn(
                             "flex-1 py-3 rounded-xl border-2 font-bold transition-all text-sm",
                             formData.role === role
-                              ? "border-blue-600 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
+                              ? role === "admin"
+                                ? "border-purple-600 bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400"
+                                : "border-blue-600 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
                               : "border-neutral-100 dark:border-neutral-800 text-neutral-400 dark:text-neutral-500 hover:border-neutral-200 dark:hover:border-neutral-700",
                           )}
                         >
                           {role === "admin"
                             ? "행정사"
-                            : "행정사(관리자+사원)"}
+                            : "행정사"}
                         </button>
                       ),
                     )}
@@ -8288,13 +8290,15 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                         className={cn(
                           "flex-1 py-1.5 text-xs font-bold rounded-lg transition-all",
                           selectedRoleSetting === role
-                            ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                            ? role === "admin"
+                              ? "bg-white dark:bg-neutral-700 text-purple-600 dark:text-purple-400 shadow-sm"
+                              : "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
                             : "text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300",
                         )}
                       >
                         {role === "admin"
                           ? "행정사"
-                          : "행정사(관리자+사원)"}
+                          : "행정사"}
                       </button>
                     ))}
                   </div>
