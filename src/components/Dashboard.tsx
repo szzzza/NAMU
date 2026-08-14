@@ -77,9 +77,13 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   const [stats, setStats] = useState({
     totalCustomers: 0,
     monthlyCustomers: 0,
+    lastMonthCustomers: 0,
     activeTasks: 0,
+    lastMonthActiveTasks: 0,
     completedTasks: 0,
-    revenue: 0
+    lastMonthCompletedTasks: 0,
+    revenue: 0,
+    lastMonthRevenue: 0
   });
   const [recentTasks, setRecentTasks] = useState<Task[]>([]);
   const [expiringVisas, setExpiringVisas] = useState<Customer[]>([]);
@@ -284,8 +288,26 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
     const monthlyCount = viewableCustomers.filter(c => c.createdAt && c.createdAt.startsWith(selectedMonth)).length;
 
+    // Calculate previous month registration count
+    const [yearStr, monthStr] = selectedMonth.split('-');
+    const year = parseInt(yearStr, 10);
+    const month = parseInt(monthStr, 10);
+    let lastMonthVal = month - 1;
+    let lastYearVal = year;
+    if (lastMonthVal === 0) {
+      lastMonthVal = 12;
+      lastYearVal -= 1;
+    }
+    const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+    const lastMonthCount = viewableCustomers.filter(c => c.createdAt && c.createdAt.startsWith(lastMonthStr)).length;
+
     // Update stats
-    setStats(prev => ({ ...prev, totalCustomers: viewableCustomers.length, monthlyCustomers: monthlyCount }));
+    setStats(prev => ({ 
+      ...prev, 
+      totalCustomers: viewableCustomers.length, 
+      monthlyCustomers: monthlyCount,
+      lastMonthCustomers: lastMonthCount
+    }));
     
     // Filter expiring visas
     const threeMonthsFromNow = new Date();
@@ -320,8 +342,38 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       const itemizedPaid = t.itemizedFees?.reduce((sum, item) => sum + ((item.isPaid || item.date) ? (item.amount || 0) : 0), 0) || 0;
       return acc + dp + bal + itemizedPaid;
     }, 0);
+
+    // Calculate last month stats
+    const [yearStr, monthStr] = selectedMonth.split('-');
+    const year = parseInt(yearStr, 10);
+    const month = parseInt(monthStr, 10);
+    let lastMonthVal = month - 1;
+    let lastYearVal = year;
+    if (lastMonthVal === 0) {
+      lastMonthVal = 12;
+      lastYearVal -= 1;
+    }
+    const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+
+    const lastMonthTasks = viewableTasks.filter(t => t.contractDate && t.contractDate.startsWith(lastMonthStr));
+    const lastMonthCompleted = lastMonthTasks.filter(t => t.status === 'completion').length;
+
+    const lastMonthRevenueTasks = revenueTasks.filter(t => t.contractDate && t.contractDate.startsWith(lastMonthStr));
+    const lastMonthRevenue = lastMonthRevenueTasks.reduce((acc, t) => {
+      const dp = t.isDownPaymentPaid ? (t.downPayment || 0) : 0;
+      const bal = t.isBalancePaid ? (t.balance || 0) : 0;
+      const itemizedPaid = t.itemizedFees?.reduce((sum, item) => sum + ((item.isPaid || item.date) ? (item.amount || 0) : 0), 0) || 0;
+      return acc + dp + bal + itemizedPaid;
+    }, 0);
     
-    setStats(prev => ({ ...prev, activeTasks: active, completedTasks: completed, revenue }));
+    setStats(prev => ({ 
+      ...prev, 
+      activeTasks: active, 
+      completedTasks: completed,
+      lastMonthCompletedTasks: lastMonthCompleted, 
+      revenue,
+      lastMonthRevenue
+    }));
 
     // Upcoming Deadlines
     const threeDaysFromNow = new Date();
@@ -562,15 +614,56 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                   <div className={cn("p-3 rounded-xl", card.bg)}>
                     <card.icon className={card.color} size={24} />
                   </div>
-                  {expiringVisas.length > 0 ? (
-                    <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-900/20 px-2.5 py-1 rounded-full flex items-center gap-1 animate-pulse">
-                      <AlertCircle size={12} /> 만료예정 {expiringVisas.length}
-                    </span>
-                  ) : (
-                    <span className="text-xs font-bold text-emerald-500 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-1 rounded-full">
-                      정상
-                    </span>
-                  )}
+                  <div className="flex items-center gap-1.5">
+                    {expiringVisas.length > 0 && (
+                      <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-900/20 px-2.5 py-1 rounded-full flex items-center gap-1 animate-pulse">
+                        <AlertCircle size={12} /> 만료예정 {expiringVisas.length}
+                      </span>
+                    )}
+                    {(() => {
+                      const currentVal = stats.monthlyCustomers;
+                      const lastVal = stats.lastMonthCustomers;
+                      if (lastVal === 0) {
+                        if (currentVal > 0) {
+                          return (
+                            <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded-full border border-rose-100 dark:border-rose-900">
+                              ▲ 100%
+                            </span>
+                          );
+                        } else {
+                          return (
+                            <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-900/20 px-2 py-1 rounded-full border border-neutral-100 dark:border-neutral-800">
+                              -
+                            </span>
+                          );
+                        }
+                      } else {
+                        const diff = currentVal - lastVal;
+                        const pct = (diff / lastVal) * 100;
+                        const formattedPct = pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1);
+                        if (diff > 0) {
+                          return (
+                            <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded-full border border-rose-100 dark:border-rose-900">
+                              ▲ {formattedPct}%
+                            </span>
+                          );
+                        } else if (diff < 0) {
+                          const absPctStr = Math.abs(pct) % 1 === 0 ? Math.abs(pct).toFixed(0) : Math.abs(pct).toFixed(1);
+                          return (
+                            <span className="text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 px-2 py-1 rounded-full border border-blue-100 dark:border-blue-900">
+                              ▼ {absPctStr}%
+                            </span>
+                          );
+                        } else {
+                          return (
+                            <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-900/20 px-2 py-1 rounded-full border border-neutral-100 dark:border-neutral-800">
+                              -
+                            </span>
+                          );
+                        }
+                      }
+                    })()}
+                  </div>
                 </div>
 
                 <div className="grid grid-cols-2 gap-4 divide-x divide-neutral-200 dark:divide-neutral-800">
@@ -580,9 +673,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                     <h3 className="text-2xl font-bold mt-1 dark:text-white">{stats.totalCustomers}</h3>
                   </div>
 
-                  {/* Right: 등록고객 */}
+                  {/* Right: 등록 고객 */}
                   <div className="flex flex-col pl-4">
-                    <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">등록고객</p>
+                    <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">등록 고객</p>
                     <h3 className="text-2xl font-bold mt-1 dark:text-white">{stats.monthlyCustomers}</h3>
                   </div>
                 </div>
@@ -604,7 +697,61 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                 <div className={cn("p-3 rounded-xl", card.bg)}>
                   <card.icon className={card.color} size={24} />
                 </div>
-                {card.label !== '월간 예상 급여액' && <span className="text-xs font-bold text-emerald-500 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-1 rounded-full">+12%</span>}
+                {card.label !== '월간 예상 급여액' && (() => {
+                  let currentVal = 0;
+                  let lastVal = 0;
+                  
+                  if (card.id === 'activeTasks') {
+                    currentVal = stats.activeTasks;
+                    lastVal = stats.lastMonthActiveTasks;
+                  } else if (card.id === 'completedTasks') {
+                    currentVal = stats.completedTasks;
+                    lastVal = stats.lastMonthCompletedTasks;
+                  } else if (card.id === 'revenue') {
+                    currentVal = stats.revenue;
+                    lastVal = stats.lastMonthRevenue;
+                  }
+                  
+                  if (lastVal === 0) {
+                    if (currentVal > 0) {
+                      return (
+                        <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded-full border border-rose-100 dark:border-rose-900">
+                          ▲ 100%
+                        </span>
+                      );
+                    } else {
+                      return (
+                        <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-900/20 px-2 py-1 rounded-full border border-neutral-100 dark:border-neutral-800">
+                          -
+                        </span>
+                      );
+                    }
+                  } else {
+                    const diff = currentVal - lastVal;
+                    const pct = (diff / lastVal) * 100;
+                    const formattedPct = pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1);
+                    if (diff > 0) {
+                      return (
+                        <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded-full border border-rose-100 dark:border-rose-900">
+                          ▲ {formattedPct}%
+                        </span>
+                      );
+                    } else if (diff < 0) {
+                      const absPctStr = Math.abs(pct) % 1 === 0 ? Math.abs(pct).toFixed(0) : Math.abs(pct).toFixed(1);
+                      return (
+                        <span className="text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 px-2 py-1 rounded-full border border-blue-100 dark:border-blue-900">
+                          ▼ {absPctStr}%
+                        </span>
+                      );
+                    } else {
+                      return (
+                        <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-900/20 px-2 py-1 rounded-full border border-neutral-100 dark:border-neutral-800">
+                          -
+                        </span>
+                      );
+                    }
+                  }
+                })()}
               </div>
               <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">{card.label}</p>
               <h3 className="text-2xl font-bold mt-1 dark:text-white">{card.value}</h3>
