@@ -391,6 +391,23 @@ export const renameDriveFolder = async (folderId: string, newName: string) => {
   }
 };
 
+export const renameDriveFile = async (fileId: string, newName: string) => {
+  try {
+    const res = await fetch('/api/rename-drive-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileId, newName })
+    });
+    if (!res.ok) {
+      throw new Error('Failed to rename file in Drive');
+    }
+    return await res.json();
+  } catch (error) {
+    console.error('Error renaming drive file:', error);
+    throw error;
+  }
+};
+
 export const fetchTemplatesFromDrive = async () => {
   const res = await fetch('/api/templates');
   if (!res.ok) {

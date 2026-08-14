@@ -44,6 +44,7 @@ export interface UserPermissions {
   customersViewMode?: 'all' | 'own';
   calendarViewMode?: 'all' | 'own';
   menus?: Record<string, boolean>;
+  dashboardCards?: Record<string, boolean>;
 }
 
 export interface Announcement {
@@ -169,6 +170,103 @@ export interface IdentityGuarantor {
   workplaceDetailedAddress?: string;
 }
 
+export interface JobSearchInfo {
+  maritalStatus?: 'married' | 'single';
+  educationLevel?: 'high' | 'bachelor' | 'master' | 'doctor';
+  finalSchoolName?: string;
+  hasDriverLicense?: 'yes' | 'no';
+  certifications?: string;
+  height?: string; // 키 (cm)
+  weight?: string; // 몸무게 (kg)
+  residencePeriod?: string; // 국내 체류기간
+  desiredVisaType?: string; // 희망 체류자격
+  careers?: {
+    id: string;
+    startDate?: string;
+    endDate?: string;
+    companyName?: string;
+    jobRole?: string;
+    sourceId?: string; // 동기화 출처 ID (직전근무처는 'prevWorkplace1', 이전근무처는 해당 id)
+  }[]; // 경력사항
+  koreanLevel?: {
+    topik?: string;
+    kiip?: string;
+    general?: 'high' | 'mid' | 'low';
+  };
+  prevWorkplace1?: {
+    companyName?: string;
+    representative?: string;
+    jobRole?: string;
+    contact?: string;
+    period?: string;
+    startDate?: string;
+    endDate?: string;
+    salary?: string;
+    location?: string;
+    detailedAddress?: string;
+  };
+  prevWorkplace2?: {
+    companyName?: string;
+    representative?: string;
+    jobRole?: string;
+    contact?: string;
+    period?: string;
+    startDate?: string;
+    endDate?: string;
+    salary?: string;
+    location?: string;
+    detailedAddress?: string;
+  };
+  prevWorkplaces?: {
+    id: string;
+    companyName?: string;
+    representative?: string;
+    jobRole?: string;
+    contact?: string;
+    period?: string;
+    startDate?: string;
+    endDate?: string;
+    salary?: string;
+    location?: string;
+    detailedAddress?: string;
+  }[]; // 추가 이전 근무처들 (Section 04 동적 리스트)
+  desiredJobConditions?: {
+    desiredJobType?: string;
+    desiredWorkArea?: string;
+    desiredSalary?: string;
+    desiredBonus?: string;
+    workDaysPerWeek?: string;
+    dayNightShift?: 'day' | 'night' | 'none'; // 주간 / 야간 / 관계없음
+    rotationShift?: 'possible' | 'impossible'; // 교대근무: 가능 / 불가
+    workingHoursStart?: string; // 근무시간 시작
+    workingHoursEnd?: string; // 근무시간 종료
+    mealsProvided?: {
+      breakfast?: boolean;
+      lunch?: boolean;
+      dinner?: boolean;
+    };
+    dormitoryStatus?: 'yes' | 'no' | 'none';
+    holidays?: {
+      sunday?: boolean;
+      holiday?: boolean;
+      holidayType?: 'paid' | 'unpaid';
+      weeklySaturday?: boolean;
+      biweeklySaturday?: boolean;
+      other?: string;
+    };
+  };
+  specialNotes?: string;
+  accounts?: {
+    id: string;
+    title?: string;
+    username?: string;
+    password?: string;
+  }[]; // 연동 계정 정보
+  consent?: boolean; // 구직상담 대행 동의 여부
+  delegationDate?: string; // 위임일자
+  delegatorName?: string; // 위임인 성명
+}
+
 export interface Customer {
   id: string;
   name: string;
@@ -196,10 +294,12 @@ export interface Customer {
   schoolStatus?: 'none' | 'preschool' | 'elementary' | 'middle' | 'high'; // 무직, 미취학, 초, 중, 고
   schoolType?: 'accredited' | 'non-accredited'; // 인가, 비인가
   workplace?: string;
+  isJobSeeker?: boolean;
   schoolName?: string;
   schoolPhoneNumber?: string;
   residenceProvider?: ResidenceProvider;
   identityGuarantor?: IdentityGuarantor;
+  jobSearchInfo?: JobSearchInfo;
   photoUrl?: string;
   driveFolderId?: string;
   createdAt: string;
@@ -290,10 +390,12 @@ export interface Task {
   schoolStatus?: 'none' | 'preschool' | 'elementary' | 'middle' | 'high';
   schoolType?: 'accredited' | 'non-accredited';
   workplace?: string;
+  isJobSeeker?: boolean;
   schoolName?: string;
   schoolPhoneNumber?: string;
   residenceProvider?: ResidenceProvider;
   identityGuarantor?: IdentityGuarantor;
+  jobSearchInfo?: JobSearchInfo;
   
   type: '출입국(VISA)' | '인허가' | '기업인증' | '토지보상' | '기타';
   taskContent?: string;
@@ -319,6 +421,7 @@ export interface Task {
   downPaymentDate?: string;
   isBalancePaid: boolean;
   balanceDate?: string;
+  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; }[];
   submissionDeadline?: string;
   assignedStaffId: string;
   assignedStaffName?: string;

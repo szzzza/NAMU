@@ -155,7 +155,9 @@ export default function ProfileSettings({ profile, onClose, onLogout }: ProfileS
             </div>
             <div className="text-center">
               <p className="font-bold dark:text-white">{profile.email}</p>
-              <p className="text-sm text-neutral-500 dark:text-neutral-400">{profile.role === 'admin' ? '행정사' : '행정사'}</p>
+              <p className="text-sm text-neutral-500 dark:text-neutral-400">
+                행정사
+              </p>
             </div>
           </div>
 

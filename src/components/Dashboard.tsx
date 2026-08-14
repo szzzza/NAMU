@@ -76,6 +76,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
   const [stats, setStats] = useState({
     totalCustomers: 0,
+    monthlyCustomers: 0,
     activeTasks: 0,
     completedTasks: 0,
     revenue: 0
@@ -281,8 +282,10 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       viewableCustomers = customers.filter(c => ownCustomerKeys.includes(`${c.name}_${c.contact}`));
     }
 
+    const monthlyCount = viewableCustomers.filter(c => c.createdAt && c.createdAt.startsWith(selectedMonth)).length;
+
     // Update stats
-    setStats(prev => ({ ...prev, totalCustomers: viewableCustomers.length }));
+    setStats(prev => ({ ...prev, totalCustomers: viewableCustomers.length, monthlyCustomers: monthlyCount }));
     
     // Filter expiring visas
     const threeMonthsFromNow = new Date();
@@ -296,7 +299,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     ).sort((a, b) => new Date(a.visaExpiryDate!).getTime() - new Date(b.visaExpiryDate!).getTime());
     
     setExpiringVisas(expiring);
-  }, [customers, allTasks, profile, dashboardSettings.visaExpiryMonths]);
+  }, [customers, allTasks, profile, dashboardSettings.visaExpiryMonths, selectedMonth]);
 
   useEffect(() => {
     const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
@@ -311,7 +314,12 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     // Admin revenue calculation always uses all tasks, while others only see zero or don't see the card anyway. Wait, the card is adminOnly.
     const revenueTasks = profile.role === 'admin' ? allTasks : viewableTasks;
     const monthlyRevenueTasks = revenueTasks.filter(t => t.contractDate && t.contractDate.startsWith(selectedMonth));
-    const revenue = monthlyRevenueTasks.reduce((acc, t) => acc + (t.isDownPaymentPaid ? t.downPayment : 0) + (t.isBalancePaid ? t.balance : 0), 0);
+    const revenue = monthlyRevenueTasks.reduce((acc, t) => {
+      const dp = t.isDownPaymentPaid ? (t.downPayment || 0) : 0;
+      const bal = t.isBalancePaid ? (t.balance || 0) : 0;
+      const itemizedPaid = t.itemizedFees?.reduce((sum, item) => sum + ((item.isPaid || item.date) ? (item.amount || 0) : 0), 0) || 0;
+      return acc + dp + bal + itemizedPaid;
+    }, 0);
     
     setStats(prev => ({ ...prev, activeTasks: active, completedTasks: completed, revenue }));
 
@@ -417,6 +425,13 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
         if (t.isBalancePaid && (!t.balanceDate || t.balanceDate.startsWith(selectedMonth))) {
           thisMonthPayment += t.balance || 0;
         }
+        if (t.itemizedFees) {
+          t.itemizedFees.forEach(item => {
+            if ((item.isPaid || item.date) && (!item.date || item.date.startsWith(selectedMonth))) {
+              thisMonthPayment += item.amount || 0;
+            }
+          });
+        }
         incentiveAmount += thisMonthPayment * incentiveRate;
       }
     });
@@ -425,17 +440,28 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   }, [allTasks, profile, selectedMonth]);
 
   const cards = [
-    { label: '전체 고객', value: stats.totalCustomers, icon: Users, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-900/20' },
-    { label: '진행 중 업무', value: stats.activeTasks, icon: Briefcase, color: 'text-orange-600 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-900/20' },
-    { label: '월간 완료 업무', value: stats.completedTasks, icon: CheckCircle2, color: 'text-emerald-500 dark:text-emerald-400', bg: 'bg-emerald-50 dark:bg-emerald-900/20' },
-    { label: '월간 총 수임료(수납액)', value: formatCurrency(stats.revenue), icon: TrendingUp, color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-900/20', adminOnly: true },
-    { label: '월간 예상 급여액', value: isSalaryHidden ? '***' : formatCurrency(expectedSalary), icon: Coins, color: 'text-indigo-600 dark:text-indigo-400', bg: 'bg-indigo-50 dark:bg-indigo-900/20', hideForAdmin: true },
+    { id: 'totalCustomers', label: '전체 고객', value: stats.totalCustomers, icon: Users, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-900/20' },
+    { id: 'monthlyCustomers', label: '월간 고객', value: stats.monthlyCustomers, icon: Users, color: 'text-teal-600 dark:text-teal-400', bg: 'bg-teal-50 dark:bg-teal-900/20' },
+    { id: 'activeTasks', label: '진행 중 업무', value: stats.activeTasks, icon: Briefcase, color: 'text-orange-600 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-900/20' },
+    { id: 'completedTasks', label: '월간 완료 업무', value: stats.completedTasks, icon: CheckCircle2, color: 'text-emerald-500 dark:text-emerald-400', bg: 'bg-emerald-50 dark:bg-emerald-900/20' },
+    { id: 'revenue', label: '월간 총 수임료(수납액)', value: formatCurrency(stats.revenue), icon: TrendingUp, color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-900/20' },
+    { id: 'expectedSalary', label: '월간 예상 급여액', value: isSalaryHidden ? '***' : formatCurrency(expectedSalary), icon: Coins, color: 'text-indigo-600 dark:text-indigo-400', bg: 'bg-indigo-50 dark:bg-indigo-900/20' },
   ];
 
   const visibleCards = cards.filter(card => {
-    if (card.adminOnly && profile.role !== 'admin') return false;
-    if (card.hideForAdmin && profile.role === 'admin') return false;
-    return true;
+    if (card.id === 'monthlyCustomers') return false;
+    
+    // If permissions explicitly has settings for dashboardCards, use it.
+    if (profile.permissions?.dashboardCards && typeof profile.permissions.dashboardCards[card.id] === 'boolean') {
+      return profile.permissions.dashboardCards[card.id];
+    }
+    
+    // Otherwise, use the user's role-based defaults:
+    if (profile.role === 'admin') {
+      return ['totalCustomers', 'activeTasks', 'completedTasks', 'revenue'].includes(card.id);
+    } else {
+      return ['totalCustomers', 'activeTasks', 'completedTasks'].includes(card.id);
+    }
   });
 
   const handleOpenAnnouncementModal = (announcement?: Announcement) => {
@@ -528,31 +554,63 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
       {/* Stats Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
-        {visibleCards.map((card, i) => (
-          <div key={i} className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-shadow relative group">
-            {card.label === '월간 예상 급여액' && (
-              <button 
-                onClick={toggleSalaryVisibility}
-                className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 transition-colors rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 focus:outline-none"
-              >
-                {isSalaryHidden ? <EyeOff size={16} /> : <Eye size={16} />}
-              </button>
-            )}
-            <div className="flex items-center justify-between mb-4">
-              <div className={cn("p-3 rounded-xl", card.bg)}>
-                <card.icon className={card.color} size={24} />
+        {visibleCards.map((card, i) => {
+          if (card.id === 'totalCustomers') {
+            return (
+              <div key={i} className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-shadow relative group">
+                <div className="flex items-center justify-between mb-4">
+                  <div className={cn("p-3 rounded-xl", card.bg)}>
+                    <card.icon className={card.color} size={24} />
+                  </div>
+                  {expiringVisas.length > 0 ? (
+                    <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-900/20 px-2.5 py-1 rounded-full flex items-center gap-1 animate-pulse">
+                      <AlertCircle size={12} /> 만료예정 {expiringVisas.length}
+                    </span>
+                  ) : (
+                    <span className="text-xs font-bold text-emerald-500 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-1 rounded-full">
+                      정상
+                    </span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-4 divide-x divide-neutral-200 dark:divide-neutral-800">
+                  {/* Left: 전체 고객 */}
+                  <div className="flex flex-col">
+                    <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">전체 고객</p>
+                    <h3 className="text-2xl font-bold mt-1 dark:text-white">{stats.totalCustomers}</h3>
+                  </div>
+
+                  {/* Right: 등록고객 */}
+                  <div className="flex flex-col pl-4">
+                    <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">등록고객</p>
+                    <h3 className="text-2xl font-bold mt-1 dark:text-white">{stats.monthlyCustomers}</h3>
+                  </div>
+                </div>
               </div>
-              {card.label === '전체 고객' && expiringVisas.length > 0 && (
-                <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-900/20 px-2 py-1 rounded-full flex items-center gap-1 animate-pulse">
-                  <AlertCircle size={12} /> 만료예정 {expiringVisas.length}
-                </span>
+            );
+          }
+
+          return (
+            <div key={i} className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-shadow relative group">
+              {card.label === '월간 예상 급여액' && (
+                <button 
+                  onClick={toggleSalaryVisibility}
+                  className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 transition-colors rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 focus:outline-none"
+                >
+                  {isSalaryHidden ? <EyeOff size={16} /> : <Eye size={16} />}
+                </button>
               )}
-              {card.label !== '전체 고객' && card.label !== '월간 예상 급여액' && <span className="text-xs font-bold text-emerald-500 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-1 rounded-full">+12%</span>}
+              <div className="flex items-center justify-between mb-4">
+                <div className={cn("p-3 rounded-xl", card.bg)}>
+                  <card.icon className={card.color} size={24} />
+                </div>
+                {card.label !== '월간 예상 급여액' && <span className="text-xs font-bold text-emerald-500 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/20 px-2 py-1 rounded-full">+12%</span>}
+              </div>
+              <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">{card.label}</p>
+              <h3 className="text-2xl font-bold mt-1 dark:text-white">{card.value}</h3>
             </div>
-            <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">{card.label}</p>
-            <h3 className="text-2xl font-bold mt-1 dark:text-white">{card.value}</h3>
-          </div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Announcements Section */}

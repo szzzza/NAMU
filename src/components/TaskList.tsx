@@ -10,6 +10,7 @@ import {
   uploadFileToDrive,
   deleteFileFromDrive,
   renameDriveFolder,
+  renameDriveFile,
   ensureCustomerFolder,
 } from "../services/googleApiService";
 import {
@@ -38,6 +39,7 @@ import {
   Briefcase,
   Calendar,
   CheckCircle2,
+  Check,
   Clock,
   AlertCircle,
   ChevronRight,
@@ -75,6 +77,7 @@ import Toast from "./Toast";
 import ImageViewerModal from "./ImageViewerModal";
 import ResidenceProviderModal from "./ResidenceProviderModal";
 import IdentityGuarantorModal from "./IdentityGuarantorModal";
+import { JobSearchInfoSection } from "./JobSearchInfoSection";
 import SearchableSelect from "./SearchableSelect";
 import DelegationContractModal from "./DelegationContractModal";
 import IntegratedApplicationModal from "./IntegratedApplicationModal";
@@ -443,6 +446,7 @@ export default function TaskList({
   const [searchTerm, setSearchTerm] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isReadOnly, setIsReadOnly] = useState(false);
+  const [isFeeEditing, setIsFeeEditing] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
   const [saveConfirm, setSaveConfirm] = useState(false);
@@ -507,6 +511,7 @@ export default function TaskList({
   }>({ passport: null, alien_registration_card: null });
 
   const [passportFile, setPassportFile] = useState<File | null>(null);
+  const [checklistFile, setChecklistFile] = useState<File | null>(null);
   const [isOcrAnalyzing, setIsOcrAnalyzing] = useState(false);
   const [ocrStep, setOcrStep] = useState("");
   const [ocrProgress, setOcrProgress] = useState(0);
@@ -665,6 +670,8 @@ export default function TaskList({
     }
   };
   const [isSaving, setIsSaving] = useState(false);
+  const [editingFileId, setEditingFileId] = useState<string | null>(null);
+  const [editingFileName, setEditingFileName] = useState<string>("");
 
   const [transferMessage, setTransferMessage] = useState("");
   const [selectedTransferStaffId, setSelectedTransferStaffId] = useState("");
@@ -865,6 +872,7 @@ export default function TaskList({
     nationalityId: "",
     job: "",
     annualIncome: "",
+    isJobSeeker: false,
     schoolStatus: "none",
     schoolType: "accredited",
     workplace: "",
@@ -882,6 +890,7 @@ export default function TaskList({
     downPaymentDate: "",
     isBalancePaid: false,
     balanceDate: "",
+    itemizedFees: [],
     assignedStaffId: profile.uid,
     schedules: [],
     description: "",
@@ -1087,6 +1096,7 @@ export default function TaskList({
               nationality: matchedCust.nationality || prev.nationality,
               job: matchedCust.job || prev.job,
               annualIncome: matchedCust.annualIncome || prev.annualIncome,
+              isJobSeeker: matchedCust.isJobSeeker !== undefined ? matchedCust.isJobSeeker : prev.isJobSeeker,
               schoolStatus: matchedCust.schoolStatus || prev.schoolStatus,
               schoolType: matchedCust.schoolType || prev.schoolType,
               workplace: matchedCust.workplace || prev.workplace,
@@ -1132,6 +1142,7 @@ export default function TaskList({
                 nationality: matchedCust.nationality || prev.nationality,
                 job: matchedCust.job || prev.job,
                 annualIncome: matchedCust.annualIncome || prev.annualIncome,
+                isJobSeeker: matchedCust.isJobSeeker !== undefined ? matchedCust.isJobSeeker : prev.isJobSeeker,
                 schoolStatus: matchedCust.schoolStatus || prev.schoolStatus,
                 schoolType: matchedCust.schoolType || prev.schoolType,
                 workplace: matchedCust.workplace || prev.workplace,
@@ -1373,6 +1384,7 @@ export default function TaskList({
       nationality: candidate.nationality || prev.nationality,
       job: candidate.job || prev.job,
       annualIncome: candidate.annualIncome || prev.annualIncome,
+      isJobSeeker: candidate.isJobSeeker !== undefined ? candidate.isJobSeeker : prev.isJobSeeker,
       schoolStatus: candidate.schoolStatus || prev.schoolStatus,
       schoolType: candidate.schoolType || prev.schoolType,
       workplace: candidate.workplace || prev.workplace,
@@ -1545,6 +1557,48 @@ export default function TaskList({
     }
   };
 
+  const handleSaveRename = async (file: any, isPending: boolean, originalIndex?: number) => {
+    if (!editingFileName.trim()) return;
+
+    const lastDotIndex = file.name.lastIndexOf(".");
+    const ext = lastDotIndex !== -1 ? file.name.substring(lastDotIndex) : "";
+    let newBaseName = editingFileName.trim();
+    if (newBaseName.endsWith(ext) && ext) {
+      newBaseName = newBaseName.substring(0, newBaseName.length - ext.length);
+    }
+    const finalNewName = `${newBaseName}${ext}`;
+
+    if (isPending && originalIndex !== undefined) {
+      setPendingFiles((prev) => {
+        const updated = [...prev];
+        updated[originalIndex] = {
+          ...updated[originalIndex],
+          name: finalNewName,
+        };
+        return updated;
+      });
+      setToast({ message: "대기 파일명이 변경되었습니다.", type: "success" });
+    } else if (file.id) {
+      try {
+        setIsSaving(true);
+        if (file.driveFileId) {
+          await renameDriveFile(file.driveFileId, finalNewName);
+        }
+        await updateDoc(doc(db, "task_files", file.id), {
+          name: finalNewName,
+        });
+        setToast({ message: "파일명이 정상적으로 변경되었습니다.", type: "success" });
+      } catch (err: any) {
+        console.error("Failed to rename file:", err);
+        setToast({ message: err.message || "파일명 변경 중 오류가 발생했습니다.", type: "error" });
+      } finally {
+        setIsSaving(false);
+      }
+    }
+    setEditingFileId(null);
+    setEditingFileName("");
+  };
+
   const handleFileDownload = async (file: any, forceDownload = false) => {
     if (!forceDownload) {
       const viewUrl =
@@ -1660,6 +1714,7 @@ export default function TaskList({
   const handleOpenModal = async (task?: Task, readOnly: boolean = false) => {
     setPendingFiles([]);
     setIsReadOnly(readOnly);
+    setIsFeeEditing(false);
     clearOcrTemporaryState();
     if (task) {
       setSelectedTask(task);
@@ -1667,6 +1722,7 @@ export default function TaskList({
     } else {
       setSelectedTask(null);
       setPassportFile(null);
+      setChecklistFile(null);
       setAlienRegistrationCardFile(null);
       const defaultType = "출입국(VISA)";
       const serialNumber = await generateSerialNumber(defaultType, true);
@@ -1692,6 +1748,7 @@ export default function TaskList({
         nationality: "",
         job: "",
         annualIncome: "",
+        isJobSeeker: false,
         schoolStatus: "none",
         schoolType: "accredited",
         workplace: "",
@@ -1720,11 +1777,13 @@ export default function TaskList({
   const handleCloseModal = () => {
     setPendingFiles([]);
     setPassportFile(null);
+    setChecklistFile(null);
     setAlienRegistrationCardFile(null);
     setCurrentDriveFolderId(null);
     setSaveConfirm(false);
     setIsModalOpen(false);
     setIsCancelConfirmOpen(false);
+    setIsFeeEditing(false);
     clearOcrTemporaryState();
   };
 
@@ -1732,9 +1791,12 @@ export default function TaskList({
     // If we are currently editing an existing task, go back to read-only view
     if (selectedTask && !isReadOnly) {
       setIsReadOnly(true);
+      setIsFeeEditing(false);
       setFormData(selectedTask); // Reset form data to original task values
       return;
     }
+
+    setIsFeeEditing(false);
 
     // If it's a new task registration and there are pending files or a folder was created
     if (!selectedTask && (pendingFiles.length > 0 || currentDriveFolderId)) {
@@ -2731,6 +2793,7 @@ export default function TaskList({
             nationality: getMergedValue(savedData.nationality, existingData?.nationality),
             job: getMergedValue(savedData.job, existingData?.job),
             annualIncome: getMergedValue(savedData.annualIncome, existingData?.annualIncome),
+            isJobSeeker: getMergedValue(savedData.isJobSeeker, existingData?.isJobSeeker || false),
             schoolStatus: getMergedValue(savedData.schoolStatus, existingData?.schoolStatus || "none"),
             schoolType: getMergedValue(savedData.schoolType, existingData?.schoolType || "accredited"),
             workplace: getMergedValue(savedData.workplace, existingData?.workplace),
@@ -2806,6 +2869,45 @@ export default function TaskList({
               );
             }
           }
+
+          // Checklist file upload handling
+          if (checklistFile) {
+            try {
+              const today = format(new Date(), "yyMMdd");
+              const customerName = formData.customerName || "알수없음";
+              const lastDotIndex = checklistFile.name.lastIndexOf(".");
+              const ext = lastDotIndex !== -1 ? checklistFile.name.substring(lastDotIndex) : "";
+              const finalFileName = `${today}_${customerName}_체크리스트${ext}`;
+              
+              const uploadFileObj = new File([checklistFile], finalFileName, { type: checklistFile.type });
+              
+              const driveFile = await uploadFileToDrive(
+                uploadFileObj,
+                "업무 제출서류",
+                customerName,
+                undefined,
+                undefined,
+                `${today}_신규업무`
+              );
+              
+              if (driveFile.id && taskId) {
+                // Save to task_files
+                await addDoc(collection(db, "task_files"), {
+                  taskId,
+                  name: uploadFileObj.name,
+                  size: uploadFileObj.size,
+                  type: uploadFileObj.type,
+                  data: driveFile.webViewLink || "",
+                  driveFileId: driveFile.id,
+                  uploadedById: profile.uid,
+                  uploadedByName: profile.displayName,
+                  uploadedAt: new Date().toISOString(),
+                });
+              }
+            } catch (err) {
+              console.error("Failed to upload checklist file during task submit:", err);
+            }
+          }
         } catch (err) {
           console.error("Failed to register/update customer:", err);
         }
@@ -2813,6 +2915,7 @@ export default function TaskList({
 
       setPendingFiles([]);
       setPassportFile(null);
+      setChecklistFile(null);
       setAlienRegistrationCardFile(null);
       setCurrentDriveFolderId(null);
       setSaveConfirm(false);
@@ -2938,6 +3041,90 @@ export default function TaskList({
     } catch (error) {
       console.error("Error restoring task:", error);
       setToast({ message: "업무 복구 중 오류가 발생했습니다.", type: "error" });
+    }
+  };
+
+  const addItemizedFee = () => {
+    const newItem = {
+      id: crypto.randomUUID(),
+      label: "",
+      amount: 0,
+      isPaid: false,
+      date: "",
+    };
+    const currentItemized = [...(formData.itemizedFees || []), newItem];
+    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+    const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
+
+    setFormData({
+      ...formData,
+      itemizedFees: currentItemized,
+      balance: balanceVal,
+    });
+  };
+
+  const removeItemizedFee = (id: string) => {
+    const currentItemized = (formData.itemizedFees || []).filter((item) => item.id !== id);
+    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+    const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
+
+    setFormData({
+      ...formData,
+      itemizedFees: currentItemized,
+      balance: balanceVal,
+    });
+  };
+
+  const updateItemizedFeeItem = (id: string, updates: Partial<{ label: string; amount: number; isPaid: boolean; date: string }>) => {
+    const currentItemized = (formData.itemizedFees || []).map((item) => {
+      if (item.id === id) {
+        const updated = { ...item, ...updates };
+        if (updates.date !== undefined) {
+          updated.isPaid = !!updates.date;
+        }
+        return updated;
+      }
+      return item;
+    });
+    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+    const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
+
+    setFormData({
+      ...formData,
+      itemizedFees: currentItemized,
+      balance: balanceVal,
+    });
+  };
+
+  const handleSaveFee = async () => {
+    if (!selectedTask) return;
+    try {
+      await updateDoc(doc(db, "tasks", selectedTask.id), {
+        totalFee: formData.totalFee || 0,
+        downPayment: formData.downPayment || 0,
+        downPaymentDate: formData.downPaymentDate || "",
+        isDownPaymentPaid: !!formData.downPaymentDate,
+        itemizedFees: formData.itemizedFees || [],
+        balance: formData.balance || 0,
+        balanceDate: formData.balanceDate || "",
+        isBalancePaid: !!formData.balanceDate,
+      });
+      setSelectedTask((prev) => prev ? ({
+        ...prev,
+        totalFee: formData.totalFee || 0,
+        downPayment: formData.downPayment || 0,
+        downPaymentDate: formData.downPaymentDate || "",
+        isDownPaymentPaid: !!formData.downPaymentDate,
+        itemizedFees: formData.itemizedFees || [],
+        balance: formData.balance || 0,
+        balanceDate: formData.balanceDate || "",
+        isBalancePaid: !!formData.balanceDate,
+      } as Task) : null);
+      setIsFeeEditing(false);
+      setToast({ message: "수임료 정보가 저장되었습니다.", type: "success" });
+    } catch (err) {
+      console.error("Failed to save fee information:", err);
+      setToast({ message: "수임료 정보 저장에 실패했습니다.", type: "error" });
     }
   };
 
@@ -5608,11 +5795,28 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           animate={{ opacity: 1, height: "auto" }}
                           className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-5 p-6 bg-amber-50/40 dark:bg-amber-900/10 rounded-3xl border border-amber-100/60 dark:border-amber-900/30"
                         >
-                          <div className="md:col-span-2 flex items-center gap-2 mb-2">
-                            <div className="w-1.5 h-1.5 bg-amber-500 rounded-full" />
-                            <span className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-widest">
-                              외국인 체류 정보
-                            </span>
+                          <div className="md:col-span-2 flex items-center justify-between mb-2">
+                            <div className="flex items-center gap-2">
+                              <div className="w-1.5 h-1.5 bg-amber-500 rounded-full" />
+                              <span className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-widest">
+                                외국인 체류 정보
+                              </span>
+                            </div>
+                            <label className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-400 cursor-pointer select-none">
+                              <input
+                                disabled={formData.isDeleted || isReadOnly}
+                                type="checkbox"
+                                checked={formData.isJobSeeker || false}
+                                onChange={(e) =>
+                                  setFormData((prev) => ({
+                                    ...prev,
+                                    isJobSeeker: e.target.checked,
+                                  }))
+                                }
+                                className="w-4 h-4 rounded border-amber-300 dark:border-amber-700 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                              />
+                              구직자 등록
+                            </label>
                           </div>
 
                           <div
@@ -6295,6 +6499,21 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             </button>
                           </div>
                         </motion.div>
+                      )}
+                      {formData.customerType === "foreigner" && formData.isJobSeeker && (
+                        <JobSearchInfoSection
+                          jobSearchInfo={formData.jobSearchInfo}
+                          onChange={(info) =>
+                            setFormData((prev) => ({
+                              ...prev,
+                              jobSearchInfo: info,
+                            }))
+                          }
+                          isReadOnly={isReadOnly}
+                          customerName={formData.customerName}
+                          checklistFile={checklistFile}
+                          onChecklistFileChange={setChecklistFile}
+                        />
                       )}
                     </div>
                   </div>
@@ -7426,40 +7645,101 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 getFileSortScore(a.f) - getFileSortScore(b.f),
                             );
                           return pendingWithIndex.map(
-                            ({ f: file, idx: originalIndex }, index) => (
-                              <div
-                                key={`pending-${originalIndex}`}
-                                className="flex items-center justify-between p-3 bg-blue-50/50 dark:bg-blue-900/10 rounded-xl border border-blue-100 dark:border-blue-800"
-                              >
-                                <div className="flex items-center gap-3 overflow-hidden">
-                                  <span className="text-xs font-bold text-blue-500 shrink-0">
-                                    {index + 1}
-                                  </span>
-                                  <FileText
-                                    size={16}
-                                    className="text-blue-400 shrink-0"
-                                  />
-                                  <span className="text-sm font-medium truncate dark:text-white">
-                                    {file.name}
-                                  </span>
-                                  <span className="text-xs text-neutral-400 shrink-0">
-                                    ({Math.round(file.size / 1024)} KB)
-                                  </span>
-                                  <span className="text-[10px] bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 px-1.5 py-0.5 rounded font-bold shrink-0">
-                                    대기 중
-                                  </span>
-                                </div>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    handleFileDelete("", originalIndex)
-                                  }
-                                  className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-500 transition-all"
+                            ({ f: file, idx: originalIndex }, index) => {
+                              const isEditing = editingFileId === `pending-${originalIndex}`;
+                              return (
+                                <div
+                                  key={`pending-${originalIndex}`}
+                                  className="flex items-center justify-between p-3 bg-blue-50/50 dark:bg-blue-900/10 rounded-xl border border-blue-100 dark:border-blue-800"
                                 >
-                                  <X size={14} />
-                                </button>
-                              </div>
-                            ),
+                                  <div className="flex items-center gap-3 overflow-hidden flex-1 mr-2">
+                                    <span className="text-xs font-bold text-blue-500 shrink-0">
+                                      {index + 1}
+                                    </span>
+                                    <FileText
+                                      size={16}
+                                      className="text-blue-400 shrink-0"
+                                    />
+                                    {isEditing ? (
+                                      <div className="flex items-center gap-1.5 flex-1 max-w-[250px] md:max-w-[400px]">
+                                        <input
+                                          type="text"
+                                          value={editingFileName}
+                                          onChange={(e) => setEditingFileName(e.target.value)}
+                                          className="text-sm font-medium bg-white dark:bg-neutral-800 border border-blue-400 dark:border-blue-500 focus:outline-none px-2 py-0.5 rounded-lg w-full dark:text-white"
+                                          autoFocus
+                                          onKeyDown={(e) => {
+                                            if (e.key === "Enter") {
+                                              handleSaveRename(file, true, originalIndex);
+                                            } else if (e.key === "Escape") {
+                                              setEditingFileId(null);
+                                              setEditingFileName("");
+                                            }
+                                          }}
+                                        />
+                                        <button
+                                          type="button"
+                                          onClick={() => handleSaveRename(file, true, originalIndex)}
+                                          className="p-1 text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded transition-colors"
+                                          title="확인"
+                                        >
+                                          <Check size={14} />
+                                        </button>
+                                        <button
+                                          type="button"
+                                          onClick={() => {
+                                            setEditingFileId(null);
+                                            setEditingFileName("");
+                                          }}
+                                          className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded transition-colors"
+                                          title="취소"
+                                        >
+                                          <X size={14} />
+                                        </button>
+                                      </div>
+                                    ) : (
+                                      <span className="text-sm font-medium truncate dark:text-white">
+                                        {file.name}
+                                      </span>
+                                    )}
+                                    {!isEditing && (
+                                      <span className="text-xs text-neutral-400 shrink-0">
+                                        ({Math.round(file.size / 1024)} KB)
+                                      </span>
+                                    )}
+                                    <span className="text-[10px] bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 px-1.5 py-0.5 rounded font-bold shrink-0">
+                                      대기 중
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {!isEditing && (
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingFileId(`pending-${originalIndex}`);
+                                          const lastDot = file.name.lastIndexOf(".");
+                                          setEditingFileName(lastDot !== -1 ? file.name.substring(0, lastDot) : file.name);
+                                        }}
+                                        className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all"
+                                        title="파일명 변경"
+                                      >
+                                        <Edit2 size={14} />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        handleFileDelete("", originalIndex)
+                                      }
+                                      className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-500 transition-all"
+                                      title="삭제"
+                                    >
+                                      <X size={14} />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            }
                           );
                         })()}
 
@@ -7527,56 +7807,116 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             ...sortedTaskFiles,
                             ...commonFilesList,
                           ];
-                          return allFilesToRender.map((file, index) => (
-                            <div
-                              key={file.id}
-                              className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl border border-neutral-100 dark:border-neutral-700"
-                            >
-                              <div className="flex items-center gap-3 overflow-hidden">
-                                <span className="text-xs font-bold text-neutral-400 shrink-0">
-                                  {pendingFiles.length + index + 1}
-                                </span>
-                                <FileText
-                                  size={16}
-                                  className="text-neutral-400 shrink-0"
-                                />
-                                <span
-                                  className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors"
-                                  onClick={() =>
-                                    handleFileDownload(file, false)
-                                  }
-                                >
-                                  {file.name}
-                                </span>
-                                <span className="text-xs text-neutral-400 shrink-0">
-                                  ({Math.round(file.size / 1024)} KB)
-                                </span>
-                                {file.isCommonDoc && (
-                                  <span className="text-[10px] bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 rounded border border-emerald-100 dark:border-emerald-800 font-bold shrink-0">
-                                    공통서류 v{file.version || 1}
+                          return allFilesToRender.map((file, index) => {
+                            const isEditing = editingFileId === file.id;
+                            return (
+                              <div
+                                key={file.id}
+                                className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl border border-neutral-100 dark:border-neutral-700"
+                              >
+                                <div className="flex items-center gap-3 overflow-hidden flex-1 mr-2">
+                                  <span className="text-xs font-bold text-neutral-400 shrink-0">
+                                    {pendingFiles.length + index + 1}
                                   </span>
-                                )}
-                              </div>
-                              <div className="flex items-center gap-1">
-                                <button
-                                  type="button"
-                                  onClick={() => handleFileDownload(file, true)}
-                                  className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all"
-                                >
-                                  <Download size={14} />
-                                </button>
-                                {!isReadOnly && !file.isCommonDoc && (
+                                  <FileText
+                                    size={16}
+                                    className="text-neutral-400 shrink-0"
+                                  />
+                                  {isEditing ? (
+                                    <div className="flex items-center gap-1.5 flex-1 max-w-[250px] md:max-w-[400px]">
+                                      <input
+                                        type="text"
+                                        value={editingFileName}
+                                        onChange={(e) => setEditingFileName(e.target.value)}
+                                        className="text-sm font-medium bg-white dark:bg-neutral-800 border border-blue-400 dark:border-blue-500 focus:outline-none px-2 py-0.5 rounded-lg w-full dark:text-white"
+                                        autoFocus
+                                        onKeyDown={(e) => {
+                                          if (e.key === "Enter") {
+                                            handleSaveRename(file, false);
+                                          } else if (e.key === "Escape") {
+                                            setEditingFileId(null);
+                                            setEditingFileName("");
+                                          }
+                                        }}
+                                      />
+                                      <button
+                                        type="button"
+                                        onClick={() => handleSaveRename(file, false)}
+                                        className="p-1 text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded transition-colors"
+                                        title="확인"
+                                      >
+                                        <Check size={14} />
+                                      </button>
+                                      <button
+                                        type="button"
+                                        onClick={() => {
+                                          setEditingFileId(null);
+                                          setEditingFileName("");
+                                        }}
+                                        className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded transition-colors"
+                                        title="취소"
+                                      >
+                                        <X size={14} />
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <span
+                                      className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors"
+                                      onClick={() =>
+                                        handleFileDownload(file, false)
+                                      }
+                                    >
+                                      {file.name}
+                                    </span>
+                                  )}
+                                  {!isEditing && (
+                                    <span className="text-xs text-neutral-400 shrink-0">
+                                      ({Math.round(file.size / 1024)} KB)
+                                    </span>
+                                  )}
+                                  {file.isCommonDoc && (
+                                    <span className="text-[10px] bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 rounded border border-emerald-100 dark:border-emerald-800 font-bold shrink-0">
+                                      공통서류 v{file.version || 1}
+                                    </span>
+                                  )}
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {!isEditing && !file.isCommonDoc && !isReadOnly && (
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingFileId(file.id);
+                                        const lastDot = file.name.lastIndexOf(".");
+                                        setEditingFileName(lastDot !== -1 ? file.name.substring(0, lastDot) : file.name);
+                                      }}
+                                      className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all"
+                                      title="파일명 변경"
+                                    >
+                                      <Edit2 size={14} />
+                                    </button>
+                                  )}
                                   <button
                                     type="button"
-                                    onClick={() => handleFileDelete(file.id)}
-                                    className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-500 transition-all"
+                                    onClick={() => handleFileDownload(file, true)}
+                                    className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all"
+                                    title="다운로드"
                                   >
-                                    <Trash2 size={14} />
+                                    <Download size={14} />
                                   </button>
-                                )}
+                                  {!isReadOnly && !file.isCommonDoc && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleFileDelete(file.id)}
+                                      className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-500 transition-all"
+                                      title="삭제"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )}
+                                </div>
                               </div>
-                            </div>
-                          ));
+                            );
+                          });
                         })()}
 
                         {taskFiles.length === 0 &&
@@ -7596,192 +7936,331 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
 
                   {/* Payment Info Section */}
-                  <div className="space-y-4">
-                    <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
-                      <Coins size={16} /> 수임료 정보
-                    </h4>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                      <div className="space-y-2 p-4 rounded-2xl bg-neutral-50/50 dark:bg-neutral-800/50">
-                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                          총 수임료 (₩)
-                        </label>
-                        <div className="relative">
-                          <input
-                            type="text"
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold dark:text-white disabled:opacity-70"
-                            value={formatWithCommas(formData.totalFee)}
-                            onFocus={(e) => e.target.select()}
-                            onChange={(e) => {
-                              const val = parseCommas(e.target.value);
-                              if (isNaN(val)) return;
-                              setFormData({
-                                ...formData,
-                                totalFee: val,
-                                balance: val - (formData.downPayment || 0),
-                              });
-                            }}
-                            placeholder="0"
-                          />
-                          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
-                            원
-                          </span>
+                  {(() => {
+                    const canEditFee = !formData.isDeleted && (!isReadOnly || isFeeEditing) && profile.role === "admin";
+                    return (
+                      <div className="space-y-4">
+                        <div className="flex items-center justify-between">
+                          <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
+                            <Coins size={16} /> 수임료 정보
+                          </h4>
+                          {!formData.isDeleted && profile.role === "admin" && (
+                            <div className="flex items-center gap-2">
+                              {isReadOnly ? (
+                                !isFeeEditing ? (
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsFeeEditing(true)}
+                                    className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
+                                  >
+                                    <Edit2 size={14} /> 수정
+                                  </button>
+                                ) : (
+                                  <>
+                                    <button
+                                      type="button"
+                                      onClick={addItemizedFee}
+                                      className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
+                                    >
+                                      <Plus size={14} /> 항목 추가
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={handleSaveFee}
+                                      className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm"
+                                    >
+                                      <Save size={14} /> 저장
+                                    </button>
+                                  </>
+                                )
+                              ) : (
+                                <button
+                                  type="button"
+                                  onClick={addItemizedFee}
+                                  className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
+                                >
+                                  <Plus size={14} /> 항목 추가
+                                </button>
+                              )}
+                            </div>
+                          )}
                         </div>
-                        <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold">
-                          {numberToKorean(formData.totalFee || 0)}
-                        </p>
-                      </div>
-                      <div className="space-y-2 p-4 rounded-2xl bg-neutral-50/50 dark:bg-neutral-800/50">
-                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                          계약금 (₩)
-                        </label>
-                        <div className="relative">
-                          <input
-                            type="text"
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold dark:text-white disabled:opacity-70"
-                            value={formatWithCommas(formData.downPayment)}
-                            onFocus={(e) => e.target.select()}
-                            onChange={(e) => {
-                              const val = parseCommas(e.target.value);
-                              if (isNaN(val)) return;
-                              const cappedVal = Math.min(
-                                val,
-                                formData.totalFee || 0,
-                              );
-                              setFormData({
-                                ...formData,
-                                downPayment: cappedVal,
-                                balance: (formData.totalFee || 0) - cappedVal,
-                              });
-                            }}
-                            placeholder="0"
-                          />
-                          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
-                            원
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold">
-                          {numberToKorean(formData.downPayment || 0)}
-                        </p>
-                        <div className="space-y-2 mt-2">
-                          <div className="relative">
-                            <DatePicker
-                              selected={parseDate(formData.downPaymentDate)}
-                              onChange={(date) => {
-                                const dateStr = date
-                                  ? format(date, "yyyy-MM-dd")
-                                  : "";
-                                setFormData({
-                                  ...formData,
-                                  downPaymentDate: dateStr,
-                                  isDownPaymentPaid: !!dateStr,
-                                });
-                                if (selectedTask) {
-                                  updateDoc(doc(db, "tasks", selectedTask.id), {
-                                    downPaymentDate: dateStr,
-                                    isDownPaymentPaid: !!dateStr,
-                                  }).catch((err) => {
-                                    console.error(
-                                      "Down payment update failed",
-                                      err,
-                                    );
-                                    handleFirestoreError(
-                                      err,
-                                      OperationType.UPDATE,
-                                      `tasks/${selectedTask.id}`,
-                                    );
-                                  });
-                                }
-                              }}
-                              dateFormat="yyyy-MM-dd"
-                              locale="ko"
-                              disabled={
-                                formData.isDeleted || profile.role !== "admin"
-                              }
-                              className="w-full text-[10px] p-2 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg outline-none dark:text-white"
-                              placeholderText="입금일자 선택"
-                            />
-                            {formData.downPaymentDate && (
-                              <CheckCircle2
-                                size={14}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 text-green-500"
-                              />
-                            )}
+                        <div className="space-y-4 p-5 rounded-2xl bg-neutral-50/50 dark:bg-neutral-800/50 border border-neutral-100 dark:border-neutral-700/50">
+                          {/* Row: 총 수임료 */}
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 first:pt-0">
+                            <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                              <div className="h-2 w-2 rounded-full bg-blue-500" />
+                              <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">총 수임료</span>
+                            </div>
+                            
+                            <div className="flex-1 max-w-md">
+                              <div className="relative">
+                                <input
+                                  type="text"
+                                  disabled={!canEditFee}
+                                  className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70"
+                                  value={formatWithCommas(formData.totalFee)}
+                                  onFocus={(e) => e.target.select()}
+                                  onChange={(e) => {
+                                    const val = parseCommas(e.target.value);
+                                    if (isNaN(val)) return;
+                                    const currentItemized = formData.itemizedFees || [];
+                                    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+                                    setFormData({
+                                      ...formData,
+                                      totalFee: val,
+                                      balance: Math.max(0, val - (formData.downPayment || 0) - sumItemized),
+                                    });
+                                  }}
+                                  placeholder="0"
+                                />
+                                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                                  원
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-1 pl-1">
+                                {numberToKorean(formData.totalFee || 0)}
+                              </p>
+                            </div>
+
+                            {/* Divider */}
+                            <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                            {/* Right slot - Information text */}
+                            <div className="flex-1 max-w-xs text-xs text-neutral-400 dark:text-neutral-500 pl-1 self-center">
+                              전체 계약 보수 총액
+                            </div>
+                          </div>
+
+                          <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
+
+                          {/* Row: 계약금 */}
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2">
+                            <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                              <div className="h-2 w-2 rounded-full bg-emerald-500" />
+                              <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">계약금</span>
+                            </div>
+
+                            <div className="flex-1 max-w-md">
+                              <div className="relative">
+                                <input
+                                  type="text"
+                                  disabled={!canEditFee}
+                                  className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70"
+                                  value={formatWithCommas(formData.downPayment)}
+                                  onFocus={(e) => e.target.select()}
+                                  onChange={(e) => {
+                                    const val = parseCommas(e.target.value);
+                                    if (isNaN(val)) return;
+                                    const cappedVal = Math.min(val, formData.totalFee || 0);
+                                    const currentItemized = formData.itemizedFees || [];
+                                    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+                                    setFormData({
+                                      ...formData,
+                                      downPayment: cappedVal,
+                                      balance: Math.max(0, (formData.totalFee || 0) - cappedVal - sumItemized),
+                                    });
+                                  }}
+                                  placeholder="0"
+                                />
+                                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                                  원
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold mt-1 pl-1">
+                                {numberToKorean(formData.downPayment || 0)}
+                              </p>
+                            </div>
+
+                            {/* Divider */}
+                            <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                            {/* Right slot - DatePicker */}
+                            <div className="flex-1 max-w-xs">
+                              <div className="relative">
+                                <DatePicker
+                                  selected={parseDate(formData.downPaymentDate)}
+                                  onChange={(date) => {
+                                    const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                                    setFormData({
+                                      ...formData,
+                                      downPaymentDate: dateStr,
+                                      isDownPaymentPaid: !!dateStr,
+                                    });
+                                  }}
+                                  dateFormat="yyyy-MM-dd"
+                                  locale="ko"
+                                  disabled={!canEditFee}
+                                  className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white"
+                                  placeholderText="입금일자 선택"
+                                />
+                                {formData.downPaymentDate && (
+                                  <CheckCircle2
+                                    size={14}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                                  />
+                                )}
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* Row: 항목별 금액 (itemizedFees) */}
+                          {formData.itemizedFees?.map((item) => (
+                            <div key={item.id} className="space-y-4">
+                              <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
+                              <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 relative group">
+                                <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                                  <div className="h-2 w-2 rounded-full bg-amber-500" />
+                                  <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                                    <input
+                                      type="text"
+                                      disabled={!canEditFee}
+                                      placeholder="항목명 (예: 중도금, 인지대)"
+                                      className="text-sm font-bold text-amber-700 dark:text-amber-400 bg-transparent border-b border-neutral-200 dark:border-neutral-700 focus:border-blue-500 outline-none pb-0.5 w-full placeholder:text-neutral-400 dark:placeholder:text-neutral-600"
+                                      value={item.label || ""}
+                                      onChange={(e) =>
+                                        updateItemizedFeeItem(item.id, {
+                                          label: e.target.value,
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="flex-1 max-w-md">
+                                  <div className="relative">
+                                    <input
+                                      type="text"
+                                      disabled={!canEditFee}
+                                      className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70"
+                                      value={formatWithCommas(item.amount)}
+                                      onFocus={(e) => e.target.select()}
+                                      onChange={(e) => {
+                                        const val = parseCommas(e.target.value);
+                                        if (isNaN(val)) return;
+                                        updateItemizedFeeItem(item.id, { amount: val });
+                                      }}
+                                      placeholder="0"
+                                    />
+                                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                                      원
+                                    </span>
+                                  </div>
+                                  <p className="text-[10px] text-amber-600 dark:text-amber-400 font-bold mt-1 pl-1">
+                                    {numberToKorean(item.amount || 0)}
+                                  </p>
+                                </div>
+
+                                {/* Divider */}
+                                <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                                {/* Right slot - DatePicker & Delete button */}
+                                <div className="flex-1 max-w-xs flex items-center gap-2">
+                                  <div className="relative flex-1">
+                                    <DatePicker
+                                      selected={parseDate(item.date)}
+                                      onChange={(date) => {
+                                        const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                                        updateItemizedFeeItem(item.id, {
+                                          date: dateStr,
+                                        });
+                                      }}
+                                      dateFormat="yyyy-MM-dd"
+                                      locale="ko"
+                                      disabled={!canEditFee}
+                                      className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white"
+                                      placeholderText="입금일자 선택"
+                                    />
+                                    {item.date && (
+                                      <CheckCircle2
+                                        size={14}
+                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                                      />
+                                    )}
+                                  </div>
+                                  {canEditFee && (
+                                    <button
+                                      type="button"
+                                      onClick={() => removeItemizedFee(item.id)}
+                                      className="text-neutral-400 hover:text-red-500 p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all shrink-0"
+                                      title="항목 삭제"
+                                    >
+                                      <Trash2 size={16} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            </div>
+                          ))}
+
+                          <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
+
+                          {/* Row: 잔금 */}
+                          <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 last:pb-0">
+                            <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                              <div className="h-2 w-2 rounded-full bg-blue-600" />
+                              <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">잔금</span>
+                            </div>
+
+                            <div className="flex-1 max-w-md">
+                              <div className="relative">
+                                <input
+                                  type="text"
+                                  disabled={!canEditFee}
+                                  className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70"
+                                  value={formatWithCommas(formData.balance)}
+                                  onFocus={(e) => e.target.select()}
+                                  onChange={(e) => {
+                                    const val = parseCommas(e.target.value);
+                                    if (isNaN(val)) return;
+                                    setFormData({ ...formData, balance: val });
+                                  }}
+                                  placeholder="0"
+                                />
+                                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                                  원
+                                </span>
+                              </div>
+                              <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-1 pl-1">
+                                {numberToKorean(formData.balance || 0)}
+                              </p>
+                            </div>
+
+                            {/* Divider */}
+                            <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                            {/* Right slot - DatePicker */}
+                            <div className="flex-1 max-w-xs">
+                              <div className="relative">
+                                <DatePicker
+                                  selected={parseDate(formData.balanceDate)}
+                                  onChange={(date) => {
+                                    const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                                    setFormData({
+                                      ...formData,
+                                      balanceDate: dateStr,
+                                      isBalancePaid: !!dateStr,
+                                    });
+                                  }}
+                                  dateFormat="yyyy-MM-dd"
+                                  locale="ko"
+                                  disabled={!canEditFee}
+                                  className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white"
+                                  placeholderText="입금일자 선택"
+                                />
+                                {formData.balanceDate && (
+                                  <CheckCircle2
+                                    size={14}
+                                    className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                                  />
+                                )}
+                              </div>
+                            </div>
                           </div>
                         </div>
                       </div>
-                      <div className="space-y-2 p-4 rounded-2xl bg-neutral-50/50 dark:bg-neutral-800/50">
-                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                          잔금 (₩)
-                        </label>
-                        <div className="relative">
-                          <input
-                            type="text"
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold dark:text-white disabled:opacity-70"
-                            value={formatWithCommas(formData.balance)}
-                            onFocus={(e) => e.target.select()}
-                            onChange={(e) => {
-                              const val = parseCommas(e.target.value);
-                              if (isNaN(val)) return;
-                              setFormData({ ...formData, balance: val });
-                            }}
-                            placeholder="0"
-                          />
-                          <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
-                            원
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold">
-                          {numberToKorean(formData.balance || 0)}
-                        </p>
-                        <div className="space-y-2 mt-2">
-                          <div className="relative">
-                            <DatePicker
-                              selected={parseDate(formData.balanceDate)}
-                              onChange={(date) => {
-                                const dateStr = date
-                                  ? format(date, "yyyy-MM-dd")
-                                  : "";
-                                setFormData({
-                                  ...formData,
-                                  balanceDate: dateStr,
-                                  isBalancePaid: !!dateStr,
-                                });
-                                if (selectedTask) {
-                                  updateDoc(doc(db, "tasks", selectedTask.id), {
-                                    balanceDate: dateStr,
-                                    isBalancePaid: !!dateStr,
-                                  }).catch((err) => {
-                                    console.error("Balance update failed", err);
-                                    handleFirestoreError(
-                                      err,
-                                      OperationType.UPDATE,
-                                      `tasks/${selectedTask.id}`,
-                                    );
-                                  });
-                                }
-                              }}
-                              dateFormat="yyyy-MM-dd"
-                              locale="ko"
-                              disabled={
-                                formData.isDeleted || profile.role !== "admin"
-                              }
-                              className="w-full text-[10px] p-2 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg outline-none dark:text-white"
-                              placeholderText="입금일자 선택"
-                            />
-                            {formData.balanceDate && (
-                              <CheckCircle2
-                                size={14}
-                                className="absolute right-2 top-1/2 -translate-y-1/2 text-green-500"
-                              />
-                            )}
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  </div>
+                    );
+                  })()}
 
                   <div className="h-px bg-neutral-100" />
 

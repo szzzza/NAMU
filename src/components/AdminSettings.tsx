@@ -1296,6 +1296,14 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
         adminSettings: true,
         "notification-settings": true,
       },
+      dashboardCards: {
+        totalCustomers: true,
+        monthlyCustomers: false,
+        activeTasks: true,
+        completedTasks: true,
+        revenue: true,
+        expectedSalary: false,
+      },
     },
     manager: {
       tasksViewMode: "all",
@@ -1316,6 +1324,14 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
         settings: true,
         adminSettings: false,
         "notification-settings": true,
+      },
+      dashboardCards: {
+        totalCustomers: true,
+        monthlyCustomers: true,
+        activeTasks: true,
+        completedTasks: true,
+        revenue: false,
+        expectedSalary: false,
       },
     },
     employee: {
@@ -1338,6 +1354,14 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
         adminSettings: false,
         "notification-settings": true,
       },
+      dashboardCards: {
+        totalCustomers: true,
+        monthlyCustomers: true,
+        activeTasks: true,
+        completedTasks: true,
+        revenue: false,
+        expectedSalary: false,
+      },
     },
   });
   const [roleSettingsFormData, setRoleSettingsFormData] = useState({
@@ -1359,6 +1383,14 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
       settings: true,
       adminSettings: false,
       "notification-settings": true,
+    } as Record<string, boolean>,
+    dashboardCards: {
+      totalCustomers: true,
+      monthlyCustomers: true,
+      activeTasks: true,
+      completedTasks: true,
+      revenue: false,
+      expectedSalary: false,
     } as Record<string, boolean>,
   });
 
@@ -4196,6 +4228,10 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
             user.permissions?.menus ||
             rolePermissions[user.role || "employee"]?.menus ||
             {},
+          dashboardCards:
+            user.permissions?.dashboardCards ||
+            rolePermissions[user.role || "employee"]?.dashboardCards ||
+            {},
         },
       });
     } else {
@@ -4218,6 +4254,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
           calendarViewMode:
             rolePermissions["employee"]?.calendarViewMode || "own",
           menus: rolePermissions["employee"]?.menus || {},
+          dashboardCards: rolePermissions["employee"]?.dashboardCards || {},
         },
       });
     }
@@ -4506,12 +4543,35 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
             mrzCode: suggestedMrzCode,
           });
         } else if (target === "taskChecklists") {
+          const headers = Object.keys(json[0] as object);
+
+          const findMatch = (headersList: string[], candidates: string[]) => {
+            const lowerCandidates = candidates.map(c => c.toLowerCase());
+            let match = headersList.find(h => lowerCandidates.includes(h.trim().toLowerCase()));
+            if (match) return match;
+            match = headersList.find(h => {
+              const hLower = h.toLowerCase();
+              return candidates.some(c => hLower.includes(c.toLowerCase()));
+            });
+            return match || "";
+          };
+
+          const suggestedCategory = findMatch(headers, ["카테고리", "category", "Category"]);
+          const suggestedTaskContent = findMatch(headers, ["업무내용", "taskContent", "Task Content", "업무", "Task"]);
+          const suggestedVisaCode = findMatch(headers, ["체류자격코드", "visaCode", "Visa Code", "체류자격", "비자코드", "visa_code"]);
+          const suggestedRequirements = findMatch(headers, ["요건목록", "requirements", "Requirements", "요건"]);
+          const suggestedRequiredDocuments = findMatch(headers, ["제출서류목록", "requiredDocuments", "Required Documents", "제출서류", "서류목록"]);
+          const suggestedMaxExtensionPeriod = findMatch(headers, ["최대연장기간", "maxExtensionPeriod", "Max Extension Period", "연장기간"]);
+          const suggestedDefaultFee = findMatch(headers, ["기본수임료", "defaultFee", "Default Fee", "수임료"]);
+
           setColumnMapping({
-            taskContent: "업무내용",
-            visaCode: "체류자격코드",
-            requirements: "요건목록",
-            requiredDocuments: "제출서류목록",
-            maxExtensionPeriod: "최대연장기간",
+            category: suggestedCategory || (headers.includes("카테고리") ? "카테고리" : ""),
+            taskContent: suggestedTaskContent || (headers.includes("업무내용") ? "업무내용" : ""),
+            visaCode: suggestedVisaCode || (headers.includes("체류자격코드") ? "체류자격코드" : ""),
+            requirements: suggestedRequirements || (headers.includes("요건목록") ? "요건목록" : ""),
+            requiredDocuments: suggestedRequiredDocuments || (headers.includes("제출서류목록") ? "제출서류목록" : ""),
+            maxExtensionPeriod: suggestedMaxExtensionPeriod || (headers.includes("최대연장기간") ? "최대연장기간" : ""),
+            defaultFee: suggestedDefaultFee || (headers.includes("기본수임료") ? "기본수임료" : ""),
           });
         }
 
@@ -4556,41 +4616,52 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
       }));
       filename = `업무내용_설정_${format(new Date(), "yyyyMMdd")}.xlsx`;
     } else if (target === "taskChecklists") {
-      data = taskChecklists.map((v) => ({
-        업무내용: v.taskContent,
-        체류자격코드: v.visaCode,
-        요건목록: (v.requirements || [])
-          .map((r) => {
-            let text = r.text;
-            if (r.requiredIfGroupId)
-              text = `[요건:${r.requiredIfGroupId}] ${text}`;
-            if (r.groupId) {
-              text = r.groupId.startsWith("+")
-                ? `[모두충족:${r.groupId.substring(1)}] ${text}`
-                : `[택일:${r.groupId}] ${text}`;
+      data = taskChecklists.map((v) => {
+        const formatItem = (r: ChecklistItem): string => {
+          let tags = "";
+          if (r.isHeader) {
+            tags += "[구분]";
+          }
+          if (r.requiredIfGroupId) {
+            tags += `[요건:${r.requiredIfGroupId}]`;
+          }
+          if (r.groupId) {
+            if (r.groupId.startsWith("+")) {
+              tags += `[모두충족:${r.groupId.substring(1)}]`;
+            } else {
+              tags += `[택일:${r.groupId}]`;
             }
-            if (r.description) text = `${text} (${r.description})`;
-            if (r.isMandatory) text = `${text} [필수]`;
-            return text;
-          })
-          .join("\n"),
-        제출서류목록: (v.requiredDocuments || [])
-          .map((d) => {
-            let text = d.text;
-            if (d.requiredIfGroupId)
-              text = `[요건:${d.requiredIfGroupId}] ${text}`;
-            if (d.groupId) {
-              text = d.groupId.startsWith("+")
-                ? `[모두충족:${d.groupId.substring(1)}] ${text}`
-                : `[택일:${d.groupId}] ${text}`;
-            }
-            if (d.description) text = `${text} (${d.description})`;
-            if (d.isMandatory) text = `${text} [필수]`;
-            return text;
-          })
-          .join("\n"),
-        최대연장기간: v.maxExtensionPeriod,
-      }));
+          }
+          if (r.isWrittenDoc) {
+            tags += "[작성서류]";
+          }
+          if (r.isAttachedDoc) {
+            tags += "[첨부서류]";
+          }
+          if (r.templateId) {
+            tags += `[서식:${r.templateId}]`;
+          }
+          
+          let line = tags ? `${tags} ${r.text}` : r.text;
+          if (r.description) {
+            line = `${line} (${r.description})`;
+          }
+          if (r.isMandatory) {
+            line = `${line} [필수]`;
+          }
+          return line;
+        };
+
+        return {
+          카테고리: v.category || "출입국(VISA)",
+          업무내용: v.taskContent,
+          체류자격코드: v.visaCode || "",
+          요건목록: (v.requirements || []).map(formatItem).join("\n"),
+          제출서류목록: (v.requiredDocuments || []).map(formatItem).join("\n"),
+          최대연장기간: v.maxExtensionPeriod || "",
+          기본수임료: v.defaultFee || 0,
+        };
+      });
       filename = `요건_및_제출서류_설정_${format(new Date(), "yyyyMMdd")}.xlsx`;
     }
 
@@ -5558,75 +5629,132 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
             row[columnMapping.taskContent] || "",
           ).trim();
           const visaCode = String(row[columnMapping.visaCode] || "").trim();
+          const category = String(row[columnMapping.category] || "출입국(VISA)").trim();
+          const maxExtensionPeriod = String(row[columnMapping.maxExtensionPeriod] || "").trim();
+          const defaultFeeVal = row[columnMapping.defaultFee];
+          const defaultFee = defaultFeeVal !== undefined && defaultFeeVal !== "" ? Number(defaultFeeVal) : undefined;
 
-          if (taskContent && visaCode) {
+          if (taskContent) {
             // Parse requirements and documents from string
+            const parseSingleLine = (lineStr: string, idx: number): ChecklistItem => {
+              let text = lineStr.trim();
+
+              let isHeader = false;
+              let isMandatory = false;
+              let isWrittenDoc = false;
+              let isAttachedDoc = false;
+              let groupId: string | undefined = undefined;
+              let requiredIfGroupId: string | undefined = undefined;
+              let templateId: string | undefined = undefined;
+              let description: string | undefined = undefined;
+
+              // 1. [구분] 또는 [헤더]
+              if (/\[(?:구분|헤더)\]/.test(text)) {
+                isHeader = true;
+                text = text.replace(/\[(?:구분|헤더)\]/g, "").trim();
+              }
+
+              // 2. [필수]
+              if (/\[필수\]/.test(text)) {
+                isMandatory = true;
+                text = text.replace(/\[필수\]/g, "").trim();
+              }
+
+              // 3. [작성서류]
+              if (/\[작성서류\]/.test(text)) {
+                isWrittenDoc = true;
+                text = text.replace(/\[작성서류\]/g, "").trim();
+              }
+
+              // 4. [첨부서류]
+              if (/\[첨부서류\]/.test(text)) {
+                isAttachedDoc = true;
+                text = text.replace(/\[첨부서류\]/g, "").trim();
+              }
+
+              // 5. [요건:그룹ID]
+              const reqMatch = text.match(/\[요건:([^\]]+)\]/);
+              if (reqMatch) {
+                requiredIfGroupId = reqMatch[1];
+                text = text.replace(/\[요건:[^\]]+\]/g, "").trim();
+              }
+
+              // 6. [택일:그룹ID] or [모두충족:그룹ID] or [그룹:그룹ID]
+              const groupMatch = text.match(/\[(?:택일|그룹|모두충족):([^\]]+)\]/);
+              if (groupMatch) {
+                const matchedTag = groupMatch[0];
+                const rawId = groupMatch[1];
+                if (matchedTag.includes("모두충족")) {
+                  groupId = "+" + rawId;
+                } else {
+                  groupId = rawId;
+                }
+                text = text.replace(/\[(?:택일|그룹|모두충족):[^\]]+\]/g, "").trim();
+              }
+
+              // 7. [서식:서식ID]
+              const templateMatch = text.match(/\[서식:([^\]]+)\]/);
+              if (templateMatch) {
+                templateId = templateMatch[1];
+                text = text.replace(/\[서식:[^\]]+\]/g, "").trim();
+              }
+
+              // 8. (설명)
+              const descMatch = text.match(/\(([^)]+)\)$/);
+              if (descMatch) {
+                description = descMatch[1];
+                text = text.substring(0, text.lastIndexOf(descMatch[0])).trim();
+              } else {
+                const generalDescMatch = text.match(/\(([^)]+)\)/);
+                if (generalDescMatch) {
+                  description = generalDescMatch[1];
+                  text = text.replace(generalDescMatch[0], "").trim();
+                }
+              }
+
+              text = text.replace(/\s+/g, " ").trim();
+
+              const item: ChecklistItem = {
+                id: `import_${idx}_${Date.now()}_${Math.random().toString(36).substr(2, 5)}`,
+                text,
+                isMandatory,
+              };
+              if (isHeader) item.isHeader = true;
+              if (isWrittenDoc) item.isWrittenDoc = true;
+              if (isAttachedDoc) item.isAttachedDoc = true;
+              if (groupId) item.groupId = groupId;
+              if (requiredIfGroupId) item.requiredIfGroupId = requiredIfGroupId;
+              if (templateId) item.templateId = templateId;
+              if (description) item.description = description;
+
+              return item;
+            };
+
             const parseItems = (str: string): ChecklistItem[] => {
               if (!str) return [];
               return str
                 .split("\n")
+                .map(line => line.trim())
                 .filter(Boolean)
-                .map((line, idx) => {
-                  let text = line.trim();
-                  const isMandatory = text.includes("[필수]");
-                  text = text.replace("[필수]", "").trim();
-
-                  let groupId = "";
-                  let requiredIfGroupId = "";
-
-                  // Parse [요건:ID]
-                  const reqMatch = text.match(/\[요건:([^\]]+)\]/);
-                  if (reqMatch) {
-                    requiredIfGroupId = reqMatch[1];
-                    text = text.replace(/\[요건:[^\]]+\]/, "").trim();
-                  }
-
-                  // Parse [택일:ID] or legacy [그룹:ID] or [모두충족:ID]
-                  const groupMatch = text.match(
-                    /\[(?:택일|그룹|모두충족):([^\]]+)\]/,
-                  );
-                  if (groupMatch) {
-                    groupId = groupMatch[1];
-                    const matchString = groupMatch[0];
-                    if (matchString.includes("모두충족:"))
-                      groupId = "+" + groupId;
-                    text = text
-                      .replace(/\[(?:택일|그룹|모두충족):[^\]]+\]/, "")
-                      .trim();
-                  }
-
-                  let description = "";
-                  const descMatch = text.match(/\(([^)]+)\)/);
-                  if (descMatch) {
-                    description = descMatch[1];
-                    text = text.replace(descMatch[0], "").trim();
-                  }
-
-                  return {
-                    id: `import_${idx}_${Date.now()}`,
-                    text,
-                    description,
-                    isMandatory,
-                    groupId: groupId || undefined,
-                    requiredIfGroupId: requiredIfGroupId || undefined,
-                  };
-                });
+                .map((line, idx) => parseSingleLine(line, idx));
             };
 
-            const checklistData = {
-              taskContent,
-              visaCode,
-              requirements: parseItems(
-                String(row[columnMapping.requirements] || ""),
-              ),
-              requiredDocuments: parseItems(
-                String(row[columnMapping.requiredDocuments] || ""),
-              ),
-              maxExtensionPeriod: String(
-                row[columnMapping.maxExtensionPeriod] || "",
-              ).trim(),
-              createdAt: new Date().toISOString(),
-            };
+            const checklistData = JSON.parse(
+              JSON.stringify({
+                category,
+                taskContent,
+                visaCode,
+                requirements: parseItems(
+                  String(row[columnMapping.requirements] || ""),
+                ),
+                requiredDocuments: parseItems(
+                  String(row[columnMapping.requiredDocuments] || ""),
+                ),
+                maxExtensionPeriod,
+                defaultFee,
+                createdAt: new Date().toISOString(),
+              })
+            );
             await addDoc(collection(db, "task_checklists"), checklistData);
           }
         }
@@ -5889,12 +6017,12 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                           "text-[10px] px-2 py-0.5 rounded-full font-bold",
                           user.role === "admin"
                             ? "bg-purple-100 dark:bg-purple-900/40 text-purple-700 dark:text-purple-400"
-                            : "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-400",
+                            : user.role === "manager"
+                              ? "bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-400"
+                              : "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-400",
                         )}
                       >
-                        {user.role === "admin"
-                          ? "행정사"
-                          : "행정사"}
+                        행정사
                       </span>
                     </td>
                     <td className="py-4 px-4 text-right">
@@ -8191,7 +8319,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                     <Shield size={16} /> 권한 설정
                   </label>
                   <div className="flex gap-2">
-                    {(["admin", "employee"] as UserRole[]).map(
+                    {(["admin", "manager", "employee"] as UserRole[]).map(
                       (role) => (
                         <button
                           key={role}
@@ -8207,17 +8335,21 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                             })
                           }
                           className={cn(
-                            "flex-1 py-3 rounded-xl border-2 font-bold transition-all text-sm",
+                            "flex-1 py-3 rounded-xl border-2 font-bold transition-all text-xs",
                             formData.role === role
                               ? role === "admin"
                                 ? "border-purple-600 bg-purple-50 dark:bg-purple-900/20 text-purple-600 dark:text-purple-400"
-                                : "border-blue-600 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
+                                : role === "manager"
+                                  ? "border-amber-600 bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400"
+                                  : "border-blue-600 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
                               : "border-neutral-100 dark:border-neutral-800 text-neutral-400 dark:text-neutral-500 hover:border-neutral-200 dark:hover:border-neutral-700",
                           )}
                         >
                           {role === "admin"
-                            ? "행정사"
-                            : "행정사"}
+                            ? "행정사 (대표)"
+                            : role === "manager"
+                              ? "행정사 (관리자)"
+                              : "행정사 (사원)"}
                         </button>
                       ),
                     )}
@@ -8272,33 +8404,37 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                   <X size={20} />
                 </button>
               </div>
-              <div className="p-6 space-y-6">
+              <div className="p-6 space-y-6 max-h-[50vh] overflow-y-auto pr-1">
                 <div>
                   <label className="block text-xs font-bold text-neutral-500 mb-2">
                     권한 (역할)
                   </label>
                   <div className="flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl">
-                    {["admin", "employee"].map((role) => (
+                    {["admin", "manager", "employee"].map((role) => (
                       <button
                         key={role}
                         type="button"
                         onClick={() =>
                           setSelectedRoleSetting(
-                            role as "admin" | "employee",
+                            role as "admin" | "manager" | "employee",
                           )
                         }
                         className={cn(
-                          "flex-1 py-1.5 text-xs font-bold rounded-lg transition-all",
+                          "flex-1 py-1.5 text-[11px] font-bold rounded-lg transition-all",
                           selectedRoleSetting === role
                             ? role === "admin"
                               ? "bg-white dark:bg-neutral-700 text-purple-600 dark:text-purple-400 shadow-sm"
-                              : "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                              : role === "manager"
+                                ? "bg-white dark:bg-neutral-700 text-amber-600 dark:text-amber-400 shadow-sm"
+                                : "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
                             : "text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300",
                         )}
                       >
                         {role === "admin"
-                          ? "행정사"
-                          : "행정사"}
+                          ? "행정사 (대표)"
+                          : role === "manager"
+                            ? "행정사 (관리자)"
+                            : "행정사 (사원)"}
                       </button>
                     ))}
                   </div>
@@ -8469,6 +8605,43 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                           </div>
                         )}
                       </div>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Dashboard Card Exposure Settings */}
+                <div className="space-y-3">
+                  <label className="block text-xs font-bold text-neutral-500">
+                    대시보드 카드 노출 설정
+                  </label>
+                  <div className="flex flex-col gap-2 mt-2 p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl space-y-1">
+                    {[
+                      { id: "totalCustomers", label: "전체 고객" },
+                      { id: "monthlyCustomers", label: "월간 고객" },
+                      { id: "activeTasks", label: "진행 중 업무" },
+                      { id: "completedTasks", label: "월간 완료 업무" },
+                      { id: "revenue", label: "월간 총 수임료" },
+                      { id: "expectedSalary", label: "예상 급여액" }
+                    ].map((card) => (
+                      <label key={card.id} className="flex items-center gap-2 p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={roleSettingsFormData.dashboardCards?.[card.id] ?? false}
+                          onChange={(e) => {
+                            setRoleSettingsFormData({
+                              ...roleSettingsFormData,
+                              dashboardCards: {
+                                ...(roleSettingsFormData.dashboardCards || {}),
+                                [card.id]: e.target.checked
+                              }
+                            });
+                          }}
+                          className="w-4 h-4 text-blue-600 bg-white border-gray-300 rounded focus:ring-blue-500"
+                        />
+                        <span className="text-sm font-bold dark:text-neutral-300">
+                          {card.label}
+                        </span>
+                      </label>
                     ))}
                   </div>
                 </div>
@@ -9988,7 +10161,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                           </div>
                           <div className="space-y-2">
                             <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                              체류자격코드 (필수)
+                              체류자격코드 (선택)
                             </label>
                             <select
                               className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
@@ -10000,7 +10173,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                                 })
                               }
                             >
-                              <option value="">선택하세요</option>
+                              <option value="">매핑 안 함</option>
                               {importColumns.map((col) => (
                                 <option key={col} value={col}>
                                   {col}
@@ -10012,7 +10185,53 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                         <div className="grid grid-cols-2 gap-4">
                           <div className="space-y-2">
                             <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                              요건목록
+                              카테고리 (선택, 기본값: 출입국(VISA))
+                            </label>
+                            <select
+                              className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
+                              value={columnMapping.category}
+                              onChange={(e) =>
+                                setColumnMapping({
+                                  ...columnMapping,
+                                  category: e.target.value,
+                                })
+                              }
+                            >
+                              <option value="">매핑 안 함</option>
+                              {importColumns.map((col) => (
+                                <option key={col} value={col}>
+                                  {col}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                              기본수임료 (선택, 숫자)
+                            </label>
+                            <select
+                              className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
+                              value={columnMapping.defaultFee}
+                              onChange={(e) =>
+                                setColumnMapping({
+                                  ...columnMapping,
+                                  defaultFee: e.target.value,
+                                })
+                              }
+                            >
+                              <option value="">매핑 안 함</option>
+                              {importColumns.map((col) => (
+                                <option key={col} value={col}>
+                                  {col}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                          <div className="space-y-2">
+                            <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                              요건목록 (선택)
                             </label>
                             <select
                               className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
@@ -10024,7 +10243,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                                 })
                               }
                             >
-                              <option value="">선택하세요</option>
+                              <option value="">매핑 안 함</option>
                               {importColumns.map((col) => (
                                 <option key={col} value={col}>
                                   {col}
@@ -10034,7 +10253,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                           </div>
                           <div className="space-y-2">
                             <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                              제출서류목록
+                              제출서류목록 (선택)
                             </label>
                             <select
                               className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
@@ -10046,7 +10265,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                                 })
                               }
                             >
-                              <option value="">선택하세요</option>
+                              <option value="">매핑 안 함</option>
                               {importColumns.map((col) => (
                                 <option key={col} value={col}>
                                   {col}
@@ -10057,7 +10276,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                         </div>
                         <div className="space-y-2">
                           <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                            최대연장기간
+                            최대연장기간 (선택)
                           </label>
                           <select
                             className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
@@ -10069,7 +10288,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                               })
                             }
                           >
-                            <option value="">선택하세요</option>
+                            <option value="">매핑 안 함</option>
                             {importColumns.map((col) => (
                               <option key={col} value={col}>
                                 {col}
@@ -10102,7 +10321,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
                         (importTarget === "nationalities" &&
                           (!columnMapping.name || !!getDuplicateColumnsError())) ||
                         (importTarget === "taskChecklists" &&
-                          (!columnMapping.taskContent || !columnMapping.visaCode))
+                          !columnMapping.taskContent)
                       }
                       className="flex-[2] bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 font-bold py-4 rounded-2xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
                     >

@@ -15,6 +15,8 @@ interface Job {
   imageUrl: string;
   tags: string[];
   source?: string;
+  regionGroup?: number;
+  regionGroupName?: string;
 }
 
 const SITES = ["전체", "고용24", "Jobploy", "KoMate", "Workon"];
@@ -27,6 +29,15 @@ const LOCATIONS = [
   "전체", "서울", "경기", "인천", "강원", "충남", "충북", "대전", 
   "경북", "경남", "대구", "부산", "울산", "전북", "전남", "광주", "제주"
 ];
+
+const getRegionGroupName = (regionGroup?: number, regionGroupName?: string): string => {
+  if (regionGroupName) return regionGroupName;
+  if (regionGroup === 1) return "인천·경기·충북·충남";
+  if (regionGroup === 2) return "전남·전북";
+  if (regionGroup === 3) return "경북·전북";
+  if (regionGroup === 4) return "경북·경남";
+  return "";
+};
 
 export default function ImmigrationTasksJobs() {
   const [activeTab, setActiveTab] = useState<'visa' | 'e74r' | 'favorites'>('visa');
@@ -130,15 +141,16 @@ export default function ImmigrationTasksJobs() {
       });
       
       const response = await axios.get(`/api/jobs?${queryParams.toString()}`);
+      const fetchedJobs = Array.isArray(response.data?.jobs) ? response.data.jobs : [];
       if (isLoadMore) {
         setJobs(prev => {
-          const newJobs = response.data.jobs.filter(
+          const newJobs = fetchedJobs.filter(
             (newJob: Job) => !prev.some(existingJob => existingJob.link === newJob.link)
           );
           return [...prev, ...newJobs];
         });
       } else {
-        setJobs(response.data.jobs);
+        setJobs(fetchedJobs);
       }
       setFetchedAt(new Date());
       setHasNextPage(response.data.hasNextPage);
@@ -320,15 +332,19 @@ export default function ImmigrationTasksJobs() {
 
   // Client-side filtering
   const filteredJobs = useMemo(() => {
-    const targetJobs = activeTab === 'favorites' ? favorites : jobs;
+    const targetJobs = (activeTab === 'favorites' ? favorites : jobs) || [];
     let result = targetJobs.filter(job => {
+      const company = job.company || "";
+      const title = job.title || "";
+      const tags = job.tags || [];
+      
       // 1. Search Query
       if (searchQuery.trim()) {
         const lowerQuery = searchQuery.toLowerCase().trim();
         const matchesSearch = 
-          job.company.toLowerCase().includes(lowerQuery) ||
-          job.title.toLowerCase().includes(lowerQuery) ||
-          job.tags.some(tag => tag.toLowerCase().includes(lowerQuery));
+          company.toLowerCase().includes(lowerQuery) ||
+          title.toLowerCase().includes(lowerQuery) ||
+          tags.some(tag => tag.toLowerCase().includes(lowerQuery));
         
         if (!matchesSearch) return false;
       }
@@ -337,7 +353,7 @@ export default function ImmigrationTasksJobs() {
       if (selectedJobCategories.length > 0) {
         const matchesCategory = selectedJobCategories.some(cat => {
           const keyword = cat.split('/')[0];
-          return job.tags.some(tag => tag.includes(keyword)) || job.title.includes(keyword);
+          return tags.some(tag => tag.includes(keyword)) || title.includes(keyword);
         });
         if (!matchesCategory) return false;
       }
@@ -345,7 +361,7 @@ export default function ImmigrationTasksJobs() {
       // 3. Locations
       if (selectedLocations.length > 0) {
         const matchesLocation = selectedLocations.some(loc => 
-          job.tags.some(tag => tag.includes(loc)) || job.company.includes(loc) || job.title.includes(loc)
+          tags.some(tag => tag.includes(loc)) || company.includes(loc) || title.includes(loc)
         );
         if (!matchesLocation) return false;
       }
@@ -787,18 +803,29 @@ export default function ImmigrationTasksJobs() {
                   
                   <div className="mt-auto space-y-3">
                     <div className="flex flex-wrap gap-2">
-                      {job.tags.map((tag, i) => (
-                        <span key={i} className={cn(
-                          "text-xs px-2 py-1 rounded-md border",
-                          tag.includes("인구감소") 
-                            ? "bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 font-medium"
-                            : tag.includes("비자")
-                              ? "bg-indigo-50 dark:bg-indigo-900/20 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-medium"
-                              : "bg-neutral-50 dark:bg-neutral-800/50 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400"
-                        )}>
-                          {tag}
-                        </span>
-                      ))}
+                      {(() => {
+                        const displayTags = [...job.tags];
+                        if (job.source === "work24" && job.regionGroup) {
+                          const rgName = getRegionGroupName(job.regionGroup, job.regionGroupName);
+                          if (rgName && !displayTags.includes(rgName)) {
+                            displayTags.push(rgName);
+                          }
+                        }
+                        return displayTags.map((tag, i) => (
+                          <span key={i} className={cn(
+                            "text-xs px-2 py-1 rounded-md border",
+                            tag.includes("인구감소") 
+                              ? "bg-blue-50 dark:bg-blue-900/20 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 font-medium"
+                              : tag.includes("비자")
+                                ? "bg-indigo-50 dark:bg-indigo-900/20 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300 font-medium"
+                                : (tag === "인천·경기·충북·충남" || tag === "전남·전북" || tag === "경북·전북" || tag === "경북·경남")
+                                  ? "bg-teal-50 dark:bg-teal-900/20 border-teal-200 dark:border-teal-800 text-teal-700 dark:text-teal-300 font-medium"
+                                  : "bg-neutral-50 dark:bg-neutral-800/50 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-400"
+                          )}>
+                            {tag}
+                          </span>
+                        ));
+                      })()}
                     </div>
                   </div>
                 </div>

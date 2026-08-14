@@ -55,6 +55,7 @@ import { Customer, UserProfile, Task } from '../types';
 import { formatDate, parseDate, formatCurrency, cn, formatPhoneNumber, formatRegistrationNumber, getSafeImageUrl, escapeMarkdownLists, formatVisaInfoModal, formatVisaCardContent, normalizeName, normalizeBirthDate } from '../lib/utils';
 import ResidenceProviderModal from './ResidenceProviderModal';
 import IdentityGuarantorModal from './IdentityGuarantorModal';
+import { JobSearchInfoSection } from './JobSearchInfoSection';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
 import SearchableSelect from './SearchableSelect';
@@ -194,6 +195,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     address: '',
     zipCode: '',
     detailedAddress: '',
+    isJobSeeker: false,
     residenceProvider: undefined,
     identityGuarantor: undefined
   });
@@ -848,9 +850,26 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                         animate={{ opacity: 1, height: 'auto' }}
                         className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-5 p-6 bg-amber-50/40 dark:bg-amber-900/10 rounded-3xl border border-amber-100/60 dark:border-amber-900/30"
                       >
-                        <div className="md:col-span-2 flex items-center gap-2 mb-2">
-                          <div className="w-1.5 h-1.5 bg-amber-500 rounded-full" />
-                          <span className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-widest">외국인 체류 정보</span>
+                        <div className="md:col-span-2 flex items-center justify-between mb-2">
+                          <div className="flex items-center gap-2">
+                            <div className="w-1.5 h-1.5 bg-amber-500 rounded-full" />
+                            <span className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-widest">외국인 체류 정보</span>
+                          </div>
+                          <label className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-400 cursor-pointer select-none">
+                            <input
+                              disabled={isViewMode}
+                              type="checkbox"
+                              checked={formData.isJobSeeker || false}
+                              onChange={(e) =>
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  isJobSeeker: e.target.checked,
+                                }))
+                              }
+                              className="w-4 h-4 rounded border-amber-300 dark:border-amber-700 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                            />
+                            구직자 등록
+                          </label>
                         </div>
                         <div className="space-y-1.5">
                           <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">여권번호</label>
@@ -1006,6 +1025,14 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                           </button>
                         </div>
                       </motion.div>
+                    )}
+                    {formData.type === 'foreigner' && formData.isJobSeeker && (
+                      <JobSearchInfoSection
+                        jobSearchInfo={formData.jobSearchInfo}
+                        onChange={(info) => setFormData(prev => ({ ...prev, jobSearchInfo: info }))}
+                        isReadOnly={isViewMode}
+                        customerName={formData.name}
+                      />
                     )}
                   </AnimatePresence>
                 </div>
