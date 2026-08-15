@@ -326,9 +326,52 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["site", "wantedAuthNo", "title", "company"]
+    },
+    "Work24Job": {
+      "title": "Work24Job",
+      "description": "Work24 recruitment job listing collected and cached from Employment24",
+      "type": "object",
+      "properties": {
+        "wantedAuthNo": { "type": "string" },
+        "url": { "type": "string" },
+        "company": { "type": "string" },
+        "title": { "type": "string" },
+        "occupation": { "type": "string" },
+        "location": { "type": "string" },
+        "salary": { "type": "string" },
+        "regDate": { "type": "string" },
+        "closeDate": { "type": "string" },
+        "collectedAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["wantedAuthNo", "company", "title", "url"]
+    },
+    "Work24SyncMeta": {
+      "title": "Work24SyncMeta",
+      "description": "Metadata for Work24 recruitment synchronization, caching, and concurrency locking",
+      "type": "object",
+      "properties": {
+        "lastSyncAt": { "type": "number", "description": "Timestamp in ms of last successful sync" },
+        "lastSyncIso": { "type": "string", "format": "date-time" },
+        "jobCount": { "type": "integer" },
+        "isSyncing": { "type": "boolean" },
+        "syncStartedAt": { "type": "number" },
+        "status": { "type": "string", "enum": ["success", "syncing", "failed"] },
+        "errorMessage": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["status"]
     }
   },
   "firestore": {
+    "/work24_jobs/{jobId}": {
+      "schema": "Work24Job",
+      "description": "Work24 collected recruitment job postings"
+    },
+    "/work24_sync_meta/{metaId}": {
+      "schema": "Work24SyncMeta",
+      "description": "Work24 synchronization metadata and lock state"
+    },
     "/jobs/{jobId}": {
       "schema": "Job",
       "description": "Job listings collection"

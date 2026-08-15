@@ -590,6 +590,20 @@ export interface Message {
   isDeleted?: boolean;
 }
 
+export interface Work24Job {
+  wantedAuthNo?: string;
+  url: string;
+  company: string;
+  title: string;
+  occupation: string;
+  location: string;
+  salary: string;
+  regDate: string;
+  closeDate: string;
+  collectedAt?: string;
+  updatedAt?: string;
+}
+
 export interface CustomerDocument {
   id: string;
   customerId: string;

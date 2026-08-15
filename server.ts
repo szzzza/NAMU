@@ -10,6 +10,8 @@ import fs from "fs";
 import * as cheerio from "cheerio";
 import cron from 'node-cron';
 import { getAdminDb, getAuth } from "./server/firebaseAdmin.ts";
+import { getWork24TestJobs } from "./server/services/work24Recruitment.ts";
+import { getOrSyncWork24Jobs } from "./server/services/work24SyncService.ts";
 
 const getDirname = () => {
   try {
@@ -1732,572 +1734,134 @@ app.get("/api/job-contact", async (req, res) => {
 
 app.get("/api/jobs", async (req, res) => {
   try {
-    const page = String(req.query.page || "1");
-    const type = String(req.query.type || "e74r");
-    const search = String(req.query.search || "");
-    const location = String(req.query.location || "");
-    const task = String(req.query.task || "");
+    const page = Number(req.query.page) || 1;
+    const search = String(req.query.search || "").toLowerCase();
     
-    const cacheKey = `${type}_${page}_${search}_${location}_${task}`;
-    const cached = jobsCache.get(cacheKey);
-    if (cached && (Date.now() - cached.timestamp < CACHE_TTL_MS)) {
-      return res.json(cached.data);
+    const db = getAdminDb();
+    if (!db) {
+      throw new Error("Firestore Admin SDK not initialized");
     }
 
-    const baseUrl = type === 'visa' 
-      ? 'https://www.jobploy.kr/ko/recruit/list/visa'
-      : 'https://www.jobploy.kr/ko/recruit/list/depopulation';
+    const jobsSnapshot = await db.collection("jobs")
+      .orderBy("createdAt", "desc")
+      .get();
       
-    // Build URL with query params
-    const urlParams = new URLSearchParams();
-    urlParams.append('page', page);
-    if (search) urlParams.append('search', search);
-    if (location) urlParams.append('location', location);
-    if (task) urlParams.append('task', task);
+    let list = jobsSnapshot.docs.map((doc: any) => ({
+      id: doc.id,
+      ...doc.data()
+    }));
     
-    let jobs: any[] = [];
-    let hasNextPage = false;
-
-    if (type === 'visa') {
-      const komateUrl = "https://komate.saramin.co.kr/recruits/list";
-      const workonUrl = `https://workon.net/ko/recruit/?q=${encodeURIComponent(search)}&page=${page}`;
-      
-      const isLocationInLinkmateScope = (locationStr: string): boolean => {
-        if (!locationStr) return false;
-        const targetRegions = [
-          "강화", "옹진", "연천", "가평", "제천", "보은", "옥천", "영동", "괴산", "단양", "공주", "보령", "논산", "금산", "부여", "서천", "청양", "예산", "태안",
-          "담양", "곡성", "구례", "고흥", "보성", "화순", "장흥", "강진", "해남", "영암", "함평", "영광", "장성", "완도", "진도", "신안", "남원", "김제", "무주", "고창",
-          "안동", "영주", "영천", "상주", "문경", "의성", "영양", "영덕", "청도", "고령", "성주", "봉화", "울진", "울릉", "정읍", "진안", "장수", "임실", "순창", "부안",
-          "청송", "밀양", "의령", "함안", "창녕", "고성", "남해", "하동", "산청", "함양", "거창", "합천"
-        ];
-        return targetRegions.some(region => locationStr.includes(region));
-      };
-
-      const fetchWork24 = async () => {
-        console.log("=== Firestore Verification for Work24 Query ===");
-        const db = getAdminDb();
-        if (!db) {
-          throw new Error("Firestore Admin SDK could not be initialized");
-        }
-
-        try {
-          // Check if we want to force crawl
-          const isForced = req.query.crawl === 'true' || req.query.force === 'true' || req.query.sync === 'true';
-          if (isForced) {
-            console.log("Forced live crawl triggered by query parameter.");
-            throw new Error("Forced crawl");
-          }
-
-          console.log("- Querying collection 'jobs' where site == 'work24' via Admin SDK...");
-          const jobsSnapshot = await db.collection("jobs")
-            .where("site", "==", "work24")
-            .orderBy("createdAt", "desc")
-            .get();
-          console.log(`- Query successful. Found ${jobsSnapshot.size} documents in Firestore.`);
-          
-          let list = jobsSnapshot.docs.map((doc: any) => doc.data());
-          if (search) {
-            const s = String(search).toLowerCase();
-            list = list.filter(j => 
-              (j.title && j.title.toLowerCase().includes(s)) || 
-              (j.company && j.company.toLowerCase().includes(s)) ||
-              (j.description && j.description.toLowerCase().includes(s))
-            );
-          }
-          
-          if (list.length === 0) {
-            // Treat as fallback if we have zero jobs in database (self-healing for fresh installs)
-            throw new Error("No Work24 jobs found in Firestore (database may be empty)");
-          }
-          return { source: "firestore", data: list };
-        } catch (e: any) {
-          console.error("!!! Work24 Firestore fetch/force-crawl initiated !!!");
-          console.warn("Performing full, robust LINKMATE-scoped live crawl from Work24...");
-          
-          try {
-            const REGION_GROUPS = [
-              // Group 1
-              "23310;23320;41800;41820;43150;43320;43330;43340;43370;43800;44150;44180;44230;44710;44760;44770;44790;44810;44825",
-              // Group 2
-              "46710;46720;46730;46770;46780;46790;46800;46810;46820;46830;46840;46860;46870;46880;46890;46910;45190;45210;45720;45790",
-              // Group 3
-              "47170;47190;47230;47250;47280;47720;47750;47760;47820;47830;47840;47920;47930;47940;45180;45710;45730;45740;45750;45800",
-              // Group 4
-              "47730;48270;48720;48730;48740;48820;48840;48850;48860;48870;48880;48890"
-            ];
-
-            let allScrapedJobs: any[] = [];
-            let crawlSuccess = true;
-
-            for (let p = 1; p <= 20; p++) {
-              console.log(`[Work24 Crawler] Crawling page ${p}...`);
-              const groupPromises = REGION_GROUPS.map(async (groupCodes, groupIdx) => {
-                try {
-                  const url = `https://www.work24.go.kr/wk/a/b/1200/retriveDtlEmpSrchList.do`;
-                  const queryParams = new URLSearchParams({
-                    resultCnt: "10",
-                    currentPageNo: String(p),
-                    pageIndex: String(p),
-                    sortField: "DATE",
-                    sortOrderBy: "DESC",
-                    emplymShpCd: "10",
-                    jobsCd: "10;11;12;13",
-                    multiRegCd: groupCodes,
-                    keyword: search || "외국인",
-                    srcKeyword: search || "외국인"
-                  });
-
-                  const res = await axios.get(`${url}?${queryParams.toString()}`, {
-                    headers: { "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36" },
-                    timeout: 10000
-                  });
-
-                  if (res.status !== 200 || !res.data) {
-                    throw new Error(`Invalid response status ${res.status}`);
-                  }
-
-                  const $ = cheerio.load(res.data);
-                  const parsedGroupJobs: any[] = [];
-
-                  $('tbody tr').each((_, el) => {
-                    const td = $(el).find('td.al_left');
-                    if (td.length > 0) {
-                      const company = td.find('.cp_name').text().trim();
-                      const titleEl = td.find('a[data-emp-detail]');
-                      const title = titleEl.text().trim();
-                      const href = titleEl.attr('href');
-                      let link = href ? (href.startsWith('http') ? href : "https://www.work24.go.kr" + href) : "";
-
-                      if (company && title && link) {
-                        parsedGroupJobs.push({
-                          company,
-                          title,
-                          link,
-                          regionGroup: groupIdx + 1
-                        });
-                      }
-                    }
-                  });
-
-                  return { success: true, jobs: parsedGroupJobs };
-                } catch (err: any) {
-                  console.error(`[Work24 Crawler] Error in page ${p}, group ${groupIdx + 1}:`, err.message || err);
-                  return { success: false, jobs: [] };
-                }
-              });
-
-              const groupResults = await Promise.all(groupPromises);
-              const hasFailure = groupResults.some(r => !r.success);
-
-              if (hasFailure) {
-                console.error(`[Work24 Crawler] Crawling page ${p} failed due to one or more group request failures. Complete failure trigger!`);
-                crawlSuccess = false;
-                break;
-              }
-
-              const pageItems = groupResults.flatMap(r => r.jobs);
-              if (pageItems.length === 0) {
-                console.log(`[Work24 Crawler] No more jobs found across all groups at page ${p}. Stopping loop.`);
-                break;
-              }
-
-              allScrapedJobs.push(...pageItems);
-            }
-
-            if (!crawlSuccess) {
-              throw new Error("Work24 crawler completeness failure (one of the page/group queries failed)");
-            }
-
-            console.log(`[Work24 Crawler] Crawling successfully completed. Scraped total of ${allScrapedJobs.length} jobs.`);
-
-            // Deduplicate
-            const uniqueScrapedJobs: any[] = [];
-            const seenAuthNos = new Set<string>();
-            const seenUrls = new Set<string>();
-
-            const getWantedAuthNo = (link: string): string | null => {
-              const match = link.match(/wantedAuthNo=([A-Z0-9]+)/);
-              return match ? match[1] : null;
-            };
-
-            allScrapedJobs.forEach(job => {
-              const authNo = getWantedAuthNo(job.link);
-              if (authNo) {
-                if (!seenAuthNos.has(authNo)) {
-                  seenAuthNos.add(authNo);
-                  uniqueScrapedJobs.push({ ...job, wantedAuthNo: authNo });
-                }
-              } else {
-                if (!seenUrls.has(job.link)) {
-                  seenUrls.add(job.link);
-                  uniqueScrapedJobs.push(job);
-                }
-              }
-            });
-
-            console.log(`[Work24 Crawler] Deduplicated to ${uniqueScrapedJobs.length} unique jobs.`);
-
-            // Synchronize back to Firestore
-            if (uniqueScrapedJobs.length > 0) {
-              const batch = db.batch();
-              const crawledAuthNos: string[] = [];
-
-              uniqueScrapedJobs.forEach((item: any) => {
-                const authNo = item.wantedAuthNo || `scraped_${Date.now()}_${Math.random().toString(36).substring(2, 6)}`;
-                crawledAuthNos.push(authNo);
-
-                const docRef = db.collection("jobs").doc(`work24_${authNo}`);
-                
-                let regionGroupName = "";
-                const rg = Number(item.regionGroup);
-                if (rg === 1) regionGroupName = "인천·경기·충북·충남";
-                else if (rg === 2) regionGroupName = "전남·전북";
-                else if (rg === 3) regionGroupName = "경북·전북";
-                else if (rg === 4) regionGroupName = "경북·경남";
-
-                batch.set(docRef, {
-                  site: "work24",
-                  searchScope: "linkmate",
-                  regionGroup: item.regionGroup,
-                  regionGroupName,
-                  wantedAuthNo: authNo,
-                  title: item.title,
-                  company: item.company,
-                  detailUrl: item.link,
-                  updatedAt: new Date(),
-                  createdAt: new Date()
-                }, { merge: true });
-              });
-
-              await batch.commit();
-              console.log(`[Work24 Sync] Successfully committed ${uniqueScrapedJobs.length} jobs to Firestore.`);
-
-              // --- Deletion Logic Scoped to LINKMATE ---
-              console.log(`[Work24 Deletion] Querying all existing Work24 jobs to determine deletion scope...`);
-              const existingJobsSnapshot = await db.collection("jobs")
-                .where("site", "==", "work24")
-                .get();
-
-              // Filter existing jobs to only those within our search/deletion scope
-              const existingInScopeDocs = existingJobsSnapshot.docs.filter(doc => {
-                const data = doc.data();
-                return data.searchScope === "linkmate" || isLocationInLinkmateScope(data.location || data.address || "");
-              });
-
-              const existingJobsCount = existingInScopeDocs.length;
-              console.log(`- Total existing jobs matching LINKMATE scope: ${existingJobsCount}`);
-
-              const candidates: { docId: string; wantedAuthNo: string; detailUrl: string }[] = [];
-              existingInScopeDocs.forEach(doc => {
-                const data = doc.data();
-                if (data.wantedAuthNo && !crawledAuthNos.includes(data.wantedAuthNo)) {
-                  candidates.push({
-                    docId: doc.id,
-                    wantedAuthNo: data.wantedAuthNo,
-                    detailUrl: data.detailUrl || ""
-                  });
-                }
-              });
-
-              console.log(`- Found ${candidates.length} candidate(s) for deletion after comparison.`);
-
-              const verifiedCandidates: { wantedAuthNo: string; docId: string }[] = [];
-              let activeCount = 0;
-              let closedCount = 0;
-              let notFoundCount = 0;
-              let unknownCount = 0;
-
-              if (candidates.length > 0) {
-                console.log(`[Work24 Deletion] Verifying ${candidates.length} candidate(s)...`);
-                const BATCH_SIZE = 5;
-                for (let i = 0; i < candidates.length; i += BATCH_SIZE) {
-                  const batchCandidates = candidates.slice(i, i + BATCH_SIZE);
-                  await Promise.all(batchCandidates.map(async (cand) => {
-                    const { docId, wantedAuthNo, detailUrl } = cand;
-                    try {
-                      const verifyUrl = detailUrl && detailUrl.includes('empDetailAuthView.do')
-                        ? (detailUrl.startsWith('http') ? detailUrl : `https://www.work24.go.kr${detailUrl}`)
-                        : `https://www.work24.go.kr/wk/a/b/1500/empDetailAuthView.do?wantedAuthNo=${wantedAuthNo}&infoTypeCd=VALIDATION&infoTypeGroup=tb_workinfoworknet`;
-
-                      const vRes = await axios.get(verifyUrl, { 
-                        headers: { "User-Agent": "Mozilla/5.0" }, 
-                        timeout: 5000, 
-                        validateStatus: () => true 
-                      });
-                      
-                      const html = vRes.data || '';
-                      let state: 'ACTIVE' | 'CLOSED' | 'NOT_FOUND' | 'UNKNOWN' = 'UNKNOWN';
-
-                      const isNotFound = vRes.status === 404 || 
-                        html.includes('구인정보를 확인할 수 없습니다') || 
-                        html.includes('존재하지 않는 공고') || 
-                        html.includes('존재하지 않는 구인공고') || 
-                        html.includes('존재하지 않는 채용정보') || 
-                        html.includes('삭제된 공고') || 
-                        html.includes('삭제된 구인') || 
-                        html.includes('삭제된 채용');
-
-                      const isUnknownError = vRes.status !== 200 || 
-                        html.includes('<title>로그인') ||
-                        html.includes('id="userId"') ||
-                        html.includes('시스템 점검') || 
-                        html.includes('서비스 점검') || 
-                        html.includes('오류가 발생') || 
-                        html.includes('일시적인 오류') || 
-                        html.includes('접속자가 많아') ||
-                        html.includes('시스템 작업') ||
-                        html.includes('점검 중');
-
-                      const $ = cheerio.load(html);
-                      $('script, style').remove();
-                      const cleanText = $('body').text() || $.text();
-
-                      const isClosedText = 
-                        cleanText.includes('마감된 채용정보') || 
-                        cleanText.includes('마감된 구인정보') || 
-                        cleanText.includes('종료된 채용정보') || 
-                        cleanText.includes('종료된 구인정보') || 
-                        cleanText.includes('이미 마감된') || 
-                        cleanText.includes('마감되었습니다') || 
-                        cleanText.includes('채용이 마감') || 
-                        cleanText.includes('접수가 마감');
-
-                      const closedRegex = /(?<!등록\s*|공고\s*)(접수|채용|모집|지원)\s*마감(?!일|시|공고|시간|정보|기한|자)/;
-                      const isClosed = isClosedText || closedRegex.test(cleanText);
-
-                      const hasAuthNo = html.includes(wantedAuthNo);
-                      const hasCoreKeywords = cleanText.includes('모집') || cleanText.includes('근무') || cleanText.includes('임금') || cleanText.includes('직종');
-                      const isActive = hasAuthNo && hasCoreKeywords;
-
-                      if (isNotFound) {
-                        state = 'NOT_FOUND';
-                      } else if (isUnknownError) {
-                        state = 'UNKNOWN';
-                      } else if (isClosed) {
-                        state = 'CLOSED';
-                      } else if (isActive) {
-                        state = 'ACTIVE';
-                      } else {
-                        state = 'UNKNOWN';
-                      }
-
-                      if (state === 'ACTIVE') {
-                        activeCount++;
-                      } else if (state === 'CLOSED') {
-                        closedCount++;
-                        verifiedCandidates.push({ wantedAuthNo, docId });
-                      } else if (state === 'NOT_FOUND') {
-                        notFoundCount++;
-                        verifiedCandidates.push({ wantedAuthNo, docId });
-                      } else {
-                        unknownCount++;
-                      }
-                    } catch (err) {
-                      unknownCount++;
-                    }
-                  }));
-                }
-              }
-
-              // Deletion safety controls
-              const errorRatio = candidates.length > 0 ? (unknownCount / candidates.length) : 0;
-              const isAbnormalErrors = candidates.length > 0 && errorRatio >= 0.3;
-              const isSafeguardTriggered = existingJobsCount > 0 && (verifiedCandidates.length / existingJobsCount) >= 0.2; // 20% limit
-
-              let actualDeletedCount = 0;
-              let safeguardTriggeredStr = "아니오";
-
-              if (isAbnormalErrors) {
-                safeguardTriggeredStr = `예 (상세검증 오류 비율 ${(errorRatio * 100).toFixed(1)}%로 30% 초과 차단)`;
-                console.warn(`[Work24 Deletion] WARNING: 상세 검증 오류 비율이 30% 이상입니다. 안전을 위해 삭제 프로세스를 중단합니다.`);
-              } else if (isSafeguardTriggered) {
-                safeguardTriggeredStr = `예 (삭제 대상 비율 ${(verifiedCandidates.length / existingJobsCount * 100).toFixed(1)}%로 20% 초과 차단)`;
-                console.warn(`[Work24 Deletion] WARNING: 삭제 후보 비율이 20% 이상입니다. 대량 삭제 방지 시스템이 가동되어 삭제를 완전 중단합니다.`);
-              } else {
-                if (verifiedCandidates.length > 0) {
-                  const deleteBatch = db.batch();
-                  verifiedCandidates.forEach((cand) => {
-                    const docRef = db.collection("jobs").doc(cand.docId);
-                    deleteBatch.delete(docRef);
-                  });
-                  await deleteBatch.commit();
-                  actualDeletedCount = verifiedCandidates.length;
-                  console.log(`[Work24 Deletion] Successfully deleted ${actualDeletedCount} closed/not-found scoped jobs.`);
-                }
-              }
-
-              console.log(`[Work24 Deletion] === Final Verification & Scoped Deletion Report ===`);
-              console.log(`- 기존 LINKMATE 범위 공고 수: ${existingJobsCount}`);
-              console.log(`- 수집 공고 수: ${uniqueScrapedJobs.length}`);
-              console.log(`- 삭제 후보 수: ${candidates.length}`);
-              console.log(`- CLOSED 수: ${closedCount}`);
-              console.log(`- NOT_FOUND 수: ${notFoundCount}`);
-              console.log(`- UNKNOWN 수: ${unknownCount}`);
-              console.log(`- 실제 삭제 수: ${actualDeletedCount}`);
-              console.log(`- 안전장치 가동 여부: ${safeguardTriggeredStr}`);
-              console.log(`===================================================================`);
-            }
-
-            // Return freshly populated firestore jobs
-            const freshSnapshot = await db.collection("jobs")
-              .where("site", "==", "work24")
-              .orderBy("createdAt", "desc")
-              .get();
-            const freshList = freshSnapshot.docs.map((doc: any) => doc.data());
-            return { source: "firestore", data: freshList };
-
-          } catch (crawlErr: any) {
-            console.error("!!! Live crawl & sync process failed !!!", crawlErr.message || crawlErr);
-            return { source: "error", data: [] };
-          }
-        }
-      };
-
-      const [w24Res, komateRes, workonRes] = await Promise.allSettled([
-        fetchWork24(),
-        axios.get(komateUrl, { headers: { "User-Agent": "Mozilla/5.0" }, timeout: 12000 }),
-        axios.get(workonUrl, { headers: { "User-Agent": "Mozilla/5.0" }, timeout: 12000 })
-      ]);
-
-      if (w24Res.status === 'fulfilled' && w24Res.value) {
-        const { source, data } = w24Res.value;
-        if (source === "firestore" && Array.isArray(data)) {
-          // Paginate in memory based on `page` (10 items per page)
-          const limit = 10;
-          const start = (Number(page) - 1) * limit;
-          const pageW24Jobs = data.slice(start, start + limit);
-          
-          pageW24Jobs.forEach((dataItem: any) => {
-            const company = dataItem.company || "";
-            const title = dataItem.title || "";
-            const link = dataItem.detailUrl || "";
-            if (company && title && link) {
-              const regionGroup = dataItem.regionGroup;
-              let regionGroupName = dataItem.regionGroupName;
-              if (!regionGroupName && regionGroup) {
-                const rg = Number(regionGroup);
-                if (rg === 1) regionGroupName = "인천·경기·충북·충남";
-                else if (rg === 2) regionGroupName = "전남·전북";
-                else if (rg === 3) regionGroupName = "경북·전북";
-                else if (rg === 4) regionGroupName = "경북·경남";
-              }
-              jobs.push({
-                link,
-                company,
-                title,
-                imageUrl: "",
-                tags: ["고용24", ...(dataItem.visa || []), dataItem.location ? dataItem.location.split(" ")[0] : "외국인"].filter(Boolean),
-                source: "work24",
-                regionGroup,
-                regionGroupName
-              });
-            }
-          });
-          if (data.length > start + limit) {
-            hasNextPage = true;
-          }
-        }
-      }
-
-      if (komateRes && komateRes.status === 'fulfilled' && komateRes.value) {
-        const html = komateRes.value.data;
-        const regex = /\\"recruitNo\\":(\d+),\\"recruitTitleName\\":\\"(.*?)\\",\\"companyName\\":\\"(.*?)\\".*?\\"recruitAddress\\":\\"(.*?)\\".*?\\"recruitVisa\\":\\"(.*?)\\"/g;
-        const matches = [...html.matchAll(regex)];
-        
-        matches.forEach(m => {
-          jobs.push({
-            link: "https://komate.saramin.co.kr/recruits/" + m[1],
-            company: m[3],
-            title: m[2],
-            imageUrl: "",
-            tags: ["KoMate", m[4], m[5]],
-            source: "komate"
-          });
-        });
-      }
-
-      if (workonRes.status === 'fulfilled') {
-        const $won = cheerio.load(workonRes.value.data);
-        $won('.job-list-item').each((i, el) => {
-           const link = $won(el).find('a.job-list-link').attr('href');
-           const fullLink = link ? (link.startsWith('http') ? link : `https://workon.net${link}`) : '';
-           
-           const company = $won(el).find('.company-name-ko').text().trim();
-           const title = $won(el).find('.company-sub-info').text().trim();
-           
-           let imageUrl = $won(el).find('.logo-image').attr('src');
-           if (imageUrl && !imageUrl.startsWith('http')) imageUrl = `https://workon.net${imageUrl}`;
-           
-           const tags: string[] = [];
-           $won(el).find('.job-tag').each((_, t) => {
-             tags.push($won(t).text().trim());
-           });
-           
-           if (company && title) {
-              jobs.push({ link: fullLink, company, title, imageUrl: imageUrl || '', tags, source: 'workon' });
-           }
-        });
-        if ($won('.pagination .page-item a[aria-label="Next"]').length > 0) {
-           hasNextPage = true;
-        }
-      }
-
-      // Basic interleave sort
-      const jpJobs = jobs.filter(j => j.source === 'jobploy');
-      const w24Jobs = jobs.filter(j => j.source === 'work24');
-      const komateJobs = jobs.filter(j => j.source === 'komate');
-      const workonJobs = jobs.filter(j => j.source === 'workon');
-      const mixed = [];
-      const maxLength = Math.max(jpJobs.length, w24Jobs.length, komateJobs.length, workonJobs.length);
-      for (let i = 0; i < maxLength; i++) {
-        if (jpJobs[i]) mixed.push(jpJobs[i]);
-        if (w24Jobs[i]) mixed.push(w24Jobs[i]);
-        if (komateJobs[i]) mixed.push(komateJobs[i]);
-        if (workonJobs[i]) mixed.push(workonJobs[i]);
-      }
-      jobs = mixed;
-
-    } else {
-      const response = await axios.get(`${baseUrl}?${urlParams.toString()}`, {
-        headers: {
-          "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-        },
-        timeout: 8000
-      });
-      const $ = cheerio.load(response.data);
-      $(".recruit-list .item").each((i, el) => {
-        const link = $(el).find("a.item_link").attr("href");
-        const company = $(el).find(".top_line .text-info").text().trim();
-        const title = $(el).find(".recruit_title .title").text().trim();
-        
-        const style = $(el).find(".img_box .square").attr("style") || "";
-        let imageUrl = "";
-        const urlMatch = style.match(/url\(([^)]+)\)/);
-        if (urlMatch && urlMatch[1]) {
-          imageUrl = urlMatch[1].replace(/['"]/g, '');
-        }
-        
-        const tags: string[] = [];
-        $(el).find(".tags .tag").each((_, tagEl) => {
-          let text = $(tagEl).text().trim().replace(/\s+/g, " ");
-          if (text && !$(tagEl).find("svg").length) { // ignore the svg only tags
-            tags.push(text);
-          }
-        });
-        if (company && title) {
-          jobs.push({ link, company, title, imageUrl, tags, source: 'jobploy' });
-        }
-      });
-      hasNextPage = $('.pagination .page-item a[rel="next"]').length > 0 || $('.pagination .page-item:last-child:not(.disabled)').length > 0;
+    if (search) {
+      list = list.filter((j: any) => 
+        (j.title && j.title.toLowerCase().includes(search)) || 
+        (j.company && j.company.toLowerCase().includes(search)) ||
+        (j.description && j.description.toLowerCase().includes(search)) ||
+        (j.tags && j.tags.some((t: string) => t.toLowerCase().includes(search)))
+      );
     }
     
-    const result = { jobs, hasNextPage };
-    jobsCache.set(cacheKey, { data: result, timestamp: Date.now() });
+    const limit = 10;
+    const start = (page - 1) * limit;
+    const paginated = list.slice(start, start + limit);
+    const hasNextPage = list.length > start + limit;
     
-    res.json(result);
+    res.json({ jobs: paginated, hasNextPage });
   } catch (error) {
     console.error("Failed to fetch jobs:", error);
     res.status(500).json({ error: "Failed to fetch jobs" });
+  }
+});
+
+// 고용24 실시간/캐시 채용정보 조회 API (Firestore 연동, 30분 캐시, 동시성 락, 중복 제거, 관리자 강제 수집 권한 검사)
+app.get("/api/recruitment/work24", async (req, res) => {
+  try {
+    const forceRequested = req.query.force === "true";
+    const limit = req.query.limit ? Math.min(Number(req.query.limit) || 50, 100) : 50;
+
+    let allowForce = false;
+
+    // 강제 수집 요청 시 관리자 권한 검사
+    if (forceRequested) {
+      const authHeader = req.headers.authorization;
+      const idToken = authHeader?.startsWith("Bearer ") ? authHeader.split("Bearer ")[1]?.trim() : null;
+
+      if (!idToken) {
+        return res.status(403).json({
+          success: false,
+          error: "관리자 권한 필요",
+          message: "고용24 강제 수집은 관리자만 실행할 수 있습니다. 일반 사용자는 캐시 조회만 가능합니다.",
+          jobs: []
+        });
+      }
+
+      try {
+        const authAdmin = getAuth();
+        const decoded = await authAdmin.verifyIdToken(idToken);
+        const db = getAdminDb();
+
+        if (db && decoded?.uid) {
+          const userDoc = await db.collection("users").doc(decoded.uid).get();
+          const userData = userDoc.data();
+          if (userData?.role === "admin") {
+            allowForce = true;
+          }
+        }
+      } catch (authErr: any) {
+        console.warn("[Work24 API] Admin token verification failed:", authErr?.message);
+        return res.status(403).json({
+          success: false,
+          error: "인증 실패",
+          message: "관리자 인증 정보가 유효하지 않습니다. 다시 로그인해 주세요.",
+          jobs: []
+        });
+      }
+
+      if (!allowForce) {
+        return res.status(403).json({
+          success: false,
+          error: "권한 없음",
+          message: "관리자 권한이 있는 사용자만 강제 수집을 실행할 수 있습니다.",
+          jobs: []
+        });
+      }
+    }
+
+    const result = await getOrSyncWork24Jobs({ force: allowForce, limit });
+    res.json(result);
+  } catch (error: any) {
+    console.error("[API] /api/recruitment/work24 error:", error);
+
+    // HTML 서버 에러 응답 노출 방지 및 사용자 친화적 메시지 정제
+    let sanitizedMessage = "고용24 채용정보를 불러오는 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.";
+    if (error?.message && !error.message.includes("<") && !error.message.includes("html") && !error.message.includes("<!DOCTYPE")) {
+      sanitizedMessage = error.message;
+    }
+
+    res.status(500).json({
+      success: false,
+      error: "고용24 조회 실패",
+      message: sanitizedMessage,
+      jobs: []
+    });
+  }
+});
+
+// 고용24 상용직 4대 직종 채용정보 테스트 API (첫 페이지 10건)
+app.get("/api/recruitment/work24/test", async (req, res) => {
+  try {
+    const jobs = await getWork24TestJobs(10);
+    res.json({
+      success: true,
+      count: jobs.length,
+      jobs: jobs
+    });
+  } catch (error: any) {
+    console.error("Work24 test API error:", error);
+    res.status(500).json({
+      success: false,
+      error: "Failed to fetch Work24 test recruitment data",
+      message: error?.message || "Unknown error"
+    });
   }
 });
 
@@ -2355,22 +1919,6 @@ app.get("/api/hikorea-notices", async (req, res) => {
   }
 });
 
-// Pre-fetch jobs periodically to improve loading speed
-if (process.env.NODE_ENV !== "production" || !process.env.VERCEL) {
-  cron.schedule('*/5 * * * *', async () => {
-    try {
-      console.log("Pre-fetching jobs to update cache...");
-      const types = ['visa', 'e74r'];
-      for (const type of types) {
-        const urlParams = new URLSearchParams({ page: '1', type });
-        await axios.get(`http://127.0.0.1:${PORT}/api/jobs?${urlParams.toString()}`).catch(() => {});
-      }
-      console.log("Pre-fetching complete.");
-    } catch (e) {
-      console.error("Cron fetch error:", e);
-    }
-  });
-}
 
 // Helper endpoints for Google Drive Setup & authorization
 app.get("/api/auth/google", (req, res) => {

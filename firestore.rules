@@ -309,10 +309,28 @@ service cloud.firestore {
       }
     }
 
-    // Job Listings (Work24)
+    // Job Listings (Work24 Legacy / General)
     match /jobs {
       allow list, read: if true;
       match /{jobId} {
+        allow read: if true;
+        allow write: if isSuperAdmin() || isAdmin() || isManager();
+      }
+    }
+
+    // Work24 Jobs Collection
+    match /work24_jobs {
+      allow list, read: if true;
+      match /{jobId} {
+        allow read: if true;
+        allow write: if isSuperAdmin() || isAdmin() || isManager();
+      }
+    }
+
+    // Work24 Sync Metadata
+    match /work24_sync_meta {
+      allow list, read: if true;
+      match /{metaId} {
         allow read: if true;
         allow write: if isSuperAdmin() || isAdmin() || isManager();
       }
