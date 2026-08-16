@@ -193,11 +193,40 @@ export function normalizeAndValidateWork24Url(url?: string, wantedAuthNo?: strin
 }
 
 /**
+ * 채용제목 및 회사명을 바탕으로 4대 대상 직종 분류
+ */
+export function classifyOccupation(title: string, company?: string): string {
+  const text = `${title} ${company || ''}`.toLowerCase();
+
+  // 1. 기계·금속·재료 (09)
+  if (/(기계|금속|용접|선반|밀링|cnc|mct|절단|절곡|금형|프레스|도금|열처리|사출|가공|조립|정밀|판금|주조|단조|배관|보일러|공작|설비|정비|메카|엔지니어|제련|압출)/i.test(text)) {
+    return "기계·금속·재료";
+  }
+
+  // 2. 전기·전자·정보통신 (10)
+  if (/(전기|전자|반도체|pcb|smt|회로|통신|it|소프트웨어|하드웨어|계측|제어|센서|케이블|배선|모터|배터리|디스플레이|led|광학|정보통신)/i.test(text)) {
+    return "전기·전자·정보통신";
+  }
+
+  // 3. 화학·환경·섬유·의복·식품가공 (11)
+  if (/(화학|화장품|환경|수질|대기|섬유|의복|원단|봉제|패션|식품|제과|제빵|조리|식음료|육가공|배합|원료|도료|고무|플라스틱|바이오|제약|가공원|발효)/i.test(text)) {
+    return "화학·환경·섬유·의복·식품가공";
+  }
+
+  // 4. 인쇄·목재·공예 및 제조 단순 (12)
+  if (/(인쇄|출판|제책|목재|가구|목공|공예|포장|단순|생산직|생산보조|물류|적재|검수|포장원|상하차|분류|박스|완제품|조립보조|라인작업)/i.test(text)) {
+    return "인쇄·목재·공예 및 제조 단순";
+  }
+
+  return "제조·생산·기술";
+}
+
+/**
  * 429, 500, 502, 503 오류 발생 시 지수 백오프로 최대 3회 재시도 유틸리티
  */
 export async function executeWithRetry<T>(
   requestFn: () => Promise<AxiosResponse<T>>,
-  maxRetries: number = 3,
+  maxRetries: number = 2,
   initialDelayMs: number = 1000
 ): Promise<AxiosResponse<T>> {
   let lastError: any = null;
@@ -219,9 +248,6 @@ export async function executeWithRetry<T>(
 
       if ((isRetryableStatus || isNetworkError) && attempt < maxRetries) {
         const delay = Math.pow(2, attempt) * initialDelayMs + Math.floor(Math.random() * 300);
-        console.warn(
-          `[Work24 Request] Retryable error (${status || err.code || 'Network Error'}), retrying attempt ${attempt + 1}/${maxRetries} after ${delay}ms...`
-        );
         await new Promise(resolve => setTimeout(resolve, delay));
         continue;
       }
@@ -230,13 +256,13 @@ export async function executeWithRetry<T>(
   }
 
   // HTML 서버 에러 응답을 정제하여 안전한 에러 메시지 생성
-  let sanitizedMsg = "고용24 서버와의 통신 중 오류가 발생했습니다.";
+  let sanitizedMsg = "고용24 서버와의 통신 중 일시적인 지연 또는 오류가 발생했습니다.";
   const status = lastError?.response?.status;
   if (status === 429) {
     sanitizedMsg = "고용24 요청 횟수 한도를 초과했습니다. 잠시 후 다시 시도해 주세요.";
   } else if (status === 500 || status === 502 || status === 503) {
     sanitizedMsg = "고용24 서버가 일시적으로 응답하지 않거나 점검 중입니다. 잠시 후 다시 시도해 주세요.";
-  } else if (lastError?.message && !lastError.message.includes("<") && !lastError.message.includes("html")) {
+  } else if (lastError?.message && !lastError.message.includes("<") && !lastError.message.includes("html") && !lastError.message.includes("<!DOCTYPE")) {
     sanitizedMsg = lastError.message;
   }
 
@@ -387,10 +413,12 @@ async function fetchViaServerHtmlParsing(limit: number = 10): Promise<Work24JobI
     const regDateMatch = $(el).find("p.s1_r:contains('등록일')").text().match(/등록일\s*:\s*([^\s<]+)/);
     const regDate = regDateMatch ? regDateMatch[1] : $(el).find("p.s1_r:contains('등록일')").text().replace(/등록일\s*:\s*/, "").trim();
 
+    const occupation = classifyOccupation(title, company);
+
     preliminaryJobs.push({
       company,
       title,
-      occupation: "제조·생산·기술", // 상세 페이지 파싱 시 보강
+      occupation,
       location,
       salary,
       regDate,
@@ -399,64 +427,6 @@ async function fetchViaServerHtmlParsing(limit: number = 10): Promise<Work24JobI
       url: fullUrl
     });
   });
-
-  // 상세 페이지에서 모집 직종 병렬 조회
-  await Promise.all(
-    preliminaryJobs.map(async (job) => {
-      try {
-        const detailRes = await executeWithRetry<string>(() => 
-          axios.get(job.url, {
-            headers: {
-              "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
-            },
-            timeout: 6000
-          }),
-          2, // 상세 페이지는 최대 2회 재시도
-          500
-        );
-        const $d = cheerio.load(detailRes.data);
-
-        let parsedOcc = "";
-        // 1. 테이블 내 '모집 직종' 셀 확인
-        $d("tr").each((_, tr) => {
-          const th = $d(tr).find("th").text().replace(/\s+/g, " ").trim();
-          if (th.includes("모집 직종") || th.includes("모집직종")) {
-            const td = $d(tr).find("td").first().text().replace(/\s+/g, " ").trim();
-            if (td && !parsedOcc && td !== "-") {
-              parsedOcc = td;
-            }
-          }
-        });
-
-        // 2. dt/dd 확인
-        if (!parsedOcc) {
-          $d("dt").each((_, dt) => {
-            const text = $d(dt).text().trim();
-            if (text === "모집직종" || text === "모집 직종" || text === "직종") {
-              const val = $d(dt).next("dd").text().replace(/\s+/g, " ").trim();
-              if (val && !parsedOcc && val !== "-") parsedOcc = val;
-            }
-          });
-        }
-
-        if (parsedOcc) {
-          job.occupation = parsedOcc;
-        } else {
-          // 직종 대분류 키워드 매칭
-          const pageText = $d("div.job_desc, .tbl_basic, body").text();
-          for (const occ of TARGET_OCCUPATIONS) {
-            const parts = occ.name.split("·");
-            if (parts.some(p => job.title.includes(p) || pageText.includes(p))) {
-              job.occupation = occ.name;
-              break;
-            }
-          }
-        }
-      } catch (e) {
-        // 개별 상세 조회 실패 시 기존 기본값 유지
-      }
-    })
-  );
 
   // 농림어업직 완전 제외 및 지정 70개 지역 검증 (수집 후 2중 엄격 검증)
   const filtered = preliminaryJobs.filter((j) => {
