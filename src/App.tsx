@@ -54,7 +54,8 @@ import {
   Leaf,
   Coins,
   Globe,
-  Calculator
+  Calculator,
+  Sparkles
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
@@ -89,8 +90,10 @@ import ImmigrationTasksForeigners from './components/ImmigrationTasksForeigners'
 import TaskTransferList from './components/TaskTransferList';
 import ConfirmModal from './components/ConfirmModal';
 import Toast from './components/Toast';
+import NotificationSettings from './components/NotificationSettings';
+import { playNamuNotificationSound, playNamuMessageSound } from './utils/sound';
 
-type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'messenger' | 'settings' | 'admin-settings' | 'notification-settings';
+type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'messenger' | 'settings' | 'admin-settings' | 'admin-settings-ocr' | 'notification-settings';
 
 const isItemActive = (item: any, currentNav: string): boolean => {
   if (item.id === currentNav) return true;
@@ -200,14 +203,14 @@ export default function App() {
 
   const playNotificationSound = () => {
     if (profile?.taskNotificationSound === false) return;
-    const audio = new Audio('https://assets.mixkit.co/active_storage/sfx/2869/2869-preview.mp3');
-    audio.play().catch(e => console.log('Sound play blocked:', e));
+    const vol = profile?.taskNotificationVolume !== undefined ? profile.taskNotificationVolume : 80;
+    playNamuNotificationSound(vol);
   };
 
   const playMessengerSound = () => {
     if (profile?.messageNotificationSound === false) return;
-    const audio = new Audio('https://assets.mixkit.co/active_storage/sfx/2358/2358-preview.mp3');
-    audio.play().catch(e => console.log('Sound play blocked:', e));
+    const vol = profile?.messageNotificationVolume !== undefined ? profile.messageNotificationVolume : 80;
+    playNamuMessageSound(vol);
   };
 
   useEffect(() => {
@@ -1085,69 +1088,12 @@ export default function App() {
               )}
               {activeNav === 'task-guide' && <TaskGuide profile={profile!} />}
               {activeNav === 'sns' && <SNSCalendar profile={profile!} />}
-              {activeNav === 'admin-settings' && profile && profile.role === 'admin' && <AdminSettings profile={profile} />}
+              {activeNav === 'admin-settings' && profile && (profile.role === 'admin' ? <AdminSettings profile={profile} /> : <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>)}
+              {activeNav === 'admin-settings-ocr' && profile && (profile.role === 'admin' ? <AdminSettings profile={profile} initialTab="ocr" /> : <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>)}
               {activeNav === 'notification-settings' && profile && (
-                <div className="max-w-2xl mx-auto space-y-6">
-                  <div className="flex items-center gap-3 mb-8">
-                    <div className="p-3 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-2xl">
-                      <Bell size={24} />
-                    </div>
-                    <div>
-                      <h2 className="text-2xl font-bold dark:text-white">알림 설정</h2>
-                      <p className="text-sm text-neutral-500 dark:text-neutral-400">시스템 알림 및 소리 설정을 관리합니다.</p>
-                    </div>
-                  </div>
-
-                  <div className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm space-y-6">
-                    <div className="flex items-center justify-between">
-                      <div className="space-y-1">
-                        <p className="font-bold dark:text-white">업무 알림 소리</p>
-                        <p className="text-sm text-neutral-500 dark:text-neutral-400">새로운 업무 알림이 도착했을 때 소리를 재생합니다.</p>
-                      </div>
-                      <button 
-                        onClick={async () => {
-                          const newValue = profile.taskNotificationSound === false;
-                          await updateDoc(doc(db, 'users', profile.uid), { taskNotificationSound: newValue });
-                        }}
-                        className={cn(
-                          "relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none",
-                          profile.taskNotificationSound !== false ? "bg-blue-600" : "bg-neutral-200 dark:bg-neutral-700"
-                        )}
-                      >
-                        <span className={cn(
-                          "inline-block h-4 w-4 transform rounded-full bg-white transition-transform",
-                          profile.taskNotificationSound !== false ? "translate-x-6" : "translate-x-1"
-                        )} />
-                      </button>
-                    </div>
-
-                    <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
-
-                    <div className="flex items-center justify-between">
-                      <div className="space-y-1">
-                        <p className="font-bold dark:text-white">메시지 알림 소리</p>
-                        <p className="text-sm text-neutral-500 dark:text-neutral-400">새로운 메시지가 도착했을 때 소리를 재생합니다.</p>
-                      </div>
-                      <button 
-                        onClick={async () => {
-                          const newValue = profile.messageNotificationSound === false;
-                          await updateDoc(doc(db, 'users', profile.uid), { messageNotificationSound: newValue });
-                        }}
-                        className={cn(
-                          "relative inline-flex h-6 w-11 items-center rounded-full transition-colors focus:outline-none",
-                          profile.messageNotificationSound !== false ? "bg-blue-600" : "bg-neutral-200 dark:bg-neutral-700"
-                        )}
-                      >
-                        <span className={cn(
-                          "inline-block h-4 w-4 transform rounded-full bg-white transition-transform",
-                          profile.messageNotificationSound !== false ? "translate-x-6" : "translate-x-1"
-                        )} />
-                      </button>
-                    </div>
-                  </div>
-                </div>
+                <NotificationSettings profile={profile} />
               )}
-              {activeNav === 'settings' && <AdminSettings profile={profile!} />}
+              {activeNav === 'settings' && (profile?.role === 'admin' ? <AdminSettings profile={profile} /> : <NotificationSettings profile={profile!} />)}
             </motion.div>
           </AnimatePresence>
         </div>

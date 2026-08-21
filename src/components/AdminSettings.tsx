@@ -1,5 +1,6 @@
 import { parseDate } from "../lib/utils";
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { DocumentRecognitionSettings } from "./document-ocr/DocumentRecognitionSettings";
 import { PassportOcrRegionSettings } from "./document-ocr/PassportOcrRegionSettings";
 import { ResidenceCardOcrRegionSettings } from "./document-ocr/ResidenceCardOcrRegionSettings";
 import {
@@ -143,6 +144,7 @@ const VISA_TASK_CONTENTS = [
 
 interface AdminSettingsProps {
   profile: UserProfile;
+  initialTab?: "users" | "messenger" | "visa" | "templates" | "dashboard" | "backup" | "ocr";
 }
 
 
@@ -1208,7 +1210,7 @@ const SortableVisaTaskContentItem = ({
   );
 };
 
-export default function AdminSettings({ profile }: AdminSettingsProps) {
+export default function AdminSettings({ profile, initialTab }: AdminSettingsProps) {
   const {
     users,
     visaTypes,
@@ -1411,7 +1413,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
   }, [selectedRoleSetting]);
   const [activeTab, setActiveTab] = useState<
     "users" | "messenger" | "visa" | "templates" | "dashboard" | "backup" | "ocr"
-  >("users");
+  >(initialTab || "users");
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
 
   const [isVisaModalOpen, setIsVisaModalOpen] = useState(false);
@@ -6124,14 +6126,7 @@ export default function AdminSettings({ profile }: AdminSettingsProps) {
       )}
 
       {activeTab === "ocr" && (
-        <div className="space-y-6">
-          <div className="bg-white dark:bg-neutral-900 p-8 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
-            <PassportOcrRegionSettings />
-          </div>
-          <div className="bg-white dark:bg-neutral-900 p-8 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
-            <ResidenceCardOcrRegionSettings />
-          </div>
-        </div>
+        <DocumentRecognitionSettings profile={profile} />
       )}
 
       {activeTab === "templates" && (

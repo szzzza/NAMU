@@ -113,6 +113,8 @@ export interface UserProfile {
   notificationSound?: boolean;
   taskNotificationSound?: boolean;
   messageNotificationSound?: boolean;
+  taskNotificationVolume?: number;
+  messageNotificationVolume?: number;
   baseSalary?: number;
   incentivePercentage?: number;
 }

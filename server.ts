@@ -4,14 +4,19 @@ import path from "path";
 import { fileURLToPath } from "url";
 import multer from "multer";
 import { google } from "googleapis";
+import { GoogleGenAI } from "@google/genai";
 import { Readable } from "stream";
 import axios from "axios";
 import fs from "fs";
 import * as cheerio from "cheerio";
 import cron from 'node-cron';
-import { getAdminDb, getAuth } from "./server/firebaseAdmin.ts";
+import { getAdminDb, getAuth, getAdminStorage } from "./server/firebaseAdmin.ts";
 import { getWork24TestJobs } from "./server/services/work24Recruitment.ts";
 import { getOrSyncWork24Jobs } from "./server/services/work24SyncService.ts";
+import {
+  executeGoogleDriveOcr,
+  validateFileFormatAndSize,
+} from "./server/services/documentOcrService.ts";
 
 const getDirname = () => {
   try {
@@ -54,6 +59,21 @@ app.use(express.urlencoded({ limit: "500mb", extended: true }));
     );
     client.setCredentials({ refresh_token: adminRefreshToken });
     return client;
+  }
+
+  let geminiClient: GoogleGenAI | null = null;
+  function getGeminiClient(): GoogleGenAI | null {
+    if (!geminiClient && process.env.GEMINI_API_KEY) {
+      geminiClient = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY,
+        httpOptions: {
+          headers: {
+            "User-Agent": "aistudio-build",
+          },
+        },
+      });
+    }
+    return geminiClient;
   }
 
   // Helper to ensure nested folders
@@ -338,6 +358,265 @@ app.use(express.urlencoded({ limit: "500mb", extended: true }));
 
   app.get("/api/health", (req, res) => {
     res.json({ status: "ok", time: new Date().toISOString() });
+  });
+
+  function resolveDriveClient(req: express.Request) {
+    const customGoogleToken = req.headers["x-google-access-token"] as string | undefined;
+    if (customGoogleToken) {
+      const authClient = new google.auth.OAuth2();
+      authClient.setCredentials({ access_token: customGoogleToken });
+      return google.drive({ version: "v3", auth: authClient });
+    }
+
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith("Bearer ya29.")) {
+      const token = authHeader.split("Bearer ")[1];
+      const authClient = new google.auth.OAuth2();
+      authClient.setCredentials({ access_token: token });
+      return google.drive({ version: "v3", auth: authClient });
+    }
+
+    try {
+      const adminClient = getOAuth2Client();
+      return google.drive({ version: "v3", auth: adminClient });
+    } catch (e) {
+      return null;
+    }
+  }
+
+  // --- Google Drive Document OCR Endpoint ---
+  app.post("/api/document-ocr", upload.single("file"), async (req, res) => {
+    const tempFilePath: string | null = req.file?.path || null;
+
+    try {
+      // 1. Check Authentication & Permission
+      const authHeader = req.headers.authorization;
+      const customGoogleToken = req.headers["x-google-access-token"] as string | undefined;
+
+      let isAuthed = false;
+      if (customGoogleToken || (authHeader && authHeader.startsWith("Bearer ya29."))) {
+        isAuthed = true;
+      } else if (authHeader && authHeader.startsWith("Bearer ")) {
+        try {
+          const idToken = authHeader.split("Bearer ")[1];
+          await getAuth().verifyIdToken(idToken);
+          isAuthed = true;
+        } catch (authErr) {
+          isAuthed = false;
+        }
+      }
+
+      if (!isAuthed) {
+        return res.status(401).json({
+          status: "error",
+          code: "UNAUTHORIZED",
+          message: "인증되지 않은 요청입니다.",
+        });
+      }
+
+      // 2. Resolve Drive Client
+      const driveClient = resolveDriveClient(req);
+      if (!driveClient) {
+        return res.status(403).json({
+          status: "error",
+          code: "DRIVE_OCR_FAILED",
+          message: "Google Drive 연동 권한이 필요합니다. 다시 로그인하거나 권한을 허용해주세요.",
+        });
+      }
+
+      // 3. Extract & Validate file (from multipart upload or Firebase Storage path)
+      let streamOrBuffer: Readable | Buffer | null = null;
+      let mimeType = "";
+      let fileSize = 0;
+      let originalName = "";
+
+      if (req.file) {
+        mimeType = req.file.mimetype;
+        fileSize = req.file.size;
+        originalName = req.file.originalname;
+        streamOrBuffer = fs.createReadStream(req.file.path);
+      } else if (req.body.storagePath) {
+        try {
+          const storageBucket = getAdminStorage();
+          const fileRef = storageBucket.file(req.body.storagePath);
+          const [metadata] = await fileRef.getMetadata();
+          const [downloadedBuffer] = await fileRef.download();
+          mimeType = metadata.contentType || "application/octet-stream";
+          fileSize = downloadedBuffer.length;
+          originalName = path.basename(req.body.storagePath);
+          streamOrBuffer = downloadedBuffer;
+        } catch (storageErr) {
+          return res.status(400).json({
+            status: "error",
+            code: "DRIVE_OCR_FAILED",
+            message: "저장소에서 파일을 불러올 수 없습니다.",
+          });
+        }
+      }
+
+      if (!streamOrBuffer) {
+        return res.status(400).json({
+          status: "error",
+          code: "DRIVE_OCR_FAILED",
+          message: "인식할 문서 파일이 제공되지 않았습니다.",
+        });
+      }
+
+      const validation = validateFileFormatAndSize(mimeType, fileSize, originalName);
+      if (!validation.isValid) {
+        return res.status(400).json({
+          status: "error",
+          code: "DRIVE_OCR_FAILED",
+          message: validation.errorReason || "지원하지 않는 파일 형식이거나 10MB를 초과했습니다. (JPG, PNG, PDF 지원)",
+        });
+      }
+
+      // 4. Perform Drive OCR
+      const extractedText = await executeGoogleDriveOcr(
+        driveClient,
+        streamOrBuffer,
+        validation.normalizedMimeType
+      );
+
+      return res.json({
+        status: "ok",
+        text: extractedText,
+      });
+    } catch (err: any) {
+      console.error(
+        "[Document OCR] Error status code:",
+        err?.code || err?.status || err?.response?.status || "UNKNOWN"
+      );
+      return res.status(500).json({
+        status: "error",
+        code: "DRIVE_OCR_FAILED",
+        message: "문서를 인식하지 못했습니다. 잠시 후 다시 시도해주세요.",
+      });
+    } finally {
+      if (tempFilePath && fs.existsSync(tempFilePath)) {
+        try {
+          fs.unlinkSync(tempFilePath);
+        } catch (e) {}
+      }
+    }
+  });
+
+  // --- AI Vision OCR (Gemini 3.7 Flash) for Field Recognition & Handwriting ---
+  app.post("/api/ocr/recognize-region", async (req, res) => {
+    try {
+      const { imageBase64, fieldKey, fieldLabel, fieldType, recognitionMode, choiceOptions } = req.body;
+      if (!imageBase64) {
+        return res.status(400).json({ error: "Missing imageBase64" });
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.status(503).json({ error: "GEMINI_API_KEY is not configured on server." });
+      }
+
+      // Clean base64 header if present
+      const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
+
+      const isChoiceMode = recognitionMode === "choice" || fieldType === "choice" || fieldType === "checkbox";
+      const optionsText = Array.isArray(choiceOptions) && choiceOptions.length > 0 ? choiceOptions.join(", ") : "";
+
+      let prompt = "";
+      if (isChoiceMode) {
+        prompt = `이 이미지는 한국 행정/비자 서식 및 구직자 체크리스트의 [${fieldLabel || fieldKey}] 항목에서 크롭한 영역 이미지입니다.
+이 항목은 [선택/체크/마킹 인식] 모드입니다.
+${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
+
+[인식 지침]
+1. 이미지 내의 체크박스(V, X 마킹, 색칠, 칠해진 네모), 동그라미(O), 밑줄, 펜 마킹을 정밀하게 분석하세요.
+2. 선택/체크/동그라미 표시된 옵션의 정확한 텍스트를 반환하세요.
+3. 여러 개가 선택/체크되어 있는 경우(예: 휴일에서 '일요일'과 '공휴일 (유급)' 등): 선택된 항목들을 쉼표(,)나 괄호 형식으로 연결하여 모두 반환하세요 (예: '일요일, 공휴일(유급)').
+4. 예시:
+   - '남' / '여' 중 동그라미나 체크된 항목 -> '남' 또는 '여'
+   - '결혼' / '미혼' 앞 체크박스 중 체크된 항목 -> '결혼' 또는 '미혼' (동반가족 추가 손글씨 메모가 있다면 '결혼 (배우자 1, 자녀 1)' 형태로 포함)
+   - '휴일' 항목 -> '일요일, 공휴일 (유급)' 또는 체크된 요일/항목들
+   - '기타'에 손글씨 메모가 있으면 -> '기타 (메모내용)'
+   - '유' / '무' 앞 체크박스 -> '유' 또는 '무'
+   - '상' / '중' / '하' -> 체크된 등급
+5. 아무런 표시나 마킹이 없는 완전한 공란일 경우 빈 문자열 "" 만 반환하세요.
+6. 설명, 따옴표, 주석 없이 판별된 결과 텍스트만 한 줄로 출력하세요.`;
+      } else {
+        prompt = `이 이미지는 한국 행정/비자 서식 및 구직자 체크리스트의 [${fieldLabel || fieldKey}] 항목에서 크롭한 영역 이미지입니다.
+이 항목은 [텍스트 / 손글씨 판독] 모드입니다.
+이미지 내의 텍스트(손글씨, 볼펜 자국, 숫자, 인쇄체)를 정확히 판독하여 다른 설명 없이 오직 판독된 텍스트만 한 줄로 반환해주세요.
+- 항목명: ${fieldLabel || fieldKey} (필드 유형: ${fieldType || "text"})
+- 신장/키 항목: '164 cm' 또는 '164' 처럼 손글씨 3자리 숫자를 빠짐없이 정확히 판독하세요.
+- 체중/몸무게 항목: '76 kg' 또는 '76' 처럼 손글씨 2~3자리 숫자를 정확히 판독하세요.
+- 날짜 항목인 경우: 손글씨 숫자(예: 2026.08.19 또는 2026-08-19 등)를 읽고 YYYY-MM-DD 또는 YYYY.MM.DD 형식으로 반환하세요.
+- 손글씨 숫자 필드(주민번호, 전화번호, 금액 등): 손글씨 숫자를 정확하게 판독하세요.
+- 글씨가 전혀 없는 빈칸이면 빈 문자열 "" 만 반환하세요.
+- 마크다운 따옴표(\`\`\`), 주석, 접두사 없이 인식된 값만 출력하세요.`;
+      }
+
+      const candidateModels = [
+        "gemini-3.7-flash",
+        "gemini-3.1-flash-lite",
+        "gemini-flash-latest",
+      ];
+      let extractedText = "";
+      let usedModel = candidateModels[0];
+      let lastErr: any = null;
+      let callSucceeded = false;
+
+      for (const modelName of candidateModels) {
+        // Try up to 2 attempts per model if 503 or transient failure
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: [
+                {
+                  role: "user",
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: "image/png",
+                        data: cleanBase64,
+                      },
+                    },
+                    {
+                      text: prompt,
+                    },
+                  ],
+                },
+              ],
+            });
+            extractedText = (response.text || "").trim().replace(/^["'`]|["'`]$/g, "");
+            usedModel = modelName;
+            callSucceeded = true;
+            break;
+          } catch (err: any) {
+            lastErr = err;
+            const errMsg = err?.message || JSON.stringify(err);
+            console.warn(`[Gemini OCR] Model ${modelName} (attempt ${attempt + 1}) failed:`, errMsg);
+            // If it's a 503 / high demand spike, brief sleep before retry or next model
+            if (attempt === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 600));
+            }
+          }
+        }
+        if (callSucceeded) break;
+      }
+
+      if (!callSucceeded && lastErr) {
+        throw lastErr;
+      }
+
+      return res.json({
+        status: "ok",
+        text: extractedText,
+        engine: `Gemini Vision AI (${usedModel})`,
+      });
+    } catch (err: any) {
+      console.error("[Gemini Region OCR] Error:", err);
+      return res.status(500).json({
+        error: err.message || "Failed to recognize text with Gemini Vision",
+      });
+    }
   });
 
   app.post("/api/drive-upload-session", async (req, res) => {
@@ -1015,6 +1294,41 @@ app.use(express.urlencoded({ limit: "500mb", extended: true }));
   }
 
   // --- Verification Helper ---
+  async function verifyAuthenticatedUser(req: express.Request, res: express.Response) {
+    const authHeader = req.headers.authorization;
+    if (!authHeader || !authHeader.startsWith("Bearer ")) {
+      res.status(401).json({
+        status: "error",
+        code: "UNAUTHORIZED",
+        message: "인증되지 않은 요청입니다."
+      });
+      return null;
+    }
+    const idToken = authHeader.split("Bearer ")[1];
+    try {
+      const decodedToken = await getAuth().verifyIdToken(idToken);
+      const db = getAdminDb();
+      const userSnap = await db.collection("users").doc(decodedToken.uid).get();
+      if (!userSnap.exists) {
+        res.status(403).json({
+          status: "error",
+          code: "FORBIDDEN",
+          message: "사용자 정보를 찾을 수 없습니다."
+        });
+        return null;
+      }
+      return { uid: decodedToken.uid, email: decodedToken.email || userSnap.data().email, role: userSnap.data().role };
+    } catch (error) {
+      console.error("[Auth] Failed to verify ID token for user:", error);
+      res.status(401).json({
+        status: "error",
+        code: "UNAUTHORIZED",
+        message: "유효하지 않은 토큰입니다."
+      });
+      return null;
+    }
+  }
+
   async function verifyAdminUser(req: express.Request, res: express.Response) {
     const authHeader = req.headers.authorization;
     if (!authHeader || !authHeader.startsWith("Bearer ")) {
@@ -1354,6 +1668,279 @@ app.use(express.urlencoded({ limit: "500mb", extended: true }));
     } catch (error: any) {
       console.error("[Customer Delete] Internal error:", error);
       res.status(500).json({ error: error.message || "Internal server error" });
+    }
+  });
+
+  // Document Recognition Settings Endpoints (Strict Admin Protection)
+  app.get("/api/document-recognition-settings/:docType", async (req, res) => {
+    try {
+      const user = await verifyAuthenticatedUser(req, res);
+      if (!user) return;
+
+      const docType = req.params.docType || "workChecklist";
+      const db = getAdminDb();
+      const docSnap = await db.collection("documentRecognitionSettings").doc(docType).get();
+
+      if (!docSnap.exists) {
+        return res.json({ success: true, exists: false, data: null });
+      }
+
+      res.json({ success: true, exists: true, data: docSnap.data() });
+    } catch (error: any) {
+      console.error("[Document Recognition Settings] Fetch error:", error);
+      res.status(500).json({ error: error.message || "Internal server error" });
+    }
+  });
+
+  app.post("/api/document-recognition-settings/:docType", async (req, res) => {
+    try {
+      const adminUser = await verifyAdminUser(req, res);
+      if (!adminUser) return; // Non-admins receive 403 Forbidden
+
+      const docType = req.params.docType || "workChecklist";
+      const { templateWidth, templateHeight, regions, templateImageUrl, version } = req.body;
+
+      if (!regions || typeof regions !== "object") {
+        return res.status(400).json({ error: "유효한 regions 객체가 필요합니다." });
+      }
+
+      const db = getAdminDb();
+      const payload = {
+        documentType: docType,
+        templateWidth: Number(templateWidth) || 0,
+        templateHeight: Number(templateHeight) || 0,
+        regions,
+        templateImageUrl: templateImageUrl || "",
+        version: version || 1,
+        updatedAt: new Date().toISOString(),
+        updatedBy: adminUser.email || adminUser.uid,
+      };
+
+      await db.collection("documentRecognitionSettings").doc(docType).set(payload, { merge: true });
+
+      res.json({ success: true, message: "문서 인식 설정이 저장되었습니다.", data: payload });
+    } catch (error: any) {
+      console.error("[Document Recognition Settings] Save error:", error);
+      res.status(500).json({ error: error.message || "Internal server error" });
+    }
+  });
+
+  app.delete("/api/document-recognition-settings/:docType", async (req, res) => {
+    try {
+      const adminUser = await verifyAdminUser(req, res);
+      if (!adminUser) return;
+
+      const docType = req.params.docType || "workChecklist";
+      const db = getAdminDb();
+      await db.collection("documentRecognitionSettings").doc(docType).delete();
+
+      res.json({ success: true, message: "문서 인식 설정이 삭제되었습니다." });
+    } catch (error: any) {
+      console.error("[Document Recognition Settings] Delete error:", error);
+      res.status(500).json({ error: error.message || "Internal server error" });
+    }
+  });
+
+  // Document OCR via Google Drive API
+  app.post("/api/document-ocr", upload.single("file"), async (req, res) => {
+    let uploadedTempPath: string | null = null;
+    let createdDriveDocId: string | null = null;
+
+    try {
+      // 1. 로그인 및 요청 권한 확인
+      const user = await verifyAuthenticatedUser(req, res);
+      if (!user) return;
+
+      const file = req.file;
+      const storagePath = req.body?.storagePath || req.body?.filePath;
+      const originalFilename = req.body?.filename || file?.originalname || "document";
+
+      let fileBuffer: Buffer | null = null;
+      let detectedMimeType: string = "";
+      let fileSize: number = 0;
+
+      if (file) {
+        uploadedTempPath = file.path;
+        fileSize = file.size;
+        detectedMimeType = file.mimetype;
+        try {
+          fileBuffer = fs.readFileSync(file.path);
+        } catch (readErr) {
+          console.error("[Document OCR] Failed to read uploaded temp file");
+          return res.status(400).json({
+            status: "error",
+            code: "DRIVE_OCR_FAILED",
+            message: "문서 파일을 읽을 수 없습니다. 잠시 후 다시 시도해주세요."
+          });
+        }
+      } else if (storagePath && typeof storagePath === "string") {
+        // Firebase Storage에서 다운로드
+        try {
+          const bucket = getAdminStorage();
+          if (!bucket) {
+            console.error("[Document OCR] Firebase Storage bucket is not available");
+            return res.status(500).json({
+              status: "error",
+              code: "DRIVE_OCR_FAILED",
+              message: "스토리지 연결을 초기화할 수 없습니다. 잠시 후 다시 시도해주세요."
+            });
+          }
+          const storageFile = bucket.file(storagePath);
+          const [exists] = await storageFile.exists();
+          if (!exists) {
+            return res.status(404).json({
+              status: "error",
+              code: "DRIVE_OCR_FAILED",
+              message: "요청한 스토리지 파일을 찾을 수 없습니다."
+            });
+          }
+          const [metadata] = await storageFile.getMetadata();
+          fileSize = Number(metadata.size || 0);
+          detectedMimeType = metadata.contentType || "";
+          const [downloadedBuf] = await storageFile.download();
+          fileBuffer = downloadedBuf;
+        } catch (storageErr: any) {
+          console.error("[Document OCR] Storage file fetch error:", storageErr?.message || storageErr);
+          return res.status(500).json({
+            status: "error",
+            code: "DRIVE_OCR_FAILED",
+            message: "문서 파일을 가져오지 못했습니다. 잠시 후 다시 시도해주세요."
+          });
+        }
+      } else {
+        return res.status(400).json({
+          status: "error",
+          code: "DRIVE_OCR_FAILED",
+          message: "전송된 파일 또는 스토리지 파일 경로가 없습니다."
+        });
+      }
+
+      if (!fileBuffer || fileBuffer.length === 0) {
+        return res.status(400).json({
+          status: "error",
+          code: "DRIVE_OCR_FAILED",
+          message: "파일 내용이 비어 있습니다."
+        });
+      }
+
+      // 2. 파일 크기 검증 (10MB 이하)
+      const MAX_SIZE = 10 * 1024 * 1024; // 10MB
+      if (fileBuffer.length > MAX_SIZE || fileSize > MAX_SIZE) {
+        return res.status(400).json({
+          status: "error",
+          code: "FILE_TOO_LARGE",
+          message: "파일 크기는 10MB 이하여야 합니다."
+        });
+      }
+
+      // 지원 확장자 및 MIME 형식 검증
+      const lowerName = originalFilename.toLowerCase();
+      const isJpg = lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg") || detectedMimeType.includes("jpeg") || detectedMimeType.includes("jpg");
+      const isPng = lowerName.endsWith(".png") || detectedMimeType.includes("png");
+      const isPdf = lowerName.endsWith(".pdf") || detectedMimeType.includes("pdf");
+
+      if (!isJpg && !isPng && !isPdf) {
+        return res.status(400).json({
+          status: "error",
+          code: "UNSUPPORTED_FORMAT",
+          message: "지원하지 않는 파일 형식입니다. JPG, PNG, PDF 형식만 지원됩니다."
+        });
+      }
+
+      let uploadMimeType = "application/pdf";
+      if (isJpg) uploadMimeType = "image/jpeg";
+      else if (isPng) uploadMimeType = "image/png";
+
+      // 지수 백오프 재시도 헬퍼
+      const executeWithRetry = async <T>(operation: () => Promise<T>, maxRetries = 3): Promise<T> => {
+        let attempt = 0;
+        let delay = 500;
+        while (true) {
+          try {
+            return await operation();
+          } catch (err: any) {
+            attempt++;
+            const status = err?.status || err?.response?.status;
+            const isRetryable = status === 429 || (status >= 500 && status < 600) || err?.code === 'ECONNRESET' || err?.code === 'ETIMEDOUT';
+            if (attempt >= maxRetries || !isRetryable) {
+              throw err;
+            }
+            await new Promise((resolve) => setTimeout(resolve, delay));
+            delay *= 2;
+          }
+        }
+      };
+
+      const client = getOAuth2Client();
+      const drive = google.drive({ version: "v3", auth: client });
+
+      // 3. Google Drive API로 파일을 임시 Google 문서로 변환하면서 OCR 언어를 'ko'로 지정
+      const createRes = await executeWithRetry(() => {
+        return drive.files.create({
+          requestBody: {
+            name: `temp_ocr_${Date.now()}`,
+            mimeType: "application/vnd.google-apps.document",
+          },
+          media: {
+            mimeType: uploadMimeType,
+            body: Readable.from([fileBuffer!]),
+          },
+          ocrLanguage: "ko",
+          fields: "id, name",
+        });
+      });
+
+      if (!createRes.data.id) {
+        throw new Error("Google Drive OCR document creation did not return file ID");
+      }
+
+      createdDriveDocId = createRes.data.id;
+
+      // 4. 변환된 Google 문서를 text/plain으로 내보내 OCR 원문 추출
+      const exportRes = await executeWithRetry(() => {
+        return drive.files.export(
+          {
+            fileId: createdDriveDocId!,
+            mimeType: "text/plain",
+          },
+          { responseType: "text" }
+        );
+      });
+
+      const extractedText = typeof exportRes.data === "string" ? exportRes.data : String(exportRes.data || "");
+
+      // 6. 추출된 원문을 JSON으로 반환
+      return res.json({
+        status: "ok",
+        text: extractedText.trim()
+      });
+
+    } catch (error: any) {
+      console.error("[Document OCR] Process error occurred");
+      return res.status(500).json({
+        status: "error",
+        code: "DRIVE_OCR_FAILED",
+        message: "문서를 인식하지 못했습니다. 잠시 후 다시 시도해주세요."
+      });
+    } finally {
+      // 5. 성공 여부와 관계없이 finally에서 임시 Google 문서 및 로컬 임시파일 삭제
+      if (createdDriveDocId) {
+        try {
+          const client = getOAuth2Client();
+          const drive = google.drive({ version: "v3", auth: client });
+          await drive.files.delete({ fileId: createdDriveDocId });
+        } catch (cleanupDriveErr) {
+          console.error("[Document OCR] Failed to delete temp drive document");
+        }
+      }
+
+      if (uploadedTempPath) {
+        fs.unlink(uploadedTempPath, (unlinkErr) => {
+          if (unlinkErr) {
+            console.error("[Document OCR] Temp local file deletion error");
+          }
+        });
+      }
     }
   });
 

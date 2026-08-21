@@ -1032,6 +1032,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                         onChange={(info) => setFormData(prev => ({ ...prev, jobSearchInfo: info }))}
                         isReadOnly={isViewMode}
                         customerName={formData.name}
+                        customerData={formData}
+                        onApplyCustomerFields={(fields) => setFormData(prev => ({ ...prev, ...fields }))}
                       />
                     )}
                   </AnimatePresence>

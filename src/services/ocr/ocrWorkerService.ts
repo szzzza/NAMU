@@ -106,7 +106,8 @@ export async function runOcrOnImage(
   imageSource: File | Blob | string,
   languages: string = "eng",
   onProgress?: (update: OcrProgressUpdate) => void,
-  abortSignal?: AbortSignal
+  abortSignal?: AbortSignal,
+  params?: Record<string, string>
 ): Promise<string> {
   if ((globalThis as any).__MOCK_OCR__) {
     onProgress?.({ progress: 0.5, status: "문자 분석 및 인식 중..." });
@@ -117,6 +118,9 @@ export async function runOcrOnImage(
   try {
     if (abortSignal?.aborted) throw new Error("OCR cancelled");
     await session.init(languages, onProgress);
+    if (params) {
+      await session.setParameters(params);
+    }
     const text = await session.recognize(imageSource, {}, abortSignal);
     onProgress?.({ progress: 1.0, status: "인식 결과 준비 완료" });
     return text;

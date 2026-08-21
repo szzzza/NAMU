@@ -292,6 +292,12 @@ service cloud.firestore {
       allow read, write: if true;
     }
 
+    // Document Recognition Settings
+    match /documentRecognitionSettings/{docId} {
+      allow read: if isAuthenticated();
+      allow create, update, delete: if isAdmin();
+    }
+
     // Visa Task Contents
     match /visa_task_contents {
       allow list: if isAuthenticated();

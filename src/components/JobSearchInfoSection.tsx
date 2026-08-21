@@ -1,6 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { motion } from 'motion/react';
-import { JobSearchInfo } from '../types';
+import { JobSearchInfo, Customer } from '../types';
 import { cn } from '../lib/utils';
 import { 
   GraduationCap, 
@@ -20,8 +20,10 @@ import {
   Trash2,
   KeyRound,
   CheckCircle2,
-  Lock
+  Lock,
+  Sparkles
 } from 'lucide-react';
+import { WorkChecklistUploadOcrModal } from './document-ocr/WorkChecklistUploadOcrModal';
 
 interface JobSearchInfoSectionProps {
   jobSearchInfo: JobSearchInfo | undefined;
@@ -30,6 +32,8 @@ interface JobSearchInfoSectionProps {
   customerName?: string;
   checklistFile?: File | null;
   onChecklistFileChange?: (file: File | null) => void;
+  customerData?: Record<string, any>;
+  onApplyCustomerFields?: (fields: Record<string, any>) => void;
 }
 
 export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
@@ -38,8 +42,11 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
   isReadOnly,
   customerName,
   checklistFile,
-  onChecklistFileChange
+  onChecklistFileChange,
+  customerData,
+  onApplyCustomerFields
 }) => {
+  const [isChecklistOcrModalOpen, setIsChecklistOcrModalOpen] = useState(false);
   // Safe initializers
   const info = jobSearchInfo || {};
   const korean = info.koreanLevel || {};
@@ -305,50 +312,76 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
               기본 정보 (인적, 학력 및 자격)
             </h3>
           </div>
-          {!isReadOnly && onChecklistFileChange && (
+          {!isReadOnly && (
             <div className="flex items-center gap-2">
               <button
                 type="button"
-                onClick={() => document.getElementById("checklist-upload-input")?.click()}
-                className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium transition-all cursor-pointer ${checklistFile ? "text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30" : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
-                aria-pressed={!!checklistFile}
-                title={checklistFile ? "체크리스트 선택됨" : "체크리스트 선택"}
+                onClick={() => setIsChecklistOcrModalOpen(true)}
+                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700/60 hover:bg-amber-200/80 dark:hover:bg-amber-900/60 transition-all shadow-sm cursor-pointer"
+                title="체크리스트 AI OCR 자동 판독 및 서식 적용"
               >
-                <Plus size={12} /> 체크리스트
+                <Sparkles size={13} className="text-amber-600 dark:text-amber-400 animate-pulse" />
+                <span>체크리스트 AI OCR</span>
               </button>
-              <input
-                type="file"
-                id="checklist-upload-input"
-                className="hidden"
-                onChange={(e) => {
-                  if (e.target.files && e.target.files[0]) {
-                    onChecklistFileChange(e.target.files[0]);
-                  }
-                  e.target.value = "";
-                }}
-              />
+
+              {onChecklistFileChange && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => document.getElementById("checklist-upload-input")?.click()}
+                    className={`flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${checklistFile ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800" : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-700"}`}
+                    aria-pressed={!!checklistFile}
+                    title={checklistFile ? "체크리스트 선택됨" : "체크리스트 파일 선택"}
+                  >
+                    <Plus size={12} /> 체크리스트 업로드
+                  </button>
+                  <input
+                    type="file"
+                    id="checklist-upload-input"
+                    className="hidden"
+                    accept="image/*"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files[0]) {
+                        const f = e.target.files[0];
+                        if (onChecklistFileChange) onChecklistFileChange(f);
+                        setIsChecklistOcrModalOpen(true);
+                      }
+                      e.target.value = "";
+                    }}
+                  />
+                </>
+              )}
             </div>
           )}
         </div>
 
         {checklistFile && (
-          <div className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-sm">
+          <div className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-emerald-200 dark:border-emerald-800/60 rounded-xl shadow-sm">
             <div className="flex items-center gap-2 overflow-hidden">
               <FileText size={14} className="text-emerald-500 shrink-0" />
               <span className="text-xs text-neutral-700 dark:text-neutral-200 truncate font-medium">
-                체크리스트: {checklistFile.name}
+                선택된 체크리스트: <strong>{checklistFile.name}</strong>
               </span>
             </div>
-            {!isReadOnly && onChecklistFileChange && (
+            <div className="flex items-center gap-1.5 shrink-0">
               <button
                 type="button"
-                onClick={() => onChecklistFileChange(null)}
-                className="p-1 text-neutral-400 hover:text-red-500 rounded transition-colors"
-                title="선택 해제"
+                onClick={() => setIsChecklistOcrModalOpen(true)}
+                className="px-2 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/40 border border-amber-200 dark:border-amber-800/40 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
               >
-                <Trash2 size={14} />
+                <Sparkles size={11} /> AI OCR 판독창 열기
               </button>
-            )}
+              {!isReadOnly && onChecklistFileChange && (
+                <button
+                  type="button"
+                  onClick={() => onChecklistFileChange(null)}
+                  className="p-1 text-neutral-400 hover:text-red-500 rounded transition-colors"
+                  title="선택 해제"
+                >
+                  <Trash2 size={14} />
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -1408,6 +1441,26 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
           </div>
         </div>
       </div>
+
+      <WorkChecklistUploadOcrModal
+        isOpen={isChecklistOcrModalOpen}
+        onClose={() => setIsChecklistOcrModalOpen(false)}
+        initialFile={checklistFile}
+        customerData={customerData}
+        jobSearchInfo={info as JobSearchInfo}
+        onApply={({ customerUpdates, jobSearchInfoUpdates, file }) => {
+          if (file && onChecklistFileChange) {
+            onChecklistFileChange(file);
+          }
+          if (onApplyCustomerFields && Object.keys(customerUpdates).length > 0) {
+            onApplyCustomerFields(customerUpdates);
+          }
+          onChange({
+            ...info,
+            ...jobSearchInfoUpdates,
+          });
+        }}
+      />
     </motion.div>
   );
 };

@@ -2158,6 +2158,14 @@ export default function TaskList({
             mappedFields.customerGender = "female";
           }
         }
+        if (selectedFields.marriageStatus !== undefined || selectedFields.maritalStatus !== undefined) {
+          const normMarriage = String(selectedFields.marriageStatus || selectedFields.maritalStatus).trim();
+          if (normMarriage.includes("미혼")) {
+            mappedFields.maritalStatus = "single";
+          } else if (normMarriage.includes("결혼") || normMarriage.includes("기혼")) {
+            mappedFields.maritalStatus = "married";
+          }
+        }
 
         // 1. Update local formData state
         setFormData(prev => ({
@@ -6513,6 +6521,20 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           customerName={formData.customerName}
                           checklistFile={checklistFile}
                           onChecklistFileChange={setChecklistFile}
+                          customerData={formData}
+                          onApplyCustomerFields={(fields) =>
+                            setFormData((prev) => {
+                              const next: Partial<Task> = { ...prev };
+                              if (fields.customerName || fields.name) next.customerName = fields.customerName || fields.name;
+                              if (fields.customerContact || fields.contact) next.customerContact = fields.customerContact || fields.contact;
+                              if (fields.customerAddress || fields.address) next.customerAddress = fields.customerAddress || fields.address;
+                              if (fields.registrationNumber) next.registrationNumber = fields.registrationNumber;
+                              if (fields.nationality) next.nationality = fields.nationality;
+                              if (fields.visaType) next.visaType = fields.visaType;
+                              if (fields.customerGender || fields.gender) next.customerGender = (fields.customerGender || fields.gender) as any;
+                              return next;
+                            })
+                          }
                         />
                       )}
                     </div>

@@ -20,11 +20,15 @@ const finalConfig = {
 };
 
 const app = initializeApp(finalConfig);
-const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID || firebaseConfig.firestoreDatabaseId;
+const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID || (firebaseConfig as any).firestoreDatabaseId || "ai-studio-a162ce8e-5165-4f7f-b8f9-5eb3c6675c33";
 
-export const db = initializeFirestore(app, {
-  experimentalForceLongPolling: true
-}, firestoreDatabaseId);
+export const db = firestoreDatabaseId
+  ? initializeFirestore(app, {
+      experimentalForceLongPolling: true
+    }, firestoreDatabaseId)
+  : initializeFirestore(app, {
+      experimentalForceLongPolling: true
+    });
 export const storage = getStorage(app, `gs://${finalConfig.storageBucket}`);
 export const auth = getAuth(app);
 export const googleProvider = new GoogleAuthProvider();
