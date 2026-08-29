@@ -1,5 +1,5 @@
 /// <reference types="vite/client" />
-import { initializeApp } from 'firebase/app';
+import { initializeApp, getApps } from 'firebase/app';
 import { getAuth, GoogleAuthProvider } from 'firebase/auth';
 import { getFirestore, initializeFirestore, doc, getDocFromServer } from 'firebase/firestore';
 import { getStorage } from 'firebase/storage';
@@ -31,6 +31,13 @@ export const db = firestoreDatabaseId
     });
 export const storage = getStorage(app, `gs://${finalConfig.storageBucket}`);
 export const auth = getAuth(app);
+
+export const getSecondaryAuth = () => {
+  const existingSecondary = getApps().find(a => a.name === 'Secondary');
+  const secondaryApp = existingSecondary || initializeApp(finalConfig, 'Secondary');
+  return getAuth(secondaryApp);
+};
+
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('https://www.googleapis.com/auth/drive');
 googleProvider.setCustomParameters({ prompt: 'consent' });

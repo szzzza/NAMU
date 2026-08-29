@@ -213,7 +213,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
     const newEdits: Record<string, string> = {};
     const newSelected = new Set<string>();
 
-    // Process in batches of 4 for speed without overloading
+    // Process in batches of 4 with Gemini AI as primary engine
     const BATCH_SIZE = 4;
     for (let i = 0; i < fieldsToProcess.length; i += BATCH_SIZE) {
       const batch = fieldsToProcess.slice(i, i + BATCH_SIZE);
@@ -228,7 +228,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
               fieldDef.key,
               fieldDef.label,
               fieldDef.type as any,
-              "auto",
+              "gemini",
               region.recognitionMode || fieldDef.defaultMode,
               region.choiceOptions || fieldDef.choiceOptions || fieldDef.defaultOptions
             );

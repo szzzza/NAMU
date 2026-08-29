@@ -20,7 +20,7 @@ export interface OcrTestFieldResult {
   genderResult?: GenderDetectionResult;
   marriageResult?: MarriageDetectionResult;
   status: "success" | "warning" | "error";
-  engine: "Gemini Vision AI (3.7 Flash)" | "Tesseract.js (Client)" | "Google Drive OCR" | "CV Mark Detector";
+  engine: "Gemini Vision AI (3.7 Flash)" | "Gemini Vision AI (Fallback)" | "Tesseract.js (Client)" | "Google Drive OCR" | "CV Mark Detector" | string;
   error?: string;
 }
 
@@ -140,7 +140,68 @@ export function preprocessCanvasForOcr(canvas: HTMLCanvasElement): void {
 }
 
 /**
- * Tests OCR recognition on a specific region using Gemini Vision AI (preferred) or Client Tesseract.js (fallback).
+ * Internal helper to call Gemini Vision AI OCR for a cropped region.
+ */
+async function recognizeRegionWithGemini(
+  cropDataUrl: string,
+  fieldKey: string,
+  fieldLabel: string,
+  fieldType: "text" | "date" | "phone" | "choice",
+  isChoice: boolean,
+  choiceOptions?: string[],
+  startTime: number = performance.now()
+): Promise<OcrTestFieldResult | null> {
+  try {
+    const response = await fetch("/api/ocr/recognize-region", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        imageBase64: cropDataUrl,
+        fieldKey,
+        fieldLabel,
+        fieldType,
+        recognitionMode: isChoice ? "choice" : "text",
+        choiceOptions,
+      }),
+    });
+
+    if (response.ok) {
+      const data = await response.json();
+      const rawText = (data.text || "").trim();
+      const executionTimeMs = Math.round(performance.now() - startTime);
+
+      let parsedValue = rawText;
+      if (!isChoice && (fieldType === "date" || fieldKey.toLowerCase().includes("date") || fieldKey === "fillDate")) {
+        const dateNorm = normalizeHandwrittenDate(rawText);
+        if (dateNorm) parsedValue = dateNorm;
+      }
+
+      const hasContent = parsedValue.length > 0 && parsedValue !== "(공란)" && parsedValue !== "(인식된 내용 없음)";
+      return {
+        fieldKey,
+        label: fieldLabel,
+        cropDataUrl,
+        cropWidth: 0,
+        cropHeight: 0,
+        recognizedText: rawText || "(인식된 내용 없음)",
+        parsedValue: parsedValue || "(공란)",
+        confidence: hasContent ? 0.98 : 0.2,
+        executionTimeMs,
+        recognitionMode: isChoice ? "choice" : "text",
+        status: hasContent ? "success" : "warning",
+        engine: "Gemini Vision AI (Fallback)",
+      };
+    }
+  } catch (visionErr) {
+    console.warn("Gemini Vision OCR API unavailable:", visionErr);
+  }
+  return null;
+}
+
+/**
+ * Tests OCR recognition on a specific region.
+ * Primary ("gemini" / "auto"): Runs Gemini Vision AI first for maximum handwriting/form accuracy.
+ * Fallback: If Gemini is unavailable or returns empty, falls back to Tesseract.js / CV Mark Detector.
  */
 export async function testSingleRegionRecognition(
   sourceImage: HTMLImageElement,
@@ -148,7 +209,7 @@ export async function testSingleRegionRecognition(
   fieldKey: string,
   fieldLabel: string,
   fieldType: "text" | "date" | "phone" | "choice" = "text",
-  enginePreference: "auto" | "gemini" | "tesseract" = "auto",
+  enginePreference: "auto" | "gemini" | "tesseract" = "gemini",
   recognitionMode?: "text" | "choice",
   choiceOptions?: string[]
 ): Promise<OcrTestFieldResult> {
@@ -162,8 +223,32 @@ export async function testSingleRegionRecognition(
 
   const isChoice = recognitionMode === "choice" || fieldType === "choice";
 
-  // 2. If choice mode and tesseract/offline requested or dedicated gender/marriage detector
-  if (isChoice && enginePreference === "tesseract") {
+  // 1. Primary Engine: Gemini Vision AI (if enginePreference is "gemini" or "auto")
+  if (enginePreference === "gemini" || enginePreference === "auto") {
+    const geminiRes = await recognizeRegionWithGemini(
+      cropDataUrl,
+      fieldKey,
+      fieldLabel,
+      fieldType,
+      isChoice,
+      choiceOptions,
+      startTime
+    );
+    if (geminiRes) {
+      geminiRes.cropWidth = cropWidth;
+      geminiRes.cropHeight = cropHeight;
+      geminiRes.engine = "Gemini Vision AI (3.7 Flash)";
+      // Return Gemini result if valid or if gemini mode requested
+      if (enginePreference === "gemini" || (geminiRes.status === "success" && geminiRes.parsedValue && geminiRes.parsedValue !== "(공란)")) {
+        return geminiRes;
+      }
+    }
+  }
+
+  // 2. Fallback or Tesseract-only Engine: Tesseract.js & CV Mark Detector
+  let localResult: OcrTestFieldResult | null = null;
+
+  if (isChoice) {
     if (fieldKey === "customerGender") {
       try {
         const genderResult = await analyzeRegionForGender(sourceImage, region);
@@ -171,7 +256,7 @@ export async function testSingleRegionRecognition(
         const recognizedText = genderResult.gender || "미인식";
         const parsedValue = genderResult.gender || "";
 
-        return {
+        localResult = {
           fieldKey,
           label: fieldLabel,
           cropDataUrl,
@@ -196,7 +281,7 @@ export async function testSingleRegionRecognition(
         const recognizedText = marriageResult.status || "미인식";
         const parsedValue = marriageResult.status || "";
 
-        return {
+        localResult = {
           fieldKey,
           label: fieldLabel,
           cropDataUrl,
@@ -217,178 +302,126 @@ export async function testSingleRegionRecognition(
     }
   }
 
-  // 3. Try Server-Side Gemini Vision AI (if not forced to tesseract)
-  if (enginePreference !== "tesseract") {
-    try {
-      const response = await fetch("/api/ocr/recognize-region", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          imageBase64: cropDataUrl,
-          fieldKey,
-          fieldLabel,
-          fieldType,
-          recognitionMode: isChoice ? "choice" : "text",
-          choiceOptions,
-        }),
-      });
+  if (!localResult) {
+    // Client-side Tesseract.js (Enhanced with preprocessing + PSM 7)
+    preprocessCanvasForOcr(canvas);
+    const preprocessedBlob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), "image/png")
+    );
 
-      if (response.ok) {
-        const data = await response.json();
-        const rawText = (data.text || "").trim();
+    if (preprocessedBlob) {
+      try {
+        const rawText = await runOcrOnImage(
+          preprocessedBlob,
+          "kor+eng",
+          undefined,
+          undefined,
+          { tessedit_pageseg_mode: "7" }
+        );
+
         const executionTimeMs = Math.round(performance.now() - startTime);
+        const cleanedRaw = rawText.trim().replace(/\n+/g, " ");
+        let parsedValue = cleanedRaw;
 
-        let parsedValue = rawText;
-        if (!isChoice && (fieldType === "date" || fieldKey.toLowerCase().includes("date") || fieldKey === "fillDate")) {
-          const dateNorm = normalizeHandwrittenDate(rawText);
-          if (dateNorm) parsedValue = dateNorm;
+        if (fieldType === "date" || fieldKey.toLowerCase().includes("date") || fieldKey === "fillDate") {
+          const normDate = normalizeHandwrittenDate(cleanedRaw);
+          if (normDate) parsedValue = normDate;
+        } else if (fieldType === "phone" || fieldKey.toLowerCase().includes("contact") || fieldKey.toLowerCase().includes("phone")) {
+          const phoneMatch = cleanedRaw.match(/(01[0-9]|0[2-6][0-9])[.\-\s]?(\d{3,4})[.\-\s]?(\d{4})/);
+          if (phoneMatch) {
+            parsedValue = `${phoneMatch[1]}-${phoneMatch[2]}-${phoneMatch[3]}`;
+          }
+        } else if (fieldKey === "bodyHeight") {
+          const height3Match = cleanedRaw.match(/(1[3-9]\d|2[0-2]\d)\s*(cm)?/i);
+          if (height3Match) {
+            parsedValue = `${height3Match[1]} cm`;
+          } else {
+            const fuzzy = cleanedRaw.replace(/[+yYA\\|!]/g, "4");
+            const fuzzy3 = fuzzy.match(/(1[3-9]\d|2[0-2]\d)\s*(cm)?/i);
+            if (fuzzy3) {
+              parsedValue = `${fuzzy3[1]} cm`;
+            } else {
+              const heightMatch = cleanedRaw.match(/(\d{2,3})\s*(cm)?/i);
+              if (heightMatch) parsedValue = `${heightMatch[1]} cm`;
+            }
+          }
+        } else if (fieldKey === "bodyWeight") {
+          const weightMatch = cleanedRaw.match(/(\d{2,3})\s*(kg)?/i);
+          if (weightMatch) parsedValue = `${weightMatch[1]} kg`;
+        } else if (fieldKey === "registrationNumber") {
+          parsedValue = cleanedRaw;
+        } else if (fieldKey === "customerName") {
+          parsedValue = cleanedRaw.replace(/^(성\s*명|이\s*름|성명|이름)[\s:：]*/g, "").trim();
         }
 
         const hasContent = parsedValue.length > 0;
-        return {
+        localResult = {
           fieldKey,
           label: fieldLabel,
           cropDataUrl,
           cropWidth,
           cropHeight,
-          recognizedText: rawText || "(인식된 내용 없음)",
+          recognizedText: cleanedRaw || "(인식된 문자 없음)",
           parsedValue: parsedValue || "(공란)",
-          confidence: hasContent ? 0.98 : 0.2,
+          confidence: hasContent ? 0.92 : 0.2,
           executionTimeMs,
-          recognitionMode: isChoice ? "choice" : "text",
           status: hasContent ? "success" : "warning",
-          engine: data.engine || "Gemini Vision AI",
+          engine: "Tesseract.js (Client)",
         };
+      } catch (ocrErr: any) {
+        console.warn("Tesseract OCR error:", ocrErr);
       }
-    } catch (visionErr) {
-      console.warn("Gemini Vision OCR API unavailable, falling back to local Tesseract/CV:", visionErr);
     }
   }
 
-  // 4. Client-side Tesseract.js (Enhanced with gentle preprocessing + PSM 7 + fuzzy glyph recovery)
-  preprocessCanvasForOcr(canvas);
-  const preprocessedBlob = await new Promise<Blob | null>((resolve) =>
-    canvas.toBlob((b) => resolve(b), "image/png")
-  );
+  // Check if local result produced a valid non-empty answer
+  const isLocalValid =
+    localResult &&
+    localResult.parsedValue &&
+    localResult.parsedValue.trim().length > 0 &&
+    localResult.parsedValue !== "(공란)" &&
+    localResult.parsedValue !== "(인식된 문자 없음)" &&
+    localResult.status === "success";
 
-  if (!preprocessedBlob) {
-    return {
-      fieldKey,
-      label: fieldLabel,
-      cropDataUrl,
-      cropWidth,
-      cropHeight,
-      recognizedText: "",
-      parsedValue: "",
-      confidence: 0,
-      executionTimeMs: Math.round(performance.now() - startTime),
-      status: "error",
-      engine: "Tesseract.js (Client)",
-      error: "이미지 크롭 데이터 생성 실패",
-    };
+  // If local Tesseract / CV succeeded, return immediately!
+  if (isLocalValid) {
+    return localResult;
   }
 
-  try {
-    // For single line field, use PSM 7 (Single text line) for highest accuracy
-    const rawText = await runOcrOnImage(
-      preprocessedBlob,
-      "kor+eng",
-      undefined,
-      undefined,
-      { tessedit_pageseg_mode: "7" }
+  // 3. Fallback: If local Tesseract failed/empty AND enginePreference is "auto" (or Gemini allowed)
+  if (enginePreference !== "tesseract") {
+    const geminiFallback = await recognizeRegionWithGemini(
+      cropDataUrl,
+      fieldKey,
+      fieldLabel,
+      fieldType,
+      isChoice,
+      choiceOptions,
+      startTime
     );
 
-    const executionTimeMs = Math.round(performance.now() - startTime);
-    const cleanedRaw = rawText.trim().replace(/\n+/g, " ");
-
-    let parsedValue = cleanedRaw;
-
-    // Field-specific cleanups & handwriting fuzzy restoration
-    if (fieldType === "date" || fieldKey.toLowerCase().includes("date") || fieldKey === "fillDate") {
-      const normDate = normalizeHandwrittenDate(cleanedRaw);
-      if (normDate) {
-        parsedValue = normDate;
-      }
-    } else if (fieldType === "phone" || fieldKey.toLowerCase().includes("contact") || fieldKey.toLowerCase().includes("phone")) {
-      const phoneMatch = cleanedRaw.match(/(01[0-9]|0[2-6][0-9])[.\-\s]?(\d{3,4})[.\-\s]?(\d{4})/);
-      if (phoneMatch) {
-        parsedValue = `${phoneMatch[1]}-${phoneMatch[2]}-${phoneMatch[3]}`;
-      }
-    } else if (fieldKey === "bodyHeight") {
-      // Prioritize 3 digits for height (e.g. 164 cm, 140~220cm)
-      const height3Match = cleanedRaw.match(/(1[3-9]\d|2[0-2]\d)\s*(cm)?/i);
-      if (height3Match) {
-        parsedValue = `${height3Match[1]} cm`;
-      } else {
-        // Check for handwriting 4/9 glyph distortions (e.g. 16+, 16y, 16A, 16L -> 164)
-        const fuzzy = cleanedRaw.replace(/[+yYA\\|!]/g, "4");
-        const fuzzy3 = fuzzy.match(/(1[3-9]\d|2[0-2]\d)\s*(cm)?/i);
-        if (fuzzy3) {
-          parsedValue = `${fuzzy3[1]} cm`;
-        } else {
-          const heightMatch = cleanedRaw.match(/(\d{2,3})\s*(cm)?/i);
-          if (heightMatch) {
-            parsedValue = `${heightMatch[1]} cm`;
-          }
-        }
-      }
-    } else if (fieldKey === "bodyWeight") {
-      const weightMatch = cleanedRaw.match(/(\d{2,3})\s*(kg)?/i);
-      if (weightMatch) {
-        parsedValue = `${weightMatch[1]} kg`;
-      }
-    } else if (fieldKey === "registrationNumber") {
-      parsedValue = cleanedRaw;
-    } else if (fieldKey === "customerName") {
-      parsedValue = cleanedRaw.replace(/^(성\s*명|이\s*름|성명|이름)[\s:：]*/g, "").trim();
-    } else if (fieldKey === "marriageStatus" || fieldKey === "maritalStatus") {
-      try {
-        const markRes = await analyzeRegionForMarriage(sourceImage, region);
-        if (markRes.status) {
-          parsedValue = markRes.status;
-        } else if (cleanedRaw.includes("미혼")) {
-          parsedValue = "미혼";
-        } else if (cleanedRaw.includes("결혼") || cleanedRaw.includes("기혼")) {
-          parsedValue = "결혼";
-        } else {
-          parsedValue = cleanedRaw;
-        }
-      } catch {
-        parsedValue = cleanedRaw;
-      }
+    if (geminiFallback && geminiFallback.status === "success") {
+      geminiFallback.cropWidth = cropWidth;
+      geminiFallback.cropHeight = cropHeight;
+      return geminiFallback;
     }
-
-    const hasContent = parsedValue.length > 0;
-
-    return {
-      fieldKey,
-      label: fieldLabel,
-      cropDataUrl,
-      cropWidth,
-      cropHeight,
-      recognizedText: cleanedRaw || "(인식된 문자 없음)",
-      parsedValue: parsedValue || "(공란)",
-      confidence: hasContent ? 0.92 : 0.2,
-      executionTimeMs,
-      status: hasContent ? "success" : "warning",
-      engine: "Tesseract.js (Client)",
-    };
-  } catch (ocrErr: any) {
-    const executionTimeMs = Math.round(performance.now() - startTime);
-    return {
-      fieldKey,
-      label: fieldLabel,
-      cropDataUrl,
-      cropWidth,
-      cropHeight,
-      recognizedText: "",
-      parsedValue: "",
-      confidence: 0,
-      executionTimeMs,
-      status: "error",
-      engine: "Tesseract.js (Client)",
-      error: ocrErr?.message || "OCR 문자 인식 실패",
-    };
   }
+
+  // If fallback also didn't get results, return local result (or warning object)
+  return (
+    localResult || {
+      fieldKey,
+      label: fieldLabel,
+      cropDataUrl,
+      cropWidth,
+      cropHeight,
+      recognizedText: "(인식된 내용 없음)",
+      parsedValue: "(공란)",
+      confidence: 0,
+      executionTimeMs: Math.round(performance.now() - startTime),
+      status: "warning",
+      engine: "Tesseract.js (Client)",
+    }
+  );
 }
 

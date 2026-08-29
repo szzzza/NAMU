@@ -1543,10 +1543,23 @@ export function WorkChecklistOcrSettings({ userEmail }: WorkChecklistOcrSettings
                             ? "bg-blue-600 text-white shadow-xs"
                             : "text-neutral-600 dark:text-neutral-300 hover:bg-blue-50 dark:hover:bg-neutral-800"
                         }`}
-                        title="Google Gemini 3.7 Flash 모델로 손글씨, 흘림체, 복합 기호를 99% 완벽 인식합니다."
+                        title="Google Gemini Vision AI를 기본으로 정밀 손글씨/서식 판독을 진행합니다."
                       >
                         <Sparkles size={11} />
-                        <span>AI 비전 (손글씨 추천)</span>
+                        <span>Gemini Vision AI (기본)</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOcrEngine("auto")}
+                        className={`flex-1 py-1 px-2 rounded-lg font-bold transition flex items-center justify-center gap-1 cursor-pointer ${
+                          ocrEngine === "auto"
+                            ? "bg-blue-600 text-white shadow-xs"
+                            : "text-neutral-600 dark:text-neutral-300 hover:bg-blue-50 dark:hover:bg-neutral-800"
+                        }`}
+                        title="Gemini AI 1차 판독 후 실패 항목에 대해서만 Tesseract로 보완합니다."
+                      >
+                        <Zap size={11} />
+                        <span>AI 1차 + Tesseract 보완</span>
                       </button>
                       <button
                         type="button"
@@ -1556,10 +1569,9 @@ export function WorkChecklistOcrSettings({ userEmail }: WorkChecklistOcrSettings
                             ? "bg-blue-600 text-white shadow-xs"
                             : "text-neutral-600 dark:text-neutral-300 hover:bg-blue-50 dark:hover:bg-neutral-800"
                         }`}
-                        title="브라우저 로컬 Tesseract.js 엔진으로 오프라인/빠른 인식을 수행합니다."
+                        title="브라우저 로컬 Tesseract.js 엔진 전용으로 동작합니다."
                       >
-                        <Zap size={11} />
-                        <span>로컬 Tesseract</span>
+                        <span>Tesseract 전용</span>
                       </button>
                     </div>
 

@@ -553,7 +553,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       }
 
       const candidateModels = [
+        "gemini-3.6-flash",
         "gemini-3.7-flash",
+        "gemini-2.5-flash",
         "gemini-3.1-flash-lite",
         "gemini-flash-latest",
       ];
@@ -563,7 +565,6 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       let callSucceeded = false;
 
       for (const modelName of candidateModels) {
-        // Try up to 2 attempts per model if 503 or transient failure
         for (let attempt = 0; attempt < 2; attempt++) {
           try {
             const response = await ai.models.generateContent({
@@ -593,9 +594,18 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
             lastErr = err;
             const errMsg = err?.message || JSON.stringify(err);
             console.warn(`[Gemini OCR] Model ${modelName} (attempt ${attempt + 1}) failed:`, errMsg);
-            // If it's a 503 / high demand spike, brief sleep before retry or next model
-            if (attempt === 0) {
-              await new Promise((resolve) => setTimeout(resolve, 600));
+            const isQuotaOrUnavailable =
+              errMsg.includes("429") ||
+              errMsg.includes("RESOURCE_EXHAUSTED") ||
+              errMsg.includes("Quota exceeded") ||
+              errMsg.includes("503") ||
+              errMsg.includes("UNAVAILABLE");
+
+            if (isQuotaOrUnavailable) {
+              // Immediately try next candidate model
+              break;
+            } else if (attempt === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 300));
             }
           }
         }

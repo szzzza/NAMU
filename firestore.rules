@@ -6,7 +6,7 @@ service cloud.firestore {
       allow read, write: if request.auth != null && 
         "token" in request.auth && 
         "email" in request.auth.token && 
-        request.auth.token.email.lower() == "sangyeon.kor@gmail.com";
+        (request.auth.token.email.lower() == "sangyeon.kor@gmail.com" || request.auth.token.email.lower() == "mp.sangyeon@gmail.com");
     }
 
     // Helper Functions
@@ -18,7 +18,7 @@ service cloud.firestore {
       return isAuthenticated() && 
         "token" in request.auth && 
         "email" in request.auth.token && 
-        request.auth.token.email.lower() == "sangyeon.kor@gmail.com";
+        (request.auth.token.email.lower() == "sangyeon.kor@gmail.com" || request.auth.token.email.lower() == "mp.sangyeon@gmail.com");
     }
 
     function isAdmin() {

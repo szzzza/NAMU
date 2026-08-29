@@ -117,6 +117,8 @@ export interface UserProfile {
   messageNotificationVolume?: number;
   baseSalary?: number;
   incentivePercentage?: number;
+  status?: 'approved' | 'pending' | 'disabled';
+  approved?: boolean;
 }
 
 export interface Notification {
