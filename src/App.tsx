@@ -5,9 +5,7 @@ import {
   signInWithPopup, 
   signOut, 
   User as FirebaseUser,
-  GoogleAuthProvider,
-  signInWithEmailAndPassword,
-  createUserWithEmailAndPassword
+  GoogleAuthProvider
 } from 'firebase/auth';
 import { 
   doc, 
@@ -57,11 +55,7 @@ import {
   Coins,
   Globe,
   Calculator,
-  Sparkles,
-  Mail,
-  Lock,
-  UserCheck,
-  UserX
+  Sparkles
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
@@ -151,10 +145,6 @@ export default function App() {
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
-
-  const [loginTab, setLoginTab] = useState<'google' | 'email'>('google');
-  const [emailInput, setEmailInput] = useState('');
-  const [passwordInput, setPasswordInput] = useState('');
 
   useEffect(() => {
     let profileUnsubscribe: (() => void) | null = null;
@@ -383,62 +373,6 @@ export default function App() {
     await Promise.all(promises);
   };
 
-  const handleEmailLogin = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (isLoggingIn) return;
-    if (!emailInput.trim() || !passwordInput.trim()) {
-      setToast({ message: '이메일(아이디)과 비밀번호를 입력해 주세요.', type: 'error' });
-      return;
-    }
-    setIsLoggingIn(true);
-    const targetEmail = emailInput.trim().toLowerCase();
-    try {
-      const isSuper = targetEmail === 'sangyeon.kor@gmail.com' || targetEmail === 'mp.sangyeon@gmail.com';
-      const q = query(collection(db, 'users'), where('email', '==', targetEmail));
-      const userSnap = await getDocs(q);
-
-      if (userSnap.empty && !isSuper) {
-        setToast({ message: '🛑 접근 권한 거부: 관리자 설정에 등록되지 않은 이메일(아이디)입니다. 관리자에게 직원 등록을 요청하세요.', type: 'error' });
-        setIsLoggingIn(false);
-        return;
-      }
-
-      if (!userSnap.empty) {
-        const uData = userSnap.docs[0].data();
-        if (uData.approved === false || uData.status === 'disabled') {
-          setToast({ message: '⏳ 승인 대기 중: 관리자의 승인이 필요한 계정입니다.', type: 'error' });
-          setIsLoggingIn(false);
-          return;
-        }
-      }
-
-      try {
-        await signInWithEmailAndPassword(auth, targetEmail, passwordInput);
-      } catch (authErr: any) {
-        if (authErr.code === 'auth/user-not-found' || authErr.code === 'auth/invalid-credential') {
-          try {
-            await createUserWithEmailAndPassword(auth, targetEmail, passwordInput);
-          } catch (createErr: any) {
-            if (createErr.code === 'auth/email-already-in-use') {
-              setToast({ message: '비밀번호가 올바르지 않습니다. 다시 확인해 주세요.', type: 'error' });
-            } else {
-              setToast({ message: `로그인 실패: ${createErr.message}`, type: 'error' });
-            }
-          }
-        } else if (authErr.code === 'auth/wrong-password') {
-          setToast({ message: '비밀번호가 올바르지 않습니다. 다시 확인해 주세요.', type: 'error' });
-        } else {
-          setToast({ message: `로그인 실패: ${authErr.message}`, type: 'error' });
-        }
-      }
-    } catch (err: any) {
-      console.error('Email login error:', err);
-      setToast({ message: `로그인 실패: ${err.message}`, type: 'error' });
-    } finally {
-      setIsLoggingIn(false);
-    }
-  };
-
   const handleLogin = async () => {
     if (isLoggingIn) return;
     setIsLoggingIn(true);
@@ -574,114 +508,33 @@ export default function App() {
         <motion.div 
           initial={{ opacity: 0, y: 20 }}
           animate={{ opacity: 1, y: 0 }}
-          className="max-w-md w-full text-center space-y-6"
+          className="max-w-md w-full text-center space-y-8"
         >
           <div className="space-y-3">
-            <h1 className="text-4xl font-extrabold tracking-tight flex items-center justify-center gap-3">
+            <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight flex items-center justify-center gap-3">
               NAMU
-              <Leaf className="w-9 h-9 text-emerald-500" />
+              <Leaf className="w-9 h-9 sm:w-10 sm:h-10 text-emerald-500" />
             </h1>
-            <p className="text-sm font-medium text-neutral-400">등록 회원 전용 통합 업무 시스템</p>
+            <p className="text-sm sm:text-base font-medium text-neutral-400">통합 업무 관리 시스템</p>
           </div>
 
-          <div className="bg-neutral-800 p-6 rounded-3xl border border-neutral-700 shadow-2xl space-y-5 text-left">
-            <div className="flex border-b border-neutral-700 pb-3 gap-2">
-              <button
-                type="button"
-                onClick={() => setLoginTab('google')}
-                className={cn(
-                  "flex-1 py-2 rounded-xl font-bold text-xs transition-colors text-center",
-                  loginTab === 'google' ? "bg-blue-600 text-white" : "bg-neutral-700 text-neutral-300 hover:bg-neutral-600"
-                )}
-              >
-                Google 계정 로그인
-              </button>
-              <button
-                type="button"
-                onClick={() => setLoginTab('email')}
-                className={cn(
-                  "flex-1 py-2 rounded-xl font-bold text-xs transition-colors text-center",
-                  loginTab === 'email' ? "bg-blue-600 text-white" : "bg-neutral-700 text-neutral-300 hover:bg-neutral-600"
-                )}
-              >
-                아이디/이메일 로그인
-              </button>
-            </div>
-
-            {loginTab === 'google' ? (
-              <div className="space-y-4 py-2">
-                <p className="text-xs text-neutral-400 text-center">
-                  관리자에 의해 사전 등록된 Google 계정으로 1초 만에 안전하게 접속합니다.
-                </p>
-                <button 
-                  onClick={handleLogin}
-                  disabled={isLoggingIn}
-                  className="w-full flex items-center justify-center gap-3 bg-white text-black font-semibold py-3 px-6 rounded-xl hover:bg-neutral-200 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                >
-                  {isLoggingIn ? (
-                    <motion.div 
-                      animate={{ rotate: 360 }}
-                      transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}
-                      className="w-5 h-5 border-2 border-black border-t-transparent rounded-full"
-                    />
-                  ) : (
-                    <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" className="w-5 h-5" alt="Google" />
-                  )}
-                  {isLoggingIn ? '로그인 중...' : 'Google 계정으로 로그인'}
-                </button>
-              </div>
-            ) : (
-              <form onSubmit={handleEmailLogin} className="space-y-4">
-                <div>
-                  <label className="block text-xs font-bold text-neutral-400 mb-1 flex items-center gap-1.5">
-                    <Mail size={14} /> 이메일 (등록된 아이디)
-                  </label>
-                  <input
-                    type="email"
-                    required
-                    placeholder="example@gmail.com"
-                    value={emailInput}
-                    onChange={(e) => setEmailInput(e.target.value)}
-                    className="w-full p-3 bg-neutral-900 border border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm text-white"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-bold text-neutral-400 mb-1 flex items-center gap-1.5">
-                    <Lock size={14} /> 비밀번호
-                  </label>
-                  <input
-                    type="password"
-                    required
-                    placeholder="••••••••"
-                    value={passwordInput}
-                    onChange={(e) => setPasswordInput(e.target.value)}
-                    className="w-full p-3 bg-neutral-900 border border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none text-sm text-white"
-                  />
-                </div>
-                <button
-                  type="submit"
-                  disabled={isLoggingIn}
-                  className="w-full bg-blue-600 hover:bg-blue-700 text-white font-bold py-3 px-6 rounded-xl transition-colors flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50"
-                >
-                  {isLoggingIn ? (
-                    <motion.div 
-                      animate={{ rotate: 360 }}
-                      transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}
-                      className="w-5 h-5 border-2 border-white border-t-transparent rounded-full"
-                    />
-                  ) : (
-                    '로그인'
-                  )}
-                </button>
-              </form>
-            )}
-
-            <div className="pt-3 border-t border-neutral-700/60 flex items-start gap-2.5 text-xs text-neutral-400 bg-neutral-900/40 p-3 rounded-xl">
-              <Shield size={16} className="text-emerald-400 shrink-0 mt-0.5" />
-              <span>
-                [관리자 설정]에 등록 및 승인된 아이디만 로그인할 수 있습니다. 어느 디바이스의 웹 주소창에서나 URL을 검색해 접속할 수 있습니다.
-              </span>
-            </div>
+          <div className="bg-neutral-800/80 p-8 rounded-2xl border border-neutral-700/70 shadow-2xl">
+            <button 
+              onClick={handleLogin}
+              disabled={isLoggingIn}
+              className="w-full flex items-center justify-center gap-3 bg-white text-black font-semibold py-3.5 px-6 rounded-xl hover:bg-neutral-200 transition-all shadow-md active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer text-sm sm:text-base"
+            >
+              {isLoggingIn ? (
+                <motion.div 
+                  animate={{ rotate: 360 }}
+                  transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}
+                  className="w-5 h-5 border-2 border-black border-t-transparent rounded-full"
+                />
+              ) : (
+                <img src="https://www.gstatic.com/firebasejs/ui/2.0.0/images/auth/google.svg" className="w-5 h-5" alt="Google" />
+              )}
+              {isLoggingIn ? '로그인 중...' : 'Google 계정으로 로그인'}
+            </button>
           </div>
         </motion.div>
       </div>
@@ -1094,18 +947,6 @@ export default function App() {
             );
           })()}
           <div className="flex items-center gap-2">
-            <button 
-              onClick={() => {
-                const shareUrl = "https://ais-pre-4aloaqrttmbq2546exmo75-124583848525.asia-northeast1.run.app";
-                navigator.clipboard.writeText(shareUrl);
-                setToast({ message: "앱 접속 URL이 복사되었습니다! 어느 디바이스의 웹 주소창에서나 이 링크로 접속하세요.", type: "success" });
-              }}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-blue-50 text-blue-600 hover:bg-blue-100 dark:bg-blue-900/30 dark:text-blue-400 dark:hover:bg-blue-900/50 text-xs font-bold transition-all cursor-pointer border border-blue-200/50 dark:border-blue-800/40 mr-1"
-              title="어느 디바이스에서나 접속 가능한 웹 주소 복사"
-            >
-              <Share2 size={14} />
-              <span>접속 URL 복사</span>
-            </button>
             <button 
               onClick={toggleTheme}
               className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400 cursor-pointer"
