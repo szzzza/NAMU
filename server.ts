@@ -17,6 +17,10 @@ import {
   executeGoogleDriveOcr,
   validateFileFormatAndSize,
 } from "./server/services/documentOcrService.ts";
+import {
+  processMultiEngineOcr,
+  OcrEngineMode,
+} from "./server/services/multiEngineOcrService.ts";
 
 const getDirname = () => {
   try {
@@ -553,11 +557,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       }
 
       const candidateModels = [
-        "gemini-3.6-flash",
         "gemini-3.7-flash",
-        "gemini-2.5-flash",
-        "gemini-3.1-flash-lite",
         "gemini-flash-latest",
+        "gemini-3.1-flash-lite",
       ];
       let extractedText = "";
       let usedModel = candidateModels[0];
@@ -599,7 +601,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
               errMsg.includes("RESOURCE_EXHAUSTED") ||
               errMsg.includes("Quota exceeded") ||
               errMsg.includes("503") ||
-              errMsg.includes("UNAVAILABLE");
+              errMsg.includes("UNAVAILABLE") ||
+              errMsg.includes("NOT_FOUND") ||
+              errMsg.includes("404");
 
             if (isQuotaOrUnavailable) {
               // Immediately try next candidate model
@@ -625,6 +629,366 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       console.error("[Gemini Region OCR] Error:", err);
       return res.status(500).json({
         error: err.message || "Failed to recognize text with Gemini Vision",
+      });
+    }
+  });
+
+  // --- Single-Pass Full Checklist AI OCR Endpoint (Gemini 3.7 Flash) ---
+  app.post("/api/ocr/recognize-checklist-full", async (req, res) => {
+    const startTime = performance.now();
+    try {
+      const { imageBase64 } = req.body;
+      if (!imageBase64) {
+        return res.status(400).json({ error: "Missing imageBase64 parameter" });
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        return res.status(503).json({ error: "GEMINI_API_KEY is not configured on server." });
+      }
+
+      const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
+
+      const prompt = `이 이미지는 한국 행정/비자 업무용 '구직자 체크리스트' 서식 스캔본/사진입니다.
+서식에 기재된 인적사항, 체류정보, 학력, 직전/이전 근무처 경력, 근무 희망조건, 특이사항 등 모든 항목(46개 항목)을 판독하여 아래 지정된 JSON 키 구조에 맞춰 한꺼번에 추출해주세요.
+
+[구조화 판독 지침]
+1. 텍스트 및 손글씨: 한글, 영어, 숫자, 서명, 볼펜 자국을 정확하게 정밀 인식하세요.
+2. 체크박스 / 동그라미(O) 선택: 체크표시(V, X, O 동그라미 마킹)된 옵션 텍스트를 인식하세요 (예: 성별 -> "남" 또는 "여", 결혼여부 -> "결혼" 또는 "미혼", 운전면허 -> "유" 또는 "무").
+3. 작성된 내용이 전혀 없거나 공란인 필드는 빈 문자열 ""로 설정하세요.
+4. 설명이나 마크다운 문법 없이 오직 순수한 JSON 객체 하나만 출력하세요.
+
+[JSON 출력 키 목록]
+{
+  "fillDate": "작성일자 (예: 2026.08.12)",
+  "bodyHeight": "신장/키 (예: 165 cm 또는 165)",
+  "bodyWeight": "체중/몸무게 (예: 76 kg 또는 76)",
+  "managementNo": "관리번호 (예: 260812-102)",
+  "customerName": "성명 / 위임인 (예: SUNAR NISAN)",
+  "registrationNumber": "외국인등록번호 / 나이 (예: 880701-5200047 (38세))",
+  "nationality": "국적 (예: 네팔)",
+  "customerGender": "성별 (남 또는 여)",
+  "customerContact": "연락처 (예: 010-6499-7701)",
+  "marriageStatus": "결혼여부 및 동반가족 (결혼, 미혼, 결혼 (배우자 1, 자녀 1) 등)",
+  "currentVisa": "현재 체류자격 (예: E-9)",
+  "targetVisa": "희망 체류자격 (예: E-7-4R)",
+  "education": "최종학력 (고졸, 전문학사, 학사, 석사, 박사 중 체크된 것)",
+  "schoolName": "최종학교명",
+  "stayPeriod": "국내 체류기간 (예: 2022.08.25 ~ 2027.06.25)",
+  "drivingLicense": "국내 운전면허 (유 또는 무)",
+  "certificates": "자격증 명칭",
+  "koreanTopik": "TOPIK 등급 (예: 2급)",
+  "koreanKiip": "사회통합프로그램 단계 (예: 3단계)",
+  "koreanLevel": "한국어 구사수준 (상, 중, 하 중 체크된 것)",
+  "customerAddress": "거주지 주소",
+  "prevCompany1_name": "직전 근무처 - 업체명",
+  "prevCompany1_ceo": "직전 근무처 - 대표자",
+  "prevCompany1_job": "직전 근무처 - 직무",
+  "prevCompany1_phone": "직전 근무처 - 연락처",
+  "prevCompany1_period": "직전 근무처 - 재직기간",
+  "prevCompany1_wage": "직전 근무처 - 급여",
+  "prevCompany1_location": "직전 근무처 - 소재지",
+  "prevCompany2_name": "이전 근무처 - 업체명",
+  "prevCompany2_ceo": "이전 근무처 - 대표자",
+  "prevCompany2_job": "이전 근무처 - 직무",
+  "prevCompany2_phone": "이전 근무처 - 연락처",
+  "prevCompany2_period": "이전 근무처 - 재직기간",
+  "prevCompany2_wage": "이전 근무처 - 급여",
+  "prevCompany2_location": "이전 근무처 - 소재지",
+  "desiredJob": "희망조건 - 희망직종",
+  "desiredLocation": "희망조건 - 근무지역",
+  "desiredSalary": "희망조건 - 급여",
+  "desiredBonus": "희망조건 - 상여금",
+  "workDays": "희망조건 - 근무일수",
+  "workShift": "희망조건 - 근무형태 (주, 야, 주/야)",
+  "shiftRotation": "희망조건 - 교대근무 (O 또는 X)",
+  "mealsProvided": "희망조건 - 식사제공 (조식, 중식, 석식)",
+  "dormitory": "희망조건 - 기숙사 (O, X, 관계없음)",
+  "holidayPreference": "희망조건 - 휴일 (일요일, 공휴일, 매주 토요일 등)",
+  "specialNotes": "특이사항 (비고)"
+}`;
+
+      const candidateModels = [
+        "gemini-3.7-flash",
+        "gemini-flash-latest",
+        "gemini-3.1-flash-lite",
+      ];
+
+      let rawResponseText = "";
+      let usedModel = candidateModels[0];
+      let callSucceeded = false;
+      let lastErr: any = null;
+
+      for (const modelName of candidateModels) {
+        for (let attempt = 0; attempt < 2; attempt++) {
+          try {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: [
+                {
+                  role: "user",
+                  parts: [
+                    {
+                      inlineData: {
+                        mimeType: "image/jpeg",
+                        data: cleanBase64,
+                      },
+                    },
+                    {
+                      text: prompt,
+                    },
+                  ],
+                },
+              ],
+              config: {
+                responseMimeType: "application/json",
+              },
+            });
+
+            rawResponseText = (response.text || "").trim();
+            usedModel = modelName;
+            callSucceeded = true;
+            break;
+          } catch (err: any) {
+            lastErr = err;
+            const errMsg = err?.message || JSON.stringify(err);
+            console.warn(`[Full Checklist OCR] Model ${modelName} (attempt ${attempt + 1}) failed:`, errMsg);
+
+            const isQuotaOrUnavailable =
+              errMsg.includes("503") ||
+              errMsg.includes("UNAVAILABLE") ||
+              errMsg.includes("429") ||
+              errMsg.includes("RESOURCE_EXHAUSTED") ||
+              errMsg.includes("Quota exceeded") ||
+              errMsg.includes("NOT_FOUND") ||
+              errMsg.includes("404");
+
+            if (attempt === 0 && (errMsg.includes("503") || errMsg.includes("UNAVAILABLE"))) {
+              // Wait 600ms before retrying same model once
+              await new Promise((resolve) => setTimeout(resolve, 600));
+            } else if (isQuotaOrUnavailable) {
+              // Switch to next candidate model
+              break;
+            } else if (attempt === 0) {
+              await new Promise((resolve) => setTimeout(resolve, 300));
+            }
+          }
+        }
+        if (callSucceeded) break;
+      }
+
+      if (!callSucceeded) {
+        return res.status(500).json({
+          error: lastErr?.message || "All Gemini models failed to extract full checklist",
+        });
+      }
+
+      // Sanitize JSON response if wrapped in codeblocks
+      let cleanJson = rawResponseText;
+      if (cleanJson.startsWith("```json")) {
+        cleanJson = cleanJson.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
+      } else if (cleanJson.startsWith("```")) {
+        cleanJson = cleanJson.replace(/^```\s*/, "").replace(/\s*```$/, "");
+      }
+
+      let parsedData: Record<string, string> = {};
+      try {
+        parsedData = JSON.parse(cleanJson);
+      } catch (jsonErr) {
+        console.error("[Full Checklist OCR] JSON parse error:", jsonErr, "Raw response:", rawResponseText);
+        parsedData = {};
+      }
+
+      const executionTimeMs = Math.round(performance.now() - startTime);
+      console.log(`[Full Checklist OCR] Single-pass completed in ${executionTimeMs}ms using ${usedModel}. Extracted ${Object.keys(parsedData).length} keys.`);
+
+      return res.json({
+        status: "ok",
+        data: parsedData,
+        executionTimeMs,
+        callCount: 1,
+        model: usedModel,
+      });
+    } catch (err: any) {
+      console.error("[Full Checklist OCR] Internal Server Error:", err);
+      return res.status(500).json({ error: err.message || "Failed to process full checklist OCR" });
+    }
+  });
+
+  // --- Real-time Streaming Full Checklist AI OCR Endpoint (Gemini Stream + SSE) ---
+  app.post("/api/ocr/stream-checklist-full", async (req, res) => {
+    res.setHeader("Content-Type", "text/event-stream");
+    res.setHeader("Cache-Control", "no-cache");
+    res.setHeader("Connection", "keep-alive");
+
+    try {
+      const { imageBase64 } = req.body;
+      if (!imageBase64) {
+        res.write(`data: ${JSON.stringify({ error: "Missing imageBase64 parameter" })}\n\n`);
+        return res.end();
+      }
+
+      const ai = getGeminiClient();
+      if (!ai) {
+        res.write(`data: ${JSON.stringify({ error: "GEMINI_API_KEY is not configured on server." })}\n\n`);
+        return res.end();
+      }
+
+      const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
+
+      const prompt = `이 이미지는 한국 행정/비자 업무용 '구직자 체크리스트' 서식 스캔본/사진입니다.
+서식에 기재된 인적사항, 체류정보, 학력, 직전/이전 근무처 경력, 근무 희망조건, 특이사항 등 모든 항목(46개 항목)을 판독하여 아래 지정된 JSON 키 구조에 맞춰 한꺼번에 추출해주세요.
+
+[구조화 판독 지침]
+1. 텍스트 및 손글씨: 한글, 영어, 숫자, 서명, 볼펜 자국을 정확하게 정밀 인식하세요.
+2. 체크박스 / 동그라미(O) 선택: 체크표시(V, X, O 동그라미 마킹)된 옵션 텍스트를 인식하세요 (예: 성별 -> "남" 또는 "여", 결혼여부 -> "결혼" 또는 "미혼", 운전면허 -> "유" 또는 "무").
+3. 작성된 내용이 전혀 없거나 공란인 필드는 빈 문자열 ""로 설정하세요.
+4. 설명이나 마크다운 문법 없이 오직 순수한 JSON 객체 하나만 출력하세요.
+
+[JSON 출력 키 목록]
+{
+  "fillDate": "작성일자 (예: 2026.08.12)",
+  "bodyHeight": "신장/키 (예: 165 cm 또는 165)",
+  "bodyWeight": "체중/몸무게 (예: 76 kg 또는 76)",
+  "managementNo": "관리번호 (예: 260812-102)",
+  "customerName": "성명 / 위임인 (예: SUNAR NISAN)",
+  "registrationNumber": "외국인등록번호 / 나이 (예: 880701-5200047 (38세))",
+  "nationality": "국적 (예: 네팔)",
+  "customerGender": "성별 (남 또는 여)",
+  "customerContact": "연락처 (예: 010-6499-7701)",
+  "marriageStatus": "결혼여부 및 동반가족 (결혼, 미혼, 결혼 (배우자 1, 자녀 1) 등)",
+  "currentVisa": "현재 체류자격 (예: E-9)",
+  "targetVisa": "희망 체류자격 (예: E-7-4R)",
+  "education": "최종학력 (고졸, 전문학사, 학사, 석사, 박사 중 체크된 것)",
+  "schoolName": "최종학교명",
+  "stayPeriod": "국내 체류기간 (예: 2022.08.25 ~ 2027.06.25)",
+  "drivingLicense": "국내 운전면허 (유 또는 무)",
+  "certificates": "자격증 명칭",
+  "koreanTopik": "TOPIK 등급 (예: 2급)",
+  "koreanKiip": "사회통합프로그램 단계 (예: 3단계)",
+  "koreanLevel": "한국어 구사수준 (상, 중, 하 중 체크된 것)",
+  "customerAddress": "거주지 주소",
+  "prevCompany1_name": "직전 근무처 - 업체명",
+  "prevCompany1_ceo": "직전 근무처 - 대표자",
+  "prevCompany1_job": "직전 근무처 - 직무",
+  "prevCompany1_phone": "직전 근무처 - 연락처",
+  "prevCompany1_period": "직전 근무처 - 재직기간",
+  "prevCompany1_wage": "직전 근무처 - 급여",
+  "prevCompany1_location": "직전 근무처 - 소재지",
+  "prevCompany2_name": "이전 근무처 - 업체명",
+  "prevCompany2_ceo": "이전 근무처 - 대표자",
+  "prevCompany2_job": "이전 근무처 - 직무",
+  "prevCompany2_phone": "이전 근무처 - 연락처",
+  "prevCompany2_period": "이전 근무처 - 재직기간",
+  "prevCompany2_wage": "이전 근무처 - 급여",
+  "prevCompany2_location": "이전 근무처 - 소재지",
+  "desiredJob": "희망조건 - 희망직종",
+  "desiredLocation": "희망조건 - 근무지역",
+  "desiredSalary": "희망조건 - 급여",
+  "desiredBonus": "희망조건 - 상여금",
+  "workDays": "희망조건 - 근무일수",
+  "workShift": "희망조건 - 근무형태 (주, 야, 주/야)",
+  "shiftRotation": "희망조건 - 교대근무 (O 또는 X)",
+  "mealsProvided": "희망조건 - 식사제공 (조식, 중식, 석식)",
+  "dormitory": "희망조건 - 기숙사 (O, X, 관계없음)",
+  "holidayPreference": "희망조건 - 휴일 (일요일, 공휴일, 매주 토요일 등)",
+  "specialNotes": "특이사항 (비고)"
+}`;
+
+      const candidateModels = [
+        "gemini-3.7-flash",
+        "gemini-flash-latest",
+        "gemini-3.1-flash-lite",
+      ];
+
+      let streamStarted = false;
+
+      for (const modelName of candidateModels) {
+        try {
+          const responseStream = await ai.models.generateContentStream({
+            model: modelName,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: "image/jpeg",
+                      data: cleanBase64,
+                    },
+                  },
+                  { text: prompt },
+                ],
+              },
+            ],
+            config: {
+              responseMimeType: "application/json",
+            },
+          });
+
+          streamStarted = true;
+          res.write(`data: ${JSON.stringify({ event: "start", model: modelName })}\n\n`);
+
+          for await (const chunk of responseStream) {
+            if (chunk.text) {
+              res.write(`data: ${JSON.stringify({ event: "chunk", text: chunk.text })}\n\n`);
+            }
+          }
+
+          res.write(`data: ${JSON.stringify({ event: "done" })}\n\n`);
+          return res.end();
+        } catch (err: any) {
+          console.warn(`[Stream Checklist OCR] Model ${modelName} failed:`, err?.message || err);
+        }
+      }
+
+      if (!streamStarted) {
+        res.write(`data: ${JSON.stringify({ error: "All Gemini models failed to stream checklist" })}\n\n`);
+        return res.end();
+      }
+    } catch (err: any) {
+      console.error("[Stream Checklist OCR] Internal Server Error:", err);
+      res.write(`data: ${JSON.stringify({ error: err.message || "Failed streaming OCR" })}\n\n`);
+      return res.end();
+    }
+  });
+
+  // --- Multi-Engine Checklist OCR Endpoint ---
+  app.post("/api/ocr/recognize-checklist-engine", async (req, res) => {
+    try {
+      const { imageBase64, engineMode = "fast_vision" } = req.body;
+      if (!imageBase64) {
+        return res.status(400).json({ error: "Missing imageBase64 parameter" });
+      }
+
+      const ai = getGeminiClient();
+
+      const result = await processMultiEngineOcr(
+        engineMode as OcrEngineMode,
+        imageBase64,
+        ai,
+        () => {
+          try {
+            return getOAuth2Client();
+          } catch (e) {
+            return null;
+          }
+        },
+        () => {
+          try {
+            return google.drive({ version: "v3", auth: getOAuth2Client() });
+          } catch (e) {
+            return null;
+          }
+        }
+      );
+
+      return res.json(result);
+    } catch (err: any) {
+      console.error(`[Multi-Engine OCR Error - ${req.body?.engineMode}]`, err);
+      return res.status(500).json({
+        error: err.message || "Failed processing OCR with selected engine",
+        engine: req.body?.engineMode || "unknown",
       });
     }
   });

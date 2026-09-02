@@ -27,8 +27,59 @@ import {
   FileCheck,
   Maximize2,
   Minimize2,
-  HelpCircle
+  HelpCircle,
+  Zap
 } from "lucide-react";
+
+export type OcrEngineMode =
+  | "fast_vision"
+  | "hybrid"
+  | "ai_precise"
+  | "ai_lite"
+  | "google_drive";
+
+export const OCR_ENGINES = [
+  {
+    id: "ai_lite" as OcrEngineMode,
+    label: "초고속 AI (기본)",
+    badge: "Gemini Flash-Lite",
+    icon: RefreshCw,
+    description: "Gemini Flash-Lite 경량 모델 기반 초고속 AI 판독 (추천)",
+    color: "bg-amber-600 text-white shadow-amber-500/20",
+  },
+  {
+    id: "ai_precise" as OcrEngineMode,
+    label: "AI 정밀",
+    badge: "Gemini 3.7 Flash",
+    icon: Eye,
+    description: "Gemini 3.7 Flash 멀티모달 모델 기반 실시간 정밀 이미지 분석",
+    color: "bg-emerald-600 text-white shadow-emerald-500/20",
+  },
+  {
+    id: "fast_vision" as OcrEngineMode,
+    label: "빠른 OCR",
+    badge: "Cloud Vision",
+    icon: Zap,
+    description: "Google Cloud Vision API 기반 초고속 텍스트 추출 + AI 구조화",
+    color: "bg-blue-600 text-white shadow-blue-500/20",
+  },
+  {
+    id: "hybrid" as OcrEngineMode,
+    label: "하이브리드",
+    badge: "Vision + Gemini",
+    icon: Sparkles,
+    description: "Google Vision으로 텍스트를 추출하고 모호한/체크박스 필드만 Gemini로 보조 분석",
+    color: "bg-purple-600 text-white shadow-purple-500/20",
+  },
+  {
+    id: "google_drive" as OcrEngineMode,
+    label: "Drive OCR",
+    badge: "Google Docs",
+    icon: FileText,
+    description: "Google Drive Docs 변환 OCR (완료 후 임시 Docs 파일 자동 삭제)",
+    color: "bg-indigo-600 text-white shadow-indigo-500/20",
+  },
+];
 import { motion, AnimatePresence } from "motion/react";
 import { doc, getDoc } from "firebase/firestore";
 import { db } from "../../firebase";
@@ -42,6 +93,7 @@ import {
 } from "./WorkChecklistOcrSettings";
 import { cropRegionToCanvas, testSingleRegionRecognition, OcrTestFieldResult } from "../../utils/ocrRegionTester";
 import { mapChecklistOcrToJobSearchInfo } from "../../utils/checklistOcrMapper";
+import { prepareImageForOcr } from "../../utils/ocrImageResizer";
 
 export interface WorkChecklistUploadOcrModalProps {
   isOpen: boolean;
@@ -114,10 +166,16 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
   // Template Regions
   const [regions, setRegions] = useState<Record<string, OcrRegionNormalized>>(DEFAULT_CHECKLIST_REGIONS);
 
-  // OCR Execution State
+  // OCR Execution State & Multi-Engine Configuration
+  const [selectedEngine, setSelectedEngine] = useState<OcrEngineMode>("ai_lite");
+  const [lastExecutionTimeMs, setLastExecutionTimeMs] = useState<number | null>(null);
+  const [lastEngineName, setLastEngineName] = useState<string>("");
+  const [lastApiCalls, setLastApiCalls] = useState<{ vision: number; gemini: number; drive: number } | null>(null);
+
   const [isRecognizing, setIsRecognizing] = useState(false);
+  const [ocrStage, setOcrStage] = useState<"idle" | "preparing" | "analyzing" | "mapping" | "complete" | "error">("idle");
+  const [ocrStageMessage, setOcrStageMessage] = useState("");
   const [recognitionProgress, setRecognitionProgress] = useState(0);
-  const [currentRunningField, setCurrentRunningField] = useState("");
   const [ocrResults, setOcrResults] = useState<Record<string, OcrTestFieldResult>>({});
   const [editedValues, setEditedValues] = useState<Record<string, string>>({});
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
@@ -140,6 +198,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
     } else {
       // Clear
       setIsRecognizing(false);
+      setOcrStage("idle");
     }
   }, [isOpen, initialFile]);
 
@@ -169,8 +228,8 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
       const img = new Image();
       img.onload = () => {
         imageElementRef.current = img;
-        // Auto start OCR once image loaded
-        startBatchRecognition(img, file);
+        // Auto start single-pass full checklist OCR
+        startFullChecklistRecognition(img, file);
       };
       img.src = url;
     };
@@ -195,78 +254,268 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
     }
   };
 
-  // Run Batch OCR across all fields defined in the template
-  const startBatchRecognition = async (imgObj?: HTMLImageElement, fileObj?: File) => {
+  // 🚀 Multi-Engine Checklist OCR Execution
+  const startFullChecklistRecognition = async (
+    imgObj?: HTMLImageElement,
+    fileObj?: File,
+    overrideEngineMode?: OcrEngineMode
+  ) => {
+    const engineMode = overrideEngineMode || selectedEngine;
     const img = imgObj || imageElementRef.current;
     if (!img) return;
 
+    const overallStart = performance.now();
     setIsRecognizing(true);
-    setRecognitionProgress(0);
+    setOcrStage("preparing");
+    setOcrStageMessage("이미지 최적화 처리 중...");
+    setRecognitionProgress(5);
     setOcrResults({});
     setEditedValues({});
     setSelectedKeys(new Set());
+    setLastExecutionTimeMs(null);
 
-    const fieldsToProcess = TASK_FORM_FIELDS.filter((f) => !!regions[f.key]);
-    const total = fieldsToProcess.length;
-    let completed = 0;
-    const newResults: Record<string, OcrTestFieldResult> = {};
-    const newEdits: Record<string, string> = {};
-    const newSelected = new Set<string>();
+    console.log(`[Checklist OCR] Executing multi-engine OCR with mode: ${engineMode}`);
 
-    // Process in batches of 4 with Gemini AI as primary engine
-    const BATCH_SIZE = 4;
-    for (let i = 0; i < fieldsToProcess.length; i += BATCH_SIZE) {
-      const batch = fieldsToProcess.slice(i, i + BATCH_SIZE);
-      await Promise.all(
-        batch.map(async (fieldDef) => {
-          const region = regions[fieldDef.key];
-          setCurrentRunningField(fieldDef.label);
-          try {
-            const res = await testSingleRegionRecognition(
-              img,
-              region,
-              fieldDef.key,
-              fieldDef.label,
-              fieldDef.type as any,
-              "gemini",
-              region.recognitionMode || fieldDef.defaultMode,
-              region.choiceOptions || fieldDef.choiceOptions || fieldDef.defaultOptions
-            );
-            newResults[fieldDef.key] = res;
-            const parsedVal = res.parsedValue === "(공란)" || res.parsedValue === "(인식된 내용 없음)" ? "" : res.parsedValue;
-            newEdits[fieldDef.key] = parsedVal;
-            if (parsedVal && parsedVal.trim().length > 0) {
-              newSelected.add(fieldDef.key);
+    try {
+      // Step 1: Image Resize & Compression (max 1800px, JPEG 0.85)
+      const preparedImage = await prepareImageForOcr(img, 1800, 0.85);
+
+      setRecognitionProgress(15);
+      setOcrStage("analyzing");
+
+      if (engineMode === "ai_precise") {
+        setOcrStageMessage("Gemini 3.7 Flash AI 실시간 정밀 분석 중...");
+      } else if (engineMode === "fast_vision") {
+        setOcrStageMessage("Google Cloud Vision API 초고속 텍스트 추출 중...");
+      } else if (engineMode === "hybrid") {
+        setOcrStageMessage("Google Vision + Gemini 하이브리드 조합 분석 중...");
+      } else if (engineMode === "ai_lite") {
+        setOcrStageMessage("Gemini Flash-Lite 초고속 AI 분석 중...");
+      } else if (engineMode === "google_drive") {
+        setOcrStageMessage("Google Drive Docs 변환 OCR 처리 중...");
+      }
+
+      setRecognitionProgress(30);
+
+      if (engineMode === "ai_precise") {
+        // SSE Streaming path for Gemini 3.7 Flash
+        const response = await fetch("/api/ocr/stream-checklist-full", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ imageBase64: preparedImage.base64 }),
+        });
+
+        if (!response.ok) {
+          throw new Error(`서버 응답 오류 (${response.status})`);
+        }
+
+        const reader = response.body?.getReader();
+        if (!reader) {
+          throw new Error("스트림 데이터를 읽을 수 없습니다.");
+        }
+
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        let accumulatedText = "";
+        const processedKeys = new Set<string>();
+
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n\n");
+          buffer = lines.pop() || "";
+
+          for (const line of lines) {
+            const trimmed = line.trim();
+            if (!trimmed.startsWith("data:")) continue;
+            const jsonStr = trimmed.replace(/^data:\s*/, "");
+            try {
+              const payload = JSON.parse(jsonStr);
+              if (payload.error) throw new Error(payload.error);
+
+              if (payload.event === "chunk" && payload.text) {
+                accumulatedText += payload.text;
+                const matches = Array.from(
+                  accumulatedText.matchAll(
+                    /"([a-zA-Z0-9_]+)"\s*:\s*(?:"([^"\\]*(?:\\.[^"\\]*)*)"|([0-9.]+)|(true|false))/g
+                  )
+                );
+
+                matches.forEach((m) => {
+                  const key = m[1];
+                  const rawVal = m[2] !== undefined ? m[2] : m[3] !== undefined ? m[3] : m[4];
+                  if (!key || processedKeys.has(key)) return;
+
+                  const fieldDef = TASK_FORM_FIELDS.find((f) => f.key === key);
+                  if (!fieldDef) return;
+
+                  let cleanVal = (rawVal || "").trim();
+                  if (
+                    cleanVal === "(공란)" ||
+                    cleanVal === "(미입력)" ||
+                    cleanVal === "(인식된 내용 없음)" ||
+                    cleanVal === "null" ||
+                    cleanVal === "undefined"
+                  ) {
+                    cleanVal = "";
+                  }
+
+                  processedKeys.add(key);
+
+                  setEditedValues((prev) => ({ ...prev, [key]: cleanVal }));
+                  if (cleanVal.length > 0) {
+                    setSelectedKeys((prev) => new Set(prev).add(key));
+                  }
+                });
+
+                const livePct = Math.min(85, 30 + Math.round((processedKeys.size / 46) * 55));
+                setRecognitionProgress(livePct);
+                setOcrStageMessage(`Gemini 3.7 AI 정밀 판독 중... (${processedKeys.size} / 46개 항목)`);
+              }
+            } catch (e: any) {
+              if (e.message && !e.message.includes("JSON")) throw e;
             }
-          } catch (err: any) {
-            console.error(`OCR error for ${fieldDef.key}:`, err);
-            newResults[fieldDef.key] = {
-              fieldKey: fieldDef.key,
-              label: fieldDef.label,
-              cropDataUrl: "",
-              cropWidth: 0,
-              cropHeight: 0,
-              recognizedText: "",
-              parsedValue: "",
-              confidence: 0,
-              executionTimeMs: 0,
-              status: "error",
-              engine: "CV Mark Detector",
-              error: err.message || "판독 실패",
-            };
-          } finally {
-            completed++;
-            setRecognitionProgress(Math.round((completed / total) * 100));
           }
-        })
-      );
+        }
+
+        const totalElapsed = Math.round(performance.now() - overallStart);
+        setLastExecutionTimeMs(totalElapsed);
+        setLastEngineName("Gemini 3.7 Flash");
+        setLastApiCalls({ vision: 0, gemini: 1, drive: 0 });
+
+        setOcrStage("complete");
+        setOcrStageMessage("Gemini 3.7 Flash 정밀 AI 판독 완료!");
+        setRecognitionProgress(100);
+      } else {
+        // Multi-Engine Server API Endpoint
+        const response = await fetch("/api/ocr/recognize-checklist-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            imageBase64: preparedImage.base64,
+            engineMode,
+          }),
+        });
+
+        const resData = await response.json();
+        if (!response.ok || resData.error) {
+          throw new Error(resData.error || `OCR 엔진 연동 실패 (${response.status})`);
+        }
+
+        const extractedData: Record<string, string> = resData.data || {};
+        const newResults: Record<string, OcrTestFieldResult> = {};
+        const newEdits: Record<string, string> = {};
+        const newSelected = new Set<string>();
+
+        TASK_FORM_FIELDS.forEach((fieldDef) => {
+          const rawVal = extractedData[fieldDef.key] ?? "";
+          let cleanVal = (typeof rawVal === "string" ? rawVal : String(rawVal)).trim();
+
+          if (
+            cleanVal === "(공란)" ||
+            cleanVal === "(미입력)" ||
+            cleanVal === "(인식된 내용 없음)" ||
+            cleanVal === "null" ||
+            cleanVal === "undefined"
+          ) {
+            cleanVal = "";
+          }
+
+          newEdits[fieldDef.key] = cleanVal;
+          if (cleanVal.length > 0) {
+            newSelected.add(fieldDef.key);
+          }
+
+          newResults[fieldDef.key] = {
+            fieldKey: fieldDef.key,
+            label: fieldDef.label,
+            cropDataUrl: "",
+            cropWidth: preparedImage.width,
+            cropHeight: preparedImage.height,
+            recognizedText: cleanVal || "(공란)",
+            parsedValue: cleanVal || "",
+            confidence: cleanVal.length > 0 ? 0.98 : 0.2,
+            executionTimeMs: resData.executionTimeMs || Math.round(performance.now() - overallStart),
+            recognitionMode: fieldDef.defaultMode || "text",
+            status: cleanVal.length > 0 ? "success" : "warning",
+            engine: resData.engineName || engineMode,
+          };
+        });
+
+        setOcrResults(newResults);
+        setEditedValues(newEdits);
+        setSelectedKeys(newSelected);
+        setLastExecutionTimeMs(resData.executionTimeMs || Math.round(performance.now() - overallStart));
+        setLastEngineName(resData.engineName || engineMode);
+        if (resData.apiCalls) {
+          setLastApiCalls(resData.apiCalls);
+        }
+
+        setOcrStage("complete");
+        setOcrStageMessage(`${resData.engineName || engineMode} 판독 완료!`);
+        setRecognitionProgress(100);
+      }
+    } catch (err: any) {
+      console.error(`[Checklist OCR Error - Mode: ${engineMode}]`, err);
+      setOcrStage("error");
+      setOcrStageMessage(err.message || "판독 처리 중 오류가 발생했습니다.");
+    } finally {
+      setIsRecognizing(false);
+    }
+  };
+
+  // Re-recognize specific selected/failed fields on demand
+  const reRecognizeFields = async (targetFieldKeys?: string[]) => {
+    const img = imageElementRef.current;
+    if (!img) return;
+
+    const keysToProcess = targetFieldKeys || Array.from(selectedKeys);
+    if (keysToProcess.length === 0) return;
+
+    setIsRecognizing(true);
+    setOcrStage("analyzing");
+    setOcrStageMessage(`선택한 ${keysToProcess.length}개 항목 개별 재인식 중...`);
+
+    const start = performance.now();
+    let callCount = 0;
+
+    for (const key of keysToProcess) {
+      const fieldDef = TASK_FORM_FIELDS.find((f) => f.key === key);
+      const region = regions[key];
+      if (!fieldDef || !region) continue;
+
+      try {
+        callCount++;
+        const res = await testSingleRegionRecognition(
+          img,
+          region,
+          fieldDef.key,
+          fieldDef.label,
+          fieldDef.type as any,
+          "gemini",
+          region.recognitionMode || fieldDef.defaultMode,
+          region.choiceOptions || fieldDef.choiceOptions || fieldDef.defaultOptions
+        );
+
+        setOcrResults((prev) => ({ ...prev, [key]: res }));
+        const parsedVal = res.parsedValue === "(공란)" || res.parsedValue === "(인식된 내용 없음)" ? "" : res.parsedValue;
+        setEditedValues((prev) => ({ ...prev, [key]: parsedVal }));
+
+        if (parsedVal && parsedVal.trim().length > 0) {
+          setSelectedKeys((prev) => new Set(prev).add(key));
+        }
+      } catch (e) {
+        console.warn(`[Checklist Re-OCR] Field ${key} failed:`, e);
+      }
     }
 
-    setOcrResults({ ...newResults });
-    setEditedValues({ ...newEdits });
-    setSelectedKeys(new Set(newSelected));
+    const elapsed = Math.round(performance.now() - start);
+    console.log(`[Checklist Re-OCR] Re-recognized ${keysToProcess.length} fields in ${elapsed}ms (${callCount} Gemini API calls).`);
+
     setIsRecognizing(false);
-    setCurrentRunningField("");
+    setOcrStage("complete");
   };
 
   // Toggle selection
@@ -408,11 +657,11 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                   구직자 체크리스트 AI OCR 인식 및 필드 적용
                 </h2>
                 <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-300 dark:border-amber-700/50">
-                  Gemini Vision 3.7
+                  다중 OCR 엔진
                 </span>
               </div>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                업로드된 체크리스트 서식에서 28개 인적·경력·희망조건 항목을 자동 판독하여 서식에 직접 반영합니다.
+                원하는 OCR 엔진을 선택하여 체크리스트 서식에서 46개 항목을 추출합니다.
               </p>
             </div>
           </div>
@@ -435,6 +684,49 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
             >
               <X size={20} />
             </button>
+          </div>
+        </div>
+
+        {/* OCR Engine Selection Bar */}
+        <div className="px-6 py-2 bg-neutral-100/90 dark:bg-neutral-800/80 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
+              <Sparkles size={14} className="text-amber-500" />
+              <span>구직자 체크리스트 서식 자동 판독</span>
+            </span>
+            <span className="text-[11px] text-neutral-500 dark:text-neutral-400 hidden md:inline">
+              | 46개 인적·경력·희망조건 항목 추출 및 서식 적용
+            </span>
+          </div>
+
+          {/* OCR Model Dropdown Selector (Replaces Processing Time & API Call Count) */}
+          <div className="flex items-center gap-2 shrink-0">
+            <label
+              htmlFor="ocr-engine-select"
+              className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5 cursor-pointer select-none"
+            >
+              <Zap size={14} className="text-amber-500 fill-amber-500" />
+              <span>OCR 모델 선택:</span>
+            </label>
+            <select
+              id="ocr-engine-select"
+              value={selectedEngine}
+              disabled={isRecognizing}
+              onChange={(e) => {
+                const newEngine = e.target.value as OcrEngineMode;
+                setSelectedEngine(newEngine);
+                if (imageElementRef.current && !isRecognizing) {
+                  startFullChecklistRecognition(imageElementRef.current, selectedFile || undefined, newEngine);
+                }
+              }}
+              className="px-3 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-bold rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50 cursor-pointer disabled:opacity-50 transition-all min-w-[220px]"
+            >
+              {OCR_ENGINES.map((eng) => (
+                <option key={eng.id} value={eng.id}>
+                  {eng.label} ({eng.badge})
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
@@ -584,28 +876,125 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                 </div>
               </div>
 
-              {/* Laser Scanning Effect during recognition */}
+              {/* 4-Stage Stepper Progress Overlay during recognition */}
               {isRecognizing && (
-                <div className="absolute inset-0 bg-neutral-950/70 backdrop-blur-[2px] flex flex-col items-center justify-center p-6 z-30 text-white select-none">
-                  <div className="w-16 h-16 relative flex items-center justify-center mb-4">
-                    <Loader2 size={48} className="animate-spin text-amber-400 absolute" />
-                    <Sparkles size={24} className="text-amber-300 animate-pulse" />
+                <div className="absolute inset-0 bg-neutral-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 z-30 text-white select-none animate-in fade-in duration-200">
+                  <div className="w-14 h-14 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center mb-4 border border-amber-500/30 shadow-lg shadow-amber-500/10">
+                    <Loader2 size={32} className="animate-spin text-amber-400" />
                   </div>
-                  <h4 className="text-base font-bold text-white mb-2">
-                    Gemini AI가 서식을 정밀 판독하고 있습니다...
+
+                  <h4 className="text-base font-extrabold text-white mb-1">
+                    Gemini Vision 3.7 AI 서식 일괄 판독
                   </h4>
-                  <p className="text-xs text-amber-300 font-medium mb-4">
-                    현재 분석 항목: {currentRunningField || "전체 서식 매핑 중"}
+                  <p className="text-xs text-amber-300 font-medium mb-6">
+                    {ocrStageMessage}
                   </p>
-                  <div className="w-64 bg-neutral-800 rounded-full h-2.5 overflow-hidden border border-neutral-700">
+
+                  {/* 4-Stage Stepper Pills */}
+                  <div className="flex items-center gap-1.5 mb-6 max-w-md w-full justify-between px-2">
+                    {[
+                      { key: "preparing", label: "이미지 준비", step: 1 },
+                      { key: "analyzing", label: "AI 분석", step: 2 },
+                      { key: "mapping", label: "필드 매핑", step: 3 },
+                      { key: "complete", label: "완료", step: 4 },
+                    ].map((st, idx) => {
+                      const isDone =
+                        (ocrStage === "analyzing" && st.step < 2) ||
+                        (ocrStage === "mapping" && st.step < 3) ||
+                        (ocrStage === "complete" && st.step <= 4);
+                      const isCurrent = ocrStage === st.key;
+
+                      return (
+                        <React.Fragment key={st.key}>
+                          <div className="flex flex-col items-center gap-1">
+                            <div
+                              className={cn(
+                                "w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs transition-all",
+                                isDone
+                                  ? "bg-emerald-500 text-white shadow-md shadow-emerald-500/30"
+                                  : isCurrent
+                                  ? "bg-amber-500 text-white ring-4 ring-amber-500/20 animate-pulse shadow-md shadow-amber-500/30"
+                                  : "bg-neutral-800 text-neutral-500 border border-neutral-700"
+                              )}
+                            >
+                              {isDone ? <Check size={14} strokeWidth={3} /> : st.step}
+                            </div>
+                            <span
+                              className={cn(
+                                "text-[10px] font-bold whitespace-nowrap",
+                                isCurrent || isDone ? "text-amber-300" : "text-neutral-500"
+                              )}
+                            >
+                              {st.label}
+                            </span>
+                          </div>
+                          {idx < 3 && (
+                            <div
+                              className={cn(
+                                "flex-1 h-1 rounded-full transition-all mx-1 mb-4",
+                                isDone ? "bg-emerald-500" : "bg-neutral-800"
+                              )}
+                            />
+                          )}
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
+
+                  <div className="w-72 bg-neutral-800 rounded-full h-2 overflow-hidden border border-neutral-700">
                     <div
-                      className="bg-amber-500 h-full rounded-full transition-all duration-300"
+                      className="bg-gradient-to-r from-amber-500 to-emerald-400 h-full rounded-full transition-all duration-300"
                       style={{ width: `${recognitionProgress}%` }}
                     />
                   </div>
-                  <span className="text-[11px] font-mono text-neutral-400 mt-2">
-                    {recognitionProgress}% 완료
+                  <span className="text-[10px] font-mono text-neutral-400 mt-2">
+                    {recognitionProgress}% 완료 ({lastEngineName || "OCR 분석"})
                   </span>
+                </div>
+              )}
+
+              {/* Explicit OCR Error Overlay */}
+              {ocrStage === "error" && !isRecognizing && (
+                <div className="absolute inset-0 bg-neutral-950/90 backdrop-blur-md flex flex-col items-center justify-center p-6 z-30 text-white select-none animate-in fade-in duration-200">
+                  <div className="w-14 h-14 rounded-2xl bg-red-500/20 text-red-400 flex items-center justify-center mb-4 border border-red-500/30 shadow-lg shadow-red-500/10">
+                    <AlertCircle size={32} className="text-red-400" />
+                  </div>
+
+                  <h4 className="text-base font-extrabold text-white mb-1">
+                    OCR 판독 오류 발생
+                  </h4>
+                  <p className="text-xs text-red-300 font-medium text-center max-w-md mb-6 leading-relaxed">
+                    {ocrStageMessage || "선택하신 OCR 엔진으로 판독 중 오류가 발생하였습니다."}
+                  </p>
+
+                  <div className="flex flex-col items-center gap-3 bg-neutral-900/90 p-4 rounded-2xl border border-neutral-800 max-w-lg w-full">
+                    <span className="text-xs font-bold text-neutral-300">
+                      다른 OCR 엔진을 선택하여 재시도하세요:
+                    </span>
+                    <div className="flex flex-wrap justify-center gap-2">
+                      {OCR_ENGINES.map((eng) => (
+                        <button
+                          key={eng.id}
+                          type="button"
+                          onClick={() => {
+                            setSelectedEngine(eng.id);
+                            if (imageElementRef.current) {
+                              startFullChecklistRecognition(imageElementRef.current, selectedFile || undefined, eng.id);
+                            }
+                          }}
+                          className={cn(
+                            "flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border shadow-sm",
+                            selectedEngine === eng.id
+                              ? eng.color
+                              : "bg-neutral-800 border-neutral-700 text-neutral-200 hover:bg-neutral-700"
+                          )}
+                        >
+                          <eng.icon size={13} />
+                          <span>{eng.label}</span>
+                        </button>
+                      ))}
+                    </div>
+                  </div>
                 </div>
               )}
             </div>
@@ -652,15 +1041,27 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                     >
                       선택 해제
                     </button>
+                    {selectedCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => reRecognizeFields()}
+                        disabled={isRecognizing}
+                        className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 border border-amber-200 dark:border-amber-800/40 rounded-lg transition-colors disabled:opacity-50"
+                        title="선택된 필드만 개별 재인식"
+                      >
+                        <RefreshCw size={12} className={isRecognizing ? "animate-spin" : ""} />
+                        선택 항목 재인식
+                      </button>
+                    )}
                     <button
                       type="button"
-                      onClick={() => startBatchRecognition()}
+                      onClick={() => startFullChecklistRecognition()}
                       disabled={isRecognizing}
                       className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-200 dark:border-blue-800/40 rounded-lg transition-colors disabled:opacity-50"
-                      title="AI 재인식 실행"
+                      title="전체 서식 1회 일괄 AI 재인식"
                     >
                       <RefreshCw size={12} className={isRecognizing ? "animate-spin" : ""} />
-                      재인식
+                      전체 재인식
                     </button>
                   </div>
                 </div>
@@ -771,6 +1172,15 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
 
                         {/* OCR Status Badge */}
                         <div className="shrink-0 flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => reRecognizeFields([fieldDef.key])}
+                            disabled={isRecognizing}
+                            className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded text-neutral-400 hover:text-amber-500 transition-colors"
+                            title="이 항목만 개별 AI 재인식"
+                          >
+                            <RefreshCw size={12} className={isRecognizing ? "animate-spin" : ""} />
+                          </button>
                           {hasRecognizedValue ? (
                             <span className="flex items-center gap-1 text-[11px] font-bold text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-950/30 px-2 py-0.5 rounded-md border border-emerald-200 dark:border-emerald-800/40">
                               <CheckCircle2 size={12} />
