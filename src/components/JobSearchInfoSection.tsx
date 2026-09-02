@@ -317,40 +317,18 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
               <button
                 type="button"
                 onClick={() => setIsChecklistOcrModalOpen(true)}
-                className="flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/60 border border-amber-300 dark:border-amber-700/60 hover:bg-amber-200/80 dark:hover:bg-amber-900/60 transition-all shadow-sm cursor-pointer"
-                title="체크리스트 AI OCR 자동 판독 및 서식 적용"
+                className={cn(
+                  "flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer active:scale-95",
+                  checklistFile
+                    ? "text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
+                    : "text-amber-800 dark:text-amber-200 bg-amber-100/90 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700/60 hover:bg-amber-200/90 dark:hover:bg-amber-900/70"
+                )}
+                title="체크리스트 업로드 및 AI OCR 자동 판독"
               >
-                <Sparkles size={13} className="text-amber-600 dark:text-amber-400 animate-pulse" />
-                <span>체크리스트 AI OCR</span>
+                <Plus size={13} className={checklistFile ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"} />
+                <span>체크리스트</span>
+                <Sparkles size={12} className="text-amber-600 dark:text-amber-400 animate-pulse ml-0.5" />
               </button>
-
-              {onChecklistFileChange && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => document.getElementById("checklist-upload-input")?.click()}
-                    className={`flex items-center gap-1 px-2 py-1 rounded-lg text-xs font-medium transition-all cursor-pointer ${checklistFile ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50 dark:bg-emerald-900/30 border border-emerald-200 dark:border-emerald-800" : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 border border-neutral-200 dark:border-neutral-700"}`}
-                    aria-pressed={!!checklistFile}
-                    title={checklistFile ? "체크리스트 선택됨" : "체크리스트 파일 선택"}
-                  >
-                    <Plus size={12} /> 체크리스트 업로드
-                  </button>
-                  <input
-                    type="file"
-                    id="checklist-upload-input"
-                    className="hidden"
-                    accept="image/*"
-                    onChange={(e) => {
-                      if (e.target.files && e.target.files[0]) {
-                        const f = e.target.files[0];
-                        if (onChecklistFileChange) onChecklistFileChange(f);
-                        setIsChecklistOcrModalOpen(true);
-                      }
-                      e.target.value = "";
-                    }}
-                  />
-                </>
-              )}
             </div>
           )}
         </div>
