@@ -1,5 +1,6 @@
 import { parseDate } from "../lib/utils";
 import React, { useState, useEffect, useMemo, useRef } from "react";
+import { AdminPointsCalculatorSettings } from "./AdminPointsCalculatorSettings";
 import { DocumentRecognitionSettings } from "./document-ocr/DocumentRecognitionSettings";
 import { PassportOcrRegionSettings } from "./document-ocr/PassportOcrRegionSettings";
 import { ResidenceCardOcrRegionSettings } from "./document-ocr/ResidenceCardOcrRegionSettings";
@@ -68,6 +69,7 @@ import {
   RotateCw,
   Sparkles,
   Calculator,
+  Layers,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import DaumPostcodeEmbed from "react-daum-postcode";
@@ -108,7 +110,11 @@ import {
   VisaTaskContent,
   Nationality,
   GniSetting,
+  PointCategory,
+  PointCategoryItem,
+  PointsCalculatorItem,
 } from "../types";
+import { DEFAULT_POINTS_CALCULATORS } from "../data/defaultPointsCalculators";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
@@ -1581,48 +1587,21 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [newDocumentIsAttached, setNewDocumentIsAttached] = useState(false);
 
   // Points Calculator Settings State
-  const [pointsCalculators, setPointsCalculators] = useState<Array<{
-    id: string;
-    visaCode: string;
-    title: string;
-    description: string;
-    passThreshold: number;
-    maxScore: number;
-    bonusLimit: number;
-    notice: string;
-    updatedAt: string;
-  }>>([
-    {
-      id: "e74",
-      visaCode: "E-7-4",
-      title: "E-7-4 숙련기능인력 점수제",
-      description: "숙련기능인력 점수제 전환 신청 자격 평가",
-      passThreshold: 200,
-      maxScore: 300,
-      bonusLimit: 70,
-      notice: "E-7-4 점수제는 분기별 모집 인원에 따른 고득점자순 선발 특성이 있습니다. 최소 200점 이상이어야 접수 가능하며, 가점 항목(추천서/인구감소지역) 확보 시 합격률이 급격히 올라갑니다.",
-      updatedAt: "2026-08-07T08:00:00.000Z"
-    },
-    {
-      id: "f27",
-      visaCode: "F-2-7",
-      title: "F-2-7 점수제 우수인재",
-      description: "점수제 우수인재 거주 비자 자격 평가",
-      passThreshold: 80,
-      maxScore: 170,
-      bonusLimit: 40,
-      notice: "F-2-7 점수제는 최소 80점 이상 충족 시 거주 비자 신청 자격이 부여됩니다. 한국어능력(KIIP 5단계)과 연간 소득 증빙이 핵심 요소입니다.",
-      updatedAt: "2026-08-07T08:00:00.000Z"
-    }
-  ]);
+  const [pointsCalculators, setPointsCalculators] = useState<PointsCalculatorItem[]>(DEFAULT_POINTS_CALCULATORS);
 
   const [isCalcModalOpen, setIsCalcModalOpen] = useState(false);
-  const [editingCalc, setEditingCalc] = useState<any>(null);
+  const [editingCalc, setEditingCalc] = useState<PointsCalculatorItem | null>(null);
   const [deleteCalcConfirmId, setDeleteCalcConfirmId] = useState<string | null>(null);
   const [expandedCalcItems, setExpandedCalcItems] = useState<Record<string, boolean>>({ e74: true });
+  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
 
   const toggleCalcItem = (id: string) => {
     setExpandedCalcItems((prev) => ({ ...prev, [id]: !prev[id] }));
+  };
+
+  const toggleCategory = (calcId: string, catId: string) => {
+    const key = `${calcId}_${catId}`;
+    setExpandedCategories((prev) => ({ ...prev, [key]: !(prev[key] ?? true) }));
   };
 
   const [calcVisaCode, setCalcVisaCode] = useState("E-7-4");
@@ -1633,21 +1612,55 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [calcBonusLimit, setCalcBonusLimit] = useState<number>(70);
   const [calcNotice, setCalcNotice] = useState("");
 
+  // Category modal states
+  const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
+  const [editingCategoryCalcId, setEditingCategoryCalcId] = useState<string | null>(null);
+  const [editingCategory, setEditingCategory] = useState<PointCategory | null>(null);
+  const [catName, setCatName] = useState("");
+  const [catType, setCatType] = useState<'basic' | 'bonus' | 'deduction'>('basic');
+  const [catSelectionType, setCatSelectionType] = useState<'single' | 'multiple'>('single');
+  const [catMaxPoints, setCatMaxPoints] = useState<number | string>("");
+  const [catDescription, setCatDescription] = useState("");
+  const [deleteCategoryConfirm, setDeleteCategoryConfirm] = useState<{ calcId: string; categoryId: string; categoryName: string } | null>(null);
+
+  // Item modal states
+  const [isItemModalOpen, setIsItemModalOpen] = useState(false);
+  const [editingItemCalcId, setEditingItemCalcId] = useState<string | null>(null);
+  const [editingItemCategoryId, setEditingItemCategoryId] = useState<string | null>(null);
+  const [editingItem, setEditingItem] = useState<PointCategoryItem | null>(null);
+  const [itemName, setItemName] = useState("");
+  const [itemPoints, setItemPoints] = useState<number | string>(10);
+  const [itemDescription, setItemDescription] = useState("");
+  const [deleteItemConfirm, setDeleteItemConfirm] = useState<{ calcId: string; categoryId: string; itemId: string; itemName: string } | null>(null);
+
   useEffect(() => {
     try {
       const saved = localStorage.getItem("points_calculators");
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          setPointsCalculators(parsed);
+          const enriched = parsed.map((p: any) => {
+            if (!p.categories || p.categories.length === 0) {
+              const defaultMatch = DEFAULT_POINTS_CALCULATORS.find(d => d.id === p.id || d.visaCode === p.visaCode);
+              if (defaultMatch && defaultMatch.categories) {
+                return { ...p, categories: defaultMatch.categories };
+              }
+            }
+            return p;
+          });
+          setPointsCalculators(enriched);
+          return;
         }
       }
+      setPointsCalculators(DEFAULT_POINTS_CALCULATORS);
+      localStorage.setItem("points_calculators", JSON.stringify(DEFAULT_POINTS_CALCULATORS));
     } catch (e) {
       console.error("Failed to load points_calculators:", e);
+      setPointsCalculators(DEFAULT_POINTS_CALCULATORS);
     }
   }, []);
 
-  const handleSaveCalculatorsToStorage = (newItems: any[]) => {
+  const handleSaveCalculatorsToStorage = (newItems: PointsCalculatorItem[]) => {
     setPointsCalculators(newItems);
     try {
       localStorage.setItem("points_calculators", JSON.stringify(newItems));
@@ -1668,7 +1681,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     setIsCalcModalOpen(true);
   };
 
-  const handleOpenEditCalcModal = (calc: any) => {
+  const handleOpenEditCalcModal = (calc: PointsCalculatorItem) => {
     setEditingCalc(calc);
     setCalcVisaCode(calc.visaCode);
     setCalcTitle(calc.title);
@@ -1705,7 +1718,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       handleSaveCalculatorsToStorage(updated);
       setToast({ message: "점수제 계산기가 수정되었습니다.", type: "success" });
     } else {
-      const newCalc = {
+      const newCalc: PointsCalculatorItem = {
         id: "calc_" + Date.now(),
         visaCode: calcVisaCode.trim(),
         title: calcTitle.trim(),
@@ -1715,6 +1728,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         bonusLimit: Number(calcBonusLimit) || 0,
         notice: calcNotice.trim(),
         updatedAt: nowStr,
+        categories: [],
       };
       handleSaveCalculatorsToStorage([...pointsCalculators, newCalc]);
       setToast({ message: "새 점수제 계산기가 추가되었습니다.", type: "success" });
@@ -1727,6 +1741,177 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     handleSaveCalculatorsToStorage(updated);
     setDeleteCalcConfirmId(null);
     setToast({ message: "점수제 계산기가 삭제되었습니다.", type: "success" });
+  };
+
+  // Category CRUD Handlers
+  const handleOpenAddCategory = (calcId: string) => {
+    setEditingCategoryCalcId(calcId);
+    setEditingCategory(null);
+    setCatName("");
+    setCatType("basic");
+    setCatSelectionType("single");
+    setCatMaxPoints("");
+    setCatDescription("");
+    setIsCategoryModalOpen(true);
+  };
+
+  const handleOpenEditCategory = (calcId: string, category: PointCategory) => {
+    setEditingCategoryCalcId(calcId);
+    setEditingCategory(category);
+    setCatName(category.name);
+    setCatType(category.type);
+    setCatSelectionType(category.selectionType || (category.type === 'basic' ? 'single' : 'multiple'));
+    setCatMaxPoints(category.maxPoints !== undefined ? category.maxPoints : "");
+    setCatDescription(category.description || "");
+    setIsCategoryModalOpen(true);
+  };
+
+  const handleSaveCategory = () => {
+    if (!catName.trim()) {
+      setToast({ message: "점수 유형 명칭을 입력해 주세요.", type: "error" });
+      return;
+    }
+    if (!editingCategoryCalcId) return;
+
+    const nowStr = new Date().toISOString();
+    const parsedMax = catMaxPoints !== "" && !isNaN(Number(catMaxPoints)) ? Number(catMaxPoints) : undefined;
+
+    const updated = pointsCalculators.map((calc) => {
+      if (calc.id !== editingCategoryCalcId) return calc;
+      const currentCats = calc.categories || [];
+
+      if (editingCategory) {
+        const nextCats = currentCats.map((cat) =>
+          cat.id === editingCategory.id
+            ? {
+                ...cat,
+                name: catName.trim(),
+                type: catType,
+                selectionType: catSelectionType,
+                maxPoints: parsedMax,
+                description: catDescription.trim() || undefined,
+              }
+            : cat
+        );
+        return { ...calc, categories: nextCats, updatedAt: nowStr };
+      } else {
+        const newCat: PointCategory = {
+          id: "cat_" + Date.now(),
+          name: catName.trim(),
+          type: catType,
+          selectionType: catSelectionType,
+          maxPoints: parsedMax,
+          description: catDescription.trim() || undefined,
+          items: [],
+        };
+        return { ...calc, categories: [...currentCats, newCat], updatedAt: nowStr };
+      }
+    });
+
+    handleSaveCalculatorsToStorage(updated);
+    setToast({
+      message: editingCategory ? "점수 유형이 수정되었습니다." : "새 점수 유형이 생성되었습니다.",
+      type: "success",
+    });
+    setIsCategoryModalOpen(false);
+  };
+
+  const handleDeleteCategory = (calcId: string, categoryId: string) => {
+    const nowStr = new Date().toISOString();
+    const updated = pointsCalculators.map((calc) => {
+      if (calc.id !== calcId) return calc;
+      const filtered = (calc.categories || []).filter((c) => c.id !== categoryId);
+      return { ...calc, categories: filtered, updatedAt: nowStr };
+    });
+    handleSaveCalculatorsToStorage(updated);
+    setDeleteCategoryConfirm(null);
+    setToast({ message: "점수 유형이 삭제되었습니다.", type: "success" });
+  };
+
+  // Item CRUD Handlers
+  const handleOpenAddItem = (calcId: string, categoryId: string) => {
+    setEditingItemCalcId(calcId);
+    setEditingItemCategoryId(categoryId);
+    setEditingItem(null);
+    setItemName("");
+    setItemPoints(10);
+    setItemDescription("");
+    setIsItemModalOpen(true);
+  };
+
+  const handleOpenEditItem = (calcId: string, categoryId: string, item: PointCategoryItem) => {
+    setEditingItemCalcId(calcId);
+    setEditingItemCategoryId(categoryId);
+    setEditingItem(item);
+    setItemName(item.name);
+    setItemPoints(item.points);
+    setItemDescription(item.description || "");
+    setIsItemModalOpen(true);
+  };
+
+  const handleSaveItem = () => {
+    if (!itemName.trim()) {
+      setToast({ message: "항목 명칭을 입력해 주세요.", type: "error" });
+      return;
+    }
+    if (!editingItemCalcId || !editingItemCategoryId) return;
+
+    const nowStr = new Date().toISOString();
+    const parsedPoints = !isNaN(Number(itemPoints)) ? Number(itemPoints) : 0;
+
+    const updated = pointsCalculators.map((calc) => {
+      if (calc.id !== editingItemCalcId) return calc;
+      const cats = (calc.categories || []).map((cat) => {
+        if (cat.id !== editingItemCategoryId) return cat;
+        const currentItems = cat.items || [];
+
+        if (editingItem) {
+          const nextItems = currentItems.map((it) =>
+            it.id === editingItem.id
+              ? {
+                  ...it,
+                  name: itemName.trim(),
+                  points: parsedPoints,
+                  description: itemDescription.trim() || undefined,
+                }
+              : it
+          );
+          return { ...cat, items: nextItems };
+        } else {
+          const newItem: PointCategoryItem = {
+            id: "item_" + Date.now(),
+            name: itemName.trim(),
+            points: parsedPoints,
+            description: itemDescription.trim() || undefined,
+          };
+          return { ...cat, items: [...currentItems, newItem] };
+        }
+      });
+      return { ...calc, categories: cats, updatedAt: nowStr };
+    });
+
+    handleSaveCalculatorsToStorage(updated);
+    setToast({
+      message: editingItem ? "점수 항목이 수정되었습니다." : "새 점수 항목이 생성되었습니다.",
+      type: "success",
+    });
+    setIsItemModalOpen(false);
+  };
+
+  const handleDeleteItem = (calcId: string, categoryId: string, itemId: string) => {
+    const nowStr = new Date().toISOString();
+    const updated = pointsCalculators.map((calc) => {
+      if (calc.id !== calcId) return calc;
+      const cats = (calc.categories || []).map((cat) => {
+        if (cat.id !== categoryId) return cat;
+        const filtered = (cat.items || []).filter((it) => it.id !== itemId);
+        return { ...cat, items: filtered };
+      });
+      return { ...calc, categories: cats, updatedAt: nowStr };
+    });
+    handleSaveCalculatorsToStorage(updated);
+    setDeleteItemConfirm(null);
+    setToast({ message: "점수 항목이 삭제되었습니다.", type: "success" });
   };
   const [selectedNewHighRiskNationality, setSelectedNewHighRiskNationality] =
     useState("");
@@ -7929,128 +8114,21 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           </button>
 
                           {expandedSections["pointsCalculatorSettings"] && (
-                            <div className="p-6 bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 rounded-2xl mt-2 space-y-4">
-                              {/* 상단 툴바 (+ 추가 버튼 아이콘만) */}
-                              <div className="flex items-center justify-between pb-2">
-                                <div className="text-sm font-medium text-neutral-600 dark:text-neutral-400">
-                                  총 <span className="font-bold text-blue-600 dark:text-blue-400">{pointsCalculators.length}개</span>의 점수제 계산기
-                                </div>
-                                <div className="flex items-center gap-2">
-                                  <button
-                                    onClick={handleOpenAddCalcModal}
-                                    title="계산기 추가"
-                                    className="w-10 h-10 bg-blue-600 hover:bg-blue-700 text-white rounded-2xl flex items-center justify-center shadow-md shadow-blue-500/20 transition-all active:scale-95 cursor-pointer"
-                                  >
-                                    <Plus size={22} />
-                                  </button>
-                                </div>
-                              </div>
-
-                              {/* 사진 스타일의 긴 바 형태 드롭다운 메뉴 목록 */}
-                              <div className="space-y-3">
-                                {pointsCalculators.map((calc) => {
-                                  const isExpanded = !!expandedCalcItems[calc.id];
-                                  const calcDate = calc.updatedAt ? new Date(calc.updatedAt) : new Date();
-                                  const dateStr = `${calcDate.getFullYear()}.${String(calcDate.getMonth() + 1).padStart(2, "0")}.${String(calcDate.getDate()).padStart(2, "0")} ${String(calcDate.getHours()).padStart(2, "0")}:${String(calcDate.getMinutes()).padStart(2, "0")}`;
-
-                                  return (
-                                    <div
-                                      key={calc.id}
-                                      className="border border-neutral-200/80 dark:border-neutral-800 rounded-2xl overflow-hidden bg-neutral-50/50 dark:bg-neutral-800/30 transition-all"
-                                    >
-                                      {/* 드롭다운 바 헤더 (사진 A, B, C 형태) */}
-                                      <button
-                                        type="button"
-                                        onClick={() => toggleCalcItem(calc.id)}
-                                        className="w-full flex items-center justify-between p-4 md:p-5 bg-neutral-100/70 dark:bg-neutral-800/50 hover:bg-neutral-200/60 dark:hover:bg-neutral-800/80 transition-all text-left cursor-pointer"
-                                      >
-                                        <div className="flex items-center gap-3">
-                                          <span className="px-2.5 py-1 text-xs font-bold bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300 rounded-lg">
-                                            {calc.visaCode}
-                                          </span>
-                                          <span className="font-extrabold text-neutral-900 dark:text-white text-base md:text-lg">
-                                            {calc.title}
-                                          </span>
-                                        </div>
-                                        <div className="flex items-center gap-3 text-neutral-400">
-                                          <span className="text-xs md:text-sm font-normal text-neutral-400">
-                                            {dateStr}
-                                          </span>
-                                          {isExpanded ? (
-                                            <ChevronUp size={20} className="text-neutral-500" />
-                                          ) : (
-                                            <ChevronDown size={20} className="text-neutral-500" />
-                                          )}
-                                        </div>
-                                      </button>
-
-                                      {/* 드롭다운 내부 펼침 콘텐츠 */}
-                                      {isExpanded && (
-                                        <div className="p-5 bg-white dark:bg-neutral-900 border-t border-neutral-200/80 dark:border-neutral-800 space-y-4 animate-fadeIn">
-                                          {calc.description && (
-                                            <p className="text-xs md:text-sm text-neutral-600 dark:text-neutral-400">
-                                              {calc.description}
-                                            </p>
-                                          )}
-
-                                          <div className="grid grid-cols-3 gap-3 bg-neutral-50 dark:bg-neutral-800/60 p-4 rounded-xl border border-neutral-200/60 dark:border-neutral-700/60 text-center">
-                                            <div>
-                                              <div className="text-xs text-neutral-500 dark:text-neutral-400 mb-1">합격 기준점</div>
-                                              <div className="text-base font-bold text-blue-600 dark:text-blue-400">{calc.passThreshold}점</div>
-                                            </div>
-                                            <div>
-                                              <div className="text-xs text-neutral-500 dark:text-neutral-400 mb-1">총 만점</div>
-                                              <div className="text-base font-bold text-neutral-800 dark:text-neutral-200">{calc.maxScore || 100}점</div>
-                                            </div>
-                                            <div>
-                                              <div className="text-xs text-neutral-500 dark:text-neutral-400 mb-1">가점 상한</div>
-                                              <div className="text-base font-bold text-emerald-600 dark:text-emerald-400">{calc.bonusLimit || 0}점</div>
-                                            </div>
-                                          </div>
-
-                                          {calc.notice && (
-                                            <div className="p-3.5 bg-amber-50/70 dark:bg-amber-900/15 rounded-xl border border-amber-200/60 dark:border-amber-900/30 text-xs md:text-sm text-amber-900 dark:text-amber-300">
-                                              <span className="font-semibold block mb-1">💡 실무 유의사항</span>
-                                              <p className="leading-relaxed whitespace-pre-wrap">{calc.notice}</p>
-                                            </div>
-                                          )}
-
-                                          <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-100 dark:border-neutral-800">
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                handleOpenEditCalcModal(calc);
-                                              }}
-                                              className="px-3.5 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
-                                            >
-                                              <Edit2 size={14} />
-                                              수정
-                                            </button>
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setDeleteCalcConfirmId(calc.id);
-                                              }}
-                                              className="px-3.5 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-900/30 hover:bg-rose-100 dark:hover:bg-rose-900/50 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
-                                            >
-                                              <Trash2 size={14} />
-                                              삭제
-                                            </button>
-                                          </div>
-                                        </div>
-                                      )}
-                                    </div>
-                                  );
-                                })}
-                              </div>
-
-                              {pointsCalculators.length === 0 && (
-                                <div className="text-center py-12 text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-800/30 rounded-2xl border border-dashed border-neutral-200 dark:border-neutral-700">
-                                  등록된 점수제 계산기가 없습니다. 우측 상단의 + 버튼으로 추가해 보세요.
-                                </div>
-                              )}
+                            <div className="p-6 bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 rounded-2xl mt-2">
+                              <AdminPointsCalculatorSettings
+                                pointsCalculators={pointsCalculators}
+                                setPointsCalculators={setPointsCalculators}
+                                onSaveToStorage={handleSaveCalculatorsToStorage}
+                                addToast={(t) =>
+                                  setToast({
+                                    message: t.message,
+                                    type:
+                                      t.type === "warning"
+                                        ? "error"
+                                        : t.type || "info",
+                                  })
+                                }
+                              />
                             </div>
                           )}
                         </div>

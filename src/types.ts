@@ -1,3 +1,34 @@
+export interface PointCategoryItem {
+  id: string;
+  name: string;
+  points: number;
+  description?: string;
+  isDefault?: boolean;
+}
+
+export interface PointCategory {
+  id: string;
+  name: string;
+  type: 'basic' | 'bonus' | 'deduction';
+  description?: string;
+  maxPoints?: number;
+  selectionType?: 'single' | 'multiple';
+  items: PointCategoryItem[];
+}
+
+export interface PointsCalculatorItem {
+  id: string;
+  visaCode: string;
+  title: string;
+  description: string;
+  passThreshold: number;
+  maxScore: number;
+  bonusLimit: number;
+  notice: string;
+  updatedAt: string;
+  categories?: PointCategory[];
+}
+
 export interface ChecklistItem {
   id: string;
   text: string;
