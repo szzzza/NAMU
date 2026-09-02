@@ -59,7 +59,7 @@ const LOCATIONS = [
 ];
 
 export default function ImmigrationTasksJobs() {
-  const [activeTab, setActiveTab] = useState<'all' | 'sites' | 'favorites'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'sites' | 'registered' | 'favorites'>('all');
   const [favorites, setFavorites] = useState<UnifiedJobCard[]>([]);
   
   // Data sources
@@ -476,10 +476,36 @@ export default function ImmigrationTasksJobs() {
     return result;
   }, [filteredDirectJobs, filteredSnsJobs, displayedWork24Jobs]);
 
+  // Filtered registered jobs (Direct + SNS jobs directly registered)
+  const filteredRegisteredJobs = useMemo(() => {
+    const seenIds = new Set<string>();
+    const result: UnifiedJobCard[] = [];
+    for (const j of filteredDirectJobs) {
+      if (!seenIds.has(j.id)) {
+        seenIds.add(j.id);
+        result.push(j);
+      }
+    }
+    for (const j of filteredSnsJobs) {
+      if (!seenIds.has(j.id)) {
+        seenIds.add(j.id);
+        result.push(j);
+      }
+    }
+    return result;
+  }, [filteredDirectJobs, filteredSnsJobs]);
+
   // Filtered favorites list
   const filteredFavorites = useMemo(() => {
     return sortList(favorites.filter(filterItem));
   }, [favorites, filterItem, sortList]);
+
+  // Active displayed jobs based on selected tab
+  const currentDisplayedJobs = useMemo(() => {
+    if (activeTab === 'favorites') return filteredFavorites;
+    if (activeTab === 'registered') return filteredRegisteredJobs;
+    return combinedAllJobs;
+  }, [activeTab, filteredFavorites, filteredRegisteredJobs, combinedAllJobs]);
 
   // Determine if there are more Work24 items to display or fetch
   const hasMoreToDisplay = visibleWork24Count < filteredWork24Jobs.length || hasMoreServerWork24;
@@ -523,7 +549,11 @@ export default function ImmigrationTasksJobs() {
     setDownloadingExcel(true);
     setDownloadProgress(0);
 
-    const listToDownload = activeTab === 'favorites' ? filteredFavorites : combinedAllJobs;
+    const listToDownload = activeTab === 'favorites' 
+      ? filteredFavorites 
+      : activeTab === 'registered' 
+        ? filteredRegisteredJobs 
+        : combinedAllJobs;
 
     try {
       const data = listToDownload.map((job, idx) => {
@@ -745,7 +775,13 @@ export default function ImmigrationTasksJobs() {
             </div>
             <div>
               <h2 className="text-2xl font-bold dark:text-white flex items-center gap-3">
-                {activeTab === 'sites' ? '고용24 채용정보' : activeTab === 'favorites' ? '관심 채용정보' : '채용정보'}
+                {activeTab === 'sites' 
+                  ? '고용24 채용정보' 
+                  : activeTab === 'registered'
+                    ? '등록 구인회사'
+                    : activeTab === 'favorites' 
+                      ? '관심 채용정보' 
+                      : '채용정보'}
                 {fetchedAt && (
                   <span className="text-xs font-normal text-neutral-400 dark:text-neutral-500 mt-1">
                     {formatDate(fetchedAt)}
@@ -755,18 +791,20 @@ export default function ImmigrationTasksJobs() {
               <p className="text-sm text-neutral-500 dark:text-neutral-400">
                 {activeTab === 'sites' 
                   ? '고용24에서 수집된 채용공고를 확인하세요.' 
-                  : activeTab === 'favorites' 
-                    ? '찜한 채용정보 목록입니다.' 
-                    : '직접 등록 구인회사, SNS 등록 정보, 고용24 채용정보를 통합 제공합니다.'}
+                  : activeTab === 'registered'
+                    ? '직접 등록한 구인회사 및 SNS 등록 채용 정보를 한곳에서 관리합니다.'
+                    : activeTab === 'favorites' 
+                      ? '찜한 채용정보 목록입니다.' 
+                      : '직접 등록 구인회사, SNS 등록 정보, 고용24 채용정보를 통합 제공합니다.'}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
-            {activeTab === 'all' && (
+            {(activeTab === 'all' || activeTab === 'registered') && (
               <button
                 onClick={() => setShowAddModal(true)}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition-all shadow-sm shadow-blue-500/20"
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition-all shadow-sm shadow-blue-500/20 cursor-pointer"
               >
                 <Plus size={16} />
                 구인회사 직접 등록
@@ -777,7 +815,7 @@ export default function ImmigrationTasksJobs() {
               onClick={downloadExcel}
               disabled={downloadingExcel}
               title="엑셀 다운로드"
-              className="relative flex items-center justify-center p-2.5 bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 border border-green-200 dark:border-green-800 rounded-xl hover:bg-green-100 dark:hover:bg-green-900/50 transition-colors disabled:opacity-50 overflow-hidden"
+              className="relative flex items-center justify-center p-2.5 bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 border border-green-200 dark:border-green-800 rounded-xl hover:bg-green-100 dark:hover:bg-green-900/50 transition-colors disabled:opacity-50 overflow-hidden cursor-pointer"
             >
               {downloadingExcel ? (
                 <span className="text-xs font-bold w-5 text-center">{downloadProgress}%</span>
@@ -795,7 +833,7 @@ export default function ImmigrationTasksJobs() {
             <button
               onClick={() => loadAllData(true)}
               disabled={loading}
-              className="flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors text-sm font-medium disabled:opacity-50"
+              className="flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors text-sm font-medium disabled:opacity-50 cursor-pointer"
             >
               <RefreshCw size={16} className={loading ? "animate-spin text-blue-500" : ""} />
               새로고침
@@ -808,7 +846,7 @@ export default function ImmigrationTasksJobs() {
           <button
             onClick={() => setActiveTab('all')}
             className={cn(
-              "px-6 py-2 text-sm font-bold rounded-lg transition-all",
+              "px-6 py-2 text-sm font-bold rounded-lg transition-all cursor-pointer",
               activeTab === 'all' 
                 ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-sm" 
                 : "text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-300"
@@ -820,7 +858,7 @@ export default function ImmigrationTasksJobs() {
           <button
             onClick={() => setActiveTab('sites')}
             className={cn(
-              "px-6 py-2 text-sm font-bold rounded-lg transition-all",
+              "px-6 py-2 text-sm font-bold rounded-lg transition-all cursor-pointer",
               activeTab === 'sites' 
                 ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-sm" 
                 : "text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-300"
@@ -830,9 +868,31 @@ export default function ImmigrationTasksJobs() {
           </button>
           <div className="w-px h-4 bg-neutral-300 dark:bg-neutral-600 mx-1"></div>
           <button
+            onClick={() => setActiveTab('registered')}
+            className={cn(
+              "px-6 py-2 text-sm font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer",
+              activeTab === 'registered' 
+                ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-sm" 
+                : "text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-300"
+            )}
+          >
+            <span>등록회사</span>
+            {directJobs.length + snsJobs.length > 0 && (
+              <span className={cn(
+                "text-xs px-1.5 py-0.2 rounded-full font-bold",
+                activeTab === 'registered'
+                  ? "bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-300"
+                  : "bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400"
+              )}>
+                {directJobs.length + snsJobs.length}
+              </span>
+            )}
+          </button>
+          <div className="w-px h-4 bg-neutral-300 dark:bg-neutral-600 mx-1"></div>
+          <button
             onClick={() => setActiveTab('favorites')}
             className={cn(
-              "px-4 py-2 text-sm font-bold rounded-lg transition-all flex items-center justify-center gap-1.5",
+              "px-4 py-2 text-sm font-bold rounded-lg transition-all flex items-center justify-center gap-1.5 cursor-pointer",
               activeTab === 'favorites' 
                 ? "bg-white dark:bg-neutral-900 text-pink-500 shadow-sm" 
                 : "text-neutral-500 hover:text-pink-500 dark:text-neutral-400 dark:hover:text-pink-400"
@@ -1063,26 +1123,43 @@ export default function ImmigrationTasksJobs() {
             </div>
 
             {/* Results Grid */}
-            {loading && combinedAllJobs.length === 0 ? (
+            {loading && currentDisplayedJobs.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-24 text-neutral-500">
                 <Loader2 size={48} className="animate-spin mb-4 text-blue-500" />
                 <p className="font-medium text-neutral-600 dark:text-neutral-300">채용정보를 불러오는 중입니다...</p>
               </div>
-            ) : error && combinedAllJobs.length === 0 ? (
+            ) : error && currentDisplayedJobs.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-20 text-neutral-500 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800">
                 <Briefcase size={48} className="mb-4 text-neutral-300" />
                 <p className="text-lg font-medium text-red-500">{error}</p>
-                <button onClick={() => loadAllData(true)} className="mt-4 px-4 py-2 bg-neutral-100 dark:bg-neutral-800 rounded-lg hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors text-sm font-semibold">
+                <button onClick={() => loadAllData(true)} className="mt-4 px-4 py-2 bg-neutral-100 dark:bg-neutral-800 rounded-lg hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors text-sm font-semibold cursor-pointer">
                   다시 시도
                 </button>
               </div>
-            ) : (activeTab === 'favorites' ? filteredFavorites : combinedAllJobs).length === 0 ? (
+            ) : currentDisplayedJobs.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-24 text-neutral-500 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-100 dark:border-neutral-800">
                 <Search size={48} className="mb-4 text-neutral-300 dark:text-neutral-700" />
                 <p className="text-lg font-medium dark:text-neutral-300">
-                  {activeTab === 'favorites' ? '찜한 채용정보가 없습니다.' : '검색 조건에 맞는 채용정보가 없습니다.'}
+                  {activeTab === 'favorites' 
+                    ? '찜한 채용정보가 없습니다.' 
+                    : activeTab === 'registered'
+                      ? '등록된 구인회사가 없습니다.'
+                      : '검색 조건에 맞는 채용정보가 없습니다.'}
                 </p>
-                <p className="text-sm text-neutral-400 mt-2">다른 검색어나 필터 조건으로 찾아보세요.</p>
+                <p className="text-sm text-neutral-400 mt-2">
+                  {activeTab === 'registered'
+                    ? '상단의 [구인회사 직접 등록] 버튼을 눌러 새 구인처를 등록해보세요.'
+                    : '다른 검색어나 필터 조건으로 찾아보세요.'}
+                </p>
+                {activeTab === 'registered' && (
+                  <button
+                    onClick={() => setShowAddModal(true)}
+                    className="mt-5 flex items-center gap-1.5 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition-all shadow-sm cursor-pointer"
+                  >
+                    <Plus size={16} />
+                    구인회사 직접 등록
+                  </button>
+                )}
               </div>
             ) : (
               <>
@@ -1090,11 +1167,16 @@ export default function ImmigrationTasksJobs() {
                 <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-neutral-400 px-1">
                   <span>
                     총 <strong className="text-neutral-900 dark:text-white font-bold">
-                      {activeTab === 'favorites' ? filteredFavorites.length : combinedAllJobs.length}
+                      {currentDisplayedJobs.length}
                     </strong>건 표시 중
                     {activeTab === 'all' && (
                       <span className="ml-2 text-neutral-400">
                         (직접등록 {filteredDirectJobs.length}건 · SNS {filteredSnsJobs.length}건 · 고용24 {displayedWork24Jobs.length}/{filteredWork24Jobs.length}건)
+                      </span>
+                    )}
+                    {activeTab === 'registered' && (
+                      <span className="ml-2 text-neutral-400">
+                        (직접등록 {filteredDirectJobs.length}건 · SNS 등록 {filteredSnsJobs.length}건)
                       </span>
                     )}
                   </span>
@@ -1107,7 +1189,7 @@ export default function ImmigrationTasksJobs() {
 
                 {/* Cards Grid */}
                 <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 relative z-10">
-                  {(activeTab === 'favorites' ? filteredFavorites : combinedAllJobs).map((job, idx) => 
+                  {currentDisplayedJobs.map((job, idx) => 
                     renderJobCard(job, idx)
                   )}
                 </div>
