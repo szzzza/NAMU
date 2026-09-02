@@ -67,7 +67,7 @@ const CHECKLIST_PROMPT_KEYS = `{
   "desiredSalary": "희망조건 - 급여",
   "desiredBonus": "희망조건 - 상여금",
   "workDays": "희망조건 - 근무일수",
-  "workShift": "희망조건 - 근무형태 (주, 야, 주/야)",
+  "workShift": "희망조건 - 근무형태 (주, 야, 주/야 또는 주와 야 모두 표시/동그라미된 경우 반드시 '관계없음'으로 추출)",
   "shiftRotation": "희망조건 - 교대근무 (O 또는 X)",
   "mealsProvided": "희망조건 - 식사제공 (조식, 중식, 석식)",
   "dormitory": "희망조건 - 기숙사 (O, X, 관계없음)",
@@ -190,6 +190,19 @@ export function mapChecklistRules(rawText: string): Record<string, string> {
   const addrMatch = rawText.match(/(?:주소|거주지)[:\s]*([가-힣0-9a-zA-Z\s\-(),.]+)/);
   if (addrMatch) result.customerAddress = addrMatch[1].trim();
 
+  // 근무형태 규칙: 주/야 둘 다 포함 또는 주/야 선택 시 '관계없음'으로 변환
+  const shiftMatch = rawText.match(/(?:근무형태|근무\s*형태)[:\s]*([가-힣/,\s]+)/);
+  if (shiftMatch) {
+    const shiftVal = shiftMatch[1].trim();
+    if ((shiftVal.includes("주") && shiftVal.includes("야")) || shiftVal.includes("주/야") || shiftVal.includes("주,야") || shiftVal.includes("관계없음")) {
+      result.workShift = "관계없음";
+    } else if (shiftVal.includes("주")) {
+      result.workShift = "주간";
+    } else if (shiftVal.includes("야")) {
+      result.workShift = "야간";
+    }
+  }
+
   return result;
 }
 
@@ -289,6 +302,26 @@ ${CHECKLIST_PROMPT_KEYS}
 }
 
 /**
+ * Normalize workShift value: If it contains both 주 and 야, or 주/야, 주,야, convert to '관계없음'
+ */
+function normalizeWorkShiftValue(data: Record<string, string>): Record<string, string> {
+  if (!data || !data.workShift) return data;
+  const val = data.workShift.trim();
+  if (
+    (val.includes("주") && val.includes("야")) ||
+    val.includes("주/야") ||
+    val.includes("주,야") ||
+    val.includes("주 야") ||
+    val.includes("주, 야") ||
+    val.includes("주,야둘다") ||
+    val.includes("주야")
+  ) {
+    return { ...data, workShift: "관계없음" };
+  }
+  return data;
+}
+
+/**
  * Master OCR Executor for all 5 Engine Modes
  */
 export async function processMultiEngineOcr(
@@ -346,7 +379,7 @@ export async function processMultiEngineOcr(
       status: "ok",
       engine: "fast_vision",
       engineName: usedVisionApi ? "빠른 OCR (Google Cloud Vision)" : "빠른 OCR (Gemini Vision 대체)",
-      data: parsedData,
+      data: normalizeWorkShiftValue(parsedData),
       executionTimeMs: elapsed,
       apiCalls: { vision: usedVisionApi, gemini: geminiCalls, drive: 0 },
     };
@@ -425,7 +458,7 @@ export async function processMultiEngineOcr(
       status: "ok",
       engine: "hybrid",
       engineName: usedVisionApi ? "하이브리드 OCR (Vision + Gemini 보조분석)" : "하이브리드 OCR (Gemini Vision + 정밀보조)",
-      data: mergedData,
+      data: normalizeWorkShiftValue(mergedData),
       executionTimeMs: elapsed,
       apiCalls: { vision: usedVisionApi, gemini: geminiCalls, drive: 0 },
     };
@@ -465,7 +498,7 @@ export async function processMultiEngineOcr(
       status: "ok",
       engine: "google_drive",
       engineName: "Google Drive OCR (Docs 변환 & 자동 삭제)",
-      data: parsedData,
+      data: normalizeWorkShiftValue(parsedData),
       executionTimeMs: elapsed,
       apiCalls: { vision: 0, gemini: geminiCalls, drive: 3 }, // Create, Export, Delete = 3 Drive API calls
     };
@@ -502,7 +535,7 @@ export async function processMultiEngineOcr(
       cleanJson = cleanJson.replace(/^```\s*/, "").replace(/\s*```$/, "");
     }
 
-    let parsedData = {};
+    let parsedData: Record<string, string> = {};
     try {
       parsedData = JSON.parse(cleanJson);
     } catch (e) {
@@ -515,7 +548,7 @@ export async function processMultiEngineOcr(
       status: "ok",
       engine: "ai_lite",
       engineName: "초고속 AI OCR (Gemini Flash-Lite)",
-      data: parsedData,
+      data: normalizeWorkShiftValue(parsedData),
       executionTimeMs: elapsed,
       apiCalls: { vision: 0, gemini: 1, drive: 0 },
       modelUsed: "gemini-3.1-flash-lite",
@@ -552,7 +585,7 @@ export async function processMultiEngineOcr(
     cleanJson = cleanJson.replace(/^```\s*/, "").replace(/\s*```$/, "");
   }
 
-  let parsedData = {};
+  let parsedData: Record<string, string> = {};
   try {
     parsedData = JSON.parse(cleanJson);
   } catch (e) {
@@ -565,7 +598,7 @@ export async function processMultiEngineOcr(
     status: "ok",
     engine: "ai_precise",
     engineName: "AI 정밀 OCR (Gemini 3.7 Flash)",
-    data: parsedData,
+    data: normalizeWorkShiftValue(parsedData),
     executionTimeMs: elapsed,
     apiCalls: { vision: 0, gemini: 1, drive: 0 },
     modelUsed: "gemini-3.7-flash",

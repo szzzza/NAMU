@@ -28,7 +28,8 @@ import {
   Maximize2,
   Minimize2,
   HelpCircle,
-  Zap
+  Zap,
+  Hand
 } from "lucide-react";
 
 export type OcrEngineMode =
@@ -187,18 +188,67 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
   const [zoomLevel, setZoomLevel] = useState<number>(1);
   const [showOnlyWithValues, setShowOnlyWithValues] = useState(false);
 
+  // Image viewer Pan / Drag scroll state
+  const [isPanActive, setIsPanActive] = useState(false);
+  const [isDragging, setIsDragging] = useState(false);
+  const viewerContainerRef = useRef<HTMLDivElement>(null);
+  const dragStartRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number }>({ x: 0, y: 0, scrollLeft: 0, scrollTop: 0 });
+
+  // Fullscreen document view modal state
+  const [isFullDocumentModalOpen, setIsFullDocumentModalOpen] = useState(false);
+  const [modalZoom, setModalZoom] = useState(1);
+  const [modalPanActive, setModalPanActive] = useState(false);
+  const [isModalDragging, setIsModalDragging] = useState(false);
+  const modalViewerRef = useRef<HTMLDivElement>(null);
+  const modalDragStartRef = useRef<{ x: number; y: number; scrollLeft: number; scrollTop: number }>({ x: 0, y: 0, scrollLeft: 0, scrollTop: 0 });
+
+  const handleViewerMouseDown = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isPanActive || !viewerContainerRef.current) return;
+    setIsDragging(true);
+    dragStartRef.current = {
+      x: e.clientX,
+      y: e.clientY,
+      scrollLeft: viewerContainerRef.current.scrollLeft,
+      scrollTop: viewerContainerRef.current.scrollTop,
+    };
+  };
+
+  const handleViewerMouseMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    if (!isPanActive || !isDragging || !viewerContainerRef.current) return;
+    const dx = e.clientX - dragStartRef.current.x;
+    const dy = e.clientY - dragStartRef.current.y;
+    viewerContainerRef.current.scrollLeft = dragStartRef.current.scrollLeft - dx;
+    viewerContainerRef.current.scrollTop = dragStartRef.current.scrollTop - dy;
+  };
+
+  const handleViewerMouseUp = () => {
+    setIsDragging(false);
+  };
+
+  // Control whether auto-recognition should trigger on image load
+  const shouldAutoRecognizeRef = useRef<boolean>(false);
+
   // Reset or initialize on open / file change
   useEffect(() => {
     if (isOpen) {
       if (initialFile) {
         setSelectedFile(initialFile);
-        loadFile(initialFile);
+        shouldAutoRecognizeRef.current = false;
+        loadFile(initialFile, false);
+      } else {
+        // Clear previous state when opening without an initial file
+        setSelectedFile(null);
+        setImageSrc(null);
+        setOcrResults({});
+        setEditedValues({});
+        setSelectedKeys(new Set());
       }
       loadTemplateRegions();
     } else {
       // Clear
       setIsRecognizing(false);
       setOcrStage("idle");
+      shouldAutoRecognizeRef.current = false;
     }
   }, [isOpen, initialFile]);
 
@@ -220,7 +270,8 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
     setRegions(DEFAULT_CHECKLIST_REGIONS);
   };
 
-  const loadFile = (file: File) => {
+  const loadFile = (file: File, triggerRecognize: boolean = false) => {
+    shouldAutoRecognizeRef.current = triggerRecognize;
     const reader = new FileReader();
     reader.onload = (e) => {
       const url = e.target?.result as string;
@@ -228,8 +279,10 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
       const img = new Image();
       img.onload = () => {
         imageElementRef.current = img;
-        // Auto start single-pass full checklist OCR
-        startFullChecklistRecognition(img, file);
+        if (shouldAutoRecognizeRef.current) {
+          shouldAutoRecognizeRef.current = false;
+          startFullChecklistRecognition(img, file);
+        }
       };
       img.src = url;
     };
@@ -242,7 +295,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
     if (e.dataTransfer.files && e.dataTransfer.files[0]) {
       const file = e.dataTransfer.files[0];
       setSelectedFile(file);
-      loadFile(file);
+      loadFile(file, true);
     }
   };
 
@@ -250,7 +303,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
     if (e.target.files && e.target.files[0]) {
       const file = e.target.files[0];
       setSelectedFile(file);
-      loadFile(file);
+      loadFile(file, true);
     }
   };
 
@@ -699,7 +752,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
             </span>
           </div>
 
-          {/* OCR Model Dropdown Selector (Replaces Processing Time & API Call Count) */}
+          {/* OCR Model Dropdown Selector & Re-recognize Button */}
           <div className="flex items-center gap-2 shrink-0">
             <label
               htmlFor="ocr-engine-select"
@@ -719,7 +772,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                   startFullChecklistRecognition(imageElementRef.current, selectedFile || undefined, newEngine);
                 }
               }}
-              className="px-3 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-bold rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50 cursor-pointer disabled:opacity-50 transition-all min-w-[220px]"
+              className="px-3 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-bold rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50 cursor-pointer disabled:opacity-50 transition-all min-w-[200px]"
             >
               {OCR_ENGINES.map((eng) => (
                 <option key={eng.id} value={eng.id}>
@@ -727,6 +780,16 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                 </option>
               ))}
             </select>
+            <button
+              type="button"
+              onClick={() => startFullChecklistRecognition()}
+              disabled={isRecognizing}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-amber-700 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/40 hover:bg-amber-200 dark:hover:bg-amber-800/60 border border-amber-300 dark:border-amber-700/60 rounded-xl transition-all disabled:opacity-50 cursor-pointer shadow-sm ml-1"
+              title="현재 서식 AI 재인식"
+            >
+              <RefreshCw size={13} className={isRecognizing ? "animate-spin" : ""} />
+              <span>재인식</span>
+            </button>
           </div>
         </div>
 
@@ -782,7 +845,17 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
               <div className="p-3 bg-neutral-900/90 backdrop-blur-sm border-b border-neutral-800 flex items-center justify-between text-xs text-neutral-300 z-10">
                 <div className="flex items-center gap-2 font-medium">
                   <FileText size={14} className="text-amber-400" />
-                  <span className="truncate max-w-[180px]">{selectedFile?.name || "체크리스트 서식"}</span>
+                  <span className="truncate max-w-[140px] sm:max-w-[180px]">{selectedFile?.name || "체크리스트 서식"}</span>
+                  <button
+                    type="button"
+                    onClick={() => fileInputRef.current?.click()}
+                    disabled={isRecognizing}
+                    className="ml-1 px-2 py-0.5 text-[10px] font-bold rounded-lg bg-neutral-800 hover:bg-neutral-700 text-amber-400 border border-neutral-700 transition-all flex items-center gap-1 cursor-pointer disabled:opacity-50"
+                    title="다른 파일로 변경"
+                  >
+                    <Upload size={11} />
+                    <span>변경</span>
+                  </button>
                 </div>
                 <div className="flex items-center gap-1">
                   <button
@@ -808,23 +881,62 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                     type="button"
                     onClick={() => setZoomLevel(1)}
                     className="p-1.5 hover:bg-neutral-800 rounded-lg transition-colors text-neutral-400 hover:text-neutral-200 ml-1"
-                    title="기본 크기"
+                    title="기본 크기 (100%)"
                   >
                     <RotateCw size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsPanActive(!isPanActive)}
+                    className={cn(
+                      "p-1.5 rounded-lg transition-all flex items-center gap-1 text-[11px] font-bold ml-1 border cursor-pointer",
+                      isPanActive
+                        ? "bg-amber-500 text-white border-amber-400 shadow-sm"
+                        : "bg-neutral-800 text-neutral-400 hover:text-neutral-200 border-neutral-700 hover:bg-neutral-700"
+                    )}
+                    title="손바닥 드래그 이동 모드"
+                  >
+                    <Hand size={14} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setModalZoom(1);
+                      setModalPanActive(false);
+                      setIsFullDocumentModalOpen(true);
+                    }}
+                    className="p-1.5 hover:bg-neutral-800 rounded-lg transition-colors text-neutral-400 hover:text-neutral-200 ml-1 cursor-pointer"
+                    title="전체보기 (확대/축소 모달 열기)"
+                  >
+                    <Maximize2 size={14} />
                   </button>
                 </div>
               </div>
 
               {/* Scrollable Canvas Container */}
-              <div className="flex-1 overflow-auto p-4 flex items-center justify-center relative bg-neutral-950/60">
+              <div
+                ref={viewerContainerRef}
+                onMouseDown={handleViewerMouseDown}
+                onMouseMove={handleViewerMouseMove}
+                onMouseUp={handleViewerMouseUp}
+                onMouseLeave={handleViewerMouseUp}
+                className={cn(
+                  "flex-1 overflow-auto p-4 flex items-start justify-center relative bg-neutral-950/60 select-none",
+                  isPanActive
+                    ? isDragging
+                      ? "cursor-grabbing"
+                      : "cursor-grab"
+                    : "cursor-default"
+                )}
+              >
                 <div
-                  className="relative transition-transform duration-150 origin-center select-none shadow-2xl rounded-lg overflow-hidden border border-neutral-800"
+                  className="relative transition-transform duration-150 origin-top shadow-2xl rounded-lg overflow-hidden border border-neutral-800 max-w-full my-1 shrink-0"
                   style={{ transform: `scale(${zoomLevel})` }}
                 >
                   <img
                     src={imageSrc}
                     alt="Work Checklist Document"
-                    className="max-w-[540px] w-full h-auto block object-contain pointer-events-none"
+                    className="max-w-full h-auto block object-contain pointer-events-none"
                   />
 
                   {/* Bounding Boxes Overlay */}
@@ -833,9 +945,8 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                     if (!r) return null;
                     const isHovered = hoveredFieldKey === f.key;
                     const isFocused = focusedFieldKey === f.key;
-                    const isSelected = selectedKeys.has(f.key);
                     const val = editedValues[f.key];
-                    const hasVal = val && val.trim().length > 0;
+                    const isCurrent = isFocused || isHovered;
 
                     return (
                       <div
@@ -855,22 +966,12 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                         }}
                         className={cn(
                           "absolute cursor-pointer transition-all duration-150 rounded border flex items-center justify-start px-1 overflow-hidden",
-                          isFocused || isHovered
+                          isCurrent
                             ? "bg-amber-400/40 border-amber-300 border-2 z-30 shadow-lg scale-[1.02]"
-                            : isSelected && hasVal
-                            ? "bg-emerald-500/20 border-emerald-400/80 border z-10"
-                            : hasVal
-                            ? "bg-blue-500/20 border-blue-400/70 border z-10"
-                            : "bg-neutral-500/10 border-neutral-500/30 border-dashed z-0"
+                            : "bg-transparent border-transparent z-0"
                         )}
                         title={`${f.label}: ${val || "(공란)"}`}
-                      >
-                        {(isHovered || isFocused) && (
-                          <div className="absolute top-0 left-0 bg-neutral-900/90 text-amber-300 text-[10px] font-bold px-1.5 py-0.5 rounded shadow z-40 whitespace-nowrap">
-                            {f.label}
-                          </div>
-                        )}
-                      </div>
+                      />
                     );
                   })}
                 </div>
@@ -999,111 +1100,9 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
               )}
             </div>
 
-            {/* Right Pane: Categorized OCR Review, Edit & Selection Cards */}
+            {/* Right Pane: Categorized OCR Review & Edit Cards */}
             <div className="flex-1 flex flex-col h-full bg-neutral-50/50 dark:bg-neutral-900/50 overflow-hidden">
               
-              {/* Toolbar & Filter Bar */}
-              <div className="p-4 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shrink-0 space-y-3">
-                
-                {/* Stats & Quick Actions */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="text-xs font-bold text-neutral-700 dark:text-neutral-300">
-                      인식된 필드:
-                    </span>
-                    <span className="px-2 py-0.5 text-xs font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-900/30 dark:text-emerald-400 rounded-full">
-                      {recognizedCount} / {TASK_FORM_FIELDS.length}개 판독
-                    </span>
-                    <span className="px-2 py-0.5 text-xs font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-400 rounded-full">
-                      {selectedCount}개 선택됨
-                    </span>
-                  </div>
-
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleSelectAll(true)}
-                      className="px-2.5 py-1 text-[11px] font-bold text-neutral-600 dark:text-neutral-400 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-lg transition-colors"
-                    >
-                      전체 선택
-                    </button>
-                    <button
-                      type="button"
-                      onClick={handleSelectOnlyRecognized}
-                      className="px-2.5 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800/40 rounded-lg transition-colors"
-                    >
-                      인식 항목만 선택
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSelectAll(false)}
-                      className="px-2.5 py-1 text-[11px] font-bold text-neutral-600 dark:text-neutral-400 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-lg transition-colors"
-                    >
-                      선택 해제
-                    </button>
-                    {selectedCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => reRecognizeFields()}
-                        disabled={isRecognizing}
-                        className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/30 hover:bg-amber-100 border border-amber-200 dark:border-amber-800/40 rounded-lg transition-colors disabled:opacity-50"
-                        title="선택된 필드만 개별 재인식"
-                      >
-                        <RefreshCw size={12} className={isRecognizing ? "animate-spin" : ""} />
-                        선택 항목 재인식
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => startFullChecklistRecognition()}
-                      disabled={isRecognizing}
-                      className="flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold text-blue-700 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 border border-blue-200 dark:border-blue-800/40 rounded-lg transition-colors disabled:opacity-50"
-                      title="전체 서식 1회 일괄 AI 재인식"
-                    >
-                      <RefreshCw size={12} className={isRecognizing ? "animate-spin" : ""} />
-                      전체 재인식
-                    </button>
-                  </div>
-                </div>
-
-                {/* Category Navigation Pills */}
-                <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar text-xs">
-                  <button
-                    type="button"
-                    onClick={() => setActiveCategory("all")}
-                    className={cn(
-                      "px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition-all",
-                      activeCategory === "all"
-                        ? "bg-neutral-900 text-white dark:bg-neutral-100 dark:text-neutral-900 shadow-sm"
-                        : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200"
-                    )}
-                  >
-                    전체 보기 ({TASK_FORM_FIELDS.length})
-                  </button>
-                  {Object.entries(CATEGORY_META).map(([catKey, meta]) => {
-                    const count = TASK_FORM_FIELDS.filter((f) => f.category === catKey).length;
-                    const Icon = meta.icon;
-                    return (
-                      <button
-                        key={catKey}
-                        type="button"
-                        onClick={() => setActiveCategory(catKey)}
-                        className={cn(
-                          "flex items-center gap-1.5 px-3 py-1.5 rounded-xl font-bold whitespace-nowrap transition-all",
-                          activeCategory === catKey
-                            ? "bg-amber-500 text-white shadow-sm"
-                            : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200 dark:hover:bg-neutral-700"
-                        )}
-                      >
-                        <Icon size={13} />
-                        <span>{meta.label}</span>
-                        <span className="text-[10px] opacity-75">({count})</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
               {/* Scrollable Fields Review List */}
               <div className="flex-1 overflow-y-auto p-4 space-y-3">
                 {filteredFields.map((fieldDef) => {
@@ -1281,30 +1280,23 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                 })}
               </div>
 
-              {/* Modal Footer with 1-Click Apply */}
-              <div className="p-4 border-t border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shrink-0 flex items-center justify-between">
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={onClose}
-                    className="px-4 py-2.5 text-xs font-bold text-neutral-700 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-xl transition-all"
-                  >
-                    취소 및 닫기
-                  </button>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400 hidden sm:block">
-                    선택된 <strong className="text-amber-600 dark:text-amber-400">{selectedCount}개</strong> 필드가 고객 및 구직 정보에 자동 적용됩니다.
-                  </p>
-                </div>
+              {/* Modal Footer (Simplified & Right-aligned) */}
+              <div className="p-4 border-t border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900 shrink-0 flex items-center justify-end gap-2.5">
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="px-5 py-2.5 text-xs font-bold text-neutral-600 dark:text-neutral-400 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-xl transition-all cursor-pointer"
+                >
+                  취소
+                </button>
 
                 <button
                   type="button"
                   onClick={handleApplyToForm}
                   disabled={selectedCount === 0}
-                  className="flex items-center gap-2 px-6 py-2.5 text-xs font-bold text-white bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 rounded-xl transition-all shadow-md shadow-amber-500/20 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
+                  className="px-6 py-2.5 text-xs font-bold text-white bg-amber-500 hover:bg-amber-600 rounded-xl transition-all shadow-sm disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer min-w-[72px]"
                 >
-                  <FileCheck size={16} />
-                  <span>인식된 정보 서식에 적용하기 ({selectedCount}개)</span>
-                  <ArrowRight size={14} />
+                  적용
                 </button>
               </div>
 
@@ -1314,6 +1306,125 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         )}
 
       </div>
+
+      {/* Full Screen Document Preview Modal */}
+      {isFullDocumentModalOpen && imageSrc && (
+        <div className="fixed inset-0 z-[100] bg-black/90 backdrop-blur-md flex flex-col animate-in fade-in duration-200">
+          {/* Header */}
+          <div className="px-6 py-4 bg-neutral-900 border-b border-neutral-800 flex items-center justify-between z-10 shrink-0">
+            <div className="flex items-center gap-3">
+              <FileText className="text-amber-400" size={20} />
+              <div>
+                <h2 className="text-base font-bold text-white">
+                  {selectedFile?.name || "체크리스트 서식 원본"}
+                </h2>
+                <p className="text-xs text-neutral-400">
+                  문서 전체 확대/축소 및 자유 드래그 모드
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setModalZoom((prev) => Math.max(0.4, prev - 0.2))}
+                className="p-2 hover:bg-neutral-800 rounded-xl text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                title="축소"
+              >
+                <ZoomOut size={18} />
+              </button>
+              <span className="text-sm font-mono font-bold text-amber-400 px-2">
+                {Math.round(modalZoom * 100)}%
+              </span>
+              <button
+                type="button"
+                onClick={() => setModalZoom((prev) => Math.min(3, prev + 0.2))}
+                className="p-2 hover:bg-neutral-800 rounded-xl text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                title="확대"
+              >
+                <ZoomIn size={18} />
+              </button>
+              <button
+                type="button"
+                onClick={() => setModalZoom(1)}
+                className="p-2 hover:bg-neutral-800 rounded-xl text-neutral-300 hover:text-white transition-colors cursor-pointer"
+                title="100% 원본 크기"
+              >
+                <RotateCw size={16} />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setModalPanActive(!modalPanActive)}
+                className={cn(
+                  "p-2 rounded-xl transition-all flex items-center gap-1.5 text-xs font-bold border cursor-pointer ml-2",
+                  modalPanActive
+                    ? "bg-amber-500 text-white border-amber-400 shadow-sm"
+                    : "bg-neutral-800 text-neutral-300 hover:bg-neutral-700 border-neutral-700"
+                )}
+                title="손바닥 드래그 이동 모드"
+              >
+                <Hand size={16} />
+                <span>손바닥 드래그</span>
+              </button>
+
+              <div className="w-px h-6 bg-neutral-800 mx-2" />
+
+              <button
+                type="button"
+                onClick={() => setIsFullDocumentModalOpen(false)}
+                className="p-2 hover:bg-neutral-800 rounded-xl text-neutral-400 hover:text-white transition-colors cursor-pointer"
+                title="닫기"
+              >
+                <X size={22} />
+              </button>
+            </div>
+          </div>
+
+          {/* Canvas Viewport */}
+          <div
+            ref={modalViewerRef}
+            onMouseDown={(e) => {
+              if (!modalPanActive || !modalViewerRef.current) return;
+              setIsModalDragging(true);
+              modalDragStartRef.current = {
+                x: e.clientX,
+                y: e.clientY,
+                scrollLeft: modalViewerRef.current.scrollLeft,
+                scrollTop: modalViewerRef.current.scrollTop,
+              };
+            }}
+            onMouseMove={(e) => {
+              if (!modalPanActive || !isModalDragging || !modalViewerRef.current) return;
+              const dx = e.clientX - modalDragStartRef.current.x;
+              const dy = e.clientY - modalDragStartRef.current.y;
+              modalViewerRef.current.scrollLeft = modalDragStartRef.current.scrollLeft - dx;
+              modalViewerRef.current.scrollTop = modalDragStartRef.current.scrollTop - dy;
+            }}
+            onMouseUp={() => setIsModalDragging(false)}
+            onMouseLeave={() => setIsModalDragging(false)}
+            className={cn(
+              "flex-1 overflow-auto p-8 flex items-start justify-center bg-neutral-950 relative select-none",
+              modalPanActive
+                ? isModalDragging
+                  ? "cursor-grabbing"
+                  : "cursor-grab"
+                : "cursor-default"
+            )}
+          >
+            <div
+              className="relative transition-transform duration-150 origin-top shadow-2xl rounded-lg overflow-hidden border border-neutral-800 max-w-full my-auto shrink-0"
+              style={{ transform: `scale(${modalZoom})` }}
+            >
+              <img
+                src={imageSrc}
+                alt="Full Document View"
+                className="max-w-full h-auto block object-contain pointer-events-none"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
