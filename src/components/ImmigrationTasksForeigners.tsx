@@ -1,9 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, UserPlus, Sparkles, FileText } from 'lucide-react';
-import { cn, parseDate } from '../lib/utils';
-import { collection, addDoc, getDocs, query, orderBy, serverTimestamp, where, doc, updateDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2 } from 'lucide-react';
+import { cn, parseDate, formatPhoneNumber } from '../lib/utils';
+import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, runTransaction } from 'firebase/firestore';
+import { db, auth } from '../firebase';
 import SearchableSelect from './SearchableSelect';
 import { Customer, JobSearchInfo } from '../types';
 import DatePicker, { registerLocale } from 'react-datepicker';
@@ -15,11 +15,28 @@ import { WorkChecklistUploadOcrModal } from './document-ocr/WorkChecklistUploadO
 
 registerLocale('ko', ko);
 
-interface ExperienceEntry {
-  startDate: string;
-  endDate: string;
+export interface ExperienceEntry {
+  id?: string;
+  sourceType?: 'current' | 'prev' | 'manual';
+  sourceLabel?: string;
+  sourceIndex?: number;
+  period?: string;
+  startDate?: string;
+  endDate?: string;
   jobTitle: string;
   companyName: string;
+}
+
+export interface PrevWorkplaceItem {
+  id: string;
+  companyName: string;
+  ceo: string;
+  job: string;
+  contact: string;
+  period: string;
+  salary: string;
+  address: string;
+  detailAddress?: string;
 }
 
 interface JobSeeker {
@@ -61,6 +78,7 @@ interface JobSeeker {
 
   reasonForLeaving?: string;
   experience?: ExperienceEntry[];
+  manualExperience?: ExperienceEntry[];
   
   // 직전 근무처 (1)
   currentWorkplace?: string;
@@ -69,6 +87,7 @@ interface JobSeeker {
   currentJobDescription?: string;
   currentSalary?: string;
   currentWorkplaceAddress?: string;
+  currentWorkplaceDetailAddress?: string;
   fourMajorInsurances?: string;
   mealsProvided?: string;
   dormitoryProvided?: string;
@@ -79,7 +98,10 @@ interface JobSeeker {
   workPeriod?: string;
   totalExperienceInSameIndustry?: string;
 
-  // 이전 근무처 (2)
+  // 이전 근무처 목록 (동적 배열)
+  prevWorkplaces?: PrevWorkplaceItem[];
+
+  // 이전 근무처 (하위호환 단일 필드)
   prevWorkplace2Company?: string;
   prevWorkplace2Ceo?: string;
   prevWorkplace2Job?: string;
@@ -87,6 +109,7 @@ interface JobSeeker {
   prevWorkplace2Period?: string;
   prevWorkplace2Salary?: string;
   prevWorkplace2Address?: string;
+  prevWorkplace2DetailAddress?: string;
 
   // 근무처 희망조건
   desiredJob1?: string;
@@ -108,16 +131,55 @@ interface JobSeeker {
   consultant?: string;
   notes?: string;
 
+  // 연동 업무 정보
+  taskId?: string;
+  taskSerialNumber?: string;
+  taskContent?: string;
+
   createdAt: any;
 }
 
 export default function ImmigrationTasksForeigners() {
-  const { nationalities } = useData();
+  const { nationalities, visaTypes, users } = useData();
   const [seekers, setSeekers] = useState<JobSeeker[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
+
+  const generateSerialNumber = async (type: string = "출입국(VISA)") => {
+    const typeChar = "0"; // 출입국(VISA)
+    const now = new Date();
+    const year = now.getFullYear();
+    const yy = String(year).slice(2);
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    const dateStr = `${yy}${mm}${dd}`;
+
+    const counterRef = doc(db, "counters", `tasks_${year}_${typeChar}`);
+    let sequence = 1;
+
+    try {
+      await runTransaction(db, async (transaction) => {
+        const counterDoc = await transaction.get(counterRef);
+        if (counterDoc.exists()) {
+          sequence = counterDoc.data().count + 1;
+          transaction.update(counterRef, { count: sequence });
+        } else {
+          transaction.set(counterRef, { count: 1 });
+        }
+      });
+    } catch (error) {
+      console.error("Error generating serial number:", error);
+      const snap = await getDoc(counterRef);
+      if (snap.exists()) {
+        sequence = snap.data().count + 1;
+      }
+    }
+
+    const seqStr = String(sequence).padStart(3, "0");
+    return `${dateStr}${typeChar}${seqStr}`;
+  };
   
   const initialFormState = {
     customerId: '',
@@ -151,6 +213,7 @@ export default function ImmigrationTasksForeigners() {
     koreanEvaluation: '',
     reasonForLeaving: '',
     experience: [] as ExperienceEntry[],
+    manualExperience: [] as ExperienceEntry[],
     
     currentWorkplace: '',
     currentManager: '',
@@ -158,6 +221,7 @@ export default function ImmigrationTasksForeigners() {
     currentJobDescription: '',
     currentSalary: '',
     currentWorkplaceAddress: '',
+    currentWorkplaceDetailAddress: '',
     fourMajorInsurances: 'N',
     mealsProvided: '',
     dormitoryProvided: '',
@@ -168,6 +232,20 @@ export default function ImmigrationTasksForeigners() {
     workPeriod: '',
     totalExperienceInSameIndustry: '',
 
+    prevWorkplaces: [
+      {
+        id: 'prev-1',
+        companyName: '',
+        ceo: '',
+        job: '',
+        contact: '',
+        period: '',
+        salary: '',
+        address: '',
+        detailAddress: ''
+      }
+    ] as PrevWorkplaceItem[],
+
     prevWorkplace2Company: '',
     prevWorkplace2Ceo: '',
     prevWorkplace2Job: '',
@@ -175,6 +253,7 @@ export default function ImmigrationTasksForeigners() {
     prevWorkplace2Period: '',
     prevWorkplace2Salary: '',
     prevWorkplace2Address: '',
+    prevWorkplace2DetailAddress: '',
   
     desiredJob1: '',
     desiredJob2: '',
@@ -195,10 +274,22 @@ export default function ImmigrationTasksForeigners() {
     notes: ''
   };
 
+  type PostcodeTarget =
+    | { type: 'residence' }
+    | { type: 'currentWorkplace' }
+    | { type: 'prevWorkplace'; index: number };
+
   const [formData, setFormData] = useState(initialFormState);
   const [submitting, setSubmitting] = useState(false);
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
+  const [postcodeTarget, setPostcodeTarget] = useState<PostcodeTarget | null>(null);
+
+  const handleOpenPostcode = (target: PostcodeTarget) => {
+    setPostcodeTarget(target);
+    setIsPostcodeOpen(true);
+  };
   const [isViewMode, setIsViewMode] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
   const [checklistFile, setChecklistFile] = useState<File | null>(null);
   const [isChecklistOcrModalOpen, setIsChecklistOcrModalOpen] = useState(false);
 
@@ -390,7 +481,7 @@ export default function ImmigrationTasksForeigners() {
       registrationNumber: regNum || prev.registrationNumber,
       gender: (customerUpdates.gender || ((customerUpdates as any).customerGender === 'female' ? 'female' : 'male')) || prev.gender,
       birthDate: extractedBirthDate || prev.birthDate,
-      contact: customerUpdates.contact || (customerUpdates as any).customerContact || rawOcrData.customerContact || prev.contact,
+      contact: formatPhoneNumber(customerUpdates.contact || (customerUpdates as any).customerContact || rawOcrData.customerContact || prev.contact),
       nationality: customerUpdates.nationality || rawOcrData.nationality || prev.nationality,
       maritalStatus: mStatus || prev.maritalStatus,
       residence: customerUpdates.address || (customerUpdates as any).customerAddress || rawOcrData.customerAddress || prev.residence,
@@ -413,7 +504,7 @@ export default function ImmigrationTasksForeigners() {
       // 직전 근무처 (1)
       currentWorkplace: jobSearchInfoUpdates.prevWorkplace1?.companyName || rawOcrData.prevCompany1_name || prev.currentWorkplace,
       currentManager: jobSearchInfoUpdates.prevWorkplace1?.representative || rawOcrData.prevCompany1_ceo || prev.currentManager,
-      currentWorkplaceContact: jobSearchInfoUpdates.prevWorkplace1?.contact || rawOcrData.prevCompany1_phone || prev.currentWorkplaceContact,
+      currentWorkplaceContact: formatPhoneNumber(jobSearchInfoUpdates.prevWorkplace1?.contact || rawOcrData.prevCompany1_phone || prev.currentWorkplaceContact),
       currentJobDescription: jobSearchInfoUpdates.prevWorkplace1?.jobRole || rawOcrData.prevCompany1_job || prev.currentJobDescription,
       currentSalary: jobSearchInfoUpdates.prevWorkplace1?.salary || rawOcrData.prevCompany1_wage || prev.currentSalary,
       currentWorkplaceAddress: jobSearchInfoUpdates.prevWorkplace1?.location || rawOcrData.prevCompany1_location || prev.currentWorkplaceAddress,
@@ -424,11 +515,33 @@ export default function ImmigrationTasksForeigners() {
       shiftWork: rawOcrData.workShift || prev.shiftWork,
       workPeriod: jobSearchInfoUpdates.prevWorkplace1?.period || rawOcrData.prevCompany1_period || prev.workPeriod,
 
-      // 이전 근무처 (2)
+      // 이전 근무처 동적 목록
+      prevWorkplaces: (() => {
+        const p2Company = jobSearchInfoUpdates.prevWorkplace2?.companyName || rawOcrData.prevCompany2_name;
+        const p2Job = jobSearchInfoUpdates.prevWorkplace2?.jobRole || rawOcrData.prevCompany2_job;
+        const p2Period = jobSearchInfoUpdates.prevWorkplace2?.period || rawOcrData.prevCompany2_period;
+        if (p2Company || p2Job || p2Period) {
+          const firstItem: PrevWorkplaceItem = {
+            id: prev.prevWorkplaces?.[0]?.id || 'prev-1',
+            companyName: p2Company || prev.prevWorkplaces?.[0]?.companyName || '',
+            ceo: jobSearchInfoUpdates.prevWorkplace2?.representative || rawOcrData.prevCompany2_ceo || prev.prevWorkplaces?.[0]?.ceo || '',
+            job: p2Job || prev.prevWorkplaces?.[0]?.job || '',
+            contact: formatPhoneNumber(jobSearchInfoUpdates.prevWorkplace2?.contact || rawOcrData.prevCompany2_phone || prev.prevWorkplaces?.[0]?.contact || ''),
+            period: p2Period || prev.prevWorkplaces?.[0]?.period || '',
+            salary: jobSearchInfoUpdates.prevWorkplace2?.salary || rawOcrData.prevCompany2_wage || prev.prevWorkplaces?.[0]?.salary || '',
+            address: jobSearchInfoUpdates.prevWorkplace2?.location || rawOcrData.prevCompany2_location || prev.prevWorkplaces?.[0]?.address || ''
+          };
+          const rest = (prev.prevWorkplaces || []).slice(1);
+          return [firstItem, ...rest];
+        }
+        return prev.prevWorkplaces && prev.prevWorkplaces.length > 0 ? prev.prevWorkplaces : initialFormState.prevWorkplaces;
+      })(),
+
+      // 이전 근무처 (2) 하위호환 필드
       prevWorkplace2Company: jobSearchInfoUpdates.prevWorkplace2?.companyName || rawOcrData.prevCompany2_name || prev.prevWorkplace2Company,
       prevWorkplace2Ceo: jobSearchInfoUpdates.prevWorkplace2?.representative || rawOcrData.prevCompany2_ceo || prev.prevWorkplace2Ceo,
       prevWorkplace2Job: jobSearchInfoUpdates.prevWorkplace2?.jobRole || rawOcrData.prevCompany2_job || prev.prevWorkplace2Job,
-      prevWorkplace2Contact: jobSearchInfoUpdates.prevWorkplace2?.contact || rawOcrData.prevCompany2_phone || prev.prevWorkplace2Contact,
+      prevWorkplace2Contact: formatPhoneNumber(jobSearchInfoUpdates.prevWorkplace2?.contact || rawOcrData.prevCompany2_phone || prev.prevWorkplace2Contact),
       prevWorkplace2Period: jobSearchInfoUpdates.prevWorkplace2?.period || rawOcrData.prevCompany2_period || prev.prevWorkplace2Period,
       prevWorkplace2Salary: jobSearchInfoUpdates.prevWorkplace2?.salary || rawOcrData.prevCompany2_wage || prev.prevWorkplace2Salary,
       prevWorkplace2Address: jobSearchInfoUpdates.prevWorkplace2?.location || rawOcrData.prevCompany2_location || prev.prevWorkplace2Address,
@@ -464,8 +577,27 @@ export default function ImmigrationTasksForeigners() {
       fullAddress += (extraAddress !== '' ? ` (${extraAddress})` : '');
     }
 
-    setFormData(prev => ({ ...prev, residence: fullAddress }));
+    if (!postcodeTarget || postcodeTarget.type === 'residence') {
+      setFormData(prev => ({ ...prev, residence: fullAddress }));
+    } else if (postcodeTarget.type === 'currentWorkplace') {
+      setFormData(prev => ({ ...prev, currentWorkplaceAddress: fullAddress }));
+    } else if (postcodeTarget.type === 'prevWorkplace') {
+      const targetIdx = postcodeTarget.index;
+      setFormData(prev => {
+        const updated = [...(prev.prevWorkplaces || [])];
+        if (updated[targetIdx]) {
+          updated[targetIdx] = { ...updated[targetIdx], address: fullAddress };
+        }
+        return {
+          ...prev,
+          prevWorkplaces: updated,
+          ...(targetIdx === 0 ? { prevWorkplace2Address: fullAddress } : {})
+        };
+      });
+    }
+
     setIsPostcodeOpen(false);
+    setPostcodeTarget(null);
   };
 
   useEffect(() => {
@@ -501,31 +633,186 @@ export default function ImmigrationTasksForeigners() {
     }
   };
 
+  const visaOptions = React.useMemo(() => {
+    return (visaTypes || []).map(v => ({
+      value: v.code,
+      label: v.name ? (v.name.includes(v.code) ? v.name : `${v.code} (${v.name})`) : v.code,
+      description: v.description
+    }));
+  }, [visaTypes]);
+
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>) => {
     const { name, value } = e.target;
-    setFormData(prev => ({ ...prev, [name]: value }));
+    const formattedValue = (name === 'contact' || name === 'currentWorkplaceContact' || name.toLowerCase().includes('contact'))
+      ? formatPhoneNumber(value)
+      : value;
+    setFormData(prev => ({ ...prev, [name]: formattedValue }));
   };
-  
-  const handleExperienceChange = (index: number, field: keyof ExperienceEntry, value: string) => {
+
+  // 이전 근무처 동적 추가 (+ 아이콘)
+  const handleAddPrevWorkplace = () => {
     setFormData(prev => {
-      const newExp = [...prev.experience];
-      newExp[index] = { ...newExp[index], [field]: value };
-      return { ...prev, experience: newExp };
+      const nextIndex = (prev.prevWorkplaces?.length || 0) + 1;
+      const newItem: PrevWorkplaceItem = {
+        id: `prev-${Date.now()}-${nextIndex}`,
+        companyName: '',
+        ceo: '',
+        job: '',
+        contact: '',
+        period: '',
+        salary: '',
+        address: '',
+        detailAddress: ''
+      };
+      return {
+        ...prev,
+        prevWorkplaces: [...(prev.prevWorkplaces || []), newItem]
+      };
     });
   };
 
-  const addExperience = () => {
+  // 이전 근무처 삭제
+  const handleRemovePrevWorkplace = (index: number) => {
+    setFormData(prev => {
+      const updated = (prev.prevWorkplaces || []).filter((_, i) => i !== index);
+      const fallbackList: PrevWorkplaceItem[] = updated.length > 0 ? updated : [{
+        id: `prev-1`,
+        companyName: '',
+        ceo: '',
+        job: '',
+        contact: '',
+        period: '',
+        salary: '',
+        address: '',
+        detailAddress: ''
+      }];
+      return {
+        ...prev,
+        prevWorkplaces: fallbackList,
+        ...(index === 0 ? {
+          prevWorkplace2Company: fallbackList[0]?.companyName || '',
+          prevWorkplace2Ceo: fallbackList[0]?.ceo || '',
+          prevWorkplace2Job: fallbackList[0]?.job || '',
+          prevWorkplace2Contact: fallbackList[0]?.contact || '',
+          prevWorkplace2Period: fallbackList[0]?.period || '',
+          prevWorkplace2Salary: fallbackList[0]?.salary || '',
+          prevWorkplace2Address: fallbackList[0]?.address || '',
+          prevWorkplace2DetailAddress: fallbackList[0]?.detailAddress || '',
+        } : {})
+      };
+    });
+  };
+
+  // 이전 근무처 필드 변경 (연락처 하이픈 포함)
+  const handlePrevWorkplaceChange = (index: number, field: keyof PrevWorkplaceItem, value: string) => {
+    const formattedValue = field === 'contact' ? formatPhoneNumber(value) : value;
+    setFormData(prev => {
+      const updated = [...(prev.prevWorkplaces || [])];
+      if (updated[index]) {
+        updated[index] = { ...updated[index], [field]: formattedValue };
+      }
+      return {
+        ...prev,
+        prevWorkplaces: updated,
+        ...(index === 0 ? {
+          prevWorkplace2Company: field === 'companyName' ? formattedValue : prev.prevWorkplace2Company,
+          prevWorkplace2Ceo: field === 'ceo' ? formattedValue : prev.prevWorkplace2Ceo,
+          prevWorkplace2Job: field === 'job' ? formattedValue : prev.prevWorkplace2Job,
+          prevWorkplace2Contact: field === 'contact' ? formattedValue : prev.prevWorkplace2Contact,
+          prevWorkplace2Period: field === 'period' ? formattedValue : prev.prevWorkplace2Period,
+          prevWorkplace2Salary: field === 'salary' ? formattedValue : prev.prevWorkplace2Salary,
+          prevWorkplace2Address: field === 'address' ? formattedValue : prev.prevWorkplace2Address,
+          prevWorkplace2DetailAddress: field === 'detailAddress' ? formattedValue : prev.prevWorkplace2DetailAddress,
+        } : {})
+      };
+    });
+  };
+
+  // 직전 근무처, 이전 근무처 1 2 3 ... 순으로 경력사항에 자동으로 추가
+  const getAutoCareers = () => {
+    const list: Array<{
+      id: string;
+      source: 'current' | 'prev' | 'manual';
+      badge: string;
+      period: string;
+      companyName: string;
+      jobTitle: string;
+      isAuto: boolean;
+      manualIndex?: number;
+    }> = [];
+
+    // 1. 직전 근무처
+    if (formData.currentWorkplace?.trim() || formData.currentJobDescription?.trim() || formData.workPeriod?.trim()) {
+      list.push({
+        id: 'career-current',
+        source: 'current',
+        badge: '직전 근무처',
+        period: formData.workPeriod?.trim() || '',
+        companyName: formData.currentWorkplace?.trim() || '',
+        jobTitle: formData.currentJobDescription?.trim() || '',
+        isAuto: true
+      });
+    }
+
+    // 2. 이전 근무처 1, 2, 3...
+    (formData.prevWorkplaces || []).forEach((pw, idx) => {
+      if (pw.companyName?.trim() || pw.job?.trim() || pw.period?.trim()) {
+        list.push({
+          id: pw.id || `career-prev-${idx}`,
+          source: 'prev',
+          badge: `이전 근무처 ${idx + 1}`,
+          period: pw.period?.trim() || '',
+          companyName: pw.companyName?.trim() || '',
+          jobTitle: pw.job?.trim() || '',
+          isAuto: true
+        });
+      }
+    });
+
+    // 3. 기타 추가 경력사항
+    (formData.manualExperience || []).forEach((exp, idx) => {
+      const p = exp.period || (exp.startDate && exp.endDate ? `${exp.startDate} ~ ${exp.endDate}` : (exp.startDate || exp.endDate || ''));
+      list.push({
+        id: exp.id || `career-manual-${idx}`,
+        source: 'manual',
+        badge: '기타 추가 경력',
+        period: p,
+        companyName: exp.companyName || '',
+        jobTitle: exp.jobTitle || '',
+        isAuto: false,
+        manualIndex: idx
+      });
+    });
+
+    return list;
+  };
+
+  // 기타 수동 경력 추가/삭제/변경
+  const handleAddManualExperience = () => {
     setFormData(prev => ({
       ...prev,
-      experience: [...prev.experience, { startDate: '', endDate: '', jobTitle: '', companyName: '' }]
+      manualExperience: [
+        ...(prev.manualExperience || []),
+        { id: `manual-${Date.now()}`, period: '', jobTitle: '', companyName: '', startDate: '', endDate: '' }
+      ]
     }));
   };
 
-  const removeExperience = (index: number) => {
+  const handleRemoveManualExperience = (idx: number) => {
     setFormData(prev => ({
       ...prev,
-      experience: prev.experience.filter((_, i) => i !== index)
+      manualExperience: (prev.manualExperience || []).filter((_, i) => i !== idx)
     }));
+  };
+
+  const handleManualExperienceChange = (idx: number, field: 'period' | 'companyName' | 'jobTitle', value: string) => {
+    setFormData(prev => {
+      const updated = [...(prev.manualExperience || [])];
+      if (updated[idx]) {
+        updated[idx] = { ...updated[idx], [field]: value };
+      }
+      return { ...prev, manualExperience: updated };
+    });
   };
 
   const handleCustomerSelect = (customerId: string) => {
@@ -537,7 +824,7 @@ export default function ImmigrationTasksForeigners() {
         name: customer.name || '',
         nationality: customer.nationality || '',
         visaType: customer.visaType || '',
-        contact: customer.contact || '',
+        contact: formatPhoneNumber(customer.contact || ''),
         birthDate: customer.birthDate || '',
         gender: customer.gender === 'female' ? 'female' : 'male',
         residence: customer.address || '',
@@ -557,8 +844,198 @@ export default function ImmigrationTasksForeigners() {
     e.preventDefault();
     setSubmitting(true);
     try {
-      const dataToSave = { ...formData };
-      const seekerId = (dataToSave as any).id;
+      const combinedCareers = getAutoCareers().map(c => ({
+        id: c.id,
+        sourceType: c.source,
+        sourceLabel: c.badge,
+        period: c.period,
+        companyName: c.companyName,
+        jobTitle: c.jobTitle,
+        startDate: '',
+        endDate: ''
+      }));
+
+      const firstPrev = formData.prevWorkplaces?.[0] || {
+        companyName: '',
+        ceo: '',
+        job: '',
+        contact: '',
+        period: '',
+        salary: '',
+        address: '',
+        detailAddress: ''
+      };
+
+      const seekerId = (formData as any).id;
+
+      // 1. 고객카드(customers) 연동 또는 신규 생성
+      let finalCustomerId = formData.customerId;
+
+      const customerPayload = {
+        name: formData.name.trim(),
+        type: 'foreigner' as const,
+        registrationNumber: formData.registrationNumber || '',
+        visaType: formData.visaType || '',
+        visaExpiryDate: formData.visaExpiryDate || '',
+        contact: formData.contact || '',
+        birthDate: formData.birthDate || '',
+        gender: formData.gender === 'female' ? ('female' as const) : ('male' as const),
+        address: formData.residence || '',
+        detailedAddress: formData.detailedResidence || '',
+        nationality: formData.nationality || '',
+        job: formData.desiredJob1 || '',
+        workplace: formData.currentWorkplace || '',
+        isJobSeeker: true,
+        updatedAt: new Date().toISOString()
+      };
+
+      if (finalCustomerId) {
+        // 기존 고객카드 업데이트
+        const customerRef = doc(db, 'customers', finalCustomerId);
+        await updateDoc(customerRef, customerPayload);
+      } else {
+        // 이름 + (연락처 또는 생년월일)로 기존 고객 검색
+        const trimmedName = formData.name.trim();
+        const cleanContact = (formData.contact || '').replace(/[^0-9]/g, '');
+        const matchedCustomer = customers.find(c => {
+          const cName = (c.name || '').trim();
+          const cContact = (c.contact || '').replace(/[^0-9]/g, '');
+          const matchName = cName === trimmedName;
+          const matchContact = cleanContact && cContact ? cContact === cleanContact : false;
+          const matchBirth = formData.birthDate && c.birthDate ? c.birthDate === formData.birthDate : false;
+          return matchName && (matchContact || matchBirth);
+        });
+
+        if (matchedCustomer) {
+          finalCustomerId = matchedCustomer.id;
+          const customerRef = doc(db, 'customers', finalCustomerId);
+          await updateDoc(customerRef, customerPayload);
+        } else {
+          // 신규 고객카드 생성
+          const newCustRef = await addDoc(collection(db, 'customers'), {
+            ...customerPayload,
+            createdAt: new Date().toISOString()
+          });
+          finalCustomerId = newCustRef.id;
+        }
+      }
+
+      // 2. 신규 구직 외국인 등록 시 체류자격 조건에 따른 신규 업무(tasks) 자동 등록
+      let createdTaskId = '';
+      let createdTaskSerial = '';
+      let autoTaskContent = '';
+
+      if (!seekerId) {
+        const hasCurrentVisa = !!formData.visaType?.trim();
+        const hasDesiredVisa = !!formData.desiredVisaType?.trim();
+
+        if (hasCurrentVisa && hasDesiredVisa) {
+          autoTaskContent = '체류자격 변경허가';
+        } else if (hasCurrentVisa) {
+          autoTaskContent = '근무처 변경추가';
+        }
+
+        if (autoTaskContent) {
+          createdTaskSerial = await generateSerialNumber("출입국(VISA)");
+
+          const currentUser = auth.currentUser;
+          const userProfile = (users || []).find(u => u.uid === currentUser?.uid);
+          const staffId = currentUser?.uid || '';
+          const staffName = userProfile?.displayName || currentUser?.displayName || '담당자';
+          const todayStr = format(new Date(), 'yyyy-MM-dd');
+
+          const descLines = [
+            `[구직 외국인 등록 연동 업무]`,
+            `- 업무구분: ${autoTaskContent}`,
+            `- 성명: ${formData.name}`,
+            `- 현재 체류자격: ${formData.visaType || '미입력'}`,
+            hasDesiredVisa ? `- 희망 체류자격: ${formData.desiredVisaType}` : '',
+            formData.desiredJob1 ? `- 희망직무: ${formData.desiredJob1}` : '',
+            formData.desiredLocation ? `- 희망지역: ${formData.desiredLocation}` : '',
+            formData.currentWorkplace ? `- 직전 근무처: ${formData.currentWorkplace}` : '',
+            formData.notes ? `- 특이사항(비고): ${formData.notes}` : ''
+          ].filter(Boolean).join('\n');
+
+          const newTaskData = {
+            serialNumber: createdTaskSerial,
+            customerId: finalCustomerId,
+            customerName: formData.name.trim(),
+            customerContact: formData.contact || '',
+            customerBirthDate: formData.birthDate || '',
+            customerGender: formData.gender === 'female' ? ('female' as const) : ('male' as const),
+            customerAddress: formData.residence || '',
+            customerAddressDetail: formData.detailedResidence || '',
+            customerType: 'foreigner' as const,
+            registrationNumber: formData.registrationNumber || '',
+            visaType: formData.visaType || '',
+            targetVisaType: formData.desiredVisaType || '',
+            nationality: formData.nationality || '',
+            job: formData.desiredJob1 || '',
+            workplace: formData.currentWorkplace || '',
+            isJobSeeker: true,
+
+            type: '출입국(VISA)' as const,
+            taskContent: autoTaskContent,
+            status: '접수' as const,
+            contractDate: formData.consultationDate || todayStr,
+            receptionDate: formData.consultationDate || todayStr,
+            totalFee: 0,
+            downPayment: 0,
+            balance: 0,
+            isDownPaymentPaid: false,
+            isBalancePaid: false,
+            assignedStaffId: staffId,
+            assignedStaffName: staffName,
+            schedules: [],
+            description: descLines,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            isDeleted: false
+          };
+
+          const taskRef = await addDoc(collection(db, 'tasks'), newTaskData);
+          createdTaskId = taskRef.id;
+
+          // 알림 생성
+          if (staffId) {
+            try {
+              await addDoc(collection(db, 'notifications'), {
+                userId: staffId,
+                taskId: createdTaskId,
+                title: '신규 업무 자동 등록 (구직 외국인 연동)',
+                message: `[${formData.name}] 외국인 구직 등록에 따라 '${autoTaskContent}' 신규 업무가 생성되었습니다.`,
+                type: 'success',
+                isRead: false,
+                createdAt: new Date().toISOString(),
+              });
+            } catch (notifErr) {
+              console.error('Notification creation error:', notifErr);
+            }
+          }
+        }
+      }
+
+      // 3. 구직 외국인 데이터 저장 (foreign_job_seekers)
+      const dataToSave = {
+        ...formData,
+        customerId: finalCustomerId,
+        experience: combinedCareers,
+        prevWorkplaces: formData.prevWorkplaces || [],
+        manualExperience: formData.manualExperience || [],
+        prevWorkplace2Company: firstPrev.companyName || '',
+        prevWorkplace2Ceo: firstPrev.ceo || '',
+        prevWorkplace2Job: firstPrev.job || '',
+        prevWorkplace2Contact: firstPrev.contact || '',
+        prevWorkplace2Period: firstPrev.period || '',
+        prevWorkplace2Salary: firstPrev.salary || '',
+        prevWorkplace2Address: firstPrev.address || '',
+        prevWorkplace2DetailAddress: firstPrev.detailAddress || '',
+        ...(createdTaskId ? {
+          taskId: createdTaskId,
+          taskSerialNumber: createdTaskSerial,
+          taskContent: autoTaskContent
+        } : {})
+      };
       delete (dataToSave as any).id;
       
       if (seekerId) {
@@ -567,35 +1044,26 @@ export default function ImmigrationTasksForeigners() {
           ...dataToSave,
           updatedAt: serverTimestamp()
         });
+        alert('구직 외국인 정보가 수정되었습니다.');
       } else {
         await addDoc(collection(db, 'foreign_job_seekers'), {
           ...dataToSave,
           createdAt: serverTimestamp()
         });
-      }
-      
-      if (formData.customerId) {
-        const customerRef = doc(db, 'customers', formData.customerId);
-        await updateDoc(customerRef, {
-          name: formData.name,
-          nationality: formData.nationality,
-          visaType: formData.visaType,
-          contact: formData.contact,
-          job: formData.desiredJob1 || '',
-          birthDate: formData.birthDate,
-          gender: formData.gender === 'female' ? 'female' : 'male',
-          address: formData.residence,
-          visaExpiryDate: formData.visaExpiryDate,
-          workplace: formData.currentWorkplace
-        });
+        if (autoTaskContent) {
+          alert(`구직 외국인이 등록되었습니다.\n고객카드 및 '${autoTaskContent}' 업무가 자동 등록 및 연동되었습니다.`);
+        } else {
+          alert('구직 외국인 정보와 고객카드가 등록되었습니다.');
+        }
       }
 
       setIsModalOpen(false);
       setFormData(initialFormState);
       fetchSeekers();
+      fetchCustomers();
     } catch (error) {
-      console.error('Error adding job seeker:', error);
-      alert('등록 중 오류가 발생했습니다.');
+      console.error('Error adding/saving job seeker:', error);
+      alert('저장 중 오류가 발생했습니다.');
     } finally {
       setSubmitting(false);
     }
@@ -685,7 +1153,42 @@ export default function ImmigrationTasksForeigners() {
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: (idx % 15) * 0.05 }}
               onClick={() => {
-                setFormData({ ...initialFormState, ...seeker } as any);
+                const loadedPrevWorkplaces: PrevWorkplaceItem[] = (seeker.prevWorkplaces && seeker.prevWorkplaces.length > 0)
+                  ? seeker.prevWorkplaces.map((pw, i) => ({
+                      id: pw.id || `prev-${i + 1}`,
+                      companyName: pw.companyName || '',
+                      ceo: pw.ceo || '',
+                      job: pw.job || '',
+                      contact: formatPhoneNumber(pw.contact || ''),
+                      period: pw.period || '',
+                      salary: pw.salary || '',
+                      address: pw.address || '',
+                      detailAddress: pw.detailAddress || ''
+                    }))
+                  : [{
+                      id: 'prev-1',
+                      companyName: seeker.prevWorkplace2Company || '',
+                      ceo: seeker.prevWorkplace2Ceo || '',
+                      job: seeker.prevWorkplace2Job || '',
+                      contact: formatPhoneNumber(seeker.prevWorkplace2Contact || ''),
+                      period: seeker.prevWorkplace2Period || '',
+                      salary: seeker.prevWorkplace2Salary || '',
+                      address: seeker.prevWorkplace2Address || '',
+                      detailAddress: (seeker as any).prevWorkplace2DetailAddress || ''
+                    }];
+
+                const manualExps = (seeker.manualExperience && seeker.manualExperience.length > 0)
+                  ? seeker.manualExperience
+                  : (seeker.experience || []).filter(e => e.sourceType === 'manual');
+
+                setFormData({
+                  ...initialFormState,
+                  ...seeker,
+                  contact: formatPhoneNumber(seeker.contact || ''),
+                  currentWorkplaceContact: formatPhoneNumber(seeker.currentWorkplaceContact || ''),
+                  prevWorkplaces: loadedPrevWorkplaces,
+                  manualExperience: manualExps
+                } as any);
                 setIsViewMode(true);
                 setIsModalOpen(true);
               }}
@@ -698,6 +1201,11 @@ export default function ImmigrationTasksForeigners() {
                 <div>
                   <h3 className="text-lg font-bold dark:text-white flex items-center gap-2">
                     {seeker.name}
+                    {seeker.taskContent && (
+                      <span className="text-xs px-2 py-0.5 rounded-md font-medium bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
+                        {seeker.taskContent}
+                      </span>
+                    )}
                   </h3>
                   <p className="text-sm text-neutral-500 dark:text-neutral-400">{seeker.nationality} • {seeker.visaType}</p>
                 </div>
@@ -725,7 +1233,10 @@ export default function ImmigrationTasksForeigners() {
       {/* Registration Modal */}
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center px-4 py-8">
+          <div className={cn(
+            "fixed inset-0 z-50 flex items-center justify-center transition-all duration-200",
+            isMaximized ? "p-0" : "px-4 py-8"
+          )}>
             <motion.div 
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -738,7 +1249,12 @@ export default function ImmigrationTasksForeigners() {
               initial={{ opacity: 0, scale: 0.95, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 20 }}
-              className="relative w-full max-w-4xl max-h-[90vh] bg-white dark:bg-neutral-900 rounded-2xl shadow-xl flex flex-col overflow-hidden"
+              className={cn(
+                "relative w-full bg-white dark:bg-neutral-900 shadow-xl flex flex-col overflow-hidden transition-all duration-200",
+                isMaximized
+                  ? "w-full h-full max-w-none max-h-none rounded-none"
+                  : "max-w-4xl max-h-[90vh] rounded-2xl"
+              )}
             >
               <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between shrink-0">
                 <h3 className="text-xl font-bold dark:text-white flex items-center gap-2">
@@ -756,6 +1272,14 @@ export default function ImmigrationTasksForeigners() {
                       수정하기
                     </button>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setIsMaximized(!isMaximized)}
+                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors text-neutral-500"
+                    title={isMaximized ? "창 크기 복원" : "전체화면 최대화"}
+                  >
+                    {isMaximized ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
+                  </button>
                   <button 
                     onClick={() => setIsModalOpen(false)}
                     className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors text-neutral-500"
@@ -970,12 +1494,38 @@ export default function ImmigrationTasksForeigners() {
 
                       <div className="md:col-span-4">
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">현재 체류자격</label>
-                        <input type="text" name="visaType" placeholder="예: E-9" value={formData.visaType} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+                        <SearchableSelect
+                          disabled={isViewMode}
+                          options={[
+                            ...visaTypes.map(v => ({
+                              value: v.code,
+                              label: v.name.includes(v.code) ? v.name : `${v.code} (${v.name})`,
+                              description: v.description
+                            }))
+                          ]}
+                          value={formData.visaType || ''}
+                          onChange={(val) => setFormData(prev => ({ ...prev, visaType: val }))}
+                          placeholder="체류자격 검색 또는 선택"
+                          inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
+                        />
                       </div>
 
                       <div className="md:col-span-4">
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 체류자격</label>
-                        <input type="text" name="desiredVisaType" placeholder="예: E-74R" value={formData.desiredVisaType} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+                        <SearchableSelect
+                          disabled={isViewMode}
+                          options={[
+                            ...visaTypes.map(v => ({
+                              value: v.code,
+                              label: v.name.includes(v.code) ? v.name : `${v.code} (${v.name})`,
+                              description: v.description
+                            }))
+                          ]}
+                          value={formData.desiredVisaType || ''}
+                          onChange={(val) => setFormData(prev => ({ ...prev, desiredVisaType: val }))}
+                          placeholder="체류자격 검색 또는 선택"
+                          inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
+                        />
                       </div>
 
                       {/* 4행: 최종학력, 최종학교명 */}
@@ -1098,7 +1648,7 @@ export default function ImmigrationTasksForeigners() {
                             <input type="text" name="residence" value={formData.residence} onChange={handleInputChange} className="flex-1 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
                             <button
                               type="button"
-                              onClick={() => setIsPostcodeOpen(true)}
+                              onClick={() => handleOpenPostcode({ type: 'residence' })}
                               className="shrink-0 px-4 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors font-medium text-sm whitespace-nowrap h-[42px]"
                             >
                               주소 검색
@@ -1128,69 +1678,206 @@ export default function ImmigrationTasksForeigners() {
                     <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-emerald-50/30 dark:bg-emerald-950/10 p-4 border border-emerald-100 dark:border-emerald-800/30 rounded-xl">
                       <div>
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">업체명 (상호)</label>
-                        <input type="text" name="currentWorkplace" value={formData.currentWorkplace} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+                        <input type="text" disabled={isViewMode} name="currentWorkplace" value={formData.currentWorkplace} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
                       </div>
                       <div>
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">대표자</label>
-                        <input type="text" name="currentManager" value={formData.currentManager} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+                        <input type="text" disabled={isViewMode} name="currentManager" value={formData.currentManager} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
                       </div>
                       <div>
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">직무 (담당업무)</label>
-                        <input type="text" name="currentJobDescription" value={formData.currentJobDescription} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+                        <input type="text" disabled={isViewMode} name="currentJobDescription" value={formData.currentJobDescription} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
                       </div>
                       <div>
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">연락처</label>
-                        <input type="text" name="currentWorkplaceContact" value={formData.currentWorkplaceContact} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+                        <input
+                          type="text"
+                          disabled={isViewMode}
+                          name="currentWorkplaceContact"
+                          value={formData.currentWorkplaceContact}
+                          onChange={(e) => setFormData(prev => ({ ...prev, currentWorkplaceContact: formatPhoneNumber(e.target.value) }))}
+                          className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                        />
                       </div>
                       <div>
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">재직기간</label>
-                        <input type="text" name="workPeriod" placeholder="예: 2023.06.12 ~ " value={formData.workPeriod} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+                        <input type="text" disabled={isViewMode} name="workPeriod" value={formData.workPeriod} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
                       </div>
                       <div>
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">급여 (만원)</label>
-                        <input type="text" name="currentSalary" placeholder="예: 300" value={formData.currentSalary} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+                        <input type="text" disabled={isViewMode} name="currentSalary" value={formData.currentSalary} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
                       </div>
-                      <div className="md:col-span-3">
+                      <div className="md:col-span-2">
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">소재지 (주소)</label>
-                        <input type="text" name="currentWorkplaceAddress" value={formData.currentWorkplaceAddress} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+                        <div className="flex gap-2">
+                          <input
+                            type="text"
+                            disabled={isViewMode}
+                            name="currentWorkplaceAddress"
+                            value={formData.currentWorkplaceAddress}
+                            onChange={handleInputChange}
+                            className="flex-1 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                          />
+                          {!isViewMode && (
+                            <button
+                              type="button"
+                              onClick={() => handleOpenPostcode({ type: 'currentWorkplace' })}
+                              className="shrink-0 px-3.5 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors font-medium text-xs whitespace-nowrap"
+                            >
+                              주소 검색
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                      <div className="md:col-span-1">
+                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">상세주소</label>
+                        <input
+                          type="text"
+                          disabled={isViewMode}
+                          name="currentWorkplaceDetailAddress"
+                          value={formData.currentWorkplaceDetailAddress || ''}
+                          onChange={handleInputChange}
+                          className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                        />
                       </div>
                     </div>
                   </section>
 
                   {/* 이전 근무처 정보 */}
                   <section className="space-y-4">
-                    <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
-                      <Building2 className="text-teal-500" size={20} /> 이전 근무처 정보
-                    </h4>
-                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-teal-50/30 dark:bg-teal-950/10 p-4 border border-teal-100 dark:border-teal-800/30 rounded-xl">
-                      <div>
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">업체명 (상호)</label>
-                        <input type="text" name="prevWorkplace2Company" value={formData.prevWorkplace2Company} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
-                      </div>
-                      <div>
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">대표자</label>
-                        <input type="text" name="prevWorkplace2Ceo" value={formData.prevWorkplace2Ceo} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
-                      </div>
-                      <div>
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">직무 (담당업무)</label>
-                        <input type="text" name="prevWorkplace2Job" value={formData.prevWorkplace2Job} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
-                      </div>
-                      <div>
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">연락처</label>
-                        <input type="text" name="prevWorkplace2Contact" value={formData.prevWorkplace2Contact} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
-                      </div>
-                      <div>
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">재직기간</label>
-                        <input type="text" name="prevWorkplace2Period" placeholder="예: 2023.03.23 ~ 2023.04.05" value={formData.prevWorkplace2Period} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
-                      </div>
-                      <div>
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">급여 (만원)</label>
-                        <input type="text" name="prevWorkplace2Salary" placeholder="예: 280" value={formData.prevWorkplace2Salary} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
-                      </div>
-                      <div className="md:col-span-3">
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">소재지 (주소)</label>
-                        <input type="text" name="prevWorkplace2Address" value={formData.prevWorkplace2Address} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
-                      </div>
+                    <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-2">
+                      <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
+                        <Building2 className="text-teal-500" size={20} /> 이전 근무처 정보
+                      </h4>
+                      {!isViewMode && (
+                        <button
+                          type="button"
+                          onClick={handleAddPrevWorkplace}
+                          className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-50 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400 hover:bg-teal-100 dark:hover:bg-teal-900/50 rounded-lg text-xs font-semibold border border-teal-200 dark:border-teal-800 transition-colors cursor-pointer"
+                          title="이전 근무처 추가"
+                        >
+                          <Plus size={15} />
+                          <span>이전 근무처 추가</span>
+                        </button>
+                      )}
+                    </div>
+
+                    <div className="space-y-4">
+                      {(formData.prevWorkplaces || []).map((pw, idx) => (
+                        <div key={pw.id || idx} className="bg-teal-50/30 dark:bg-teal-950/10 p-4 border border-teal-100 dark:border-teal-800/30 rounded-xl space-y-3">
+                          <div className="flex items-center justify-between pb-2 border-b border-teal-100 dark:border-teal-800/40">
+                            <span className="text-sm font-bold text-teal-800 dark:text-teal-300 flex items-center gap-1.5">
+                              <Building2 size={16} className="text-teal-600 dark:text-teal-400" />
+                              이전 근무처 {idx + 1}
+                            </span>
+                            {(formData.prevWorkplaces || []).length > 1 && !isViewMode && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemovePrevWorkplace(idx)}
+                                className="flex items-center gap-1 text-xs text-neutral-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 px-2 py-1 rounded transition-colors"
+                                title="근무처 삭제"
+                              >
+                                <Trash2 size={14} />
+                                <span>삭제</span>
+                              </button>
+                            )}
+                          </div>
+                          
+                          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                            <div>
+                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">업체명 (상호)</label>
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                value={pw.companyName || ''}
+                                onChange={(e) => handlePrevWorkplaceChange(idx, 'companyName', e.target.value)}
+                                className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">대표자</label>
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                value={pw.ceo || ''}
+                                onChange={(e) => handlePrevWorkplaceChange(idx, 'ceo', e.target.value)}
+                                className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">직무 (담당업무)</label>
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                value={pw.job || ''}
+                                onChange={(e) => handlePrevWorkplaceChange(idx, 'job', e.target.value)}
+                                className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">연락처</label>
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                value={pw.contact || ''}
+                                onChange={(e) => handlePrevWorkplaceChange(idx, 'contact', e.target.value)}
+                                className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">재직기간</label>
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                value={pw.period || ''}
+                                onChange={(e) => handlePrevWorkplaceChange(idx, 'period', e.target.value)}
+                                className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                              />
+                            </div>
+                            <div>
+                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">급여 (만원)</label>
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                value={pw.salary || ''}
+                                onChange={(e) => handlePrevWorkplaceChange(idx, 'salary', e.target.value)}
+                                className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                              />
+                            </div>
+                            <div className="md:col-span-2">
+                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">소재지 (주소)</label>
+                              <div className="flex gap-2">
+                                <input
+                                  type="text"
+                                  disabled={isViewMode}
+                                  value={pw.address || ''}
+                                  onChange={(e) => handlePrevWorkplaceChange(idx, 'address', e.target.value)}
+                                  className="flex-1 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                                />
+                                {!isViewMode && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleOpenPostcode({ type: 'prevWorkplace', index: idx })}
+                                    className="shrink-0 px-3.5 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors font-medium text-xs whitespace-nowrap"
+                                  >
+                                    주소 검색
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            <div className="md:col-span-1">
+                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">상세주소</label>
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                value={pw.detailAddress || ''}
+                                onChange={(e) => handlePrevWorkplaceChange(idx, 'detailAddress', e.target.value)}
+                                className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      ))}
                     </div>
                   </section>
 
@@ -1293,86 +1980,178 @@ export default function ImmigrationTasksForeigners() {
                   {/* 특이사항 및 상담 */}
                   <section className="space-y-4">
                     <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
-                      <Phone className="text-blue-500" size={20} /> 기타 경력사항 및 특이사항 / 상담
+                      <Briefcase className="text-blue-500" size={20} /> 경력사항 및 특이사항 / 상담
                     </h4>
                     
-                    {/* 경력사항 한 줄 추가 리스트 */}
-                    <div className="border border-neutral-200 dark:border-neutral-700 rounded-xl p-4 space-y-4">
-                      <div className="flex items-center justify-between">
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">기타 추가 경력사항</label>
-                        <button
-                          type="button"
-                          onClick={addExperience}
-                          className="flex items-center gap-1 text-xs bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 px-2.5 py-1.5 rounded-md hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors font-medium border border-blue-100 dark:border-blue-800/50 cursor-pointer"
-                        >
-                          <Plus size={14} /> 경력 추가
-                        </button>
+                    {/* 경력사항 한 줄 리스트 */}
+                    <div className="border border-neutral-200 dark:border-neutral-700 rounded-xl p-4 space-y-3 bg-neutral-50/40 dark:bg-neutral-800/20">
+                      <div className="flex items-center justify-between pb-1">
+                        <div>
+                          <label className="block text-sm font-bold text-neutral-800 dark:text-neutral-200">경력사항</label>
+                          <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                            직전 근무처와 이전 근무처 정보가 자동으로 추가되며, 추가 경력이 있다면 등록할 수 있습니다.
+                          </p>
+                        </div>
+                        {!isViewMode && (
+                          <button
+                            type="button"
+                            onClick={handleAddManualExperience}
+                            className="flex items-center gap-1 text-xs bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 px-3 py-1.5 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors font-medium border border-blue-200 dark:border-blue-800/50 cursor-pointer"
+                          >
+                            <Plus size={14} /> 추가 경력
+                          </button>
+                        )}
                       </div>
-                      
-                      {formData.experience.length === 0 ? (
-                        <div className="text-center py-4 text-xs text-neutral-500 bg-neutral-50 dark:bg-neutral-800/50 rounded-lg border border-neutral-100 dark:border-neutral-800 border-dashed">
-                          상단 직전/이전 근무처 외에 추가 경력이 있는 경우 추가해주세요.
+
+                      {/* 헤더: 구분 | 재직기간 | 회사명 | 직무 */}
+                      <div className="hidden sm:grid grid-cols-12 gap-3 px-4 py-2 bg-neutral-100 dark:bg-neutral-800 text-[12px] font-bold text-neutral-600 dark:text-neutral-300 rounded-lg select-none">
+                        <div className="col-span-2">구분</div>
+                        <div className="col-span-4">재직기간</div>
+                        <div className="col-span-3">회사명</div>
+                        <div className="col-span-3">직무</div>
+                      </div>
+
+                      <div className="space-y-2.5">
+                        {/* 1. 직전 근무처 (자동 추가) */}
+                        <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/40 rounded-xl">
+                          <div className="sm:col-span-2 flex items-center gap-1.5">
+                            <span className="inline-flex items-center text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/60 px-2.5 py-1 rounded-md">
+                              직전 근무처
+                            </span>
+                          </div>
+                          <div className="sm:col-span-4">
+                            <input
+                              type="text"
+                              disabled={isViewMode}
+                              placeholder="재직기간 (예: 2023.06.12 ~ )"
+                              value={formData.workPeriod || ''}
+                              onChange={(e) => setFormData(prev => ({ ...prev, workPeriod: e.target.value }))}
+                              className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-emerald-500 dark:text-white"
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <input
+                              type="text"
+                              disabled={isViewMode}
+                              placeholder="회사명"
+                              value={formData.currentWorkplace || ''}
+                              onChange={(e) => setFormData(prev => ({ ...prev, currentWorkplace: e.target.value }))}
+                              className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-emerald-500 dark:text-white"
+                            />
+                          </div>
+                          <div className="sm:col-span-3">
+                            <input
+                              type="text"
+                              disabled={isViewMode}
+                              placeholder="직무"
+                              value={formData.currentJobDescription || ''}
+                              onChange={(e) => setFormData(prev => ({ ...prev, currentJobDescription: e.target.value }))}
+                              className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-emerald-500 dark:text-white"
+                            />
+                          </div>
                         </div>
-                      ) : (
-                        <div className="space-y-3">
-                          {formData.experience.map((exp, idx) => (
-                            <div key={idx} className="flex flex-col xl:flex-row gap-3 items-start xl:items-center bg-neutral-50 dark:bg-neutral-800/80 p-3 rounded-lg border border-neutral-100 dark:border-neutral-700/80">
-                              <div className="flex items-center gap-2 shrink-0">
-                                <div className="relative w-[115px]">
-                                  <DatePicker disabled={isViewMode}
-                                    selected={parseDate(exp.startDate)}
-                                    onChange={(date) => handleExperienceChange(idx, 'startDate', date ? format(date, 'yyyy-MM-dd') : '')}
-                                    dateFormat="yyyy-MM-dd"
-                                    locale="ko"
-                                    placeholderText="근무시작"
-                                    showYearDropdown
-                                    showMonthDropdown
-                                    dropdownMode="select"
-                                    className="w-full px-3 py-2.5 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-md focus:ring-1 focus:ring-blue-500 dark:text-white outline-none text-center"
-                                  />
-                                </div>
-                                <span className="text-neutral-400 text-sm">~</span>
-                                <div className="relative w-[115px]">
-                                  <DatePicker disabled={isViewMode}
-                                    selected={parseDate(exp.endDate)}
-                                    onChange={(date) => handleExperienceChange(idx, 'endDate', date ? format(date, 'yyyy-MM-dd') : '')}
-                                    dateFormat="yyyy-MM-dd"
-                                    locale="ko"
-                                    placeholderText="근무종료"
-                                    showYearDropdown
-                                    showMonthDropdown
-                                    dropdownMode="select"
-                                    className="w-full px-3 py-2.5 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-md focus:ring-1 focus:ring-blue-500 dark:text-white outline-none text-center"
-                                  />
-                                </div>
-                              </div>
-                              <div className="flex gap-3 w-full xl:w-auto xl:flex-1">
-                                <input 
-                                  type="text" 
-                                  placeholder="직무" 
-                                  value={exp.jobTitle} 
-                                  onChange={(e) => handleExperienceChange(idx, 'jobTitle', e.target.value)}
-                                  className="w-1/3 px-3 py-2.5 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-md focus:ring-1 focus:ring-blue-500 dark:text-white"
-                                />
-                                <input 
-                                  type="text" 
-                                  placeholder="회사명" 
-                                  value={exp.companyName} 
-                                  onChange={(e) => handleExperienceChange(idx, 'companyName', e.target.value)}
-                                  className="w-2/3 px-3 py-2.5 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-md focus:ring-1 focus:ring-blue-500 dark:text-white"
-                                />
-                              </div>
-                              <button
-                                type="button"
-                                onClick={() => removeExperience(idx)}
-                                className="p-2 text-neutral-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-md transition-colors self-end xl:self-auto"
-                              >
-                                <Trash2 size={16} />
-                              </button>
+
+                        {/* 2. 이전 근무처 1, 2, 3... (자동 추가) */}
+                        {formData.prevWorkplaces.map((pw, idx) => (
+                          <div key={pw.id || idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 bg-teal-50/50 dark:bg-teal-950/20 border border-teal-200/70 dark:border-teal-800/40 rounded-xl">
+                            <div className="sm:col-span-2 flex items-center gap-1.5">
+                              <span className="inline-flex items-center text-[11px] font-bold text-teal-700 dark:text-teal-300 bg-teal-100 dark:bg-teal-900/60 px-2.5 py-1 rounded-md">
+                                이전 근무처 {idx + 1}
+                              </span>
                             </div>
-                          ))}
-                        </div>
-                      )}
+                            <div className="sm:col-span-4">
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                placeholder="재직기간 (예: 2022.01.10 ~ 2023.05.30)"
+                                value={pw.period || ''}
+                                onChange={(e) => handlePrevWorkplaceChange(idx, 'period', e.target.value)}
+                                className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-teal-500 dark:text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                placeholder="회사명"
+                                value={pw.companyName || ''}
+                                onChange={(e) => handlePrevWorkplaceChange(idx, 'companyName', e.target.value)}
+                                className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-teal-500 dark:text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                placeholder="직무"
+                                value={pw.job || ''}
+                                onChange={(e) => handlePrevWorkplaceChange(idx, 'job', e.target.value)}
+                                className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-teal-500 dark:text-white"
+                              />
+                            </div>
+                          </div>
+                        ))}
+
+                        {/* 3. 추가 수동 경력 */}
+                        {(formData.manualExperience || []).map((exp, idx) => (
+                          <div key={exp.id || idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl">
+                            <div className="sm:col-span-2 flex items-center justify-between">
+                              <span className="inline-flex items-center text-[11px] font-bold text-neutral-600 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 px-2.5 py-1 rounded-md">
+                                추가 경력 {idx + 1}
+                              </span>
+                              {!isViewMode && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveManualExperience(idx)}
+                                  className="sm:hidden p-1 text-neutral-400 hover:text-red-500 transition-colors"
+                                >
+                                  <Trash2 size={15} />
+                                </button>
+                              )}
+                            </div>
+                            <div className="sm:col-span-4">
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                placeholder="재직기간 (예: 2020.03 ~ 2021.12)"
+                                value={exp.period || (exp.startDate ? `${exp.startDate} ~ ${exp.endDate || ''}` : '')}
+                                onChange={(e) => handleManualExperienceChange(idx, 'period', e.target.value)}
+                                className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-3">
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                placeholder="회사명"
+                                value={exp.companyName || ''}
+                                onChange={(e) => handleManualExperienceChange(idx, 'companyName', e.target.value)}
+                                className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white"
+                              />
+                            </div>
+                            <div className="sm:col-span-3 flex items-center gap-2">
+                              <input
+                                type="text"
+                                disabled={isViewMode}
+                                placeholder="직무"
+                                value={exp.jobTitle || ''}
+                                onChange={(e) => handleManualExperienceChange(idx, 'jobTitle', e.target.value)}
+                                className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white"
+                              />
+                              {!isViewMode && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveManualExperience(idx)}
+                                  className="hidden sm:inline-flex p-1.5 text-neutral-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-md transition-colors shrink-0"
+                                  title="삭제"
+                                >
+                                  <Trash2 size={16} />
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
                     </div>
 
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
@@ -1399,7 +2178,7 @@ export default function ImmigrationTasksForeigners() {
                       </div>
                       <div className="md:col-span-2">
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">특이사항 (비고)</label>
-                        <textarea name="notes" rows={4} placeholder="예: (무면허) 지게차, 호이스트, 이슬람(돼지X) / ARIFUL 과 동반입사희망 등" value={formData.notes} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+                        <textarea name="notes" rows={4} value={formData.notes} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
                       </div>
                     </div>
                   </section>
@@ -1422,8 +2201,8 @@ export default function ImmigrationTasksForeigners() {
                     disabled={submitting}
                     className="flex-1 px-4 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium flex items-center justify-center gap-2 disabled:opacity-50"
                   >
-                    {submitting ? <Loader2 size={18} className="animate-spin" /> : <CheckCircle2 size={18} />}
-                    {(formData as any).id ? '저장' : '등록'}
+                    {submitting ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />}
+                    {submitting ? '저장 중...' : '저장'}
                   </button>
                 )}
               </div>
@@ -1442,10 +2221,18 @@ export default function ImmigrationTasksForeigners() {
               className="bg-white dark:bg-neutral-900 rounded-xl shadow-xl w-full max-w-md overflow-hidden relative"
             >
               <div className="flex justify-between items-center p-4 border-b border-neutral-100 dark:border-neutral-800">
-                <h3 className="font-bold">주소 검색</h3>
+                <h3 className="font-bold">
+                  {postcodeTarget?.type === 'residence' && '거주지 주소 검색'}
+                  {postcodeTarget?.type === 'currentWorkplace' && '직전 근무처 주소 검색'}
+                  {postcodeTarget?.type === 'prevWorkplace' && `이전 근무처 ${(postcodeTarget.index || 0) + 1} 주소 검색`}
+                  {!postcodeTarget && '주소 검색'}
+                </h3>
                 <button
                   type="button"
-                  onClick={() => setIsPostcodeOpen(false)}
+                  onClick={() => {
+                    setIsPostcodeOpen(false);
+                    setPostcodeTarget(null);
+                  }}
                   className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors"
                 >
                   <X size={20} />

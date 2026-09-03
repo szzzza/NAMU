@@ -118,6 +118,8 @@ import { DEFAULT_POINTS_CALCULATORS } from "../data/defaultPointsCalculators";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
+import { exportRequirementsToExcel } from "../services/requirementsExcelService";
+import { RequirementsExcelImportModal } from "./RequirementsExcelImportModal";
 import {
   cn,
   formatPhoneNumber,
@@ -1563,6 +1565,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [restoreChecklistsConfirm, setRestoreChecklistsConfirm] =
     useState(false);
   const [saveChecklistsBackupConfirm, setSaveChecklistsBackupConfirm] =
+    useState(false);
+  const [isRequirementsExcelImportOpen, setIsRequirementsExcelImportOpen] =
     useState(false);
   const [newRequirement, setNewRequirement] = useState("");
   const [newRequirementDescription, setNewRequirementDescription] =
@@ -4743,17 +4747,17 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             return match || "";
           };
 
-          const suggestedCategory = findMatch(headers, ["카테고리", "category", "Category"]);
-          const suggestedTaskContent = findMatch(headers, ["업무내용", "taskContent", "Task Content", "업무", "Task"]);
-          const suggestedVisaCode = findMatch(headers, ["체류자격코드", "visaCode", "Visa Code", "체류자격", "비자코드", "visa_code"]);
-          const suggestedRequirements = findMatch(headers, ["요건목록", "requirements", "Requirements", "요건"]);
-          const suggestedRequiredDocuments = findMatch(headers, ["제출서류목록", "requiredDocuments", "Required Documents", "제출서류", "서류목록"]);
+          const suggestedCategory = findMatch(headers, ["카테고리", "카테고리ID", "category", "Category", "categoryId"]);
+          const suggestedTaskContent = findMatch(headers, ["업무내용", "요건명", "taskContent", "Task Content", "업무", "Task", "requirementName"]);
+          const suggestedVisaCode = findMatch(headers, ["체류자격코드", "택일값", "visaCode", "Visa Code", "체류자격", "비자코드", "visa_code", "optionValue"]);
+          const suggestedRequirements = findMatch(headers, ["요건목록", "요건명", "requirements", "Requirements", "요건", "requirementName"]);
+          const suggestedRequiredDocuments = findMatch(headers, ["제출서류목록", "제출서류명", "requiredDocuments", "Required Documents", "제출서류", "서류목록", "documentName"]);
           const suggestedMaxExtensionPeriod = findMatch(headers, ["최대연장기간", "maxExtensionPeriod", "Max Extension Period", "연장기간"]);
           const suggestedDefaultFee = findMatch(headers, ["기본수임료", "defaultFee", "Default Fee", "수임료"]);
 
           setColumnMapping({
-            category: suggestedCategory || (headers.includes("카테고리") ? "카테고리" : ""),
-            taskContent: suggestedTaskContent || (headers.includes("업무내용") ? "업무내용" : ""),
+            category: suggestedCategory || (headers.includes("카테고리") ? "카테고리" : headers.includes("카테고리ID") ? "카테고리ID" : ""),
+            taskContent: suggestedTaskContent || (headers.includes("업무내용") ? "업무내용" : headers.includes("요건명") ? "요건명" : ""),
             visaCode: suggestedVisaCode || (headers.includes("체류자격코드") ? "체류자격코드" : ""),
             requirements: suggestedRequirements || (headers.includes("요건목록") ? "요건목록" : ""),
             requiredDocuments: suggestedRequiredDocuments || (headers.includes("제출서류목록") ? "제출서류목록" : ""),
@@ -7890,26 +7894,21 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                   <Cloud size={20} />
                                 </button>
                                 <button
-                                  onClick={() => handleExport("taskChecklists")}
-                                  title="엑셀 다운로드"
-                                  className="bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 p-3 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors flex items-center justify-center shrink-0"
+                                  onClick={() => exportRequirementsToExcel(taskChecklists, templates)}
+                                  title="Excel 내보내기 (NAMU 요건 및 제출서류 규격)"
+                                  className="bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 px-3 py-2 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors flex items-center gap-1.5 text-xs font-bold shrink-0 shadow-sm"
                                 >
-                                  <Download size={20} />
+                                  <Download size={16} />
+                                  <span>Excel 내보내기</span>
                                 </button>
-                                <label
-                                  title="엑셀/CSV 임포트"
-                                  className="bg-sky-50 text-sky-500 dark:bg-sky-900/20 dark:text-sky-400 p-3 rounded-xl hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors flex items-center justify-center cursor-pointer shrink-0"
+                                <button
+                                  onClick={() => setIsRequirementsExcelImportOpen(true)}
+                                  title="Excel 가져오기 (NAMU 요건 및 제출서류 규격)"
+                                  className="bg-sky-50 text-sky-600 dark:bg-sky-900/20 dark:text-sky-400 px-3 py-2 rounded-xl hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors flex items-center gap-1.5 text-xs font-bold shrink-0 shadow-sm"
                                 >
-                                  <Upload size={20} />
-                                  <input
-                                    type="file"
-                                    accept=".csv,.xlsx,.xls"
-                                    onChange={(e) =>
-                                      handleFileImport(e, "taskChecklists")
-                                    }
-                                    className="hidden"
-                                  />
-                                </label>
+                                  <Upload size={16} />
+                                  <span>Excel 가져오기</span>
+                                </button>
                                 <button
                                   onClick={() => handleOpenChecklistModal()}
                                   title="체크리스트 추가"
@@ -10224,7 +10223,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                 })
                               }
                             >
-                              <option value="">선택하세요</option>
+                              <option value="">매핑 안 함</option>
                               {importColumns.map((col) => (
                                 <option key={col} value={col}>
                                   {col}
@@ -12646,6 +12645,15 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           entry={editorTemplateEntry}
         />
       )}
+
+      {/* 요건 및 제출서류 전용 Excel 가져오기 모달 */}
+      <RequirementsExcelImportModal
+        isOpen={isRequirementsExcelImportOpen}
+        onClose={() => setIsRequirementsExcelImportOpen(false)}
+        existingChecklists={taskChecklists}
+        existingTemplates={templates}
+        onSuccess={(msg) => setToast({ message: msg, type: "success" })}
+      />
     </div>
   );
 }

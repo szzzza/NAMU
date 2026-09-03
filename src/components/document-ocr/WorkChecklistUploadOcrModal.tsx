@@ -95,6 +95,7 @@ import {
 import { cropRegionToCanvas, testSingleRegionRecognition, OcrTestFieldResult } from "../../utils/ocrRegionTester";
 import { mapChecklistOcrToJobSearchInfo } from "../../utils/checklistOcrMapper";
 import { prepareImageForOcr } from "../../utils/ocrImageResizer";
+import { useData } from "../../contexts/DataContext";
 
 export interface WorkChecklistUploadOcrModalProps {
   isOpen: boolean;
@@ -157,6 +158,74 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
   jobSearchInfo,
   onApply,
 }) => {
+  const { visaTypes = [], nationalities = [] } = useData();
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  // 설정값 연동 판별 함수 (체류자격, 국적 등)
+  const getMasterLinkInfo = (fieldKey: string, rawVal: string) => {
+    if (!rawVal || !rawVal.trim()) return null;
+    const val = rawVal.trim();
+
+    // 1. 체류자격 (현재 체류자격: currentVisa, 희망 체류자격: targetVisa)
+    if (fieldKey === "currentVisa" || fieldKey === "targetVisa") {
+      const cleanVal = val.toUpperCase().replace(/[\s\-_/()]/g, "");
+
+      const matched = visaTypes.find((v) => {
+        const cleanCode = v.code.toUpperCase().replace(/[\s\-_/()]/g, "");
+        if (cleanCode === cleanVal) return true;
+        if (v.code.toUpperCase() === val.toUpperCase()) return true;
+        if (v.name && v.name.toUpperCase().includes(val.toUpperCase())) return true;
+        return false;
+      });
+
+      if (matched) {
+        // ex) E-9 | E-9(비전문취업) 처럼 원래 설정된 값을 표기
+        const code = matched.code;
+        const name = matched.name ? (matched.name.includes(code) ? matched.name : `${code}(${matched.name})`) : code;
+        return {
+          isLinked: true,
+          label: "체류자격 연동",
+          code: matched.code,
+          displayText: `${matched.code} | ${name}`,
+        };
+      }
+
+      return {
+        isLinked: false,
+        label: "체류자격 연동",
+        displayText: "설정값 미일치 (직접 선택 권장)",
+      };
+    }
+
+    // 2. 국적 (nationality)
+    if (fieldKey === "nationality") {
+      const lowerVal = val.toLowerCase().replace(/\s/g, "");
+      const matched = nationalities.find((n) => {
+        if (n.name && n.name.toLowerCase().replace(/\s/g, "") === lowerVal) return true;
+        if (n.mrzCode && n.mrzCode.toLowerCase() === lowerVal) return true;
+        if (n.englishName && n.englishName.toLowerCase().replace(/\s/g, "") === lowerVal) return true;
+        return false;
+      });
+
+      if (matched) {
+        return {
+          isLinked: true,
+          label: "국적 연동",
+          code: matched.mrzCode || matched.name,
+          displayText: matched.mrzCode ? `${matched.mrzCode} | ${matched.name}` : matched.name,
+        };
+      }
+
+      return {
+        isLinked: false,
+        label: "국적 연동",
+        displayText: "설정값 미일치 (직접 확인 필요)",
+      };
+    }
+
+    return null;
+  };
+
   // Image & File states
   const [selectedFile, setSelectedFile] = useState<File | null>(initialFile || null);
   const [imageSrc, setImageSrc] = useState<string | null>(null);
@@ -695,8 +764,16 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-2 sm:p-4 bg-black/70 backdrop-blur-md overflow-hidden animate-in fade-in duration-200">
-      <div className="bg-white dark:bg-neutral-900 rounded-2xl shadow-2xl border border-neutral-200 dark:border-neutral-800 w-full max-w-7xl h-[94vh] max-h-[960px] flex flex-col overflow-hidden">
+    <div className={cn(
+      "fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md overflow-hidden animate-in fade-in duration-200",
+      isMaximized ? "p-0" : "p-2 sm:p-4"
+    )}>
+      <div className={cn(
+        "bg-white dark:bg-neutral-900 shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col overflow-hidden transition-all duration-200",
+        isMaximized
+          ? "w-full h-full max-w-none max-h-none rounded-none border-0"
+          : "w-full max-w-7xl h-[94vh] max-h-[960px] rounded-2xl"
+      )}>
         
         {/* Modal Header */}
         <div className="px-6 py-4 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between bg-neutral-50/80 dark:bg-neutral-900/80 backdrop-blur-sm shrink-0">
@@ -705,17 +782,9 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
               <Sparkles size={20} className="animate-pulse" />
             </div>
             <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
-                  구직자 체크리스트 AI OCR 인식 및 필드 적용
-                </h2>
-                <span className="px-2 py-0.5 text-[11px] font-bold rounded-full bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-300 dark:border-amber-700/50">
-                  다중 OCR 엔진
-                </span>
-              </div>
-              <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                원하는 OCR 엔진을 선택하여 체크리스트 서식에서 46개 항목을 추출합니다.
-              </p>
+              <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
+                구직자 등록
+              </h2>
             </div>
           </div>
 
@@ -732,6 +801,14 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
             )}
             <button
               type="button"
+              onClick={() => setIsMaximized(!isMaximized)}
+              className="p-2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-all"
+              title={isMaximized ? "창 크기 복원" : "전체화면 최대화"}
+            >
+              {isMaximized ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
+            </button>
+            <button
+              type="button"
               onClick={onClose}
               className="p-2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-all"
             >
@@ -741,16 +818,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         </div>
 
         {/* OCR Engine Selection Bar */}
-        <div className="px-6 py-2 bg-neutral-100/90 dark:bg-neutral-800/80 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2">
-            <span className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
-              <Sparkles size={14} className="text-amber-500" />
-              <span>구직자 체크리스트 서식 자동 판독</span>
-            </span>
-            <span className="text-[11px] text-neutral-500 dark:text-neutral-400 hidden md:inline">
-              | 46개 인적·경력·희망조건 항목 추출 및 서식 적용
-            </span>
-          </div>
+        <div className="px-6 py-2 bg-neutral-100/90 dark:bg-neutral-800/80 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-end gap-3 shrink-0">
 
           {/* OCR Model Dropdown Selector & Re-recognize Button */}
           <div className="flex items-center gap-2 shrink-0">
@@ -1193,71 +1261,91 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                         </div>
                       </div>
 
-                      {/* Input & Comparison Row */}
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3 mt-2 pt-2 border-t border-neutral-100 dark:border-neutral-800/60">
-                        
-                        {/* OCR Recognized / Editable Field */}
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-amber-700 dark:text-amber-400 flex items-center gap-1">
-                            <Sparkles size={11} />
-                            인식된 값 (수정 가능)
-                          </label>
-                          <div className="relative">
-                            <input
-                              type="text"
-                              value={editedVal}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setEditedValues((prev) => ({ ...prev, [fieldDef.key]: val }));
-                                if (val.trim().length > 0 && !selectedKeys.has(fieldDef.key)) {
-                                  toggleSelectKey(fieldDef.key);
-                                }
-                              }}
-                              placeholder="인식된 내용 없음 (직접 입력 가능)"
-                              className={cn(
-                                "w-full px-3 py-2 text-xs font-semibold rounded-xl border transition-all",
-                                hasRecognizedValue
-                                  ? "bg-amber-50/40 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700/60 text-neutral-900 dark:text-neutral-100 focus:ring-2 focus:ring-amber-500/20"
-                                  : "bg-neutral-50 dark:bg-neutral-800/50 border-neutral-200 dark:border-neutral-700 text-neutral-400"
-                              )}
-                            />
-                            {hasRecognizedValue && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setEditedValues((prev) => ({ ...prev, [fieldDef.key]: "" }));
-                                  setSelectedKeys((prev) => {
-                                    const next = new Set(prev);
-                                    next.delete(fieldDef.key);
-                                    return next;
-                                  });
-                                }}
-                                className="absolute right-2.5 top-2.5 text-neutral-400 hover:text-rose-500"
-                                title="지우기"
-                              >
-                                <X size={13} />
-                              </button>
-                            )}
-                          </div>
-                        </div>
+                      {/* Input & Link Status Row */}
+                      {(() => {
+                        const linkInfo = getMasterLinkInfo(fieldDef.key, editedVal);
 
-                        {/* Existing Form Value */}
-                        <div className="space-y-1">
-                          <label className="text-[10px] font-bold text-neutral-500 dark:text-neutral-400 flex items-center gap-1">
-                            <Edit3 size={11} />
-                            현재 저장된 기존 서식 값
-                          </label>
-                          <div className="px-3 py-2 text-xs rounded-xl bg-neutral-100/70 dark:bg-neutral-800/50 border border-neutral-200 dark:border-neutral-700/60 text-neutral-600 dark:text-neutral-300 font-medium truncate">
-                            {currentFormVal ? (
-                              <span className="font-semibold text-neutral-800 dark:text-neutral-200">
-                                {currentFormVal}
-                              </span>
-                            ) : (
-                              <span className="text-neutral-400 italic">기존 입력값 없음</span>
+                        return (
+                          <div className={cn(
+                            "gap-3 mt-2 pt-2 border-t border-neutral-100 dark:border-neutral-800/60",
+                            linkInfo ? "grid grid-cols-1 md:grid-cols-2" : "grid grid-cols-1"
+                          )}>
+                            {/* OCR Recognized / Editable Field */}
+                            <div className="space-y-1">
+                              <label className="text-[10px] font-bold text-amber-700 dark:text-amber-400 flex items-center gap-1">
+                                <Sparkles size={11} />
+                                인식된 값 (수정 가능)
+                              </label>
+                              <div className="relative">
+                                <input
+                                  type="text"
+                                  value={editedVal}
+                                  onChange={(e) => {
+                                    const val = e.target.value;
+                                    setEditedValues((prev) => ({ ...prev, [fieldDef.key]: val }));
+                                    if (val.trim().length > 0 && !selectedKeys.has(fieldDef.key)) {
+                                      toggleSelectKey(fieldDef.key);
+                                    }
+                                  }}
+                                  placeholder="인식된 내용 없음 (직접 입력 가능)"
+                                  className={cn(
+                                    "w-full px-3 py-2 text-xs font-semibold rounded-xl border transition-all",
+                                    hasRecognizedValue
+                                      ? "bg-amber-50/40 dark:bg-amber-950/20 border-amber-300 dark:border-amber-700/60 text-neutral-900 dark:text-neutral-100 focus:ring-2 focus:ring-amber-500/20"
+                                      : "bg-neutral-50 dark:bg-neutral-800/50 border-neutral-200 dark:border-neutral-700 text-neutral-400"
+                                  )}
+                                />
+                                {hasRecognizedValue && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditedValues((prev) => ({ ...prev, [fieldDef.key]: "" }));
+                                      setSelectedKeys((prev) => {
+                                        const next = new Set(prev);
+                                        next.delete(fieldDef.key);
+                                        return next;
+                                      });
+                                    }}
+                                    className="absolute right-2.5 top-2.5 text-neutral-400 hover:text-rose-500"
+                                    title="지우기"
+                                  >
+                                    <X size={13} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+
+                            {/* 체류자격/국적 등 설정값 연동 표기 */}
+                            {linkInfo && (
+                              <div className="space-y-1">
+                                <label className="text-[10px] font-bold text-neutral-600 dark:text-neutral-400 flex items-center gap-1">
+                                  {linkInfo.isLinked ? (
+                                    <CheckCircle2 size={11} className="text-emerald-500" />
+                                  ) : (
+                                    <AlertCircle size={11} className="text-amber-500" />
+                                  )}
+                                  {linkInfo.label} (원래 설정값 매칭)
+                                </label>
+                                <div className={cn(
+                                  "px-3 py-2 text-xs rounded-xl border flex items-center justify-between gap-2 font-medium truncate min-h-[38px]",
+                                  linkInfo.isLinked
+                                    ? "bg-emerald-50/70 dark:bg-emerald-950/25 border-emerald-300 dark:border-emerald-800/60 text-emerald-800 dark:text-emerald-300 font-semibold"
+                                    : "bg-amber-50/70 dark:bg-amber-950/25 border-amber-300 dark:border-amber-800/60 text-amber-800 dark:text-amber-300"
+                                )}>
+                                  <span className="truncate" title={linkInfo.displayText}>
+                                    {linkInfo.displayText}
+                                  </span>
+                                  {linkInfo.isLinked && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded bg-emerald-200 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-200 shrink-0 font-bold">
+                                      연동됨
+                                    </span>
+                                  )}
+                                </div>
+                              </div>
                             )}
                           </div>
-                        </div>
-                      </div>
+                        );
+                      })()}
 
                       {/* Small Cropped Thumbnail Preview for confidence check */}
                       {ocrRes?.cropDataUrl && (

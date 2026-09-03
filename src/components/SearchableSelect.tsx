@@ -158,7 +158,7 @@ export default function SearchableSelect({
             <ul className="py-1" ref={listRef}>
               {filteredOptions.map((option, idx) => (
                 <li
-                  key={option.value}
+                  key={`opt-${idx}-${option.value}`}
                   className={`px-4 py-2 cursor-pointer transition-colors ${
                     highlightedIndex === idx
                       ? 'bg-amber-100 dark:bg-amber-900/50'
