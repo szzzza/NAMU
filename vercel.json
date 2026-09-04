@@ -7,6 +7,10 @@
   },
   "rewrites": [
     {
+      "source": "/api/ocr/recognize-checklist-engine",
+      "destination": "/api/ocr/recognize-checklist-engine.ts"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index.ts"
     },
