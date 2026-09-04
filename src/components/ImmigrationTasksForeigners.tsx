@@ -1993,19 +1993,36 @@ export default function ImmigrationTasksForeigners() {
                         </label>
                         <button
                           type="button"
+                          id="btn-checklist-ocr-trigger"
                           disabled={isViewMode}
                           onClick={() => setIsChecklistOcrModalOpen(true)}
                           className={cn(
-                            "flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl text-xs font-bold transition-all shadow-sm cursor-pointer active:scale-95 h-[42px] w-full",
+                            "group flex items-center justify-center gap-1.5 py-2.5 text-sm font-medium transition-all duration-200 cursor-pointer h-[42px] w-full active:opacity-75 hover:font-bold",
                             checklistFile
-                              ? "text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
-                              : "text-amber-800 dark:text-amber-200 bg-amber-100/90 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700/60 hover:bg-amber-200/90 dark:hover:bg-amber-900/70"
+                              ? "text-emerald-600 dark:text-emerald-400 hover:text-emerald-400 dark:hover:text-emerald-200"
+                              : "text-amber-600 dark:text-amber-400 hover:text-amber-400 dark:hover:text-amber-200"
                           )}
                           title="체크리스트 업로드 및 AI OCR 자동 판독"
                         >
-                          <Plus size={13} className={checklistFile ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"} />
-                          <span>체크리스트</span>
-                          <Sparkles size={12} className="text-amber-600 dark:text-amber-400 animate-pulse ml-0.5" />
+                          <Plus
+                            size={14}
+                            className={cn(
+                              "transition-all duration-200 group-hover:scale-110",
+                              checklistFile
+                                ? "text-emerald-600 dark:text-emerald-400 group-hover:text-emerald-400 dark:group-hover:text-emerald-200"
+                                : "text-amber-600 dark:text-amber-400 group-hover:text-amber-400 dark:group-hover:text-amber-200"
+                            )}
+                          />
+                          <span className="transition-colors duration-200">체크리스트</span>
+                          <Sparkles
+                            size={13}
+                            className={cn(
+                              "animate-pulse ml-0.5 transition-all duration-200 group-hover:scale-110",
+                              checklistFile
+                                ? "text-emerald-500 dark:text-emerald-400 group-hover:text-emerald-400 dark:group-hover:text-emerald-200"
+                                : "text-amber-500 dark:text-amber-400 group-hover:text-amber-300 dark:group-hover:text-amber-100"
+                            )}
+                          />
                         </button>
                       </div>
 
