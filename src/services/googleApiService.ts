@@ -15,6 +15,19 @@ export const getGoogleAccessToken = () => {
   return token;
 };
 
+export const checkDriveStatus = async (): Promise<boolean> => {
+  try {
+    const res = await fetch('/api/drive-status');
+    if (res.ok) {
+      const data = await res.json();
+      return !!data.connected;
+    }
+  } catch (e) {
+    console.warn('Failed to check drive status:', e);
+  }
+  return !!getGoogleAccessToken();
+};
+
 const handleJsonResponse = async (res: Response, defaultErrorMsg: string) => {
   const contentType = res.headers.get("content-type");
   if (!contentType || (!contentType.includes("application/json") && !contentType.includes("text/json"))) {

@@ -477,7 +477,7 @@ export default function TaskList({
 
   const [uploadChoiceModal, setUploadChoiceModal] = useState<{
     file: File;
-    documentType: "passport" | "alien_registration_card";
+    documentType: "passport" | "alien_registration_card" | "profile_image";
     docName?: string;
     existingDoc: CustomerDocument;
   } | null>(null);
@@ -487,14 +487,14 @@ export default function TaskList({
 
   const [docHistoryModal, setDocHistoryModal] = useState<{
     isOpen: boolean;
-    documentType: "passport" | "alien_registration_card";
+    documentType: "passport" | "alien_registration_card" | "profile_image";
     docs: CustomerDocument[];
   } | null>(null);
 
   const [postUploadOcrModal, setPostUploadOcrModal] = useState<{
     isOpen: boolean;
     documentId: string;
-    documentType: "passport" | "alien_registration_card";
+    documentType: "passport" | "alien_registration_card" | "profile_image";
     driveFileId: string;
     mimeType: string;
     file?: File;
@@ -900,6 +900,7 @@ export default function TaskList({
     passport?: CustomerDocument;
     alien_registration_card?: CustomerDocument;
     alien_registration_card_back?: CustomerDocument;
+    profile_image?: CustomerDocument;
   }>({});
 
   const fetchCustomerDocuments = async (customerId: string) => {
@@ -911,12 +912,14 @@ export default function TaskList({
         where("isCurrent", "==", true)
       );
       const snap = await getDocs(q);
-      const docsObj: { passport?: CustomerDocument; alien_registration_card?: CustomerDocument; alien_registration_card_back?: CustomerDocument } = {};
+      const docsObj: { passport?: CustomerDocument; alien_registration_card?: CustomerDocument; alien_registration_card_back?: CustomerDocument; profile_image?: CustomerDocument } = {};
       
       snap.docs.forEach((docSnap) => {
         const data = docSnap.data() as CustomerDocument;
         if (data.documentType === "passport") {
           docsObj.passport = data;
+        } else if (data.documentType === "profile_image") {
+          docsObj.profile_image = data;
         } else if (data.documentType === "alien_registration_card") {
           if ((data as any).documentSide === "back") {
             docsObj.alien_registration_card_back = data;
@@ -952,6 +955,14 @@ export default function TaskList({
         const passportDoc = requiredDocs.find(d => d.text.includes("여권") && !d.text.includes("사진"));
         if (passportDoc && !currentProgressDocs.includes(passportDoc.id)) {
           currentProgressDocs.push(passportDoc.id);
+          updated = true;
+        }
+      }
+
+      if (customerDocs.profile_image) {
+        const photoDoc = requiredDocs.find(d => d.text.includes("표준규격사진") || d.text.includes("여권 사진") || d.text.includes("여권사진") || d.text.includes("프로필 사진") || d.text.includes("프로필사진"));
+        if (photoDoc && !currentProgressDocs.includes(photoDoc.id)) {
+          currentProgressDocs.push(photoDoc.id);
           updated = true;
         }
       }
@@ -1828,7 +1839,7 @@ export default function TaskList({
 
   const archiveCustomerDocument = async (
     customerId: string,
-    documentType: "passport" | "alien_registration_card",
+    documentType: "passport" | "alien_registration_card" | "profile_image",
     fileName: string,
     driveFileId: string,
     webViewLink: string,
@@ -1920,7 +1931,7 @@ export default function TaskList({
     }
   };
 
-  const handleSetRepresentativeDoc = async (docId: string, type: "passport" | "alien_registration_card") => {
+  const handleSetRepresentativeDoc = async (docId: string, type: "passport" | "alien_registration_card" | "profile_image") => {
     if (!formData.customerId) return;
     if (profile.role !== "admin" && profile.role !== "manager") {
       setToast({ message: "대표 문서를 변경할 권한이 없습니다. (관리자 또는 팀장만 가능)", type: "error" });
@@ -2241,7 +2252,7 @@ export default function TaskList({
 
   const uploadAsLatestDocument = async (
     file: File,
-    documentType: "passport" | "alien_registration_card",
+    documentType: "passport" | "alien_registration_card" | "profile_image",
     docName?: string,
     skipOcrModal?: boolean,
     documentSide?: "front" | "back",
@@ -2260,13 +2271,21 @@ export default function TaskList({
       const folderResult = await ensureCustomerFolder(customerId, customerName);
       const targetFolderId = documentType === "passport" 
         ? folderResult.subfolders.passport 
-        : folderResult.subfolders.alien_registration_card;
+        : documentType === "profile_image"
+          ? folderResult.subfolders.common
+          : folderResult.subfolders.alien_registration_card;
 
       // 2. Prepare file with custom filename
       const kstTime = getKSTFormattedDateTime();
       const lastDotIndex = file.name.lastIndexOf(".");
       const ext = lastDotIndex !== -1 ? file.name.substring(lastDotIndex) : "";
-      const baseDocName = docName || (documentType === "passport" ? "여권 사본" : "외국인등록증");
+      const baseDocName = docName || (
+        documentType === "passport" 
+          ? "여권 사본" 
+          : documentType === "profile_image"
+            ? "여권 사진"
+            : "외국인등록증"
+      );
       const finalFileName = `${baseDocName}_${kstTime}${ext}`;
 
       const uploadFileObj = new File([file], finalFileName, { type: file.type });
@@ -2498,11 +2517,21 @@ export default function TaskList({
                      (!docName && file.name.includes("여권") && !file.name.includes("사진"));
     const isArc = (docName && docName.includes("외국인등록증")) || 
                   (!docName && file.name.includes("외국인등록증"));
+    const isProfileImage = (docName && (docName.includes("표준규격사진") || docName.includes("여권 사진") || docName.includes("여권사진") || docName.includes("프로필 사진") || docName.includes("프로필사진"))) ||
+                           (!docName && (file.name.includes("여권 사진") || file.name.includes("여권사진") || file.name.includes("프로필 사진") || file.name.includes("프로필사진")));
 
-    const documentType = isPassport ? "passport" : (isArc ? "alien_registration_card" : null);
+    const documentType = isPassport 
+      ? "passport" 
+      : isProfileImage 
+        ? "profile_image" 
+        : (isArc ? "alien_registration_card" : null);
 
     if (formData.customerId && documentType) {
-      const existingDoc = documentType === "passport" ? customerDocs.passport : customerDocs.alien_registration_card;
+      const existingDoc = documentType === "passport" 
+        ? customerDocs.passport 
+        : documentType === "profile_image"
+          ? customerDocs.profile_image
+          : customerDocs.alien_registration_card;
       if (existingDoc) {
         // Show choice modal!
         setUploadChoiceModal({
@@ -2581,6 +2610,13 @@ export default function TaskList({
           linkedAt: customerDocs.passport.uploadedAt || new Date().toISOString(),
         };
       }
+      if (customerDocs.profile_image) {
+        linkedDocsObj.profile_image = {
+          customerDocumentId: customerDocs.profile_image.id,
+          version: customerDocs.profile_image.version,
+          linkedAt: customerDocs.profile_image.uploadedAt || new Date().toISOString(),
+        };
+      }
       const arcDoc = customerDocs.alien_registration_card || customerDocs.alien_registration_card_back;
       if (arcDoc) {
         linkedDocsObj.alien_registration_card = {
@@ -2605,7 +2641,8 @@ export default function TaskList({
         const hasFile = allTaskFiles.some((file) =>
           isUploadedFileMatch(file.name, docItem.text),
         ) || (docItem.text.includes("여권") && !docItem.text.includes("사진") && !!customerDocs.passport)
-          || (docItem.text.includes("외국인등록증") && (!!customerDocs.alien_registration_card || !!customerDocs.alien_registration_card_back));
+          || (docItem.text.includes("외국인등록증") && (!!customerDocs.alien_registration_card || !!customerDocs.alien_registration_card_back))
+          || ((docItem.text.includes("표준규격사진") || docItem.text.includes("여권 사진") || docItem.text.includes("여권사진") || docItem.text.includes("프로필 사진") || docItem.text.includes("프로필사진")) && !!customerDocs.profile_image);
         return hasFile;
       });
 
@@ -3412,6 +3449,7 @@ export default function TaskList({
 
       const isPassportDoc = item.text.includes("여권") && !item.text.includes("사진");
       const isArcDoc = item.text.includes("외국인등록증");
+      const isProfileImageDoc = item.text.includes("표준규격사진") || item.text.includes("여권 사진") || item.text.includes("여권사진") || item.text.includes("프로필 사진") || item.text.includes("프로필사진");
       let isCommonDoc = false;
 
       if (!uploadedFile) {
@@ -3423,6 +3461,17 @@ export default function TaskList({
             type: customerDocs.passport.mimeType,
             data: customerDocs.passport.webViewLink,
             driveFileId: customerDocs.passport.driveFileId,
+            isCommonDoc: true,
+          } as any;
+          isCommonDoc = true;
+        } else if (isProfileImageDoc && customerDocs.profile_image) {
+          uploadedFile = {
+            id: customerDocs.profile_image.id,
+            name: customerDocs.profile_image.fileName,
+            size: customerDocs.profile_image.size,
+            type: customerDocs.profile_image.mimeType,
+            data: customerDocs.profile_image.webViewLink,
+            driveFileId: customerDocs.profile_image.driveFileId,
             isCommonDoc: true,
           } as any;
           isCommonDoc = true;
@@ -4202,13 +4251,18 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         {(() => {
                                           const isPassport = groupDoc.text.includes("여권") && !groupDoc.text.includes("사진");
                                           const isArc = groupDoc.text.includes("외국인등록증");
-                                          if (formData.customerId && (isPassport || isArc)) {
+                                          const isProfileImage = groupDoc.text.includes("표준규격사진") || groupDoc.text.includes("여권 사진") || groupDoc.text.includes("여권사진") || groupDoc.text.includes("프로필 사진") || groupDoc.text.includes("프로필사진");
+                                          if (formData.customerId && (isPassport || isArc || isProfileImage)) {
                                             return (
                                               <button
                                                 type="button"
                                                 onClick={async (e) => {
                                                   e.stopPropagation();
-                                                  const type = isPassport ? "passport" : "alien_registration_card";
+                                                  const type = isPassport 
+                                                    ? "passport" 
+                                                    : isProfileImage 
+                                                      ? "profile_image" 
+                                                      : "alien_registration_card";
                                                   const q = query(
                                                     collection(db, "customer_documents"),
                                                     where("customerId", "==", formData.customerId),
@@ -4357,13 +4411,18 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     {(() => {
                                       const isPassport = docItem.text.includes("여권") && !docItem.text.includes("사진");
                                       const isArc = docItem.text.includes("외국인등록증");
-                                      if (formData.customerId && (isPassport || isArc)) {
+                                      const isProfileImage = docItem.text.includes("표준규격사진") || docItem.text.includes("여권 사진") || docItem.text.includes("여권사진") || docItem.text.includes("프로필 사진") || docItem.text.includes("프로필사진");
+                                      if (formData.customerId && (isPassport || isArc || isProfileImage)) {
                                         return (
                                           <button
                                             type="button"
                                             onClick={async (e) => {
                                               e.stopPropagation();
-                                              const type = isPassport ? "passport" : "alien_registration_card";
+                                              const type = isPassport 
+                                                ? "passport" 
+                                                : isProfileImage 
+                                                  ? "profile_image" 
+                                                  : "alien_registration_card";
                                               const q = query(
                                                 collection(db, "customer_documents"),
                                                 where("customerId", "==", formData.customerId),
@@ -4570,13 +4629,18 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         {(() => {
                                           const isPassport = groupDoc.text.includes("여권") && !groupDoc.text.includes("사진");
                                           const isArc = groupDoc.text.includes("외국인등록증");
-                                          if (formData.customerId && (isPassport || isArc)) {
+                                          const isProfileImage = groupDoc.text.includes("표준규격사진") || groupDoc.text.includes("여권 사진") || groupDoc.text.includes("여권사진") || groupDoc.text.includes("프로필 사진") || groupDoc.text.includes("프로필사진");
+                                          if (formData.customerId && (isPassport || isArc || isProfileImage)) {
                                             return (
                                               <button
                                                 type="button"
                                                 onClick={async (e) => {
                                                   e.stopPropagation();
-                                                  const type = isPassport ? "passport" : "alien_registration_card";
+                                                  const type = isPassport 
+                                                    ? "passport" 
+                                                    : isProfileImage 
+                                                      ? "profile_image" 
+                                                      : "alien_registration_card";
                                                   const q = query(
                                                     collection(db, "customer_documents"),
                                                     where("customerId", "==", formData.customerId),
@@ -4725,13 +4789,18 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     {(() => {
                                       const isPassport = docItem.text.includes("여권") && !docItem.text.includes("사진");
                                       const isArc = docItem.text.includes("외국인등록증");
-                                      if (formData.customerId && (isPassport || isArc)) {
+                                      const isProfileImage = docItem.text.includes("표준규격사진") || docItem.text.includes("여권 사진") || docItem.text.includes("여권사진") || docItem.text.includes("프로필 사진") || docItem.text.includes("프로필사진");
+                                      if (formData.customerId && (isPassport || isArc || isProfileImage)) {
                                         return (
                                           <button
                                             type="button"
                                             onClick={async (e) => {
                                               e.stopPropagation();
-                                              const type = isPassport ? "passport" : "alien_registration_card";
+                                              const type = isPassport 
+                                                ? "passport" 
+                                                : isProfileImage 
+                                                  ? "profile_image" 
+                                                  : "alien_registration_card";
                                               const q = query(
                                                 collection(db, "customer_documents"),
                                                 where("customerId", "==", formData.customerId),
@@ -5362,19 +5431,19 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               <button
                                 type="button"
                                 onClick={() => document.getElementById("passport-upload-input")?.click()}
-                                className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium transition-all cursor-pointer ${passportFile ? "text-emerald-600 dark:text-emerald-400 hover:bg-emerald-50 dark:hover:bg-emerald-900/30" : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
-                                aria-pressed={!!passportFile}
-                                title={passportFile ? "여권 선택됨" : "여권 선택"}
+                                className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium transition-all cursor-pointer ${passportFile || formData.linkedDocuments?.passport ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-900/20 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800" : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
+                                aria-pressed={!!passportFile || !!formData.linkedDocuments?.passport}
+                                title={passportFile || formData.linkedDocuments?.passport ? "여권 연결됨" : "여권 선택"}
                               >
-                                <Plus size={12} /> 여권
+                                <Plus size={12} /> {passportFile || formData.linkedDocuments?.passport ? "여권 연결됨" : "여권"}
                               </button>
                               <button
                                 type="button"
                                 onClick={() => setShowResidenceCardModal(true)}
-                                className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium transition-all cursor-pointer text-neutral-400 dark:text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800`}
-                                title="등록증 추가"
+                                className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium transition-all cursor-pointer ${formData.linkedDocuments?.alien_registration_card ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-900/20 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800" : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
+                                title={formData.linkedDocuments?.alien_registration_card ? "등록증 연결됨" : "등록증 추가"}
                               >
-                                <Plus size={12} /> 등록증
+                                <Plus size={12} /> {formData.linkedDocuments?.alien_registration_card ? "등록증 연결됨" : "등록증"}
                               </button>
                             </div>
                           )}
@@ -5516,6 +5585,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   <span className="text-xs text-neutral-700 dark:text-neutral-200 truncate max-w-[200px] font-medium">
                                     여권: {passportFile.name}
                                   </span>
+                                  <span className="px-1.5 py-0.5 text-[9px] font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded shrink-0">
+                                    보안 규격 엔진 (ICAO MRZ)
+                                  </span>
                                 </div>
                                 <div className="flex items-center gap-2 shrink-0">
                                   <button
@@ -5565,9 +5637,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   </button>
                                 </div>
                               </div>
-                              <p className="text-[10px] text-neutral-500 ml-1">
-                                여권 이미지는 브라우저 안에서만 분석되며 외부 OCR 서버로 전송되지 않습니다.
-                              </p>
+                              <div className="flex items-center justify-between text-[10px] text-neutral-500 ml-1">
+                                <span>인식 엔진: 로컬 보안 OCR (Tesseract + ICAO Doc 9303 규격 TD3 MRZ 파서)</span>
+                                <span className="text-emerald-600 dark:text-emerald-400 font-medium">외부 전송 없는 로컬 즉시 판독</span>
+                              </div>
                             </div>
                           </div>
                         )}
@@ -7839,6 +7912,18 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               driveFileId: customerDocs.passport.driveFileId,
                               isCommonDoc: true,
                               version: customerDocs.passport.version,
+                            });
+                          }
+                          if (customerDocs.profile_image) {
+                            commonFilesList.push({
+                              id: customerDocs.profile_image.id,
+                              name: `[공통서류/프로필사진] ${customerDocs.profile_image.fileName}`,
+                              size: customerDocs.profile_image.size,
+                              type: customerDocs.profile_image.mimeType,
+                              data: customerDocs.profile_image.webViewLink,
+                              driveFileId: customerDocs.profile_image.driveFileId,
+                              isCommonDoc: true,
+                              version: customerDocs.profile_image.version,
                             });
                           }
                            if (customerDocs.alien_registration_card) {

@@ -143,7 +143,8 @@ export function formatCurrency(amount: number) {
 
 export function parseDate(dateStr: string | null | undefined): Date | null {
   if (!dateStr || String(dateStr).trim() === '') return null;
-  const d = new Date(dateStr);
+  const normalized = String(dateStr).trim().replace(/\./g, '-');
+  const d = new Date(normalized);
   if (isNaN(d.getTime())) return null;
   return d;
 }

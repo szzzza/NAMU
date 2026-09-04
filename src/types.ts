@@ -644,7 +644,7 @@ export interface Work24Job {
 export interface CustomerDocument {
   id: string;
   customerId: string;
-  documentType: 'passport' | 'alien_registration_card';
+  documentType: 'passport' | 'alien_registration_card' | 'profile_image';
   fileName: string;
   driveFileId: string;
   webViewLink: string;

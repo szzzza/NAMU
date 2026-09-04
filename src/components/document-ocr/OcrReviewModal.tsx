@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
-import { X, Check, AlertTriangle, Info, Save, RotateCcw } from "lucide-react";
+import { X, Check, AlertTriangle, Info, Save, RotateCcw, ShieldCheck } from "lucide-react";
 import { OcrFieldReview, compareCustomerAndOcr } from "../../utils/ocrFieldNormalizer";
 import { OcrNationalityCandidate } from "../../types";
 import { normalizeBirthDate } from "../../lib/utils";
@@ -181,11 +181,14 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
         >
           {/* Header */}
           <div className="flex justify-between items-center px-6 py-4 border-b border-gray-100 dark:border-gray-700 bg-gray-50/50 dark:bg-gray-800/50">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <span className={`w-2.5 h-2.5 rounded-full ${hasValidationFailed ? "bg-amber-500" : "bg-emerald-500"}`} />
               <h3 className="font-sans text-lg font-semibold text-gray-900 dark:text-gray-100">
                 {docTypeName} OCR 인식 결과 검토
               </h3>
+              <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                {documentType === "passport" ? "보안 규격 로컬 엔진 (ICAO MRZ)" : "초고속 AI 엔진 (Gemini 3.7 Flash)"}
+              </span>
             </div>
             <button
               onClick={onClose}
@@ -196,6 +199,17 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
           </div>
 
           <div className="p-6 flex-1 min-h-0 overflow-y-auto space-y-4">
+            {/* Engine Info Notice for Passport */}
+            {documentType === "passport" && (
+              <div className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-800/60 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs text-neutral-600 dark:text-neutral-300">
+                <div className="flex items-center gap-2">
+                  <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
+                  <span><strong>인식 엔진:</strong> 로컬 보안 OCR (Tesseract + ICAO Doc 9303 규격 TD3 MRZ 파서)</span>
+                </div>
+                <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">외부 전송 없는 브라우저 즉시 판독</span>
+              </div>
+            )}
+
             {/* 1. Alerts & Notices */}
             {hasValidationFailed && (
               <div className="flex items-start gap-3 p-4 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 rounded-xl border border-amber-100 dark:border-amber-900/50">

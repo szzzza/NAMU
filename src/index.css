@@ -76,3 +76,12 @@ html, body {
 #temp-print-container {
   display: none;
 }
+
+/* 모달이 열려 있는 중에는 메신저 아이콘 및 패널 숨김 */
+body:has([role="dialog"]) [data-messenger-container],
+body:has([aria-modal="true"]) [data-messenger-container],
+body:has(.ocr-modal-open) [data-messenger-container],
+body:has(.fixed.inset-0:not([data-messenger-container])) [data-messenger-container],
+body.modal-open [data-messenger-container] {
+  display: none !important;
+}

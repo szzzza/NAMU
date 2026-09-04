@@ -1121,9 +1121,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       parts.push({ text: prompt });
 
       const candidateModels = [
-        "gemini-3.6-flash",
         "gemini-3.7-flash",
         "gemini-flash-latest",
+        "gemini-3.1-flash-lite",
       ];
 
       let rawJson = "";
@@ -1254,6 +1254,20 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         process.env.ADMIN_GOOGLE_CLIENT_ID ||
         "",
     });
+  });
+
+  app.get("/api/drive-status", async (req, res) => {
+    try {
+      if (!adminClientId || !adminClientSecret || !adminRefreshToken) {
+        return res.json({ connected: false, reason: "credentials_missing" });
+      }
+      const client = getOAuth2Client();
+      const token = await client.getAccessToken();
+      return res.json({ connected: !!token.token });
+    } catch (e: any) {
+      console.warn("Drive status check failed:", e?.message);
+      return res.json({ connected: false, error: e?.message });
+    }
   });
 
   app.post("/api/ensure-folder", async (req, res) => {

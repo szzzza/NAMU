@@ -52,7 +52,56 @@ export default function Messenger({ profile }: MessengerProps) {
   const [isEmojiPickerOpen, setIsEmojiPickerOpen] = useState(false);
   const [isUploading, setIsUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [isAnyModalOpen, setIsAnyModalOpen] = useState(false);
   const uploadAbortControllerRef = useRef<AbortController | null>(null);
+
+  // 모달 열림 상태 감지 (DOM 내 모달/오버레이 활성화 여부 실시간 확인)
+  useEffect(() => {
+    const checkModalOpen = () => {
+      // 메신저 자체 컨테이너 내 요소를 제외하고, 화면에 떠 있는 모달/오버레이 검사
+      const activeModals = document.querySelectorAll(
+        '.ocr-modal-open, [role="dialog"], [aria-modal="true"], body.modal-open, .fixed.inset-0:not([data-messenger-container]):not([data-messenger-child])'
+      );
+      
+      let hasModal = false;
+      for (let i = 0; i < activeModals.length; i++) {
+        const el = activeModals[i] as HTMLElement;
+        if (el.closest('[data-messenger-container]')) continue;
+        const style = window.getComputedStyle(el);
+        if (style.display !== 'none' && style.visibility !== 'hidden' && style.opacity !== '0') {
+          hasModal = true;
+          break;
+        }
+      }
+      setIsAnyModalOpen(hasModal);
+    };
+
+    checkModalOpen();
+
+    const observer = new MutationObserver(() => {
+      checkModalOpen();
+    });
+
+    observer.observe(document.body, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['class', 'style', 'aria-modal', 'role']
+    });
+
+    window.addEventListener('resize', checkModalOpen);
+    return () => {
+      observer.disconnect();
+      window.removeEventListener('resize', checkModalOpen);
+    };
+  }, []);
+
+  // 모달이 열리면 메신저 창도 닫힘 처리
+  useEffect(() => {
+    if (isAnyModalOpen && isOpen) {
+      setIsOpen(false);
+    }
+  }, [isAnyModalOpen, isOpen]);
 
   const cancelUpload = () => {
     if (uploadAbortControllerRef.current) {
@@ -279,7 +328,13 @@ export default function Messenger({ profile }: MessengerProps) {
   };
 
   return (
-    <div className="fixed bottom-6 right-6 z-[60]">
+    <div
+      data-messenger-container="true"
+      className={cn(
+        "fixed bottom-6 right-6 z-[60] transition-opacity duration-150",
+        isAnyModalOpen && "opacity-0 pointer-events-none hidden"
+      )}
+    >
       <AnimatePresence>
         {isOpen && (
           <motion.div 
@@ -551,7 +606,10 @@ export default function Messenger({ profile }: MessengerProps) {
         whileHover={{ scale: 1.05 }}
         whileTap={{ scale: 0.95 }}
         onClick={() => setIsOpen(!isOpen)}
-        className="fixed bottom-6 right-6 w-14 h-14 bg-blue-600 text-white rounded-full shadow-2xl flex items-center justify-center hover:bg-blue-700 transition-all z-[60] relative [.ocr-modal-open_&]:hidden"
+        className={cn(
+          "fixed bottom-6 right-6 w-14 h-14 bg-blue-600 text-white rounded-full shadow-2xl flex items-center justify-center hover:bg-blue-700 transition-all z-[60] relative [.ocr-modal-open_&]:hidden",
+          isAnyModalOpen && "hidden pointer-events-none"
+        )}
       >
         {isOpen ? <X size={24} /> : <MessageCircle size={24} />}
         {!isOpen && unreadCount > 0 && (

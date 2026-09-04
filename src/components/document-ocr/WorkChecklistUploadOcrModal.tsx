@@ -449,15 +449,15 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
       setOcrStage("analyzing");
 
       if (engineMode === "ai_precise") {
-        setOcrStageMessage("Gemini 3.7 Flash AI 실시간 정밀 분석 중...");
+        setOcrStageMessage("체크리스트 서식 항목 정밀 분석 중...");
       } else if (engineMode === "fast_vision") {
-        setOcrStageMessage("Google Cloud Vision API 초고속 텍스트 추출 중...");
+        setOcrStageMessage("체크리스트 텍스트 추출 중...");
       } else if (engineMode === "hybrid") {
-        setOcrStageMessage("Google Vision + Gemini 하이브리드 조합 분석 중...");
+        setOcrStageMessage("체크리스트 항목 자동 매핑 중...");
       } else if (engineMode === "ai_lite") {
-        setOcrStageMessage("Gemini Flash-Lite 초고속 AI 분석 중...");
+        setOcrStageMessage("체크리스트 서식 항목 분석 중...");
       } else if (engineMode === "google_drive") {
-        setOcrStageMessage("Google Drive Docs 변환 OCR 처리 중...");
+        setOcrStageMessage("체크리스트 서식 문서 분석 중...");
       }
 
       setRecognitionProgress(30);
@@ -1123,17 +1123,11 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                     <Loader2 size={32} className="animate-spin text-amber-400" />
                   </div>
 
-                  <h4 className="text-base font-extrabold text-white mb-1">
-                    {selectedEngine === "ai_lite"
-                      ? "Gemini Flash 초고속 AI 서식 판독"
-                      : selectedEngine === "google_drive"
-                      ? "Google Drive 정밀 OCR 서식 분석"
-                      : selectedEngine === "fast_vision"
-                      ? "Google Cloud Vision 초고속 판독"
-                      : "Gemini 3.7 Flash AI 서식 일괄 판독"}
+                  <h4 className="text-lg font-extrabold text-white mb-1.5 flex items-center gap-1.5">
+                    💡 체크리스트 분석 중...
                   </h4>
                   <p className="text-xs text-amber-300 font-medium mb-6">
-                    {ocrStageMessage}
+                    {ocrStageMessage || "서식 항목을 분석하고 있습니다..."}
                   </p>
 
                   {/* 4-Stage Stepper Pills */}

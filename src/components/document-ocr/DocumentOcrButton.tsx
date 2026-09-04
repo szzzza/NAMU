@@ -9,7 +9,7 @@ interface DocumentOcrButtonProps {
   isAdmin?: boolean;
   documentId: string;
   ocrDiagnostic?: any;
-  documentType: "passport" | "alien_registration_card";
+  documentType: "passport" | "alien_registration_card" | "profile_image";
   driveFileId: string;
   mimeType: string;
   file?: File; // Optional original file object
@@ -242,7 +242,7 @@ export const DocumentOcrButton: React.FC<DocumentOcrButtonProps> = ({
           setIsAnalyzing(false);
           setAbortController(null);
         }}
-        documentType={documentType}
+        documentType={documentType as any}
       />
 
       {/* Review/comparison modal */}
@@ -251,7 +251,7 @@ export const DocumentOcrButton: React.FC<DocumentOcrButtonProps> = ({
         isAdmin={isAdmin}
           isOpen={showReview}
           onClose={() => setShowReview(false)}
-          documentType={documentType}
+          documentType={documentType as any}
           ocrStatus={ocrStatus || ""}
           ocrData={ocrData}
           diagnostic={localDiagnostic || ocrDiagnostic}
