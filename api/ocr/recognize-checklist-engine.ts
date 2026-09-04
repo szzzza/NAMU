@@ -2,7 +2,7 @@ import { GoogleGenAI } from "@google/genai";
 import { processMultiEngineOcr } from "../../server/services/multiEngineOcrService.ts";
 
 export default async function handler(req: any, res: any) {
-  // Allow JSON responses always
+  // Always return application/json
   res.setHeader("Content-Type", "application/json; charset=utf-8");
 
   if (req.method === "OPTIONS") {
@@ -12,8 +12,7 @@ export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
     return res.status(405).json({
       success: false,
-      error: "Method Not Allowed",
-      message: "POST 요청만 허용됩니다."
+      error: "Method Not Allowed"
     });
   }
 
@@ -24,33 +23,31 @@ export default async function handler(req: any, res: any) {
     if (!imageBase64) {
       return res.status(400).json({
         success: false,
-        error: "Missing imageBase64 parameter",
-        message: "이미지 데이터(imageBase64)가 전송되지 않았습니다."
+        error: "Missing imageBase64 parameter"
       });
     }
 
-    const isGeminiRequired = engineMode === "ai_lite" || engineMode === "ai_precise";
-    const apiKey = process.env.GEMINI_API_KEY;
+    const apiKey = process.env.GEMINI_API_KEY?.trim();
 
-    if (isGeminiRequired && !apiKey) {
+    // 초고속 AI OCR (ai_lite) 모드 실행 시 GEMINI_API_KEY 필수 검증
+    if (!apiKey) {
       return res.status(200).json({
         success: false,
-        error: "GEMINI_API_KEY is not configured",
-        message: "Vercel 환경변수에 GEMINI_API_KEY가 설정되어 있지 않습니다. Vercel 대시보드에서 GEMINI_API_KEY 환경변수를 추가해 주세요."
+        error: "GEMINI_API_KEY is not configured"
       });
     }
 
-    const ai = apiKey ? new GoogleGenAI({ apiKey }) : null;
+    const ai = new GoogleGenAI({ apiKey });
 
     const result = await processMultiEngineOcr(
       engineMode as any,
       imageBase64,
       ai,
       () => {
-        throw new Error("Google Drive OAuth 는 이 엔드포인트에서 지원되지 않습니다.");
+        throw new Error("Google Drive OAuth is not supported in this isolated endpoint");
       },
       () => {
-        throw new Error("Google Drive 클라이언트는 이 엔드포인트에서 지원되지 않습니다.");
+        throw new Error("Google Drive Client is not supported in this isolated endpoint");
       }
     );
 
@@ -62,8 +59,7 @@ export default async function handler(req: any, res: any) {
     console.error("[Vercel OCR Handler Error]", err);
     return res.status(200).json({
       success: false,
-      error: err?.message || "OCR 처리 중 서버 오류가 발생했습니다.",
-      message: err?.message || "초고속 AI OCR 실행 실패"
+      error: err?.message || "Internal Server Error during OCR processing"
     });
   }
 }
