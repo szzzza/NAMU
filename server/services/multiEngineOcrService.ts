@@ -1,6 +1,5 @@
 import axios from "axios";
 import { GoogleGenAI } from "@google/genai";
-import { executeGoogleDriveOcr } from "./documentOcrService.ts";
 
 export type OcrEngineMode =
   | "fast_vision"
@@ -477,6 +476,7 @@ export async function processMultiEngineOcr(
     const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
     const imgBuffer = Buffer.from(cleanBase64, "base64");
 
+    const { executeGoogleDriveOcr } = await import("./documentOcrService.ts");
     const extractedText = await executeGoogleDriveOcr(
       driveClient,
       imgBuffer,
