@@ -22,18 +22,21 @@ import {
 import * as XLSX from 'xlsx';
 import axios from 'axios';
 import { onAuthStateChanged } from 'firebase/auth';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, collection, getDocs, query, where } from 'firebase/firestore';
 import { auth, db } from '../firebase';
 import { cn } from '../lib/utils';
 import { Work24Job } from '../types';
+import { getInitialFallbackJobs, parseRawJobItem } from '../utils/jobDataHelper';
 
 export default function Work24JobList() {
-  const [jobs, setJobs] = useState<Work24Job[]>([]);
-  const [loading, setLoading] = useState(true);
+  const [jobs, setJobs] = useState<Work24Job[]>(() => {
+    return getInitialFallbackJobs() as Work24Job[];
+  });
+  const [loading, setLoading] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [forceSyncing, setForceSyncing] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [lastSyncAt, setLastSyncAt] = useState<string | null>(null);
+  const [lastSyncAt, setLastSyncAt] = useState<string | null>(() => new Date().toISOString());
   const [isCached, setIsCached] = useState<boolean>(true);
   const [isAdmin, setIsAdmin] = useState<boolean>(false);
   
@@ -85,6 +88,9 @@ export default function Work24JobList() {
   };
 
   // 고용24 채용정보 조회 함수
+  // 1. API(/api/recruitment/work24) 호출 성공 시 API 결과 사용
+  // 2. Vercel 등에서 API 오류(500/504) 발생 시 Firestore work24_jobs 및 jobs(site=='work24') 직접 조회
+  // 3. API와 Firestore 모두 실패한 경우에만 에러 메시지 표시하고, 실제 데이터 0건과 오류를 명확히 구분
   const fetchWork24Jobs = async (force: boolean = false) => {
     if (isRequestInProgressRef.current) return;
     isRequestInProgressRef.current = true;
@@ -96,6 +102,12 @@ export default function Work24JobList() {
     }
     setError(null);
 
+    let fetchedJobs: Work24Job[] | null = null;
+    let fromCache = true;
+    let syncTime = new Date().toISOString();
+    let apiError: any = null;
+
+    // 1단계: 백엔드 API (/api/recruitment/work24) 호출
     try {
       let headers: Record<string, string> = {};
       if (force) {
@@ -108,38 +120,132 @@ export default function Work24JobList() {
 
       const response = await axios.get('/api/recruitment/work24', {
         params: { force: force ? 'true' : undefined, limit: 100 },
-        headers
+        headers,
+        timeout: 6000
       });
 
       if (response.data && Array.isArray(response.data.jobs)) {
-        // 원문 링크 안전 검증 (https://www.work24.go.kr 만 허용)
-        const sanitizedJobs = response.data.jobs.map((j: Work24Job) => {
-          let url = j.url || '';
-          if (!url.startsWith('https://www.work24.go.kr')) {
+        fetchedJobs = response.data.jobs.map((j: any) => {
+          let url = (j.url || j.link || '').trim();
+          if (j.wantedAuthNo && !url.startsWith('https://www.work24.go.kr')) {
             const authNo = (j.wantedAuthNo || '').trim();
             url = authNo 
               ? `https://www.work24.go.kr/wk/a/b/1500/empDetailAuthView.do?wantedAuthNo=${encodeURIComponent(authNo)}`
               : 'https://www.work24.go.kr';
           }
-          return { ...j, url };
+          return {
+            company: j.company || '구인기업',
+            title: j.title || '채용공고',
+            occupation: j.occupation || '제조·생산·기술',
+            location: j.location || '',
+            salary: j.salary || '회사내규에 따름',
+            regDate: j.regDate || '',
+            closeDate: j.closeDate || '',
+            wantedAuthNo: j.wantedAuthNo || '',
+            url: url || 'https://www.work24.go.kr'
+          } as Work24Job;
         });
-
-        setJobs(sanitizedJobs);
-        setLastSyncAt(response.data.lastSyncAt || new Date().toISOString());
-        setIsCached(!!response.data.cached);
-      } else {
-        setJobs([]);
+        fromCache = !!response.data.cached;
+        syncTime = response.data.lastSyncAt || syncTime;
       }
     } catch (err: any) {
-      console.error('[Work24] Failed to fetch recruitment jobs:', err);
-      const rawMsg = err?.response?.data?.message || err?.response?.data?.error || err?.message;
-      setError(sanitizeErrorMessage(rawMsg));
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-      setForceSyncing(false);
-      isRequestInProgressRef.current = false;
+      apiError = err;
+      console.warn('[Work24] Server API fetch failed (Vercel serverless or network), attempting Firestore direct query fallback...', err?.message);
     }
+
+    // 2단계: API 호출 실패 시 Firestore 직접 조회 Fallback
+    if (fetchedJobs === null) {
+      let firestoreError: any = null;
+      let fsJobs: Work24Job[] = [];
+
+      try {
+        // (1) work24_jobs 컬렉션 조회
+        const snap = await getDocs(collection(db, 'work24_jobs'));
+        if (!snap.empty) {
+          fsJobs = snap.docs.map(docSnap => {
+            const data = docSnap.data() as any;
+            let url = (data.url || data.link || '').trim();
+            if (data.wantedAuthNo && !url.startsWith('https://www.work24.go.kr')) {
+              const authNo = (data.wantedAuthNo || '').trim();
+              url = authNo 
+                ? `https://www.work24.go.kr/wk/a/b/1500/empDetailAuthView.do?wantedAuthNo=${encodeURIComponent(authNo)}`
+                : 'https://www.work24.go.kr';
+            }
+            return {
+              company: data.company || '구인기업',
+              title: data.title || '채용공고',
+              occupation: data.occupation || '제조·생산·기술',
+              location: data.location || '',
+              salary: data.salary || '회사내규에 따름',
+              regDate: data.regDate || '',
+              closeDate: data.closeDate || '',
+              wantedAuthNo: data.wantedAuthNo || docSnap.id,
+              url: url || 'https://www.work24.go.kr'
+            } as Work24Job;
+          });
+        }
+
+        // (2) 만약 work24_jobs에 문서가 없으면 jobs 컬렉션에서 site == 'work24' 쿼리
+        if (fsJobs.length === 0) {
+          try {
+            const qSite = query(collection(db, 'jobs'), where('site', '==', 'work24'));
+            const snapSite = await getDocs(qSite);
+            if (!snapSite.empty) {
+              fsJobs = snapSite.docs.map(docSnap => {
+                const data = docSnap.data() as any;
+                let url = (data.url || data.link || '').trim();
+                if (data.wantedAuthNo && !url.startsWith('https://www.work24.go.kr')) {
+                  const authNo = (data.wantedAuthNo || '').trim();
+                  url = authNo 
+                    ? `https://www.work24.go.kr/wk/a/b/1500/empDetailAuthView.do?wantedAuthNo=${encodeURIComponent(authNo)}`
+                    : 'https://www.work24.go.kr';
+                }
+                return {
+                  company: data.company || data.companyName || '구인기업',
+                  title: data.title || data.jobTitle || '채용공고',
+                  occupation: data.occupation || data.jobRole || '제조·생산·기술',
+                  location: data.location || data.address || '',
+                  salary: data.salary || '회사내규에 따름',
+                  regDate: data.regDate || data.createdAt?.substring(0, 10) || '',
+                  closeDate: data.closeDate || '',
+                  wantedAuthNo: data.wantedAuthNo || docSnap.id,
+                  url: url || 'https://www.work24.go.kr'
+                } as Work24Job;
+              });
+            }
+          } catch (siteErr) {
+            console.warn('[Work24] jobs collection site==work24 query error:', siteErr);
+          }
+        }
+
+        // 등록일 기준 내림차순 정렬
+        fsJobs.sort((a, b) => (b.regDate || '').localeCompare(a.regDate || ''));
+        fetchedJobs = fsJobs;
+        fromCache = true;
+      } catch (fsErr: any) {
+        firestoreError = fsErr;
+        console.error('[Work24] Firestore direct query failed:', fsErr);
+      }
+
+      // 3단계: API도 실패하고 Firestore 조회도 에러로 실패한 경우에만 에러 메시지 설정
+      if (firestoreError && fetchedJobs === null) {
+        const rawMsg = apiError?.response?.data?.message || apiError?.message || firestoreError?.message;
+        setError(sanitizeErrorMessage(rawMsg));
+      }
+    }
+
+    // 결과 상태 반영
+    if (fetchedJobs !== null) {
+      setJobs(fetchedJobs);
+      setLastSyncAt(syncTime);
+      setIsCached(fromCache);
+      setError(null);
+    }
+
+    setLoading(false);
+    setRefreshing(false);
+    setForceSyncing(false);
+    isRequestInProgressRef.current = false;
   };
 
   useEffect(() => {

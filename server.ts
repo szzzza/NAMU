@@ -12,7 +12,7 @@ import * as cheerio from "cheerio";
 import cron from 'node-cron';
 import { getAdminDb, getAuth, getAdminStorage } from "./server/firebaseAdmin.ts";
 import { getWork24TestJobs } from "./server/services/work24Recruitment.ts";
-import { getOrSyncWork24Jobs } from "./server/services/work24SyncService.ts";
+import { getOrSyncWork24Jobs, runWork24ScheduledSync } from "./server/services/work24SyncService.ts";
 import {
   executeGoogleDriveOcr,
   validateFileFormatAndSize,
@@ -956,9 +956,25 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   // --- Multi-Engine Checklist OCR Endpoint ---
   app.post("/api/ocr/recognize-checklist-engine", async (req, res) => {
     try {
-      const { imageBase64, engineMode = "fast_vision" } = req.body;
+      const body = req.body || {};
+      const { imageBase64, engineMode = "ai_lite" } = body;
+
       if (!imageBase64) {
-        return res.status(400).json({ error: "Missing imageBase64 parameter" });
+        return res.status(400).json({
+          success: false,
+          error: "Missing imageBase64 parameter",
+          message: "이미지 데이터(imageBase64)가 전송되지 않았습니다."
+        });
+      }
+
+      // 초고속 AI OCR 및 Gemini 기반 엔진 요청 시 GEMINI_API_KEY 사전 검증
+      const isGeminiRequired = engineMode === "ai_lite" || engineMode === "ai_precise";
+      if (isGeminiRequired && !process.env.GEMINI_API_KEY) {
+        return res.status(200).json({
+          success: false,
+          error: "GEMINI_API_KEY is not configured",
+          message: "서버 환경변수에 GEMINI_API_KEY가 설정되어 있지 않습니다."
+        });
       }
 
       const ai = getGeminiClient();
@@ -983,11 +999,15 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         }
       );
 
-      return res.json(result);
+      return res.json({
+        success: true,
+        ...result
+      });
     } catch (err: any) {
       console.error(`[Multi-Engine OCR Error - ${req.body?.engineMode}]`, err);
       return res.status(500).json({
-        error: err.message || "Failed processing OCR with selected engine",
+        success: false,
+        error: err?.message || "Failed processing OCR with selected engine",
         engine: req.body?.engineMode || "unknown",
       });
     }
@@ -2980,6 +3000,60 @@ app.get("/api/recruitment/work24", async (req, res) => {
   }
 });
 
+/**
+ * 무인 24시간 자동 크롤링 전용 엔드포인트
+ * 
+ * 조건 및 특징:
+ * 1. 외부 스케줄러(30분 주기 cron 등)에서 POST 호출
+ * 2. 24시간 언제든, 주말/공휴일 제한 없이 상시 실행
+ * 3. WORK24_CRON_SECRET 환경변수로 엔드포인트 보호
+ * 4. Firestore lock(work24_sync_meta/status)을 확인하여 중복 실행 방지 (이미 실행 중이면 status: 'skipped')
+ * 5. 기존 Firestore 구조, 검색조건, 마감공고 안전삭제 로직 100% 재사용
+ */
+app.post("/api/recruitment/work24/scheduled-sync", async (req, res) => {
+  try {
+    // 1. WORK24_CRON_SECRET 보안 검증
+    const configuredSecret = process.env.WORK24_CRON_SECRET?.trim();
+    if (configuredSecret) {
+      const authHeader = req.headers.authorization;
+      const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.substring(7).trim() : null;
+      const headerSecret = (req.headers["x-cron-secret"] as string)?.trim();
+      const querySecret = (req.query.secret as string)?.trim();
+      const bodySecret = (req.body?.secret as string)?.trim();
+
+      const providedSecret = bearerToken || headerSecret || querySecret || bodySecret;
+
+      if (!providedSecret || providedSecret !== configuredSecret) {
+        return res.status(401).json({
+          success: false,
+          status: "unauthorized",
+          error: "인증 실패",
+          message: "유효하지 않거나 누락된 WORK24_CRON_SECRET 입니다."
+        });
+      }
+    }
+
+    const limit = req.body?.limit || req.query.limit ? Math.min(Number(req.body?.limit || req.query.limit) || 100, 200) : 100;
+
+    // 2. 24시간 무인 동기화 실행
+    const result = await runWork24ScheduledSync({ limit });
+
+    if (result.status === "failed") {
+      return res.status(500).json(result);
+    }
+
+    res.json(result);
+  } catch (error: any) {
+    console.error("[API] /api/recruitment/work24/scheduled-sync error:", error);
+    res.status(500).json({
+      success: false,
+      status: "failed",
+      error: "스케줄 동기화 실패",
+      message: error?.message || "스케줄 동기화 실행 중 서버 오류가 발생했습니다."
+    });
+  }
+});
+
 // 고용24 상용직 4대 직종 채용정보 테스트 API (첫 페이지 10건)
 app.get("/api/recruitment/work24/test", async (req, res) => {
   try {
@@ -3206,6 +3280,19 @@ app.get("/api/auth/google/callback", async (req, res) => {
     console.error("Failed to exchange code for token:", err);
     res.status(500).send(`토큰 교환 실패: ${err.message || err}`);
   }
+});
+
+// Global Error Handling Middleware to guarantee JSON response format for all server errors
+app.use((err: any, req: express.Request, res: express.Response, _next: express.NextFunction) => {
+  console.error("[Global Error Handler]", err);
+  if (res.headersSent) {
+    return _next(err);
+  }
+  res.status(err.status || 500).json({
+    success: false,
+    error: err.message || "Internal Server Error",
+    status: "error"
+  });
 });
 
 async function startServer() {

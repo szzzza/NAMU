@@ -507,27 +507,54 @@ export async function processMultiEngineOcr(
   if (engineMode === "ai_lite") {
     // 4. 초고속 AI OCR (Gemini Flash-Lite)
     if (!ai) {
-      throw new Error("GEMINI_API_KEY 설정이 되어있지 않습니다.");
+      throw new Error("GEMINI_API_KEY is not configured");
     }
 
     const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
     const prompt = `이 이미지는 한국 구직자 체크리스트 서식입니다. 46개 모든 항목을 정확하게 파싱하여 지정된 JSON 키로 반환하세요.\n[JSON 키]\n${CHECKLIST_PROMPT_KEYS}`;
 
-    const response = await ai.models.generateContent({
-      model: "gemini-3.1-flash-lite",
-      contents: [
-        {
-          role: "user",
-          parts: [
-            { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-            { text: prompt },
-          ],
-        },
-      ],
-      config: { responseMimeType: "application/json" },
-    });
+    const candidateModels = [
+      "gemini-2.5-flash",
+      "gemini-2.0-flash",
+      "gemini-1.5-flash",
+      "gemini-3.1-flash-lite",
+    ];
 
-    const rawJson = (response.text || "").trim();
+    let rawJson = "";
+    let modelUsed = candidateModels[0];
+    let callSucceeded = false;
+    let lastErr: any = null;
+
+    for (const modelName of candidateModels) {
+      try {
+        const response = await ai.models.generateContent({
+          model: modelName,
+          contents: [
+            {
+              role: "user",
+              parts: [
+                { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
+                { text: prompt },
+              ],
+            },
+          ],
+          config: { responseMimeType: "application/json" },
+        });
+
+        rawJson = (response.text || "").trim();
+        modelUsed = modelName;
+        callSucceeded = true;
+        break;
+      } catch (err: any) {
+        lastErr = err;
+        console.warn(`[ai_lite OCR] Model ${modelName} failed:`, err?.message || err);
+      }
+    }
+
+    if (!callSucceeded) {
+      throw new Error(lastErr?.message || "초고속 AI OCR 실행 중 Gemini API 호출 실패");
+    }
+
     let cleanJson = rawJson;
     if (cleanJson.startsWith("```json")) {
       cleanJson = cleanJson.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
@@ -547,11 +574,11 @@ export async function processMultiEngineOcr(
     return {
       status: "ok",
       engine: "ai_lite",
-      engineName: "초고속 AI OCR (Gemini Flash-Lite)",
+      engineName: `초고속 AI OCR (${modelUsed})`,
       data: normalizeWorkShiftValue(parsedData),
       executionTimeMs: elapsed,
       apiCalls: { vision: 0, gemini: 1, drive: 0 },
-      modelUsed: "gemini-3.1-flash-lite",
+      modelUsed,
     };
   }
 

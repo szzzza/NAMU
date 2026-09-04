@@ -521,9 +521,29 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
           }),
         });
 
-        const resData = await response.json();
-        if (!response.ok || resData.error) {
-          throw new Error(resData.error || `OCR 엔진 연동 실패 (${response.status})`);
+        const contentType = response.headers.get("content-type") || "";
+        let resData: any = null;
+
+        if (contentType.includes("application/json")) {
+          try {
+            resData = await response.json();
+          } catch (jsonErr: any) {
+            throw new Error(`JSON 응답 파싱 실패: ${jsonErr.message}`);
+          }
+        } else {
+          const rawText = await response.text();
+          const cleanErrText = rawText.replace(/<[^>]*>?/gm, "").trim().slice(0, 250);
+          throw new Error(
+            `서버 오류 (${response.status}): ${cleanErrText || response.statusText || "알 수 없는 서버 응답"}`
+          );
+        }
+
+        if (!response.ok || resData?.error || resData?.success === false) {
+          const serverErrorMessage =
+            resData?.error ||
+            resData?.message ||
+            `OCR 엔진 연동 실패 (상태 코드 ${response.status})`;
+          throw new Error(serverErrorMessage);
         }
 
         const extractedData: Record<string, string> = resData.data || {};

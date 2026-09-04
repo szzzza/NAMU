@@ -324,3 +324,195 @@ export async function getOrSyncWork24Jobs(options: {
     };
   }
 }
+
+export interface Work24ScheduledSyncResult {
+  success: boolean;
+  status: 'completed' | 'skipped' | 'failed';
+  count: number;
+  lastSyncAt: string | null;
+  message?: string;
+  durationMs?: number;
+}
+
+/**
+ * 24시간 무인 자동 크롤링 실행 함수 (외부 스케줄러 전용)
+ * 
+ * 특징:
+ * 1. 시간/요일/공휴일 제한 없이 24시간 상시 실행 가능
+ * 2. Firestore lock(work24_sync_meta/status)을 확인하여 중복 실행 방지
+ * 3. 이미 동기화 중이면 새 작업을 시작하지 않고 status: 'skipped' 반환
+ * 4. 기존 크롤링, Firestore 저장, 원자적 일괄 업데이트 및 마감공고 안전삭제 로직 100% 재사용
+ */
+export async function runWork24ScheduledSync(options: {
+  limit?: number;
+} = {}): Promise<Work24ScheduledSyncResult> {
+  const { limit = 100 } = options;
+  const startTime = Date.now();
+  const db = getAdminDb();
+
+  if (!db) {
+    return {
+      success: false,
+      status: 'failed',
+      count: 0,
+      lastSyncAt: null,
+      message: 'Firestore Admin SDK not initialized'
+    };
+  }
+
+  const metaRef = db.collection(WORK24_SYNC_META_COLLECTION).doc(WORK24_META_DOC_ID);
+  const now = Date.now();
+
+  // 1. 기존 Lock 및 메타 상태 확인
+  let metaData: any = null;
+  try {
+    const metaSnap = await metaRef.get();
+    if (metaSnap.exists) {
+      metaData = metaSnap.data();
+    }
+  } catch (e: any) {
+    console.warn("[Work24 Scheduled Sync] Could not fetch sync meta:", e?.message);
+  }
+
+  const lastSyncAt: number = metaData?.lastSyncAt || 0;
+  const isSyncing: boolean = !!metaData?.isSyncing;
+  const syncStartedAt: number = metaData?.syncStartedAt || 0;
+  const isLockActive = isSyncing && (now - syncStartedAt < LOCK_TIMEOUT_MS);
+
+  // 2. 이미 동기화 작업이 실행 중인 경우 즉시 skipped 반환
+  if (isLockActive) {
+    console.log("[Work24 Scheduled Sync] Sync already in progress by another task. Skipping this cycle.");
+    return {
+      success: true,
+      status: 'skipped',
+      count: metaData?.jobCount || 0,
+      lastSyncAt: metaData?.lastSyncIso || (lastSyncAt ? new Date(lastSyncAt).toISOString() : null),
+      message: '동기화 작업이 이미 진행 중이어서 이번 주기는 안전하게 건너뜁니다 (Lock Active).'
+    };
+  }
+
+  // 3. Lock 획득 후 크롤링 시작
+  console.log(`[Work24 Scheduled Sync] Starting unattended 24h sync (limit=${limit})...`);
+  try {
+    await metaRef.set({
+      isSyncing: true,
+      syncStartedAt: Date.now(),
+      status: "syncing",
+      trigger: "scheduled_cron",
+      updatedAt: new Date().toISOString()
+    }, { merge: true });
+  } catch (lockErr: any) {
+    console.warn("[Work24 Scheduled Sync] Failed to acquire lock in Firestore:", lockErr?.message);
+  }
+
+  // 4. 수집 및 저장 실행
+  try {
+    const rawJobs = await getWork24TestJobs(limit);
+    const dedupedJobs = deduplicateJobs(rawJobs);
+
+    if (dedupedJobs.length > 0) {
+      const nowIso = new Date().toISOString();
+      const currentSyncTime = Date.now();
+
+      // 기존 공고 목록 조회
+      const currentDocsSnap = await db.collection(WORK24_JOBS_COLLECTION).get();
+      const existingDocIds = new Set<string>(currentDocsSnap.docs.map((d: any) => String(d.id)));
+
+      const newDocsMap = new Map<string, any>();
+      for (const item of dedupedJobs) {
+        const docId = getJobDocId(item);
+        newDocsMap.set(docId, {
+          wantedAuthNo: item.wantedAuthNo || "",
+          url: item.url,
+          company: item.company,
+          title: item.title,
+          occupation: item.occupation || "제조·생산·기술",
+          location: item.location || "",
+          salary: item.salary || "회사내규에 따름",
+          regDate: item.regDate || "",
+          closeDate: item.closeDate || "",
+          collectedAt: nowIso,
+          updatedAt: nowIso
+        });
+      }
+
+      // Firestore Batch로 원자적 교체 및 마감공고 안전삭제
+      const batch = db.batch();
+
+      // 마감공고 안전삭제: 새 수집 목록에 없는 기존 공고 삭제
+      for (const oldId of existingDocIds) {
+        if (!newDocsMap.has(oldId)) {
+          batch.delete(db.collection(WORK24_JOBS_COLLECTION).doc(oldId));
+        }
+      }
+
+      // 새 공고 저장 및 최신 데이터 업데이트
+      for (const [docId, docData] of newDocsMap.entries()) {
+        batch.set(db.collection(WORK24_JOBS_COLLECTION).doc(docId), docData);
+      }
+
+      // 메타 정보 갱신 및 Lock 해제
+      batch.set(metaRef, {
+        lastSyncAt: currentSyncTime,
+        lastSyncIso: nowIso,
+        jobCount: dedupedJobs.length,
+        isSyncing: false,
+        syncStartedAt: null,
+        status: "success",
+        errorMessage: null,
+        trigger: "scheduled_cron",
+        updatedAt: nowIso
+      });
+
+      await batch.commit();
+      const durationMs = Date.now() - startTime;
+      console.log(`[Work24 Scheduled Sync] Successfully completed in ${durationMs}ms with ${dedupedJobs.length} jobs.`);
+
+      return {
+        success: true,
+        status: 'completed',
+        count: dedupedJobs.length,
+        lastSyncAt: nowIso,
+        message: `무인 24시간 자동 동기화 완료 (${dedupedJobs.length}건 갱신)`,
+        durationMs
+      };
+    } else {
+      // 0건 수집 시 기존 데이터 유지하고 Lock 해제
+      console.warn("[Work24 Scheduled Sync] Crawl returned 0 jobs. Preserving existing records.");
+      await metaRef.set({
+        isSyncing: false,
+        syncStartedAt: null,
+        status: "failed",
+        errorMessage: "수집 결과가 0건입니다.",
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+
+      return {
+        success: true,
+        status: 'completed',
+        count: metaData?.jobCount || 0,
+        lastSyncAt: metaData?.lastSyncIso || null,
+        message: "수집 결과가 0건이어서 기존 공고 데이터를 유지합니다."
+      };
+    }
+  } catch (error: any) {
+    console.error("[Work24 Scheduled Sync] Error during execution:", error);
+    try {
+      await metaRef.set({
+        isSyncing: false,
+        syncStartedAt: null,
+        status: "failed",
+        errorMessage: error?.message || "스케줄 수집 중 오류 발생",
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+    } catch (e) {}
+
+    return {
+      success: false,
+      status: 'failed',
+      count: 0,
+      lastSyncAt: metaData?.lastSyncIso || null,
+      message: error?.message || "스케줄 동기화 실행 중 오류 발생"
+    };
+  }
+}

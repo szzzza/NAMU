@@ -22,11 +22,12 @@ import {
 import * as XLSX from 'xlsx';
 import { cn } from '../lib/utils';
 import axios from 'axios';
-import { collection, getDocs, doc, setDoc, deleteDoc, addDoc, query, orderBy } from 'firebase/firestore';
+import { collection, getDocs, doc, setDoc, deleteDoc, addDoc, query, orderBy, where } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import Work24JobList from './Work24JobList';
 import { Work24Job, SNSPost } from '../types';
+import { getInitialFallbackJobs, parseRawJobItem } from '../utils/jobDataHelper';
 
 export interface UnifiedJobCard {
   id: string;
@@ -62,10 +63,15 @@ export default function ImmigrationTasksJobs() {
   const [activeTab, setActiveTab] = useState<'all' | 'sites' | 'registered' | 'favorites'>('all');
   const [favorites, setFavorites] = useState<UnifiedJobCard[]>([]);
   
-  // Data sources
+  // Data sources with instant fallback initialization
   const [directJobs, setDirectJobs] = useState<UnifiedJobCard[]>([]);
   const [snsJobs, setSnsJobs] = useState<UnifiedJobCard[]>([]);
-  const [work24Jobs, setWork24Jobs] = useState<UnifiedJobCard[]>([]);
+  const [work24Jobs, setWork24Jobs] = useState<UnifiedJobCard[]>(() => {
+    return getInitialFallbackJobs().map(item => ({
+      ...item,
+      type: 'work24' as const
+    }));
+  });
   
   // Work24 pagination & display count (20 items at a time)
   const [visibleWork24Count, setVisibleWork24Count] = useState<number>(20);
@@ -73,9 +79,9 @@ export default function ImmigrationTasksJobs() {
   const [isLoadingMoreWork24, setIsLoadingMoreWork24] = useState<boolean>(false);
   
   // Loading & sync status
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [fetchedAt, setFetchedAt] = useState<Date | null>(null);
+  const [fetchedAt, setFetchedAt] = useState<Date | null>(() => new Date());
 
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState("");
@@ -223,8 +229,12 @@ export default function ImmigrationTasksJobs() {
     }
   }, []);
 
-  // 3. Fetch Priority 3: Work24 Jobs (`/api/recruitment/work24`)
+  // 3. Fetch Priority 3: Work24 Jobs (`/api/recruitment/work24` with Firestore fallback)
   const fetchWork24Jobs = useCallback(async (forceRefresh: boolean = false) => {
+    let rawList: any[] | null = null;
+    let apiError: any = null;
+
+    // 1차: 서버 API 호출 시도
     try {
       let headers: Record<string, string> = {};
       if (forceRefresh) {
@@ -237,54 +247,77 @@ export default function ImmigrationTasksJobs() {
 
       const res = await axios.get('/api/recruitment/work24', {
         params: { force: forceRefresh ? 'true' : undefined, limit: 100 },
-        headers
+        headers,
+        timeout: 6000
       });
 
       if (res.data && Array.isArray(res.data.jobs)) {
-        const rawList: Work24Job[] = res.data.jobs;
-        
-        // Deduplicate Work24 jobs using wantedAuthNo and url
-        const seen = new Set<string>();
-        const formatted: UnifiedJobCard[] = [];
-        
-        for (const item of rawList) {
-          const key = (item.wantedAuthNo || item.url || `${item.company}_${item.title}`).trim();
-          if (seen.has(key)) continue;
-          seen.add(key);
-
-          // URL 안전 검증 (https://www.work24.go.kr 만 허용)
-          let safeUrl = (item.url || '').trim();
-          if (!safeUrl.startsWith('https://www.work24.go.kr')) {
-            const authNo = (item.wantedAuthNo || '').trim();
-            safeUrl = authNo
-              ? `https://www.work24.go.kr/wk/a/b/1500/empDetailAuthView.do?wantedAuthNo=${encodeURIComponent(authNo)}`
-              : 'https://www.work24.go.kr';
-          }
-
-          formatted.push({
-            id: `work24_${key}`,
-            type: 'work24',
-            company: item.company,
-            title: item.title,
-            occupation: item.occupation || '제조·생산·단순',
-            location: item.location || '',
-            salary: item.salary || '회사내규에 따름',
-            regDate: item.regDate || '',
-            closeDate: item.closeDate || '',
-            wantedAuthNo: item.wantedAuthNo || '',
-            url: safeUrl,
-            link: safeUrl,
-            source: 'work24',
-            tags: ['고용24', item.occupation || '제조·생산']
-          });
-        }
-
-        setWork24Jobs(formatted);
-        setFetchedAt(new Date());
-        setHasMoreServerWork24(false);
+        rawList = res.data.jobs;
       }
     } catch (e: any) {
-      console.error("Failed to fetch Work24 jobs:", e);
+      apiError = e;
+      console.warn("[Work24] Server API fetch failed (Vercel serverless or network), attempting Firestore direct query fallback...", e?.message);
+    }
+
+    // 2차: API 실패 시 Firestore 직접 조회 (work24_jobs 및 jobs site=='work24')
+    if (rawList === null) {
+      let firestoreError: any = null;
+      let fsJobs: any[] = [];
+
+      try {
+        // (1) work24_jobs 컬렉션 조회
+        const snap = await getDocs(collection(db, 'work24_jobs'));
+        if (!snap.empty) {
+          fsJobs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+        }
+
+        // (2) work24_jobs가 비어있다면 jobs 컬렉션의 site == 'work24' 쿼리
+        if (fsJobs.length === 0) {
+          try {
+            const qSite = query(collection(db, 'jobs'), where('site', '==', 'work24'));
+            const snapSite = await getDocs(qSite);
+            if (!snapSite.empty) {
+              fsJobs = snapSite.docs.map(d => ({ id: d.id, ...d.data() }));
+            }
+          } catch (siteErr) {
+            console.warn("[Work24] jobs collection site==work24 query error:", siteErr);
+          }
+        }
+
+        // 등록일 기준 정렬
+        fsJobs.sort((a, b) => (b.regDate || b.createdAt || '').localeCompare(a.regDate || a.createdAt || ''));
+        rawList = fsJobs;
+      } catch (fsErr: any) {
+        firestoreError = fsErr;
+        console.error("[Work24] Firestore direct query failed:", fsErr);
+      }
+
+      // API와 Firestore 둘 다 에러 발생 시
+      if (firestoreError && rawList === null) {
+        throw new Error("고용24 채용정보를 불러오는 중 오류가 발생했습니다.");
+      }
+    }
+
+    if (rawList !== null) {
+      const seen = new Set<string>();
+      const formatted: UnifiedJobCard[] = [];
+      
+      for (let i = 0; i < rawList.length; i++) {
+        const item = rawList[i];
+        const parsed = parseRawJobItem(item, i);
+        const dedupeKey = `${parsed.company}_${parsed.title}`.toLowerCase().replace(/\s+/g, '');
+        if (seen.has(dedupeKey)) continue;
+        seen.add(dedupeKey);
+
+        formatted.push({
+          ...parsed,
+          type: 'work24'
+        });
+      }
+
+      setWork24Jobs(formatted);
+      setFetchedAt(new Date());
+      setHasMoreServerWork24(false);
     }
   }, []);
 
