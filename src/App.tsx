@@ -121,7 +121,13 @@ const getNavBreadcrumbs = (items: any[], currentNav: string): string[] => {
 export default function App() {
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
-  const [companyName, setCompanyName] = useState('백야(BAEKYA)');
+  const [companyName, setCompanyName] = useState(() => {
+    try {
+      return localStorage.getItem('cached_company_name') || 'NAMU';
+    } catch {
+      return 'NAMU';
+    }
+  });
   
   const [loading, setLoading] = useState(true);
   const [activeNav, setActiveNav] = useState<NavItem>('dashboard');
@@ -332,25 +338,35 @@ export default function App() {
     }
   }, [theme]);
 
-  // Dashboard settings listener
+  // Dashboard settings listener (always active to fetch logo/company name immediately)
   useEffect(() => {
-    if (!user) return;
     const unsub = onSnapshot(doc(db, 'admin_settings', 'dashboard'), (docSnap) => {
       if (docSnap.exists()) {
         const data = docSnap.data();
         if (data.companyName) {
           setCompanyName(data.companyName);
+          document.title = data.companyName;
+          try {
+            localStorage.setItem('cached_company_name', data.companyName);
+          } catch (e) {
+            console.error('Failed to cache company name:', e);
+          }
         } else {
-          setCompanyName('백야(BAEKYA)');
+          setCompanyName('NAMU');
+          document.title = 'NAMU';
+          try {
+            localStorage.removeItem('cached_company_name');
+          } catch {}
         }
       } else {
-        setCompanyName('백야(BAEKYA)');
+        setCompanyName('NAMU');
+        document.title = 'NAMU';
       }
     }, (error) => {
       console.error('Error fetching dashboard settings:', error);
     });
     return () => unsub();
-  }, [user]);
+  }, []);
 
   const toggleTheme = async () => {
     const newTheme = theme === 'light' ? 'dark' : 'light';
@@ -512,7 +528,7 @@ export default function App() {
         >
           <div className="space-y-3">
             <h1 className="text-4xl sm:text-5xl font-extrabold tracking-tight flex items-center justify-center gap-3">
-              NAMU
+              {companyName || 'NAMU'}
               <Leaf className="w-9 h-9 sm:w-10 sm:h-10 text-emerald-500" />
             </h1>
             <p className="text-sm sm:text-base font-medium text-neutral-400">통합 업무 관리 시스템</p>
@@ -644,7 +660,7 @@ export default function App() {
               className="flex flex-col"
             >
               <div className="font-bold text-xl tracking-tighter text-black dark:text-white flex items-center gap-2">
-                NAMU
+                {companyName || 'NAMU'}
                 <Leaf className={cn("w-5 h-5 transition-colors text-emerald-500")} />
               </div>
             </motion.div>

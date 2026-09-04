@@ -1962,7 +1962,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const backupFileInputRef = useRef<HTMLInputElement>(null);
 
   const [dashboardSettings, setDashboardSettings] = useState<any>({
-    companyName: "백야(BAEKYA)",
+    companyName: typeof window !== "undefined" ? (localStorage.getItem("cached_company_name") || "NAMU") : "NAMU",
     visaExpiryMonths: 3,
     deadlineDays: 3,
     snsDays: 7,
@@ -2128,8 +2128,13 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       (docSnap) => {
         if (docSnap.exists()) {
           const data = docSnap.data();
+          if (data.companyName) {
+            try {
+              localStorage.setItem("cached_company_name", data.companyName);
+            } catch {}
+          }
           setDashboardSettings({
-            companyName: data.companyName ?? "백야(BAEKYA)",
+            companyName: data.companyName ?? (typeof window !== "undefined" ? localStorage.getItem("cached_company_name") : null) ?? "NAMU",
             visaExpiryMonths: data.visaExpiryMonths ?? 3,
             deadlineDays: data.deadlineDays ?? 3,
             snsDays: data.snsDays ?? 7,
@@ -2155,6 +2160,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const handleSaveDashboardSettings = async () => {
     setIsSavingDashboard(true);
     try {
+      if (dashboardSettings.companyName) {
+        try {
+          localStorage.setItem("cached_company_name", dashboardSettings.companyName);
+        } catch {}
+      }
       await setDoc(doc(db, "admin_settings", "dashboard"), dashboardSettings, {
         merge: true,
       });
@@ -6510,7 +6520,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                   <div className="flex items-center gap-2">
                     <input
                       type="text"
-                      value={dashboardSettings.companyName || "백야(BAEKYA)"}
+                      value={dashboardSettings.companyName || ""}
+                      placeholder="회사 로고명 입력"
                       onChange={(e) =>
                         setDashboardSettings((prev) => ({
                           ...prev,

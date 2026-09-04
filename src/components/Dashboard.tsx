@@ -92,14 +92,21 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   const [upcomingSNS, setUpcomingSNS] = useState<SNSPost[]>([]);
   const [taskStatusData, setTaskStatusData] = useState<any[]>([]);
   
-  const [dashboardSettings, setDashboardSettings] = useState<DashboardSettings>({
-    visaExpiryMonths: 3,
-    deadlineDays: 3,
-    snsDays: 7,
-    hikoreaShortcuts: [
-      { id: "1", title: "전자민원", url: "https://www.hikorea.go.kr/cvlappl/CvlapplStep1.pt" },
-      { id: "2", title: "방문예약", url: "https://www.hikorea.go.kr/resv/ResvIntroR.pt" }
-    ]
+  const [dashboardSettings, setDashboardSettings] = useState<DashboardSettings>(() => {
+    let cachedName: string | undefined;
+    try {
+      cachedName = localStorage.getItem('cached_company_name') || undefined;
+    } catch {}
+    return {
+      companyName: cachedName,
+      visaExpiryMonths: 3,
+      deadlineDays: 3,
+      snsDays: 7,
+      hikoreaShortcuts: [
+        { id: "1", title: "전자민원", url: "https://www.hikorea.go.kr/cvlappl/CvlapplStep1.pt" },
+        { id: "2", title: "방문예약", url: "https://www.hikorea.go.kr/resv/ResvIntroR.pt" }
+      ]
+    };
   });
 
   useEffect(() => {
@@ -496,7 +503,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     { id: 'monthlyCustomers', label: '월간 고객', value: stats.monthlyCustomers, icon: Users, color: 'text-teal-600 dark:text-teal-400', bg: 'bg-teal-50 dark:bg-teal-900/20' },
     { id: 'activeTasks', label: '진행 중 업무', value: stats.activeTasks, icon: Briefcase, color: 'text-orange-600 dark:text-orange-400', bg: 'bg-orange-50 dark:bg-orange-900/20' },
     { id: 'completedTasks', label: '월간 완료 업무', value: stats.completedTasks, icon: CheckCircle2, color: 'text-emerald-500 dark:text-emerald-400', bg: 'bg-emerald-50 dark:bg-emerald-900/20' },
-    { id: 'revenue', label: '월간 총 수임료(수납액)', value: formatCurrency(stats.revenue), icon: TrendingUp, color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-900/20' },
+    { id: 'revenue', label: '월간 총 수임료', value: formatCurrency(stats.revenue), icon: TrendingUp, color: 'text-purple-600 dark:text-purple-400', bg: 'bg-purple-50 dark:bg-purple-900/20' },
     { id: 'expectedSalary', label: '월간 예상 급여액', value: isSalaryHidden ? '***' : formatCurrency(expectedSalary), icon: Coins, color: 'text-indigo-600 dark:text-indigo-400', bg: 'bg-indigo-50 dark:bg-indigo-900/20' },
   ];
 

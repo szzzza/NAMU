@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2 } from 'lucide-react';
+import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2, ExternalLink, Folder, Upload, Image, FileCheck, AlertCircle, Paperclip, Eye } from 'lucide-react';
 import { cn, parseDate, formatPhoneNumber } from '../lib/utils';
-import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, runTransaction } from 'firebase/firestore';
+import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, deleteDoc, runTransaction } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import SearchableSelect from './SearchableSelect';
 import { Customer, JobSearchInfo } from '../types';
@@ -12,6 +12,7 @@ import { format } from 'date-fns';
 import { ko } from 'date-fns/locale';
 import { useData } from '../contexts/DataContext';
 import { WorkChecklistUploadOcrModal } from './document-ocr/WorkChecklistUploadOcrModal';
+import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile } from '../services/googleApiService';
 
 registerLocale('ko', ko);
 
@@ -37,6 +38,25 @@ export interface PrevWorkplaceItem {
   salary: string;
   address: string;
   detailAddress?: string;
+}
+
+export interface TaskFileRecord {
+  id?: string;
+  customerId?: string;
+  taskId?: string;
+  managementNo?: string;
+  jobSeekerId?: string;
+  driveFileId: string;
+  driveFolderId: string;
+  webViewLink: string;
+  data?: string;
+  category: string;
+  name: string;
+  size: number;
+  type: string;
+  uploadedById?: string;
+  uploadedByName?: string;
+  uploadedAt: string;
 }
 
 interface JobSeeker {
@@ -136,6 +156,11 @@ interface JobSeeker {
   taskSerialNumber?: string;
   taskContent?: string;
 
+  // 구글 드라이브 폴더 정보
+  driveFolderId?: string;
+  driveFolderName?: string;
+  driveFolderWebViewLink?: string;
+
   createdAt: any;
 }
 
@@ -146,6 +171,46 @@ export default function ImmigrationTasksForeigners() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
+
+  const generateJobSeekerManagementNo = async (peek: boolean = false): Promise<string> => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const yy = String(year).slice(2);
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    const dateStr = `${yy}${mm}${dd}`;
+
+    const counterRef = doc(db, "counters", `job_seekers_${dateStr}`);
+    let sequence = 1;
+
+    try {
+      if (peek) {
+        const snap = await getDoc(counterRef);
+        if (snap.exists()) {
+          sequence = (snap.data().count || 0) + 1;
+        }
+      } else {
+        await runTransaction(db, async (transaction) => {
+          const counterDoc = await transaction.get(counterRef);
+          if (counterDoc.exists()) {
+            sequence = (counterDoc.data().count || 0) + 1;
+            transaction.update(counterRef, { count: sequence });
+          } else {
+            transaction.set(counterRef, { count: 1 });
+          }
+        });
+      }
+    } catch (error) {
+      console.error("Error generating job seeker management number:", error);
+      const snap = await getDoc(counterRef);
+      if (snap.exists()) {
+        sequence = (snap.data().count || 0) + 1;
+      }
+    }
+
+    const seqStr = String(sequence).padStart(2, "0");
+    return `${dateStr}_1${seqStr}`;
+  };
 
   const generateSerialNumber = async (type: string = "출입국(VISA)") => {
     const typeChar = "0"; // 출입국(VISA)
@@ -271,7 +336,11 @@ export default function ImmigrationTasksForeigners() {
   
     consultationDate: '',
     consultant: '',
-    notes: ''
+    notes: '',
+
+    driveFolderId: '',
+    driveFolderName: '',
+    driveFolderWebViewLink: ''
   };
 
   type PostcodeTarget =
@@ -290,8 +359,124 @@ export default function ImmigrationTasksForeigners() {
   };
   const [isViewMode, setIsViewMode] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
+  
+  // 새로 선택된 파일 states
+  const [profilePhotoFile, setProfilePhotoFile] = useState<File | null>(null);
+  const [arcFrontFile, setArcFrontFile] = useState<File | null>(null);
+  const [arcBackFile, setArcBackFile] = useState<File | null>(null);
   const [checklistFile, setChecklistFile] = useState<File | null>(null);
+  const [commonFiles, setCommonFiles] = useState<File[]>([]);
+  const [additionalFiles, setAdditionalFiles] = useState<File[]>([]);
+
+  // 서버/DB에서 조회된 기존 task_files 목록
+  const [existingFiles, setExistingFiles] = useState<TaskFileRecord[]>([]);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
+  const [uploadStatusMsg, setUploadStatusMsg] = useState<string>('');
+  const [isDeletingSeeker, setIsDeletingSeeker] = useState(false);
+
   const [isChecklistOcrModalOpen, setIsChecklistOcrModalOpen] = useState(false);
+
+  const loadExistingFiles = async (managementNo?: string, customerId?: string) => {
+    if (!managementNo && !customerId) {
+      setExistingFiles([]);
+      return;
+    }
+    setLoadingFiles(true);
+    try {
+      let files: TaskFileRecord[] = [];
+      if (managementNo) {
+        const q1 = query(collection(db, 'task_files'), where('managementNo', '==', managementNo));
+        const snap1 = await getDocs(q1);
+        files = snap1.docs.map(d => ({ id: d.id, ...d.data() } as TaskFileRecord));
+      }
+      if (customerId && files.filter(f => f.category === '공통서류').length === 0) {
+        const q2 = query(
+          collection(db, 'task_files'),
+          where('customerId', '==', customerId),
+          where('category', '==', '공통서류')
+        );
+        const snap2 = await getDocs(q2);
+        const commonDocs = snap2.docs.map(d => ({ id: d.id, ...d.data() } as TaskFileRecord));
+        const existingIds = new Set(files.map(f => f.id));
+        commonDocs.forEach(cd => {
+          if (!existingIds.has(cd.id)) files.push(cd);
+        });
+      }
+      setExistingFiles(files);
+    } catch (err) {
+      console.error('Failed to load existing files:', err);
+      setExistingFiles([]);
+    } finally {
+      setLoadingFiles(false);
+    }
+  };
+
+  const handleDeleteSingleFile = async (fileRecord: TaskFileRecord) => {
+    if (!window.confirm(`'${fileRecord.name}' 파일을 삭제(휴지통으로 이동)하시겠습니까?`)) {
+      return;
+    }
+    setDeletingFileId(fileRecord.id || fileRecord.driveFileId);
+    try {
+      if (fileRecord.driveFileId) {
+        await trashDriveFile(fileRecord.driveFileId);
+      }
+      if (fileRecord.id) {
+        await deleteDoc(doc(db, 'task_files', fileRecord.id));
+      }
+      setExistingFiles(prev => prev.filter(f => f.id !== fileRecord.id && f.driveFileId !== fileRecord.driveFileId));
+      alert('파일이 휴지통으로 이동되었습니다.');
+    } catch (err) {
+      console.error('Failed to delete/trash file:', err);
+      alert('파일 삭제 중 오류가 발생했습니다.');
+    } finally {
+      setDeletingFileId(null);
+    }
+  };
+
+  const handleDeleteJobSeeker = async (seeker: JobSeeker) => {
+    if (!window.confirm(`[${seeker.name}] 구직자 정보를 삭제하시겠습니까?\n\n※ 구직자 관리번호 전용 드라이브 폴더(${seeker.managementNo || ''})만 휴지통으로 이동되며, 고객 공통서류 및 고객카드는 안전하게 보존됩니다.`)) {
+      return;
+    }
+    setIsDeletingSeeker(true);
+    try {
+      // 1. 관리번호 드라이브 폴더 휴지통 이동 (고객 상위 폴더 및 공통서류는 유지)
+      if (seeker.driveFolderId) {
+        try {
+          await trashDriveFile(seeker.driveFolderId);
+        } catch (driveErr) {
+          console.warn('Failed to trash job seeker drive folder:', driveErr);
+        }
+      }
+
+      // 2. foreign_job_seekers 문서 삭제
+      if (seeker.id) {
+        await deleteDoc(doc(db, 'foreign_job_seekers', seeker.id));
+      }
+
+      // 3. 연관 task_files 삭제 (관리번호 기준)
+      if (seeker.managementNo) {
+        try {
+          const q = query(collection(db, 'task_files'), where('managementNo', '==', seeker.managementNo));
+          const snap = await getDocs(q);
+          for (const d of snap.docs) {
+            await deleteDoc(doc(db, 'task_files', d.id));
+          }
+        } catch (tfErr) {
+          console.warn('Failed to cleanup task_files for job seeker:', tfErr);
+        }
+      }
+
+      alert(`[${seeker.name}] 구직자 정보가 삭제되었습니다.`);
+      setIsModalOpen(false);
+      fetchSeekers();
+    } catch (err) {
+      console.error('Failed to delete job seeker:', err);
+      alert('구직자 삭제 중 오류가 발생했습니다.');
+    } finally {
+      setIsDeletingSeeker(false);
+    }
+  };
 
   const handleChecklistOcrApply = (data: {
     customerUpdates: Partial<Customer>;
@@ -894,13 +1079,22 @@ export default function ImmigrationTasksForeigners() {
         const customerRef = doc(db, 'customers', finalCustomerId);
         await updateDoc(customerRef, customerPayload);
       } else {
-        // 이름 + (연락처 또는 생년월일)로 기존 고객 검색
+        // 고객명, 연락처, 외국인등록번호로 기존 고객 검색
         const trimmedName = formData.name.trim();
         const cleanContact = (formData.contact || '').replace(/[^0-9]/g, '');
+        const cleanRegNo = (formData.registrationNumber || '').replace(/[^0-9a-zA-Z]/g, '');
+
         const matchedCustomer = customers.find(c => {
           const cName = (c.name || '').trim();
           const cContact = (c.contact || '').replace(/[^0-9]/g, '');
-          const matchName = cName === trimmedName;
+          const cRegNo = (c.registrationNumber || '').replace(/[^0-9a-zA-Z]/g, '');
+
+          // 1순위: 외국인등록번호 일치 (외국인등록번호가 둘 다 등록되어 있는 경우)
+          if (cleanRegNo && cRegNo && cleanRegNo === cRegNo) {
+            return true;
+          }
+          // 2순위: 성명 일치 AND (연락처 일치 OR 생년월일 일치)
+          const matchName = cName.toLowerCase() === trimmedName.toLowerCase();
           const matchContact = cleanContact && cContact ? cContact === cleanContact : false;
           const matchBirth = formData.birthDate && c.birthDate ? c.birthDate === formData.birthDate : false;
           return matchName && (matchContact || matchBirth);
@@ -920,7 +1114,22 @@ export default function ImmigrationTasksForeigners() {
         }
       }
 
-      // 2. 신규 구직 외국인 등록 시 체류자격 조건에 따른 신규 업무(tasks) 자동 등록
+      // 2. 구직자 관리번호 발급 (신규 등록 시 Firestore Transaction 원자적 증가)
+      let finalManagementNo = (formData.managementNo || '').trim();
+      const now = new Date();
+      const year = now.getFullYear();
+      const yy = String(year).slice(2);
+      const mm = String(now.getMonth() + 1).padStart(2, "0");
+      const dd = String(now.getDate()).padStart(2, "0");
+      const todayPrefix = `${yy}${mm}${dd}_1`;
+
+      if (!seekerId) {
+        if (!finalManagementNo || finalManagementNo.startsWith(todayPrefix)) {
+          finalManagementNo = await generateJobSeekerManagementNo(false);
+        }
+      }
+
+      // 3. 신규 구직 외국인 등록 시 체류자격 조건에 따른 신규 업무(tasks) 자동 등록
       let createdTaskId = '';
       let createdTaskSerial = '';
       let autoTaskContent = '';
@@ -1015,10 +1224,45 @@ export default function ImmigrationTasksForeigners() {
         }
       }
 
-      // 3. 구직 외국인 데이터 저장 (foreign_job_seekers)
+      // 3.5 구직자 전용 Google Drive 폴더 생성 (서버 POST /api/ensure-jobseeker-folder 호출)
+      // 폴더 구조: NAMU_Uploads/고객문서/{고객이름}_{customerId 앞 6자리}/{관리번호}_{고객이름}
+      let driveFolderInfo: {
+        driveFolderId?: string;
+        driveFolderName?: string;
+        driveFolderWebViewLink?: string;
+      } = {
+        driveFolderId: formData.driveFolderId || '',
+        driveFolderName: formData.driveFolderName || '',
+        driveFolderWebViewLink: formData.driveFolderWebViewLink || '',
+      };
+
+      if (finalCustomerId && finalManagementNo) {
+        try {
+          const folderRes = await ensureJobSeekerFolder(
+            finalCustomerId,
+            finalManagementNo,
+            formData.name
+          );
+          if (folderRes && folderRes.driveFolderId) {
+            driveFolderInfo = {
+              driveFolderId: folderRes.driveFolderId,
+              driveFolderName: folderRes.driveFolderName,
+              driveFolderWebViewLink: folderRes.driveFolderWebViewLink,
+            };
+          }
+        } catch (driveErr) {
+          console.error('Google Drive jobseeker folder creation failed:', driveErr);
+        }
+      }
+
+      // 4. 구직 외국인 데이터 저장 (foreign_job_seekers)
       const dataToSave = {
         ...formData,
+        managementNo: finalManagementNo,
         customerId: finalCustomerId,
+        driveFolderId: driveFolderInfo.driveFolderId || '',
+        driveFolderName: driveFolderInfo.driveFolderName || '',
+        driveFolderWebViewLink: driveFolderInfo.driveFolderWebViewLink || '',
         experience: combinedCareers,
         prevWorkplaces: formData.prevWorkplaces || [],
         manualExperience: formData.manualExperience || [],
@@ -1038,27 +1282,211 @@ export default function ImmigrationTasksForeigners() {
       };
       delete (dataToSave as any).id;
       
+      let savedSeekerId = seekerId || '';
       if (seekerId) {
         const docRef = doc(db, 'foreign_job_seekers', seekerId);
         await updateDoc(docRef, {
           ...dataToSave,
           updatedAt: serverTimestamp()
         });
-        alert('구직 외국인 정보가 수정되었습니다.');
       } else {
-        await addDoc(collection(db, 'foreign_job_seekers'), {
+        const newSeekerRef = await addDoc(collection(db, 'foreign_job_seekers'), {
           ...dataToSave,
           createdAt: serverTimestamp()
         });
+        savedSeekerId = newSeekerRef.id;
+      }
+
+      // 5. 첨부파일 업로드 및 교체 처리
+      // 규칙 1: 공통서류 -> 고객 폴더의 '공통서류' 하위 폴더에 저장
+      // 규칙 2: 공통서류 이외의 모든 파일 -> 구직자 관리번호 폴더에 저장
+      // 규칙 3: 기본 파일(프로필사진, 외국인등록증 앞/뒤, 체크리스트) 교체 시 기존 Drive 파일은 휴지통으로 이동
+      // 규칙 4: task_files 컬렉션에 customerId, taskId, managementNo, driveFileId, driveFolderId, webViewLink, category 등 저장
+      const currentUser = auth.currentUser;
+      const userProfile = (users || []).find(u => u.uid === currentUser?.uid);
+      const uploaderUid = currentUser?.uid || '';
+      const uploaderName = userProfile?.displayName || currentUser?.displayName || '담당자';
+      const nowIso = new Date().toISOString();
+      const currentTaskId = createdTaskId || (formData as any).taskId || '';
+
+      const uploadOrReplaceStandardFile = async (
+        file: File,
+        category: '프로필사진' | '외국인등록증_앞면' | '외국인등록증_뒷면' | '체크리스트',
+        targetFolderId: string,
+        nameSuffix: string
+      ) => {
+        if (!targetFolderId) return;
+
+        // 1) 기존 동일 카테고리 파일 찾기 -> 휴지통 이동 및 DB 정리
+        const oldFile = existingFiles.find(f => f.category === category);
+        if (oldFile && oldFile.driveFileId) {
+          try {
+            await trashDriveFile(oldFile.driveFileId);
+            if (oldFile.id) {
+              await deleteDoc(doc(db, 'task_files', oldFile.id));
+            }
+          } catch (trashErr) {
+            console.warn(`Failed to trash previous ${category} file:`, trashErr);
+          }
+        }
+
+        // 2) 파일명 구성: {고객이름}_{구분}.확장자
+        const ext = file.name.includes('.') ? file.name.split('.').pop() : '';
+        const customFileName = ext ? `${formData.name.trim()}_${nameSuffix}.${ext}` : `${formData.name.trim()}_${nameSuffix}`;
+        const renamedFile = new File([file], customFileName, { type: file.type });
+
+        // 3) 기존 Resumable Upload 호출
+        const driveResult = await uploadFileToDrive(
+          renamedFile,
+          category,
+          formData.name.trim(),
+          undefined,
+          undefined,
+          undefined,
+          targetFolderId
+        );
+
+        // 4) task_files 메타데이터 저장
+        await addDoc(collection(db, 'task_files'), {
+          customerId: finalCustomerId,
+          taskId: currentTaskId,
+          managementNo: finalManagementNo,
+          jobSeekerId: savedSeekerId,
+          driveFileId: driveResult.id,
+          driveFolderId: targetFolderId,
+          webViewLink: driveResult.webViewLink || '',
+          data: driveResult.webViewLink || '',
+          category,
+          name: renamedFile.name,
+          size: renamedFile.size,
+          type: renamedFile.type,
+          uploadedById: uploaderUid,
+          uploadedByName: uploaderName,
+          uploadedAt: nowIso
+        });
+      };
+
+      if (driveFolderInfo.driveFolderId) {
+        // 5-1. 프로필 사진 업로드
+        if (profilePhotoFile) {
+          setUploadStatusMsg('프로필 사진 업로드 중...');
+          await uploadOrReplaceStandardFile(profilePhotoFile, '프로필사진', driveFolderInfo.driveFolderId, '프로필사진');
+        }
+
+        // 5-2. 외국인등록증 앞면 업로드
+        if (arcFrontFile) {
+          setUploadStatusMsg('외국인등록증 앞면 업로드 중...');
+          await uploadOrReplaceStandardFile(arcFrontFile, '외국인등록증_앞면', driveFolderInfo.driveFolderId, '외국인등록증_앞면');
+        }
+
+        // 5-3. 외국인등록증 뒷면 업로드
+        if (arcBackFile) {
+          setUploadStatusMsg('외국인등록증 뒷면 업로드 중...');
+          await uploadOrReplaceStandardFile(arcBackFile, '외국인등록증_뒷면', driveFolderInfo.driveFolderId, '외국인등록증_뒷면');
+        }
+
+        // 5-4. 체크리스트 업로드
+        if (checklistFile) {
+          setUploadStatusMsg('체크리스트 서류 업로드 중...');
+          await uploadOrReplaceStandardFile(checklistFile, '체크리스트', driveFolderInfo.driveFolderId, '체크리스트');
+        }
+
+        // 5-5. 추가 첨부파일 업로드 (구직자 관리번호 폴더에 저장, 기존 목록 뒤에 추가)
+        if (additionalFiles.length > 0) {
+          setUploadStatusMsg('추가 첨부파일 업로드 중...');
+          for (const extraFile of additionalFiles) {
+            const driveResult = await uploadFileToDrive(
+              extraFile,
+              '기타',
+              formData.name.trim(),
+              undefined,
+              undefined,
+              undefined,
+              driveFolderInfo.driveFolderId
+            );
+
+            await addDoc(collection(db, 'task_files'), {
+              customerId: finalCustomerId,
+              taskId: currentTaskId,
+              managementNo: finalManagementNo,
+              jobSeekerId: savedSeekerId,
+              driveFileId: driveResult.id,
+              driveFolderId: driveFolderInfo.driveFolderId,
+              webViewLink: driveResult.webViewLink || '',
+              data: driveResult.webViewLink || '',
+              category: '기타',
+              name: extraFile.name,
+              size: extraFile.size,
+              type: extraFile.type,
+              uploadedById: uploaderUid,
+              uploadedByName: uploaderName,
+              uploadedAt: nowIso
+            });
+          }
+        }
+      }
+
+      // 5-6. 공통서류 업로드 (고객 폴더의 '공통서류' 하위 폴더에 저장)
+      if (commonFiles.length > 0 && finalCustomerId) {
+        setUploadStatusMsg('고객 공통서류 업로드 중...');
+        try {
+          const custFolderRes = await ensureCustomerFolder(finalCustomerId, formData.name.trim());
+          const commonFolderId = custFolderRes.subfolders?.common || custFolderRes.folderId;
+
+          for (const cFile of commonFiles) {
+            const driveResult = await uploadFileToDrive(
+              cFile,
+              '공통서류',
+              formData.name.trim(),
+              undefined,
+              undefined,
+              undefined,
+              commonFolderId
+            );
+
+            await addDoc(collection(db, 'task_files'), {
+              customerId: finalCustomerId,
+              taskId: currentTaskId,
+              managementNo: finalManagementNo,
+              jobSeekerId: savedSeekerId,
+              driveFileId: driveResult.id,
+              driveFolderId: commonFolderId,
+              webViewLink: driveResult.webViewLink || '',
+              data: driveResult.webViewLink || '',
+              category: '공통서류',
+              name: cFile.name,
+              size: cFile.size,
+              type: cFile.type,
+              uploadedById: uploaderUid,
+              uploadedByName: uploaderName,
+              uploadedAt: nowIso
+            });
+          }
+        } catch (cErr) {
+          console.error('Failed to upload common documents:', cErr);
+        }
+      }
+
+      if (seekerId) {
+        alert('구직 외국인 정보 및 파일이 성공적으로 저장/업데이트되었습니다.');
+      } else {
         if (autoTaskContent) {
-          alert(`구직 외국인이 등록되었습니다.\n고객카드 및 '${autoTaskContent}' 업무가 자동 등록 및 연동되었습니다.`);
+          alert(`구직 외국인이 등록되었습니다.\n고객카드, 전용 Drive 폴더, 첨부파일 및 '${autoTaskContent}' 업무가 자동 연동되었습니다.`);
         } else {
-          alert('구직 외국인 정보와 고객카드가 등록되었습니다.');
+          alert('구직 외국인 정보와 첨부파일이 등록되었습니다.');
         }
       }
 
       setIsModalOpen(false);
       setFormData(initialFormState);
+      setProfilePhotoFile(null);
+      setArcFrontFile(null);
+      setArcBackFile(null);
+      setChecklistFile(null);
+      setCommonFiles([]);
+      setAdditionalFiles([]);
+      setExistingFiles([]);
+      setUploadStatusMsg('');
       fetchSeekers();
       fetchCustomers();
     } catch (error) {
@@ -1066,6 +1494,30 @@ export default function ImmigrationTasksForeigners() {
       alert('저장 중 오류가 발생했습니다.');
     } finally {
       setSubmitting(false);
+      setUploadStatusMsg('');
+    }
+  };
+
+  const handleOpenRegistrationModal = async () => {
+    setFormData(initialFormState);
+    setProfilePhotoFile(null);
+    setArcFrontFile(null);
+    setArcBackFile(null);
+    setChecklistFile(null);
+    setCommonFiles([]);
+    setAdditionalFiles([]);
+    setExistingFiles([]);
+    setUploadStatusMsg('');
+    setIsViewMode(false);
+    setIsModalOpen(true);
+    try {
+      const peekNo = await generateJobSeekerManagementNo(true);
+      setFormData(prev => ({
+        ...prev,
+        managementNo: prev.managementNo || peekNo
+      }));
+    } catch (err) {
+      console.error("Failed to peek job seeker management number:", err);
     }
   };
 
@@ -1090,12 +1542,7 @@ export default function ImmigrationTasksForeigners() {
           </div>
         </div>
         <button
-          onClick={() => {
-             setFormData(initialFormState);
-             setChecklistFile(null);
-             setIsViewMode(false);
-             setIsModalOpen(true);
-          }}
+          onClick={handleOpenRegistrationModal}
           className="flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors text-sm font-medium shadow-sm"
         >
           <Plus size={16} />
@@ -1189,6 +1636,14 @@ export default function ImmigrationTasksForeigners() {
                   prevWorkplaces: loadedPrevWorkplaces,
                   manualExperience: manualExps
                 } as any);
+                setProfilePhotoFile(null);
+                setArcFrontFile(null);
+                setArcBackFile(null);
+                setChecklistFile(null);
+                setCommonFiles([]);
+                setAdditionalFiles([]);
+                setUploadStatusMsg('');
+                loadExistingFiles(seeker.managementNo, seeker.customerId);
                 setIsViewMode(true);
                 setIsModalOpen(true);
               }}
@@ -1201,6 +1656,11 @@ export default function ImmigrationTasksForeigners() {
                 <div>
                   <h3 className="text-lg font-bold dark:text-white flex items-center gap-2">
                     {seeker.name}
+                    {seeker.managementNo && (
+                      <span className="text-xs px-2 py-0.5 rounded-md font-mono font-semibold bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                        {seeker.managementNo}
+                      </span>
+                    )}
                     {seeker.taskContent && (
                       <span className="text-xs px-2 py-0.5 rounded-md font-medium bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
                         {seeker.taskContent}
@@ -1211,18 +1671,48 @@ export default function ImmigrationTasksForeigners() {
                 </div>
               </div>
               
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-6 w-full md:w-auto mt-2 md:mt-0">
+              <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 w-full md:w-auto mt-2 md:mt-0">
                 <div className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-300">
                   <Briefcase size={16} className="text-neutral-400" />
-                  <span>희망 직무: <strong>{seeker.desiredJob1 || '미지정'}</strong></span>
+                  <span>희망: <strong>{seeker.desiredJob1 || '미지정'}</strong></span>
                 </div>
                 <div className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-300">
                   <MapPin size={16} className="text-neutral-400" />
-                  <span>희망 근무지: <strong>{seeker.desiredLocation || '미지정'}</strong></span>
+                  <span>지역: <strong>{seeker.desiredLocation || '미지정'}</strong></span>
                 </div>
                 <div className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-300">
                   <Phone size={16} className="text-neutral-400" />
                   <span>{seeker.contact || '미입력'}</span>
+                </div>
+                
+                <div className="flex items-center gap-2 shrink-0">
+                  {(seeker.driveFolderWebViewLink || seeker.driveFolderId) && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        window.open(seeker.driveFolderWebViewLink || `https://drive.google.com/drive/folders/${seeker.driveFolderId}`, '_blank');
+                      }}
+                      className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800 rounded-lg text-xs font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors"
+                      title="Google Drive 전용 폴더 열기"
+                    >
+                      <Folder size={14} className="text-amber-500" />
+                      드라이브
+                      <ExternalLink size={12} className="opacity-70" />
+                    </button>
+                  )}
+
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleDeleteJobSeeker(seeker);
+                    }}
+                    className="p-1.5 text-neutral-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                    title="구직자 삭제 (전용 폴더 휴지통 이동)"
+                  >
+                    <Trash2 size={16} />
+                  </button>
                 </div>
               </div>
             </motion.div>
@@ -1262,6 +1752,19 @@ export default function ImmigrationTasksForeigners() {
                   {isViewMode ? '구직 외국인 상세정보' : ((formData as any).id ? '구직 외국인 정보 수정' : '신규 구직 외국인 등록')}
                 </h3>
                 <div className="flex items-center gap-2">
+                  {(formData.driveFolderWebViewLink || formData.driveFolderId) && (
+                    <a
+                      href={formData.driveFolderWebViewLink || `https://drive.google.com/drive/folders/${formData.driveFolderId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex items-center gap-1.5 px-3 py-2 bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 rounded-lg text-sm font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
+                      title="Google Drive 전용 폴더 열기"
+                    >
+                      <Folder size={16} className="text-amber-500" />
+                      <span>드라이브 폴더</span>
+                      <ExternalLink size={14} className="opacity-70" />
+                    </a>
+                  )}
                   {isViewMode && (
                     <button
                       type="button"
@@ -1311,11 +1814,11 @@ export default function ImmigrationTasksForeigners() {
                   <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 p-4 bg-purple-50/50 dark:bg-purple-950/20 border border-purple-100 dark:border-purple-800/30 rounded-xl">
                     <div>
                       <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">작성일자</label>
-                      <input type="text" name="fillDate" placeholder="2026.08.30" value={formData.fillDate} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
+                      <input type="text" name="fillDate" placeholder="2026.09.04" value={formData.fillDate} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
                     </div>
                     <div>
                       <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">관리번호</label>
-                      <input type="text" name="managementNo" placeholder="예: 260830-101" value={formData.managementNo} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
+                      <input type="text" name="managementNo" placeholder="예: 260904_101" value={formData.managementNo} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono font-medium" />
                     </div>
                     <div>
                       <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">신장 (cm)</label>
@@ -2182,29 +2685,622 @@ export default function ImmigrationTasksForeigners() {
                       </div>
                     </div>
                   </section>
+
+                  {/* 서류 및 첨부파일 (Google Drive 자동 연동) */}
+                  <section className="space-y-4 pt-2">
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
+                      <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
+                        <Folder className="text-amber-500" size={20} /> 서류 및 첨부파일
+                        <span className="text-xs font-normal px-2 py-0.5 rounded-full bg-blue-100 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300">
+                          Google Drive 자동 연동
+                        </span>
+                      </h4>
+                      {formData.driveFolderWebViewLink && (
+                        <a
+                          href={formData.driveFolderWebViewLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
+                        >
+                          <Folder size={14} className="text-amber-500" />
+                          <span>구직자 드라이브 전용 폴더 열기</span>
+                          <ExternalLink size={12} />
+                        </a>
+                      )}
+                    </div>
+
+                    <div className="p-3 bg-amber-50/70 dark:bg-amber-950/20 border border-amber-200/70 dark:border-amber-900/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                      <AlertCircle size={16} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                      <div>
+                        <span className="font-bold">저장 규칙 안내:</span> 공통서류는 고객의 <strong>공통서류</strong> 폴더에 저장되며, 그 외 모든 파일(프로필사진, 외국인등록증 앞/뒤, 체크리스트, 추가 서류)은 구직자 전용 폴더 <strong>{formData.managementNo ? `${formData.managementNo}_${formData.name || '고객'}` : '{관리번호}_{고객이름}'}</strong>에 저장됩니다. (기본 파일 교체 시 기존 Drive 파일은 안전하게 휴지통으로 이동)
+                      </div>
+                    </div>
+
+                    {uploadStatusMsg && (
+                      <div className="p-2.5 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded-lg text-xs text-blue-700 dark:text-blue-300 flex items-center gap-2">
+                        <Loader2 size={14} className="animate-spin text-blue-600" />
+                        <span>{uploadStatusMsg}</span>
+                      </div>
+                    )}
+
+                    {/* 1. 기본 파일 4종 (프로필사진, 외국인등록증 앞면, 외국인등록증 뒷면, 체크리스트) */}
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      {/* 프로필 사진 */}
+                      {(() => {
+                        const existing = existingFiles.find(f => f.category === '프로필사진');
+                        return (
+                          <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5">
+                                <Image size={14} className="text-blue-500" /> 프로필 사진
+                              </span>
+                              <span className="text-[11px] px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                                관리번호 폴더
+                              </span>
+                            </div>
+
+                            {existing && !profilePhotoFile && (
+                              <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
+                                  <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {existing.webViewLink && (
+                                    <a
+                                      href={existing.webViewLink}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                                      title="보기"
+                                    >
+                                      <Eye size={14} />
+                                    </a>
+                                  )}
+                                  {!isViewMode && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteSingleFile(existing)}
+                                      className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                                      title="삭제(휴지통)"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {profilePhotoFile && (
+                              <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {profilePhotoFile.name}</p>
+                                  <p className="text-[10px] text-blue-500">{(profilePhotoFile.size / 1024).toFixed(1)} KB (저장 시 교체 업로드)</p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setProfilePhotoFile(null)}
+                                  className="p-1 text-blue-400 hover:text-red-500"
+                                  title="취소"
+                                >
+                                  <X size={14} />
+                                </button>
+                              </div>
+                            )}
+
+                            {!isViewMode && (
+                              <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                                <Upload size={13} className="text-neutral-400" />
+                                <span>{existing || profilePhotoFile ? '사진 교체 선택' : '프로필 사진 선택'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    if (e.target.files && e.target.files[0]) {
+                                      setProfilePhotoFile(e.target.files[0]);
+                                    }
+                                  }}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* 외국인등록증 앞면 */}
+                      {(() => {
+                        const existing = existingFiles.find(f => f.category === '외국인등록증_앞면');
+                        return (
+                          <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5">
+                                <FileCheck size={14} className="text-blue-500" /> 외국인등록증 앞면
+                              </span>
+                              <span className="text-[11px] px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                                관리번호 폴더
+                              </span>
+                            </div>
+
+                            {existing && !arcFrontFile && (
+                              <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
+                                  <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {existing.webViewLink && (
+                                    <a
+                                      href={existing.webViewLink}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                                      title="보기"
+                                    >
+                                      <Eye size={14} />
+                                    </a>
+                                  )}
+                                  {!isViewMode && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteSingleFile(existing)}
+                                      className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                                      title="삭제(휴지통)"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {arcFrontFile && (
+                              <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {arcFrontFile.name}</p>
+                                  <p className="text-[10px] text-blue-500">{(arcFrontFile.size / 1024).toFixed(1)} KB (저장 시 교체 업로드)</p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setArcFrontFile(null)}
+                                  className="p-1 text-blue-400 hover:text-red-500"
+                                  title="취소"
+                                >
+                                  <X size={14} />
+                                </button>
+                              </div>
+                            )}
+
+                            {!isViewMode && (
+                              <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                                <Upload size={13} className="text-neutral-400" />
+                                <span>{existing || arcFrontFile ? '등록증 앞면 교체' : '등록증 앞면 파일 선택'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*,application/pdf"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    if (e.target.files && e.target.files[0]) {
+                                      setArcFrontFile(e.target.files[0]);
+                                    }
+                                  }}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* 외국인등록증 뒷면 */}
+                      {(() => {
+                        const existing = existingFiles.find(f => f.category === '외국인등록증_뒷면');
+                        return (
+                          <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5">
+                                <FileCheck size={14} className="text-blue-500" /> 외국인등록증 뒷면
+                              </span>
+                              <span className="text-[11px] px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                                관리번호 폴더
+                              </span>
+                            </div>
+
+                            {existing && !arcBackFile && (
+                              <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
+                                  <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {existing.webViewLink && (
+                                    <a
+                                      href={existing.webViewLink}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                                      title="보기"
+                                    >
+                                      <Eye size={14} />
+                                    </a>
+                                  )}
+                                  {!isViewMode && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteSingleFile(existing)}
+                                      className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                                      title="삭제(휴지통)"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {arcBackFile && (
+                              <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {arcBackFile.name}</p>
+                                  <p className="text-[10px] text-blue-500">{(arcBackFile.size / 1024).toFixed(1)} KB (저장 시 교체 업로드)</p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setArcBackFile(null)}
+                                  className="p-1 text-blue-400 hover:text-red-500"
+                                  title="취소"
+                                >
+                                  <X size={14} />
+                                </button>
+                              </div>
+                            )}
+
+                            {!isViewMode && (
+                              <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                                <Upload size={13} className="text-neutral-400" />
+                                <span>{existing || arcBackFile ? '등록증 뒷면 교체' : '등록증 뒷면 파일 선택'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*,application/pdf"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    if (e.target.files && e.target.files[0]) {
+                                      setArcBackFile(e.target.files[0]);
+                                    }
+                                  }}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })()}
+
+                      {/* 체크리스트 서류 (OCR 연동) */}
+                      {(() => {
+                        const existing = existingFiles.find(f => f.category === '체크리스트');
+                        return (
+                          <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+                            <div className="flex items-center justify-between">
+                              <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5">
+                                <FileText size={14} className="text-indigo-500" /> 취업체크리스트 서류
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                {!isViewMode && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setIsChecklistOcrModalOpen(true)}
+                                    className="px-2 py-0.5 rounded bg-indigo-50 dark:bg-indigo-950/40 text-indigo-600 dark:text-indigo-400 border border-indigo-200 dark:border-indigo-800 text-[11px] font-semibold hover:bg-indigo-100 dark:hover:bg-indigo-900/60 flex items-center gap-1 transition-colors"
+                                    title="체크리스트 AI OCR 자동 판독"
+                                  >
+                                    <Sparkles size={11} /> AI OCR 판독
+                                  </button>
+                                )}
+                                <span className="text-[11px] px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                                  관리번호 폴더
+                                </span>
+                              </div>
+                            </div>
+
+                            {existing && !checklistFile && (
+                              <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
+                                  <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                                </div>
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {existing.webViewLink && (
+                                    <a
+                                      href={existing.webViewLink}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                                      title="보기"
+                                    >
+                                      <Eye size={14} />
+                                    </a>
+                                  )}
+                                  {!isViewMode && (
+                                    <button
+                                      type="button"
+                                      onClick={() => handleDeleteSingleFile(existing)}
+                                      className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                                      title="삭제(휴지통)"
+                                    >
+                                      <Trash2 size={14} />
+                                    </button>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                            {checklistFile && (
+                              <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
+                                <div className="min-w-0 flex-1">
+                                  <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {checklistFile.name}</p>
+                                  <p className="text-[10px] text-blue-500">{(checklistFile.size / 1024).toFixed(1)} KB (저장 시 업로드)</p>
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => setChecklistFile(null)}
+                                  className="p-1 text-blue-400 hover:text-red-500"
+                                  title="취소"
+                                >
+                                  <X size={14} />
+                                </button>
+                              </div>
+                            )}
+
+                            {!isViewMode && (
+                              <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                                <Upload size={13} className="text-neutral-400" />
+                                <span>{existing || checklistFile ? '체크리스트 파일 교체' : '체크리스트 파일 직접 선택'}</span>
+                                <input
+                                  type="file"
+                                  accept="image/*,application/pdf"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    if (e.target.files && e.target.files[0]) {
+                                      setChecklistFile(e.target.files[0]);
+                                    }
+                                  }}
+                                />
+                              </label>
+                            )}
+                          </div>
+                        );
+                      })()}
+                    </div>
+
+                    {/* 2. 공통 서류 (고객 공통서류 폴더에 저장) */}
+                    <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
+                          <Paperclip size={14} className="text-emerald-500" /> 공통서류
+                          <span className="text-[11px] font-normal text-neutral-500 dark:text-neutral-400">
+                            (고객의 모든 업무에서 공통으로 조회되는 서류)
+                          </span>
+                        </span>
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                          고객 공통서류 폴더
+                        </span>
+                      </div>
+
+                      {/* 기존 공통서류 목록 */}
+                      {existingFiles.filter(f => f.category === '공통서류').length > 0 && (
+                        <div className="space-y-1.5">
+                          {existingFiles.filter(f => f.category === '공통서류').map(fileItem => (
+                            <div key={fileItem.id || fileItem.driveFileId} className="p-2 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 text-xs border border-neutral-200 dark:border-neutral-700">
+                              <span className="truncate font-medium text-neutral-700 dark:text-neutral-300">{fileItem.name}</span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {fileItem.webViewLink && (
+                                  <a
+                                    href={fileItem.webViewLink}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                                    title="보기"
+                                  >
+                                    <Eye size={13} />
+                                  </a>
+                                )}
+                                {!isViewMode && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteSingleFile(fileItem)}
+                                    className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                                    title="삭제(휴지통)"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* 신규 선택된 공통서류 목록 */}
+                      {commonFiles.length > 0 && (
+                        <div className="space-y-1.5">
+                          {commonFiles.map((cf, idx) => (
+                            <div key={idx} className="p-2 bg-emerald-50/60 dark:bg-emerald-950/20 rounded-lg flex items-center justify-between gap-2 text-xs border border-emerald-200 dark:border-emerald-800">
+                              <span className="truncate font-medium text-emerald-800 dark:text-emerald-300">신규 추가: {cf.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => setCommonFiles(prev => prev.filter((_, i) => i !== idx))}
+                                className="p-1 text-emerald-500 hover:text-red-500"
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {!isViewMode && (
+                        <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-emerald-300 dark:border-emerald-800 rounded-lg text-xs text-emerald-700 dark:text-emerald-400 hover:bg-emerald-50/40 dark:hover:bg-emerald-950/20 cursor-pointer transition-colors">
+                          <Plus size={13} />
+                          <span>공통서류 추가 선택</span>
+                          <input
+                            type="file"
+                            multiple
+                            className="hidden"
+                            onChange={(e) => {
+                              if (e.target.files) {
+                                const newFiles = Array.from(e.target.files);
+                                setCommonFiles(prev => [...prev, ...newFiles]);
+                              }
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
+
+                    {/* 3. 추가 첨부파일 (구직자 관리번호 전용 폴더에 저장) */}
+                    <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
+                          <Paperclip size={14} className="text-blue-500" /> 추가 첨부파일
+                          <span className="text-[11px] font-normal text-neutral-500 dark:text-neutral-400">
+                            (자격증, 경력증명서, 기타 서류 등)
+                          </span>
+                        </span>
+                        <span className="text-[11px] px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
+                          관리번호 폴더
+                        </span>
+                      </div>
+
+                      {/* 기존 추가 첨부파일 목록 */}
+                      {existingFiles.filter(f => !['프로필사진', '외국인등록증_앞면', '외국인등록증_뒷면', '체크리스트', '공통서류'].includes(f.category)).length > 0 && (
+                        <div className="space-y-1.5">
+                          {existingFiles.filter(f => !['프로필사진', '외국인등록증_앞면', '외국인등록증_뒷면', '체크리스트', '공통서류'].includes(f.category)).map(fileItem => (
+                            <div key={fileItem.id || fileItem.driveFileId} className="p-2 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 text-xs border border-neutral-200 dark:border-neutral-700">
+                              <span className="truncate font-medium text-neutral-700 dark:text-neutral-300">{fileItem.name}</span>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {fileItem.webViewLink && (
+                                  <a
+                                    href={fileItem.webViewLink}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                                    title="보기"
+                                  >
+                                    <Eye size={13} />
+                                  </a>
+                                )}
+                                {!isViewMode && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteSingleFile(fileItem)}
+                                    className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                                    title="삭제(휴지통)"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* 신규 선택된 추가 첨부파일 목록 (기존 목록 뒤에 추가) */}
+                      {additionalFiles.length > 0 && (
+                        <div className="space-y-1.5">
+                          {additionalFiles.map((af, idx) => (
+                            <div key={idx} className="p-2 bg-blue-50/60 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 text-xs border border-blue-200 dark:border-blue-800">
+                              <span className="truncate font-medium text-blue-800 dark:text-blue-300">신규 추가: {af.name}</span>
+                              <button
+                                type="button"
+                                onClick={() => setAdditionalFiles(prev => prev.filter((_, i) => i !== idx))}
+                                className="p-1 text-blue-500 hover:text-red-500"
+                              >
+                                <X size={13} />
+                              </button>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {!isViewMode && (
+                        <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                          <Plus size={13} />
+                          <span>추가 첨부파일 선택</span>
+                          <input
+                            type="file"
+                            multiple
+                            className="hidden"
+                            onChange={(e) => {
+                              if (e.target.files) {
+                                const newFiles = Array.from(e.target.files);
+                                setAdditionalFiles(prev => [...prev, ...newFiles]);
+                              }
+                            }}
+                          />
+                        </label>
+                      )}
+                    </div>
+                  </section>
                 </fieldset>
                 </form>
               </div>
 
-              <div className="p-6 border-t border-neutral-100 dark:border-neutral-800 flex gap-3 shrink-0 bg-neutral-50 dark:bg-neutral-900">
-                <button
-                  type="button"
-                  onClick={() => setIsModalOpen(false)}
-                  className="flex-1 px-4 py-3 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-xl hover:bg-white dark:hover:bg-neutral-800 transition-colors font-medium"
-                >
-                  {isViewMode ? '닫기' : '취소'}
-                </button>
-                {!isViewMode && (
+              <div className="p-6 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-3 shrink-0 bg-neutral-50 dark:bg-neutral-900">
+                <div className="flex items-center gap-2">
+                  {(formData as any).id && !isViewMode && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteJobSeeker(formData as any)}
+                      disabled={isDeletingSeeker}
+                      className="px-3.5 py-2.5 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl transition-colors font-medium flex items-center gap-1.5"
+                    >
+                      <Trash2 size={14} />
+                      <span>{isDeletingSeeker ? '삭제 중...' : '구직자 삭제'}</span>
+                    </button>
+                  )}
+                  {formData.driveFolderWebViewLink && (
+                    <a
+                      href={formData.driveFolderWebViewLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
+                    >
+                      <Folder size={14} className="text-amber-500" />
+                      <span>Drive 전용 폴더</span>
+                      <ExternalLink size={11} />
+                    </a>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-2">
                   <button
-                    form="foreign-job-seeker-form"
-                    type="submit"
-                    disabled={submitting}
-                    className="flex-1 px-4 py-3 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium flex items-center justify-center gap-2 disabled:opacity-50"
+                    type="button"
+                    onClick={() => setIsModalOpen(false)}
+                    className="px-5 py-2.5 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-xl hover:bg-white dark:hover:bg-neutral-800 transition-colors font-medium text-sm"
                   >
-                    {submitting ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />}
-                    {submitting ? '저장 중...' : '저장'}
+                    {isViewMode ? '닫기' : '취소'}
                   </button>
-                )}
+
+                  {isViewMode ? (
+                    <button
+                      type="button"
+                      onClick={() => setIsViewMode(false)}
+                      className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium text-sm flex items-center gap-1.5 shadow-sm"
+                    >
+                      <Edit2 size={15} />
+                      수정하기
+                    </button>
+                  ) : (
+                    <button
+                      form="foreign-job-seeker-form"
+                      type="submit"
+                      disabled={submitting}
+                      className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium text-sm flex items-center gap-2 disabled:opacity-50 shadow-sm"
+                    >
+                      {submitting ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
+                      {submitting ? (uploadStatusMsg || '저장 중...') : '저장'}
+                    </button>
+                  )}
+                </div>
               </div>
             </motion.div>
           </div>

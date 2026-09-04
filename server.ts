@@ -1227,6 +1227,159 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
     }
   });
 
+  // --- Ensure Jobseeker Folder Endpoint ---
+  // Structure: NAMU_Uploads/고객문서/{고객이름}_{customerId 앞 6자리}/{관리번호}_{고객이름}
+  app.post("/api/ensure-jobseeker-folder", async (req, res) => {
+    console.log("POST /api/ensure-jobseeker-folder requested");
+    try {
+      const { customerId, managementNo, userEmail } = req.body;
+      let { customerName } = req.body;
+
+      console.log("ensure-jobseeker-folder request body:", {
+        customerId,
+        managementNo,
+        customerName,
+        userEmail,
+      });
+
+      if (!customerId || !managementNo) {
+        return res.status(400).json({ error: "Missing customerId or managementNo" });
+      }
+
+      const client = getOAuth2Client();
+      const drive = google.drive({ version: "v3", auth: client });
+      const db = getAdminDb();
+
+      // 1. Fetch customer from Firestore using customerId to get verified customer data and driveFolderId
+      let customerDriveFolderId: string | null = null;
+      if (db) {
+        try {
+          const custDocRef = db.collection("customers").doc(customerId);
+          const custDocSnap = await custDocRef.get();
+          if (custDocSnap.exists) {
+            const custData = custDocSnap.data() || {};
+            if (!customerName && custData.name) {
+              customerName = custData.name;
+            }
+            customerDriveFolderId = custData.driveFolderId || null;
+          }
+        } catch (dbErr) {
+          console.error("Failed to fetch customer from Firestore in ensure-jobseeker-folder:", dbErr);
+        }
+      }
+
+      const safeCustomerName = (customerName || "고객").trim();
+
+      // 2. Ensure customer parent folder (NAMU_Uploads/고객문서/{고객이름}_{customerId 앞 6자리})
+      const rootFolder = await getFolderId(
+        drive,
+        null,
+        "NAMU_Uploads",
+        userEmail,
+      );
+      const customerDocsFolder = await getFolderId(
+        drive,
+        rootFolder,
+        "고객문서",
+        userEmail,
+      );
+
+      const prefix = customerId.substring(0, 6);
+      const customerFolderName = `${safeCustomerName}_${prefix}`;
+
+      // If customer document does not have driveFolderId or needs creation/lookup
+      if (!customerDriveFolderId) {
+        const searchCustomerFolderRes = await drive.files.list({
+          q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName}' and '${customerDocsFolder}' in parents and trashed=false`,
+          fields: "files(id)",
+          includeItemsFromAllDrives: true,
+          supportsAllDrives: true,
+          corpora: "allDrives",
+        });
+
+        if (searchCustomerFolderRes.data.files && searchCustomerFolderRes.data.files.length > 0) {
+          customerDriveFolderId = searchCustomerFolderRes.data.files[0].id!;
+        } else {
+          const newCustFolder = await drive.files.create({
+            requestBody: {
+              name: customerFolderName,
+              mimeType: "application/vnd.google-apps.folder",
+              parents: [customerDocsFolder],
+            },
+            fields: "id",
+          });
+          customerDriveFolderId = newCustFolder.data.id!;
+        }
+
+        // Save customer driveFolderId to Firestore
+        if (db && customerDriveFolderId) {
+          try {
+            await db.collection("customers").doc(customerId).set({
+              driveFolderId: customerDriveFolderId,
+            }, { merge: true });
+          } catch (dbErr) {
+            console.error("Failed to update customer driveFolderId:", dbErr);
+          }
+        }
+      }
+
+      // 3. Ensure Job Seeker Folder: "{관리번호}_{고객이름}" (e.g. "260904_101_홍길동")
+      const jobseekerFolderName = `${managementNo}_${safeCustomerName}`;
+      let jobseekerFolderId: string | null = null;
+      let jobseekerWebViewLink: string | null = null;
+
+      // Check if folder already exists in Drive under customer folder (Idempotency / avoid duplicates)
+      const searchJobseekerRes = await drive.files.list({
+        q: `mimeType='application/vnd.google-apps.folder' and name='${jobseekerFolderName}' and '${customerDriveFolderId}' in parents and trashed=false`,
+        fields: "files(id, name, webViewLink)",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        corpora: "allDrives",
+      });
+
+      if (searchJobseekerRes.data.files && searchJobseekerRes.data.files.length > 0) {
+        jobseekerFolderId = searchJobseekerRes.data.files[0].id!;
+        jobseekerWebViewLink = searchJobseekerRes.data.files[0].webViewLink || `https://drive.google.com/drive/folders/${jobseekerFolderId}`;
+      } else {
+        const createdFolder = await drive.files.create({
+          requestBody: {
+            name: jobseekerFolderName,
+            mimeType: "application/vnd.google-apps.folder",
+            parents: [customerDriveFolderId],
+          },
+          fields: "id, name, webViewLink",
+        });
+        jobseekerFolderId = createdFolder.data.id!;
+        jobseekerWebViewLink = createdFolder.data.webViewLink || `https://drive.google.com/drive/folders/${jobseekerFolderId}`;
+
+        if (userEmail && jobseekerFolderId) {
+          try {
+            await drive.permissions.create({
+              fileId: jobseekerFolderId,
+              requestBody: { role: "writer", type: "user", emailAddress: userEmail },
+            });
+          } catch (e) {}
+        }
+      }
+
+      res.json({
+        success: true,
+        managementNo,
+        customerId,
+        driveFolderId: jobseekerFolderId,
+        driveFolderName: jobseekerFolderName,
+        driveFolderWebViewLink: jobseekerWebViewLink || `https://drive.google.com/drive/folders/${jobseekerFolderId}`,
+      });
+    } catch (error: any) {
+      console.error("Critical error in ensure-jobseeker-folder:", error);
+      const message =
+        error.response?.data?.error?.message ||
+        error.message ||
+        "Unknown Drive error";
+      res.status(error.response?.status || 500).json({ error: message });
+    }
+  });
+
   app.get("/api/templates", async (req, res) => {
     try {
       const client = getOAuth2Client();
@@ -1586,6 +1739,26 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       }
       console.error("Error deleting from drive:", error);
       res.status(500).send(error.message);
+    }
+  });
+
+  app.post("/api/drive-trash/:fileId", async (req, res) => {
+    try {
+      const { fileId } = req.params;
+      const client = getOAuth2Client();
+      const drive = google.drive({ version: "v3", auth: client });
+      await drive.files.update({
+        fileId,
+        requestBody: { trashed: true }
+      });
+      res.json({ success: true });
+    } catch (error: any) {
+      if (error.response?.status === 404 || error.status === 404) {
+        res.json({ success: true, message: "File already not found or trashed" });
+        return;
+      }
+      console.error("Error moving file to trash in drive:", error);
+      res.status(500).json({ error: error.message });
     }
   });
 

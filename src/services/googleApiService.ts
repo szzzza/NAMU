@@ -596,4 +596,53 @@ export const ensureCustomerFolder = async (
   }
 };
 
+export interface EnsureJobSeekerFolderResult {
+  success: boolean;
+  managementNo: string;
+  customerId: string;
+  driveFolderId: string;
+  driveFolderName: string;
+  driveFolderWebViewLink: string;
+}
+
+export const ensureJobSeekerFolder = async (
+  customerId: string,
+  managementNo: string,
+  customerName?: string
+): Promise<EnsureJobSeekerFolderResult> => {
+  try {
+    const res = await fetch('/api/ensure-jobseeker-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        customerId,
+        managementNo,
+        customerName,
+        userEmail: auth.currentUser?.email,
+      }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || '구직자 전용 드라이브 폴더 생성에 실패했습니다.');
+    }
+    return await res.json();
+  } catch (error: any) {
+    console.error('ensureJobSeekerFolder failed:', error);
+    throw new Error(error.message || '구직자 폴더 생성 중 오류가 발생했습니다.');
+  }
+};
+
+export const trashDriveFile = async (fileId: string): Promise<boolean> => {
+  try {
+    const res = await fetch(`/api/drive-trash/${fileId}`, {
+      method: 'POST',
+    });
+    return res.ok;
+  } catch (error) {
+    console.error('trashDriveFile failed:', error);
+    return false;
+  }
+};
+
+
 
