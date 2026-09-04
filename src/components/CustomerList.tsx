@@ -207,7 +207,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       setIsViewMode(viewMode);
     } else {
       setSelectedCustomer(null);
-      setFormData({ name: '', type: 'domestic', registrationNumber: '', visaType: '', visaExpiryDate: '', contact: '', email: '', address: '' });
+      setFormData({ name: '', nameKor: '', type: 'domestic', registrationNumber: '', visaType: '', visaExpiryDate: '', contact: '', email: '', address: '' });
       setIsViewMode(false);
     }
     setIsModalOpen(true);
@@ -278,6 +278,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           tasksSnap.forEach((taskDoc) => {
             batch.update(taskDoc.ref, {
               customerName: data.name,
+              customerNameKor: data.nameKor || '',
               customerContact: data.contact,
               customerType: data.type,
               registrationNumber: data.registrationNumber || '',
@@ -697,7 +698,9 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                     </div>
                   </div>
                   <div className="space-y-1.5 md:col-span-2">
-                    <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">고객명</label>
+                    <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">
+                      {formData.type === 'foreigner' ? '성명(영문)' : '고객명'}
+                    </label>
                     <div className="relative">
                       <User className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600" size={16} />
                       <input 
@@ -710,6 +713,23 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                         onChange={(e) => setFormData({ ...formData, name: e.target.value })}
                       />
                     </div>
+
+                    {formData.type === 'foreigner' && (
+                      <div className="mt-2 space-y-1.5">
+                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">성명(한글)</label>
+                        <div className="relative">
+                          <User className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600" size={16} />
+                          <input 
+                            disabled={isViewMode}
+                            type="text"
+                            className={cn("w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white", isViewMode && "opacity-70")}
+                            placeholder=""
+                            value={formData.nameKor || ''}
+                            onChange={(e) => setFormData({ ...formData, nameKor: e.target.value })}
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
 
                   <div className="space-y-1.5">

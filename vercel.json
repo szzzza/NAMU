@@ -11,6 +11,10 @@
       "destination": "/api/ocr/recognize-checklist-engine.ts"
     },
     {
+      "source": "/api/ocr/recognize-card-engine",
+      "destination": "/api/ocr/recognize-card-engine.ts"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index.ts"
     },

@@ -1076,6 +1076,7 @@ export default function TaskList({
             setFormData(prev => ({
               ...prev,
               customerId: matchedCust.id,
+              customerNameKor: matchedCust.nameKor || prev.customerNameKor,
               customerContact: matchedCust.contact || prev.customerContact,
               customerEmail: matchedCust.email || prev.customerEmail,
               customerType: matchedCust.type || prev.customerType,
@@ -1122,6 +1123,7 @@ export default function TaskList({
               setFormData(prev => ({
                 ...prev,
                 customerId: matchedCust.id,
+                customerNameKor: matchedCust.nameKor || prev.customerNameKor,
                 customerContact: matchedCust.contact || prev.customerContact,
                 customerEmail: matchedCust.email || prev.customerEmail,
                 customerType: matchedCust.type || prev.customerType,
@@ -1364,6 +1366,7 @@ export default function TaskList({
       ...prev,
       customerId: candidate.id,
       customerName: candidate.name,
+      customerNameKor: candidate.nameKor || prev.customerNameKor,
       customerContact: candidate.contact || prev.customerContact,
       customerEmail: candidate.email || prev.customerEmail,
       customerType: candidate.type || prev.customerType,
@@ -2180,6 +2183,9 @@ export default function TaskList({
             customerUpdate.name = mappedFields.customerName;
             customerUpdate.normalizedName = normalizeName(mappedFields.customerName);
           }
+          if (mappedFields.customerNameKor !== undefined) {
+            customerUpdate.nameKor = mappedFields.customerNameKor;
+          }
           if (mappedFields.customerBirthDate !== undefined) {
             customerUpdate.birthDate = mappedFields.customerBirthDate;
           }
@@ -2194,6 +2200,12 @@ export default function TaskList({
           }
           if (mappedFields.stayEndDate !== undefined) {
             customerUpdate.visaExpiryDate = mappedFields.stayEndDate;
+          }
+          if (mappedFields.stayStartDate !== undefined) {
+            customerUpdate.stayStartDate = mappedFields.stayStartDate;
+          }
+          if (mappedFields.customerAddress !== undefined) {
+            customerUpdate.address = mappedFields.customerAddress;
           }
           if (mappedFields.passportNumber !== undefined) {
             customerUpdate.passportNumber = mappedFields.passportNumber;
@@ -5344,7 +5356,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-5">
                       <div className="space-y-1.5 relative">
                         <div className="relative text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center gap-1.5 flex-wrap w-full min-h-[24px]">
-                          <label>고객명</label>
+                          <label>{formData.customerType === "foreigner" ? "성명(영문)" : "고객명"}</label>
                           {formData.customerType === "foreigner" && !isReadOnly && (
                             <div className="absolute right-0 top-0 bottom-0 flex items-center gap-1">
                               <button
@@ -5424,6 +5436,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             }
                           />
                         </div>
+
                         {loading && formData.customerName && formData.customerBirthDate && (
                           <div className="absolute z-50 left-0 right-0 mt-2 p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-xl flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 font-medium">
                             <div className="w-3.5 h-3.5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
@@ -5493,77 +5506,102 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             e.target.value = "";
                           }}
                         />
-                        
 
                         {passportFile && (
                           <div className="mt-2 flex flex-col gap-2">
-                            {passportFile && (
-                              <div className="flex flex-col gap-1.5">
-                                <div className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-sm">
-                                  <div className="flex items-center gap-2 overflow-hidden">
-                                    <FileText size={14} className="text-blue-500 shrink-0" />
-                                    <span className="text-xs text-neutral-700 dark:text-neutral-200 truncate max-w-[200px] font-medium">
-                                      여권: {passportFile.name}
-                                    </span>
-                                  </div>
-                                  <div className="flex items-center gap-2 shrink-0">
+                            <div className="flex flex-col gap-1.5">
+                              <div className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-sm">
+                                <div className="flex items-center gap-2 overflow-hidden">
+                                  <FileText size={14} className="text-blue-500 shrink-0" />
+                                  <span className="text-xs text-neutral-700 dark:text-neutral-200 truncate max-w-[200px] font-medium">
+                                    여권: {passportFile.name}
+                                  </span>
+                                </div>
+                                <div className="flex items-center gap-2 shrink-0">
+                                  <button
+                                    type="button"
+                                    disabled={isOcrAnalyzing}
+                                    onClick={handleStartPassportOcr}
+                                    className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
+                                      isOcrAnalyzing
+                                        ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
+                                        : "text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30"
+                                    }`}
+                                  >
+                                    {isOcrAnalyzing ? "분석 중" : ocrResult ? "다시 분석" : "여권 분석"}
+                                  </button>
+                                  {ocrResult && (
                                     <button
                                       type="button"
                                       disabled={isOcrAnalyzing}
-                                      onClick={handleStartPassportOcr}
+                                      onClick={() => setShowOcrReview(true)}
                                       className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
                                         isOcrAnalyzing
                                           ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
-                                          : "text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30"
+                                          : "text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 bg-blue-50 dark:bg-blue-950/30"
                                       }`}
                                     >
-                                      {isOcrAnalyzing ? "분석 중" : ocrResult ? "다시 분석" : "여권 분석"}
+                                      결과 보기
                                     </button>
-                                    {ocrResult && (
-                                      <button
-                                        type="button"
-                                        disabled={isOcrAnalyzing}
-                                        onClick={() => setShowOcrReview(true)}
-                                        className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
-                                          isOcrAnalyzing
-                                            ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
-                                            : "text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 bg-blue-50 dark:bg-blue-950/30"
-                                        }`}
-                                      >
-                                        결과 보기
-                                      </button>
-                                    )}
-                                    <button
-                                      type="button"
-                                      onClick={() => document.getElementById("passport-upload-input")?.click()}
-                                      className="text-[11px] font-bold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
-                                    >
-                                      변경
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={() => {
-                                        setPassportFile(null);
-                                        setOcrResult(null);
-                                        setShowOcrReview(false);
-                                        clearOcrTemporaryState();
-                                      }}
-                                      className="text-[11px] font-bold text-red-500 hover:text-red-600 dark:text-red-400 dark:hover:text-red-300 transition-colors"
-                                    >
-                                      삭제
-                                    </button>
-                                  </div>
+                                  )}
+                                  <button
+                                    type="button"
+                                    onClick={() => document.getElementById("passport-upload-input")?.click()}
+                                    className="text-[11px] font-bold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
+                                  >
+                                    변경
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setPassportFile(null);
+                                      setOcrResult(null);
+                                      setShowOcrReview(false);
+                                      clearOcrTemporaryState();
+                                    }}
+                                    className="text-[11px] font-bold text-red-500 hover:text-red-600 dark:text-red-400 dark:hover:text-red-300 transition-colors"
+                                  >
+                                    삭제
+                                  </button>
                                 </div>
-                                <p className="text-[10px] text-neutral-500 ml-1">
-                                  여권 이미지는 브라우저 안에서만 분석되며 외부 OCR 서버로 전송되지 않습니다.
-                                </p>
                               </div>
-                            )}
-                            
-                            
+                              <p className="text-[10px] text-neutral-500 ml-1">
+                                여권 이미지는 브라우저 안에서만 분석되며 외부 OCR 서버로 전송되지 않습니다.
+                              </p>
+                            </div>
                           </div>
                         )}
                       </div>
+
+                      {formData.customerType === "foreigner" ? (
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                            성명(한글)
+                          </label>
+                          <div className="relative">
+                            <User
+                              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
+                              size={16}
+                            />
+                            <input
+                              type="text"
+                              disabled={formData.isDeleted || isReadOnly}
+                              className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
+                              placeholder=""
+                              value={formData.customerNameKor || ""}
+                              onChange={(e) =>
+                                setFormData({
+                                  ...formData,
+                                  customerNameKor: e.target.value,
+                                })
+                              }
+                            />
+                          </div>
+                        </div>
+                      ) : (
+                        <div />
+                      )}
+
                       <div className="space-y-1.5">
                         <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
                           고객 연락처
@@ -5617,86 +5655,88 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         </div>
                       </div>
 
-                      <div className="space-y-1.5">
-                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
-                          생년월일
-                        </label>
-                        <div className="relative">
-                          <Baby
-                            className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
-                            size={16}
-                          />
-                          <DatePicker
-                            selected={parseDate(formData.customerBirthDate)}
-                            onChange={(date) =>
-                              setFormData({
-                                ...formData,
-                                customerBirthDate: date
-                                  ? format(date, "yyyy-MM-dd")
-                                  : "",
-                              })
-                            }
-                            disabled={formData.isDeleted || isReadOnly}
-                            dateFormat="yyyy-MM-dd"
-                            locale="ko"
-                            placeholderText="날짜 선택"
-                            showYearDropdown
-                            showMonthDropdown
-                            dropdownMode="select"
-                            yearDropdownItemNumber={100}
-                            scrollableYearDropdown
-                            className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
-                          />
+                      <div className="grid grid-cols-2 gap-4">
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                            생년월일
+                          </label>
+                          <div className="relative">
+                            <Baby
+                              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
+                              size={16}
+                            />
+                            <DatePicker
+                              selected={parseDate(formData.customerBirthDate)}
+                              onChange={(date) =>
+                                setFormData({
+                                  ...formData,
+                                  customerBirthDate: date
+                                    ? format(date, "yyyy-MM-dd")
+                                    : "",
+                                })
+                              }
+                              disabled={formData.isDeleted || isReadOnly}
+                              dateFormat="yyyy-MM-dd"
+                              locale="ko"
+                              placeholderText="날짜 선택"
+                              showYearDropdown
+                              showMonthDropdown
+                              dropdownMode="select"
+                              yearDropdownItemNumber={100}
+                              scrollableYearDropdown
+                              className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
+                            />
+                          </div>
                         </div>
-                      </div>
 
-                      <div className="space-y-1.5">
-                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
-                          성별
-                        </label>
-                        <div
-                          className={cn(
-                            "flex gap-2 p-1 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl h-[50px]",
-                            (formData.isDeleted || isReadOnly) &&
-                              "pointer-events-none opacity-80",
-                          )}
-                        >
-                          <button
-                            type="button"
-                            disabled={formData.isDeleted || isReadOnly}
-                            onClick={() =>
-                              setFormData({
-                                ...formData,
-                                customerGender: "male",
-                              })
-                            }
+                        <div className="space-y-1.5">
+                          <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                            성별
+                          </label>
+                          <div
                             className={cn(
-                              "flex-1 text-sm font-bold rounded-xl transition-all",
-                              formData.customerGender === "male"
-                                ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                                : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                              "flex gap-2 p-1 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl h-[50px]",
+                              (formData.isDeleted || isReadOnly) &&
+                                "pointer-events-none opacity-80",
                             )}
                           >
-                            남성
-                          </button>
-                          <button
-                            type="button"
-                            disabled={formData.isDeleted || isReadOnly}
-                            onClick={() =>
-                              setFormData({
-                                ...formData,
-                                customerGender: "female",
-                              })
-                            }
-                            className={cn(
-                              "flex-1 text-sm font-bold rounded-xl transition-all",
-                              formData.customerGender === "female"
-                                ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                                : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
-                            )}
-                          >
-                            여성
-                          </button>
+                            <button
+                              type="button"
+                              disabled={formData.isDeleted || isReadOnly}
+                              onClick={() =>
+                                setFormData({
+                                  ...formData,
+                                  customerGender: "male",
+                                })
+                              }
+                              className={cn(
+                                "flex-1 text-sm font-bold rounded-xl transition-all",
+                                formData.customerGender === "male"
+                                  ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                                  : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                              )}
+                            >
+                              남성
+                            </button>
+                            <button
+                              type="button"
+                              disabled={formData.isDeleted || isReadOnly}
+                              onClick={() =>
+                                setFormData({
+                                  ...formData,
+                                  customerGender: "female",
+                                })
+                              }
+                              className={cn(
+                                "flex-1 text-sm font-bold rounded-xl transition-all",
+                                formData.customerGender === "female"
+                                  ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                                  : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                              )}
+                            >
+                              여성
+                            </button>
+                          </div>
                         </div>
                       </div>
 

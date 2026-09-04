@@ -305,6 +305,7 @@ export interface JobSearchInfo {
 export interface Customer {
   id: string;
   name: string;
+  nameKor?: string;
   normalizedName?: string;
   type: 'domestic' | 'foreigner';
   registrationNumber?: string;
@@ -400,6 +401,7 @@ export interface Task {
   serialNumber: string;
   // Customer details directly in Task
   customerName: string;
+  customerNameKor?: string;
   customerContact: string;
   customerEmail?: string;
   customerBirthDate: string;

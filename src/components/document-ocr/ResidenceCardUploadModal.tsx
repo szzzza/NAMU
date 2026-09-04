@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from "react";
-import { X, Upload, FileText, CheckCircle2, AlertCircle, Loader2, ArrowLeft, RotateCw, Sparkles, Save, ChevronDown } from "lucide-react";
+import { X, Upload, FileText, CheckCircle2, AlertCircle, Loader2, ArrowLeft, RotateCw, RotateCcw, Sparkles, Save, ChevronDown } from "lucide-react";
 import { motion } from "motion/react";
 import { createPortal } from "react-dom";
 import { processAlienCardOcr, processAlienCardBackOcr } from "../../services/ocr/alienCardOcrService";
@@ -24,6 +24,84 @@ const REGION_LABELS: Record<string, string> = {
   stayPeriodTable: "체류기간",
   addressHistoryTable: "체류지",
 };
+
+function normalizeStringArray(items: any): string[] {
+  if (!items) return [];
+  if (typeof items === "string") {
+    return items.split("\n").map((s) => s.trim()).filter(Boolean);
+  }
+  if (!Array.isArray(items)) {
+    if (typeof items === "object") {
+      items = [items];
+    } else {
+      return [String(items)];
+    }
+  }
+  return items
+    .map((item) => {
+      if (item === null || item === undefined) return "";
+      if (typeof item === "string") return item.trim();
+      if (typeof item === "object") {
+        if ("permissionDate" in item || "stayExpiryDate" in item || "stayEndDate" in item) {
+          const parts = [];
+          if (item.permissionDate) parts.push(item.permissionDate);
+          if (item.stayExpiryDate || item.stayEndDate) parts.push(item.stayExpiryDate || item.stayEndDate);
+          if (item.signature) parts.push(`(${item.signature})`);
+          if (parts.length > 0) return parts.join(" ~ ");
+        }
+        if ("reportDate" in item || "address" in item) {
+          const parts = [];
+          if (item.reportDate) parts.push(item.reportDate);
+          if (item.address) parts.push(item.address);
+          if (item.signature) parts.push(`(${item.signature})`);
+          if (parts.length > 0) return parts.join(" ");
+        }
+        const vals = Object.values(item)
+          .filter((v) => v !== null && v !== undefined && typeof v !== "object")
+          .map(String);
+        return vals.join(" ");
+      }
+      return String(item);
+    })
+    .filter(Boolean);
+}
+
+function extractDateFromString(str: string): string {
+  if (!str) return "";
+  const matchSeparated = str.match(/(\d{4})[.\-\s]+(\d{1,2})[.\-\s]+(\d{1,2})/);
+  if (matchSeparated) {
+    const y = matchSeparated[1];
+    const m = matchSeparated[2].padStart(2, "0");
+    const d = matchSeparated[3].padStart(2, "0");
+    return `${y}-${m}-${d}`;
+  }
+  const match8Digits = str.match(/(\d{4})(\d{2})(\d{2})/);
+  if (match8Digits) {
+    return `${match8Digits[1]}-${match8Digits[2]}-${match8Digits[3]}`;
+  }
+  return "";
+}
+
+function parseStayPeriodStart(row: string | undefined): string {
+  if (!row) return "";
+  const parts = row.split("~");
+  return extractDateFromString(parts[0]);
+}
+
+function parseStayPeriodEnd(row: string | undefined): string {
+  if (!row) return "";
+  const parts = row.split("~");
+  const rightPart = parts[1] || parts[0];
+  return extractDateFromString(rightPart);
+}
+
+function extractAddressFromRow(row: string): string {
+  if (!row) return "";
+  let clean = row.trim();
+  clean = clean.replace(/^\d{4}[.\-\s]+[0-1]?\d[.\-\s]+[0-3]?\d[.\-\s]*(?:~[.\-\s]*(?:\d{4}[.\-\s]+[0-1]?\d[.\-\s]+[0-3]?\d[.\-\s]*)?)?/, "");
+  clean = clean.replace(/\s*\([^)]+\)\s*$/, "");
+  return clean.trim();
+}
 
 
 // Set PDFJS worker matching the installed major version for stability
@@ -51,13 +129,16 @@ export type ArcStatus =
 
 export interface OcrReviewFields {
   customerName: string;
+  customerNameKor?: string;
   customerBirthDate: string;
   nationality: string;
   registrationNumber: string;
   gender: string;
   visaType: string;
   issueDate: string;
+  stayStartDate: string;
   stayEndDate: string;
+  customerAddress: string;
   stayPeriodTable: string[];
   addressHistoryTable: string[];
 }
@@ -512,7 +593,10 @@ export function ResidenceCardUploadModal({
   const backInputRef = useRef<HTMLInputElement>(null);
   const previousActiveElementRef = useRef<HTMLElement | null>(null);
   
-  const [zoomedImage, setZoomedImage] = useState<{ url: string; side: "front" | "back" } | null>(null);
+  const [frontRotation, setFrontRotation] = useState<number>(270);
+  const [backRotation, setBackRotation] = useState<number>(270);
+  
+  const [zoomedImage, setZoomedImage] = useState<{ url: string; side: "front" | "back"; rotation?: number } | null>(null);
   const [showOcrOverlay, setShowOcrOverlay] = useState<boolean>(false);
   
   const [isSubmitting, setIsSubmitting] = useState(false);
@@ -530,11 +614,13 @@ export function ResidenceCardUploadModal({
     nationality: "",
     registrationNumber: "",
     gender: "",
-        visaType: "",
-        issueDate: "",
-        stayEndDate: "",
-        stayPeriodTable: [],
-        addressHistoryTable: [],
+    visaType: "",
+    issueDate: "",
+    stayStartDate: "",
+    stayEndDate: "",
+    customerAddress: "",
+    stayPeriodTable: [],
+    addressHistoryTable: [],
   });
   const [userEditedKeys, setUserEditedKeys] = useState<Record<string, boolean>>({});
   const [ocrDiagnostics, setOcrDiagnostics] = useState<Record<string, {
@@ -795,18 +881,21 @@ export function ResidenceCardUploadModal({
         }
 
         if (!isCropped) {
-          setFrontCropStatus("failed");
-          setFrontPdfError("등록증 영역 인식 실패");
-          setFrontPreview(null);
-          setFrontPreparedFile(null);
-          throw new Error("앞면 등록증 영역 인식 실패");
+          // If automatic perspective correction and edge detection fail,
+          // safely fall back to the original image blob instead of throwing an error.
+          finalBlob = blob;
+          isFallback = true;
         }
 
-        finalBlob = await normalizeResidenceCardDimensions(finalBlob, "front");
+        try {
+          finalBlob = await normalizeResidenceCardDimensions(finalBlob, "front");
+        } catch (e) {
+          console.warn("Dimension normalization skipped, using raw blob:", e);
+        }
 
         const createdUrl = URL.createObjectURL(finalBlob);
         setFrontPreview(createdUrl);
-        const prepared = new File([finalBlob], `${baseName}_cropped.png`, { type: "image/png" });
+        const prepared = new File([finalBlob], `${baseName}_prepared.png`, { type: "image/png" });
         setFrontPreparedFile(prepared);
         setFrontCropStatus(isFallback ? "fallback" : "success");
         setFrontPdfError(null);
@@ -871,18 +960,21 @@ export function ResidenceCardUploadModal({
         }
 
         if (!isCropped) {
-          setBackCropStatus("failed");
-          setBackPdfError("등록증 영역 인식 실패");
-          setBackPreview(null);
-          setBackPreparedFile(null);
-          throw new Error("뒷면 등록증 영역 인식 실패");
+          // If automatic perspective correction and edge detection fail,
+          // safely fall back to the original image blob instead of throwing an error.
+          finalBlob = blob;
+          isFallback = true;
         }
 
-        finalBlob = await normalizeResidenceCardDimensions(finalBlob, "back");
+        try {
+          finalBlob = await normalizeResidenceCardDimensions(finalBlob, "back");
+        } catch (e) {
+          console.warn("Dimension normalization skipped, using raw blob:", e);
+        }
 
         const createdUrl = URL.createObjectURL(finalBlob);
         setBackPreview(createdUrl);
-        const prepared = new File([finalBlob], `${baseName}_cropped.png`, { type: "image/png" });
+        const prepared = new File([finalBlob], `${baseName}_prepared.png`, { type: "image/png" });
         setBackPreparedFile(prepared);
         setBackCropStatus(isFallback ? "fallback" : "success");
         setBackPdfError(null);
@@ -1012,7 +1104,9 @@ export function ResidenceCardUploadModal({
         gender: "",
         visaType: "",
         issueDate: "",
+        stayStartDate: "",
         stayEndDate: "",
+        customerAddress: "",
         stayPeriodTable: [],
         addressHistoryTable: [],
       });
@@ -1050,7 +1144,9 @@ export function ResidenceCardUploadModal({
         gender: "",
         visaType: "",
         issueDate: "",
+        stayStartDate: "",
         stayEndDate: "",
+        customerAddress: "",
         stayPeriodTable: [],
         addressHistoryTable: [],
       });
@@ -1069,6 +1165,49 @@ export function ResidenceCardUploadModal({
       cleanupFieldPreviewUrls();
     }
   }, [isOpen, setFrontStatus, setBackStatus]);
+
+  // Body class toggle for hiding background floating widgets (e.g. messenger icon)
+  useEffect(() => {
+    if (isOpen) {
+      document.body.classList.add("ocr-modal-open");
+    } else {
+      document.body.classList.remove("ocr-modal-open");
+    }
+    return () => {
+      document.body.classList.remove("ocr-modal-open");
+    };
+  }, [isOpen]);
+
+  // Today OCR count tracking (Daily 1,500 Limit Deduction)
+  const DAILY_OCR_LIMIT = 1500;
+
+  const getTodayKey = () => {
+    const d = new Date();
+    return `namu_ocr_count_${d.getFullYear()}_${d.getMonth() + 1}_${d.getDate()}`;
+  };
+
+  const [todayOcrCount, setTodayOcrCount] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(getTodayKey());
+      return saved ? parseInt(saved, 10) : 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  const remainingOcrCount = Math.max(0, DAILY_OCR_LIMIT - todayOcrCount);
+
+  const incrementTodayOcrCount = () => {
+    setTodayOcrCount((prev) => {
+      const next = prev + 1;
+      try {
+        localStorage.setItem(getTodayKey(), next.toString());
+      } catch (e) {
+        console.warn("Failed to save OCR count to localStorage", e);
+      }
+      return next;
+    });
+  };
 
   // Lock and restore body overflow
   useEffect(() => {
@@ -1146,6 +1285,36 @@ export function ResidenceCardUploadModal({
     };
   }, [isOpen, frontFile, backFile, step, hasSaved, showConfirmClose, isSubmitting, frontStatus, backStatus, reviewedFields]);
 
+  // Auto-derive stayStartDate, stayEndDate, and customerAddress from table rows if not user-edited
+  useEffect(() => {
+    const hasStayPeriod = reviewedFields.stayPeriodTable && reviewedFields.stayPeriodTable.length > 0;
+    const derivedStart = hasStayPeriod ? parseStayPeriodStart(reviewedFields.stayPeriodTable[0]) : "";
+    const derivedEnd = hasStayPeriod ? parseStayPeriodEnd(reviewedFields.stayPeriodTable[reviewedFields.stayPeriodTable.length - 1]) : "";
+
+    const hasAddrHistory = reviewedFields.addressHistoryTable && reviewedFields.addressHistoryTable.length > 0;
+    const derivedAddr = hasAddrHistory ? extractAddressFromRow(reviewedFields.addressHistoryTable[reviewedFields.addressHistoryTable.length - 1]) : "";
+
+    setReviewedFields((prev) => {
+      const next = { ...prev };
+      let updated = false;
+
+      if (!userEditedKeys.stayStartDate && derivedStart && prev.stayStartDate !== derivedStart) {
+        next.stayStartDate = derivedStart;
+        updated = true;
+      }
+      if (!userEditedKeys.stayEndDate && derivedEnd && prev.stayEndDate !== derivedEnd) {
+        next.stayEndDate = derivedEnd;
+        updated = true;
+      }
+      if (!userEditedKeys.customerAddress && derivedAddr && prev.customerAddress !== derivedAddr) {
+        next.customerAddress = derivedAddr;
+        updated = true;
+      }
+
+      return updated ? next : prev;
+    });
+  }, [reviewedFields.stayPeriodTable, reviewedFields.addressHistoryTable, userEditedKeys]);
+
   const handleCardTypeChange = (type: "alien_registration_card_blue" | "overseas_korean_resident_card_yellow" | "permanent_resident_card_green") => {
     setCardType(type);
     
@@ -1168,11 +1337,13 @@ export function ResidenceCardUploadModal({
       nationality: "",
       registrationNumber: "",
       gender: "",
-        visaType: "",
-        issueDate: "",
-        stayEndDate: "",
-        stayPeriodTable: [],
-        addressHistoryTable: [],
+      visaType: "",
+      issueDate: "",
+      stayStartDate: "",
+      stayEndDate: "",
+      customerAddress: "",
+      stayPeriodTable: [],
+      addressHistoryTable: [],
     });
     setUserEditedKeys({});
     if (frontFile) setFrontStatus("not_started");
@@ -1214,7 +1385,9 @@ export function ResidenceCardUploadModal({
       gender: "",
       visaType: "",
       issueDate: "",
+      stayStartDate: "",
       stayEndDate: "",
+      customerAddress: "",
       stayPeriodTable: [],
       addressHistoryTable: [],
     });
@@ -3682,6 +3855,227 @@ export function ResidenceCardUploadModal({
       }
     }
   };
+
+  const handleSingleFileChange = (file: File) => {
+    setFrontFile(file);
+    setFrontStatus("not_started");
+    if (file.type.startsWith("image/")) {
+      setFrontPreview(URL.createObjectURL(file));
+    } else {
+      setFrontPreview("");
+    }
+    setReviewedFields({
+      customerName: "",
+      customerBirthDate: "",
+      nationality: "",
+      registrationNumber: "",
+      gender: "",
+      visaType: "",
+      issueDate: "",
+      stayStartDate: "",
+      stayEndDate: "",
+      customerAddress: "",
+      stayPeriodTable: [],
+      addressHistoryTable: [],
+    });
+    setUserEditedKeys({});
+
+    // 자동 AI OCR 즉시 실행
+    setTimeout(() => {
+      runFastGeminiOcrPipeline(file);
+    }, 100);
+  };
+
+  const runFastGeminiOcrPipeline = async (overrideFile?: File) => {
+    const primaryFile = overrideFile || frontFile;
+    const secondaryFile = overrideFile ? null : backFile;
+    if (!primaryFile && !secondaryFile) return;
+
+    setIsLocalOcrRunning(true);
+    setOcrStepText("💡등록증 분석 중..");
+    setOcrProgressVal(5);
+    incrementTodayOcrCount();
+
+    let progressInterval: any = null;
+
+    try {
+      let currentProgress = 5;
+      progressInterval = setInterval(() => {
+        if (currentProgress < 95) {
+          const stepSize = currentProgress < 50 ? 6 : currentProgress < 80 ? 3 : 1;
+          currentProgress = Math.min(95, currentProgress + stepSize);
+          setOcrProgressVal(currentProgress);
+        }
+      }, 150);
+
+      const compressAndOptimizeDataUrl = (dataUrl: string, maxDim = 1600, quality = 0.85): Promise<string> => {
+        return new Promise((resolve) => {
+          try {
+            const img = new Image();
+            img.onload = () => {
+              let width = img.width;
+              let height = img.height;
+              if (width > maxDim || height > maxDim) {
+                if (width > height) {
+                  height = Math.round((height * maxDim) / width);
+                  width = maxDim;
+                } else {
+                  width = Math.round((width * maxDim) / height);
+                  height = maxDim;
+                }
+              }
+              const canvas = document.createElement("canvas");
+              canvas.width = width;
+              canvas.height = height;
+              const ctx = canvas.getContext("2d");
+              if (!ctx) { resolve(dataUrl); return; }
+              ctx.drawImage(img, 0, 0, width, height);
+              resolve(canvas.toDataURL("image/jpeg", quality));
+            };
+            img.onerror = () => resolve(dataUrl);
+            img.src = dataUrl;
+          } catch (e) {
+            resolve(dataUrl);
+          }
+        });
+      };
+
+      const convertFileToDataUrl = async (file: File, page: number): Promise<string> => {
+        let baseDataUrl = "";
+        if (file.type === "application/pdf" || file.name.toLowerCase().endsWith(".pdf")) {
+          const { blob } = await renderPdfPageToBlob(file, page);
+          baseDataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as string);
+            reader.onerror = reject;
+            reader.readAsDataURL(blob);
+          });
+        } else {
+          baseDataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as string);
+            reader.onerror = reject;
+            reader.readAsDataURL(file);
+          });
+        }
+        return await compressAndOptimizeDataUrl(baseDataUrl, 1600, 0.85);
+      };
+
+      const createRotatedDataUrl = (dataUrl: string, degrees: number): Promise<string> => {
+        return new Promise((resolve) => {
+          try {
+            const img = new Image();
+            img.onload = () => {
+              const canvas = document.createElement("canvas");
+              if (degrees === 90 || degrees === 270) {
+                canvas.width = img.height;
+                canvas.height = img.width;
+              } else {
+                canvas.width = img.width;
+                canvas.height = img.height;
+              }
+              const ctx = canvas.getContext("2d");
+              if (!ctx) { resolve(dataUrl); return; }
+              ctx.translate(canvas.width / 2, canvas.height / 2);
+              ctx.rotate((degrees * Math.PI) / 180);
+              ctx.drawImage(img, -img.width / 2, -img.height / 2);
+              resolve(canvas.toDataURL("image/jpeg", 0.85));
+            };
+            img.onerror = () => resolve(dataUrl);
+            img.src = dataUrl;
+          } catch (e) {
+            resolve(dataUrl);
+          }
+        });
+      };
+
+      const rawFrontDataUrl = primaryFile ? await convertFileToDataUrl(primaryFile, frontPdfPage) : null;
+      const rawBackDataUrl = secondaryFile ? await convertFileToDataUrl(secondaryFile, backPdfPage) : null;
+
+      // Apply rotation if user selected a rotation angle
+      const frontDataUrl = (rawFrontDataUrl && frontRotation !== 0) ? await createRotatedDataUrl(rawFrontDataUrl, frontRotation) : rawFrontDataUrl;
+      const frontDataUrlRotated = null; // Removed always-rotated 270 deg version to double the API performance
+      const backDataUrl = (rawBackDataUrl && backRotation !== 0) ? await createRotatedDataUrl(rawBackDataUrl, backRotation) : rawBackDataUrl;
+      const backDataUrlRotated = null; // Removed always-rotated 270 deg version to double the API performance
+
+      const res = await fetch("/api/ocr/recognize-card-engine", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          frontDataUrl,
+          frontDataUrlRotated,
+          backDataUrl,
+          backDataUrlRotated,
+          cardType,
+        }),
+      });
+
+      const data = await res.json();
+      if (!data.success) {
+        throw new Error(data.error || "초고속 OCR 처리 실패");
+      }
+
+      const result = data.data || {};
+
+      let cleanRegNum = (result.registrationNumber || "").replace(/[^0-9A-Za-z-]/g, "").toUpperCase();
+      if (/^\d{13}$/.test(cleanRegNum)) {
+        cleanRegNum = `${cleanRegNum.slice(0, 6)}-${cleanRegNum.slice(6)}`;
+      }
+
+      let cleanBirth = (result.birthDate || "").replace(/[^0-9.-]/g, "").replace(/\./g, "-");
+      if (/^\d{8}$/.test(cleanBirth)) {
+        cleanBirth = `${cleanBirth.slice(0, 4)}-${cleanBirth.slice(4, 6)}-${cleanBirth.slice(6, 8)}`;
+      } else if (!cleanBirth && /^\d{6}-\d{7}$/.test(cleanRegNum)) {
+        const yymmdd = cleanRegNum.slice(0, 6);
+        const yy = parseInt(yymmdd.slice(0, 2), 10);
+        const mm = yymmdd.slice(2, 4);
+        const dd = yymmdd.slice(4, 6);
+        const seventh = cleanRegNum.charAt(7);
+        const century = ["1", "2", "5", "6"].includes(seventh) ? "19" : "20";
+        cleanBirth = `${century}${yymmdd.slice(0, 2)}-${mm}-${dd}`;
+      }
+
+      let genderVal = result.gender || "";
+      if (genderVal === "M" || genderVal === "남") genderVal = "남성";
+      else if (genderVal === "F" || genderVal === "여") genderVal = "여성";
+
+      const normalizedStay = normalizeStringArray(result.stayPeriodTable);
+      const normalizedAddr = normalizeStringArray(result.addressHistoryTable);
+
+      setReviewedFields((prev) => ({
+        ...prev,
+        customerName: result.fullName || prev.customerName || "",
+        customerNameKor: result.fullNameKor || prev.customerNameKor || "",
+        customerBirthDate: cleanBirth || prev.customerBirthDate || "",
+        nationality: result.nationality || prev.nationality || "",
+        registrationNumber: cleanRegNum || prev.registrationNumber || "",
+        gender: genderVal || prev.gender || "",
+        visaType: result.visaType || prev.visaType || "",
+        issueDate: (result.issueDate || "").replace(/\./g, "-") || prev.issueDate || "",
+        stayEndDate: (result.stayExpiryDate || result.stayEndDate || "").replace(/\./g, "-") || prev.stayEndDate || "",
+        stayPeriodTable: normalizedStay.length > 0 ? normalizedStay : prev.stayPeriodTable,
+        addressHistoryTable: normalizedAddr.length > 0 ? normalizedAddr : prev.addressHistoryTable,
+      }));
+
+      const hasFrontData = !!(result.hasFront || result.fullName || result.registrationNumber || result.visaType);
+      const hasBackData = !!(result.hasBack || result.stayEndDate || (result.stayPeriodTable && result.stayPeriodTable.length > 0) || (result.addressHistoryTable && result.addressHistoryTable.length > 0));
+
+      if (frontFile || hasFrontData) setFrontStatus("success");
+      if (backFile || hasBackData) setBackStatus("success");
+
+      if (progressInterval) clearInterval(progressInterval);
+      setOcrProgressVal(100);
+      setStep("review");
+    } catch (err: any) {
+      if (progressInterval) clearInterval(progressInterval);
+      console.warn("Fast Gemini Card OCR error:", err);
+      alert("AI 신분증 분석 중 오류가 발생했습니다: " + (err?.message || "서버 응답 오류"));
+    } finally {
+      if (progressInterval) clearInterval(progressInterval);
+      setIsLocalOcrRunning(false);
+    }
+  };
+
   const resolveFileToSave = async (side: "front" | "back"): Promise<File | null> => {
     const file = side === "front" ? frontFile : backFile;
     if (!file) return null;
@@ -3927,8 +4321,12 @@ export function ResidenceCardUploadModal({
     return "인식 기능 준비 중";
   };
 
-  const getFieldWarning = (key: keyof OcrReviewFields, value: string): string | null => {
-    if (!value || value.trim() === "") {
+  const getFieldWarning = (key: keyof OcrReviewFields, value: string | undefined): string | null => {
+    const val = value || "";
+    if (!val || val.trim() === "") {
+      if (key === "customerAddress" || key === "stayStartDate" || key === "customerNameKor") {
+        return null;
+      }
       return "필수 입력 항목입니다.";
     }
     if (key === "customerBirthDate") {
@@ -4304,10 +4702,11 @@ export function ResidenceCardUploadModal({
           >
             <Upload className="w-6 h-6 text-neutral-400 mb-2" />
             <p className="text-xs font-bold text-neutral-700 dark:text-neutral-300">
-              {sideLabel} 파일 선택
+              {sideLabel} 파일 선택 (사진, PDF)
             </p>
-            <p className="text-[10px] text-neutral-400 dark:text-neutral-500 mt-1">
-              이미지 혹은 PDF
+            <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-1 text-center leading-tight">
+              PNG, JPG, WEBP 및 PDF 업로드 가능<br />
+              <span className="text-emerald-600 dark:text-emerald-400 font-medium">※ 한 파일에 앞/뒷면 동시 존재 시 자동 구분 인식</span>
             </p>
           </div>
         )}
@@ -4354,9 +4753,16 @@ export function ResidenceCardUploadModal({
 
         {/* Header */}
         <div className="p-5 border-b border-neutral-100 dark:border-neutral-800 flex justify-between items-center bg-neutral-50 dark:bg-neutral-900/50">
-          <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
-            외국인 등록증 업로드 {step === "review" && "· 정보 검토"}
-          </h2>
+          <div className="flex items-center gap-3">
+            <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
+              외국인등록증 {step === "review" && "· 정보 검토"}
+            </h2>
+            {/* 실시간 잔여 OCR 횟수 표기 배지 */}
+            <div className="flex items-center gap-1.5 px-3 py-1 bg-emerald-500/10 dark:bg-emerald-950/40 border border-emerald-500/20 dark:border-emerald-800/60 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 shadow-xs">
+              <Sparkles size={14} className="text-emerald-500 fill-emerald-500" />
+              <span>OCR: <strong className="text-emerald-600 dark:text-emerald-400 font-black">{remainingOcrCount.toLocaleString()}회</strong></span>
+            </div>
+          </div>
           <button 
             type="button"
             onClick={() => requestClose("close_button")} 
@@ -4422,10 +4828,94 @@ export function ResidenceCardUploadModal({
                 </div>
               </div>
 
-              {/* Slots Container */}
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {renderFileSlot("front", frontFile, setFrontFile, frontInputRef, frontStatus, setFrontStatus)}
-                {renderFileSlot("back", backFile, setBackFile, backInputRef, backStatus, setBackStatus)}
+              {/* Single File Upload Area */}
+              <div className="w-full">
+                <input
+                  type="file"
+                  ref={frontInputRef}
+                  onChange={(e) => {
+                    const selected = e.target.files?.[0];
+                    if (selected) handleSingleFileChange(selected);
+                  }}
+                  accept="image/*,application/pdf"
+                  className="hidden"
+                />
+
+                {frontFile ? (
+                  <div className="border border-neutral-200 dark:border-neutral-700 rounded-2xl p-5 bg-neutral-50/50 dark:bg-neutral-800/30 flex flex-col gap-4">
+                    <div className="flex items-center justify-between">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <div className="p-3 bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 rounded-xl shrink-0">
+                          <FileText className="w-6 h-6" />
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-sm font-bold text-neutral-800 dark:text-neutral-200 truncate" title={frontFile.name}>
+                            {frontFile.name}
+                          </p>
+                          <p className="text-xs text-neutral-400 mt-0.5">
+                            {(frontFile.size / 1024).toFixed(1)} KB
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => frontInputRef.current?.click()}
+                          className="px-3 py-1.5 text-xs font-semibold text-neutral-700 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700"
+                        >
+                          변경
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setFrontFile(null);
+                            setFrontPreview("");
+                          }}
+                          className="px-3 py-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 rounded-lg hover:bg-rose-100 dark:hover:bg-rose-950/40"
+                        >
+                          삭제
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex items-center justify-between p-3.5 bg-blue-50/80 dark:bg-blue-950/30 border border-blue-200/60 dark:border-blue-900/40 rounded-xl text-xs text-blue-800 dark:text-blue-300">
+                      <span className="flex items-center gap-1.5 font-bold">
+                        <Sparkles className="w-4 h-4 text-amber-500 fill-amber-500 animate-pulse" />
+                        업로드 완료 · AI 자동 분석이 진행됩니다
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => runFastGeminiOcrPipeline(frontFile)}
+                        disabled={isLocalOcrRunning}
+                        className="px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-lg transition shadow-xs cursor-pointer disabled:opacity-50"
+                      >
+                        {isLocalOcrRunning ? "AI 분석 중..." : "⚡ AI 분석 시작"}
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <div
+                    onClick={() => frontInputRef.current?.click()}
+                    onDragOver={(e) => e.preventDefault()}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      const dropped = e.dataTransfer.files?.[0];
+                      if (dropped) handleSingleFileChange(dropped);
+                    }}
+                    className="border-2 border-dashed border-neutral-200 dark:border-neutral-700 hover:border-blue-500 hover:bg-blue-50/20 dark:hover:bg-blue-950/10 rounded-2xl p-10 flex flex-col items-center justify-center cursor-pointer transition-all text-center group"
+                  >
+                    <div className="p-4 bg-neutral-100 dark:bg-neutral-800 group-hover:bg-blue-100 dark:group-hover:bg-blue-950/50 rounded-2xl mb-3 transition-colors">
+                      <Upload className="w-8 h-8 text-neutral-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors" />
+                    </div>
+                    <p className="text-sm font-bold text-neutral-800 dark:text-neutral-200">
+                      등록증 파일 선택 또는 드래그 앤 드롭
+                    </p>
+                    <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-2 max-w-sm leading-relaxed">
+                      PNG, JPG, WEBP 및 PDF 파일 지원<br />
+                      <span className="text-blue-600 dark:text-blue-400 font-semibold">※ 업로드 시 초고속 AI가 신분증 정보를 자동으로 즉시 인식합니다.</span>
+                    </p>
+                  </div>
+                )}
               </div>
             </div>
           ) : (
@@ -4439,8 +4929,30 @@ export function ResidenceCardUploadModal({
                 
                 {frontFile && (
                   <div className="border border-neutral-200 dark:border-neutral-800 rounded-xl p-3 bg-neutral-50/50 dark:bg-neutral-800/30">
-                    <span className="text-[10px] uppercase font-bold text-neutral-400">앞면</span>
-                    <div className="mt-1 aspect-[1.586/1] bg-neutral-100 dark:bg-neutral-800 rounded-lg overflow-hidden flex flex-col items-center justify-center border border-neutral-200/50 relative p-2">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[10px] uppercase font-bold text-neutral-400">등록증 이미지</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setFrontRotation((prev) => (prev + 270) % 360)}
+                          className="px-2 py-0.5 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg transition-colors flex items-center gap-1"
+                          title="반시계방향 90° 회전"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>↺ 90°</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setFrontRotation((prev) => (prev + 90) % 360)}
+                          className="px-2 py-0.5 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg transition-colors flex items-center gap-1"
+                          title="시계방향 90° 회전"
+                        >
+                          <RotateCw className="w-3 h-3" />
+                          <span>↻ 90°</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mt-1 min-h-[220px] max-h-[360px] bg-neutral-100 dark:bg-neutral-800 rounded-lg overflow-hidden flex flex-col items-center justify-center border border-neutral-200/50 relative p-2">
                       {frontPdfLoading ? (
                         <div className="flex flex-col items-center justify-center text-center space-y-2 p-4">
                           <Loader2 className="w-6 h-6 text-blue-600 animate-spin" />
@@ -4456,8 +4968,9 @@ export function ResidenceCardUploadModal({
                           referrerPolicy="no-referrer" 
                           src={frontPreview} 
                           alt="Front Card" 
-                          className="w-full h-full object-contain animate-none cursor-pointer hover:opacity-90 transition-opacity"
-                          onClick={() => setZoomedImage({ url: frontPreview, side: "front" })}
+                          style={{ transform: `rotate(${frontRotation}deg)` }}
+                          className="max-w-full max-h-[340px] object-contain animate-none cursor-pointer hover:opacity-90 transition-transform duration-200"
+                          onClick={() => setZoomedImage({ url: frontPreview, side: "front", rotation: frontRotation })}
                         />
                       ) : (
                         <FileText className="w-8 h-8 text-neutral-400" />
@@ -4531,8 +5044,30 @@ export function ResidenceCardUploadModal({
 
                 {backFile && (
                   <div className="border border-neutral-200 dark:border-neutral-800 rounded-xl p-3 bg-neutral-50/50 dark:bg-neutral-800/30">
-                    <span className="text-[10px] uppercase font-bold text-neutral-400">뒷면</span>
-                    <div className="mt-1 aspect-[1.586/1] bg-neutral-100 dark:bg-neutral-800 rounded-lg overflow-hidden flex flex-col items-center justify-center border border-neutral-200/50 relative p-2">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[10px] uppercase font-bold text-neutral-400">뒷면</span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => setBackRotation((prev) => (prev + 270) % 360)}
+                          className="px-2 py-0.5 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg transition-colors flex items-center gap-1"
+                          title="반시계방향 90° 회전"
+                        >
+                          <RotateCcw className="w-3 h-3" />
+                          <span>↺ 90°</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setBackRotation((prev) => (prev + 90) % 360)}
+                          className="px-2 py-0.5 text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg transition-colors flex items-center gap-1"
+                          title="시계방향 90° 회전"
+                        >
+                          <RotateCw className="w-3 h-3" />
+                          <span>↻ 90°</span>
+                        </button>
+                      </div>
+                    </div>
+                    <div className="mt-1 min-h-[220px] max-h-[360px] bg-neutral-100 dark:bg-neutral-800 rounded-lg overflow-hidden flex flex-col items-center justify-center border border-neutral-200/50 relative p-2">
                       {backPdfLoading ? (
                         <div className="flex flex-col items-center justify-center text-center space-y-2 p-4">
                           <Loader2 className="w-6 h-6 text-blue-600 animate-spin" />
@@ -4548,8 +5083,9 @@ export function ResidenceCardUploadModal({
                           referrerPolicy="no-referrer" 
                           src={backPreview} 
                           alt="Back Card" 
-                          className="w-full h-full object-contain animate-none cursor-pointer hover:opacity-90 transition-opacity"
-                          onClick={() => setZoomedImage({ url: backPreview, side: "back" })}
+                          style={{ transform: `rotate(${backRotation}deg)` }}
+                          className="max-w-full max-h-[340px] object-contain animate-none cursor-pointer hover:opacity-90 transition-transform duration-200"
+                          onClick={() => setZoomedImage({ url: backPreview, side: "back", rotation: backRotation })}
                         />
                       ) : (
                         <FileText className="w-8 h-8 text-neutral-400" />
@@ -4633,16 +5169,19 @@ export function ResidenceCardUploadModal({
                 
                 <div className="space-y-3 p-4 bg-neutral-50 dark:bg-neutral-800/30 border border-neutral-200/60 dark:border-neutral-800 rounded-2xl">
                   {[
-                    { key: "customerName" as const, label: "성명" },
+                    { key: "customerName" as const, label: "성명(영문)" },
+                    { key: "customerNameKor" as const, label: "성명(한글)" },
                     { key: "customerBirthDate" as const, label: "생년월일" },
-                    { key: "nationality" as const, label: "국적 (3글자)" },
+                    { key: "nationality" as const, label: "국적" },
                     { key: "registrationNumber" as const, label: "외국인등록번호" },
                     { key: "gender" as const, label: "성별" },
                     { key: "visaType" as const, label: "체류자격" },
                     { key: "issueDate" as const, label: "발급일자" },
-                    { key: "stayEndDate" as const, label: "체류만료일" }
+                    { key: "stayStartDate" as const, label: "체류시작일" },
+                    { key: "stayEndDate" as const, label: "체류만료일" },
+                    { key: "customerAddress" as const, label: "체류지 주소" }
                   ].map(field => {
-                    const value = reviewedFields[field.key];
+                    const value = reviewedFields[field.key] || "";
                     const warning = getFieldWarning(field.key, value);
                     return (
                       <div key={field.key} className="space-y-1">
@@ -5484,32 +6023,27 @@ export function ResidenceCardUploadModal({
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => handleOcrClick(false)}
-                  disabled={(!frontFile && !backFile) || isSubmitting || prepOcrState === "recognizing" || frontPdfLoading || backPdfLoading}
-                  className="px-5 py-2.5 text-sm font-bold text-neutral-700 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-700 disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors animate-none"
+                  onClick={() => runFastGeminiOcrPipeline()}
+                  disabled={(!frontFile && !backFile) || isSubmitting || isLocalOcrRunning || prepOcrState === "recognizing" || frontPdfLoading || backPdfLoading}
+                  className="px-5 py-2.5 text-sm font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 rounded-xl disabled:opacity-50 inline-flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
                 >
-                  {prepOcrState === "preparing" ? (
+                  {isLocalOcrRunning ? (
                     <>
-                      <Loader2 size={16} className="text-amber-500 animate-spin" />
-                      이미지 준비 중
-                    </>
-                  ) : prepOcrState === "recognizing" ? (
-                    <>
-                      <Loader2 size={16} className="text-blue-600 animate-spin" />
-                      인식 중...
+                      <Loader2 size={16} className="animate-spin text-white" />
+                      <span>AI 분석 중...</span>
                     </>
                   ) : (
                     <>
-                      <Sparkles size={16} className="text-amber-500" />
-                      인식
+                      <Sparkles size={16} className="text-amber-300 fill-amber-300" />
+                      <span>⚡ 초고속 AI OCR 분석</span>
                     </>
                   )}
                 </button>
                 <button
                   type="button"
                   onClick={handleSelectionSave}
-                  disabled={(!frontFile && !backFile) || isSubmitting || prepOcrState === "recognizing" || frontPdfLoading || backPdfLoading}
-                  className="px-6 py-2.5 text-sm font-bold text-white bg-blue-600 rounded-xl hover:bg-blue-700 disabled:opacity-50 shadow-sm inline-flex items-center gap-1.5 transition-colors"
+                  disabled={(!frontFile && !backFile) || isSubmitting || isLocalOcrRunning || prepOcrState === "recognizing" || frontPdfLoading || backPdfLoading}
+                  className="px-6 py-2.5 text-sm font-bold text-neutral-700 dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-xl disabled:opacity-50 shadow-xs inline-flex items-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Save size={16} />
                   저장
@@ -5532,12 +6066,12 @@ export function ResidenceCardUploadModal({
               <div className="flex gap-2">
                 <button
                   type="button"
-                  onClick={() => handleOcrClick(true)}
-                  disabled={isSubmitting}
-                  className="px-4 py-2.5 text-sm font-bold text-neutral-700 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-700 inline-flex items-center gap-1.5 transition-colors"
+                  onClick={() => runFastGeminiOcrPipeline()}
+                  disabled={isSubmitting || isLocalOcrRunning}
+                  className="px-4 py-2.5 text-sm font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 rounded-xl inline-flex items-center gap-1.5 shadow-sm transition-all cursor-pointer disabled:opacity-50"
                 >
-                  <RotateCw size={16} />
-                  다시 인식
+                  <RotateCw size={16} className={isLocalOcrRunning ? "animate-spin" : ""} />
+                  <span>⚡ AI 다시 인식</span>
                 </button>
                 <button
                   type="button"
@@ -5703,9 +6237,9 @@ export function ResidenceCardUploadModal({
           className="fixed inset-0 z-[400] bg-black/90 flex flex-col items-center justify-center p-4"
           onClick={() => setZoomedImage(null)}
         >
-          {/* Overlay Toggle Control */}
+          {/* Overlay & Rotation Toggle Controls */}
           <div 
-            className="absolute top-4 left-4 z-20 bg-neutral-900/80 backdrop-blur-md border border-neutral-700/50 rounded-xl px-4 py-2 flex items-center gap-3 shadow-2xl"
+            className="absolute top-4 left-4 z-20 bg-neutral-900/80 backdrop-blur-md border border-neutral-700/50 rounded-xl px-4 py-2 flex items-center gap-4 shadow-2xl"
             onClick={(e) => e.stopPropagation()}
           >
             <label className="flex items-center gap-2 cursor-pointer">
@@ -5719,10 +6253,39 @@ export function ResidenceCardUploadModal({
                 OCR 인식 영역 표시
               </span>
             </label>
+
+            <div className="h-4 w-px bg-neutral-700" />
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  if (zoomedImage.side === "front") setFrontRotation((prev) => (prev + 270) % 360);
+                  else setBackRotation((prev) => (prev + 270) % 360);
+                  setZoomedImage((prev) => prev ? { ...prev, rotation: ((prev.rotation || 0) + 270) % 360 } : null);
+                }}
+                className="px-2.5 py-1 text-xs font-semibold text-neutral-200 hover:bg-neutral-800 rounded-lg flex items-center gap-1 transition"
+              >
+                <RotateCcw className="w-3.5 h-3.5" />
+                <span>↺ 90° 회전</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (zoomedImage.side === "front") setFrontRotation((prev) => (prev + 90) % 360);
+                  else setBackRotation((prev) => (prev + 90) % 360);
+                  setZoomedImage((prev) => prev ? { ...prev, rotation: ((prev.rotation || 0) + 90) % 360 } : null);
+                }}
+                className="px-2.5 py-1 text-xs font-semibold text-neutral-200 hover:bg-neutral-800 rounded-lg flex items-center gap-1 transition"
+              >
+                <RotateCw className="w-3.5 h-3.5" />
+                <span>↻ 90° 회전</span>
+              </button>
+            </div>
           </div>
 
           <div 
-            className="relative w-full h-full flex items-center justify-center"
+            className="relative w-full h-full flex items-center justify-center p-8"
             onClick={(e) => e.stopPropagation()}
           >
             <button
@@ -5737,7 +6300,8 @@ export function ResidenceCardUploadModal({
               <img 
                 src={zoomedImage.url} 
                 alt="Zoomed Preview" 
-                className="max-w-full max-h-full object-contain select-none"
+                style={{ transform: `rotate(${zoomedImage.rotation ?? (zoomedImage.side === "front" ? frontRotation : backRotation)}deg)` }}
+                className="max-w-[85vw] max-h-[80vh] object-contain select-none transition-transform duration-200"
                 referrerPolicy="no-referrer"
               />
               {showOcrOverlay && getResidenceRegions(

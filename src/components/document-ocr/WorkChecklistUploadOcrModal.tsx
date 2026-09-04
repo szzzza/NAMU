@@ -226,6 +226,49 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
     return null;
   };
 
+  // Body class toggle for hiding background floating widgets (e.g. messenger icon)
+  useEffect(() => {
+    if (isOpen) {
+      document.body.classList.add("ocr-modal-open");
+    } else {
+      document.body.classList.remove("ocr-modal-open");
+    }
+    return () => {
+      document.body.classList.remove("ocr-modal-open");
+    };
+  }, [isOpen]);
+
+  // Today OCR count tracking (Daily 1,500 Limit Deduction)
+  const DAILY_OCR_LIMIT = 1500;
+
+  const getTodayKey = () => {
+    const d = new Date();
+    return `namu_ocr_count_${d.getFullYear()}_${d.getMonth() + 1}_${d.getDate()}`;
+  };
+
+  const [todayOcrCount, setTodayOcrCount] = useState<number>(() => {
+    try {
+      const saved = localStorage.getItem(getTodayKey());
+      return saved ? parseInt(saved, 10) : 0;
+    } catch {
+      return 0;
+    }
+  });
+
+  const remainingOcrCount = Math.max(0, DAILY_OCR_LIMIT - todayOcrCount);
+
+  const incrementTodayOcrCount = () => {
+    setTodayOcrCount((prev) => {
+      const next = prev + 1;
+      try {
+        localStorage.setItem(getTodayKey(), next.toString());
+      } catch (e) {
+        console.warn("Failed to save OCR count to localStorage", e);
+      }
+      return next;
+    });
+  };
+
   // Image & File states
   const [selectedFile, setSelectedFile] = useState<File | null>(initialFile || null);
   const [imageSrc, setImageSrc] = useState<string | null>(null);
@@ -510,6 +553,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         setOcrStage("complete");
         setOcrStageMessage("Gemini 3.7 Flash 정밀 AI 판독 완료!");
         setRecognitionProgress(100);
+        incrementTodayOcrCount();
       } else {
         // Multi-Engine Server API Endpoint
         const response = await fetch("/api/ocr/recognize-checklist-engine", {
@@ -598,6 +642,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         setOcrStage("complete");
         setOcrStageMessage(`${resData.engineName || engineMode} 판독 완료!`);
         setRecognitionProgress(100);
+        incrementTodayOcrCount();
       }
     } catch (err: any) {
       console.error(`[Checklist OCR Error - Mode: ${engineMode}]`, err);
@@ -785,7 +830,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
 
   return (
     <div className={cn(
-      "fixed inset-0 z-50 flex items-center justify-center bg-black/70 backdrop-blur-md overflow-hidden animate-in fade-in duration-200",
+      "fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md overflow-hidden animate-in fade-in duration-200",
       isMaximized ? "p-0" : "p-2 sm:p-4"
     )}>
       <div className={cn(
@@ -838,7 +883,13 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         </div>
 
         {/* OCR Engine Selection Bar */}
-        <div className="px-6 py-2 bg-neutral-100/90 dark:bg-neutral-800/80 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-end gap-3 shrink-0">
+        <div className="px-6 py-2 bg-neutral-100/90 dark:bg-neutral-800/80 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
+
+          {/* 실시간 잔여 OCR 횟수 표기 배지 */}
+          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/10 dark:bg-emerald-950/40 border border-emerald-500/20 dark:border-emerald-800/60 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 shadow-xs">
+            <Sparkles size={14} className="text-emerald-500 fill-emerald-500" />
+            <span>OCR: <strong className="text-emerald-600 dark:text-emerald-400 font-black">{remainingOcrCount.toLocaleString()}회</strong></span>
+          </div>
 
           {/* OCR Model Dropdown Selector & Re-recognize Button */}
           <div className="flex items-center gap-2 shrink-0">
@@ -915,11 +966,11 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
               구직자 체크리스트 서식 이미지 업로드
             </h3>
             <p className="text-sm text-neutral-500 dark:text-neutral-400 max-w-md mb-6 leading-relaxed">
-              체크리스트 스캔본 또는 촬영 이미지(JPG, PNG, WEBP)를 이곳으로 드래그하거나 클릭하여 선택하세요.
+              체크리스트 스캔본 또는 촬영 이미지(JPG, PNG, WEBP)를<br />이곳으로 드래그하거나 클릭하여 선택하세요.
             </p>
             <div className="flex items-center gap-2 px-4 py-2 rounded-xl bg-amber-500 text-white font-bold text-xs shadow-md hover:bg-amber-600 transition-all">
               <Upload size={15} />
-              파일 선택하여 즉시 분석 시작
+              파일 선택
             </div>
           </div>
         ) : (
@@ -1073,7 +1124,13 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                   </div>
 
                   <h4 className="text-base font-extrabold text-white mb-1">
-                    Gemini Vision 3.7 AI 서식 일괄 판독
+                    {selectedEngine === "ai_lite"
+                      ? "Gemini Flash 초고속 AI 서식 판독"
+                      : selectedEngine === "google_drive"
+                      ? "Google Drive 정밀 OCR 서식 분석"
+                      : selectedEngine === "fast_vision"
+                      ? "Google Cloud Vision 초고속 판독"
+                      : "Gemini 3.7 Flash AI 서식 일괄 판독"}
                   </h4>
                   <p className="text-xs text-amber-300 font-medium mb-6">
                     {ocrStageMessage}
