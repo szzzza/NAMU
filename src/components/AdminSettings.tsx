@@ -6223,7 +6223,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               : "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-400",
                         )}
                       >
-                        행정사
+                        {user.role === "admin"
+                          ? "Admin"
+                          : user.role === "manager"
+                            ? "관리자"
+                            : "사원"}
                       </span>
                     </td>
                     <td className="py-4 px-4 text-right">
@@ -8429,10 +8433,10 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           )}
                         >
                           {role === "admin"
-                            ? "행정사 (대표)"
+                            ? "Admin"
                             : role === "manager"
-                              ? "행정사 (관리자)"
-                              : "행정사 (사원)"}
+                              ? "관리자"
+                              : "사원"}
                         </button>
                       ),
                     )}
@@ -8514,10 +8518,10 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                         )}
                       >
                         {role === "admin"
-                          ? "행정사 (대표)"
+                          ? "Admin"
                           : role === "manager"
-                            ? "행정사 (관리자)"
-                            : "행정사 (사원)"}
+                            ? "관리자"
+                            : "사원"}
                       </button>
                     ))}
                   </div>

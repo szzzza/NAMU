@@ -914,9 +914,6 @@ export default function App() {
               {isSidebarOpen && (
                 <div className="flex-1 min-w-0 text-left">
                   <p className="text-sm font-bold truncate dark:text-white">{profile?.displayName}</p>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
-                    행정사
-                  </p>
                 </div>
               )}
             </button>
