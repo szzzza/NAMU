@@ -1116,80 +1116,16 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                 </div>
               </div>
 
-              {/* 4-Stage Stepper Progress Overlay during recognition */}
+              {/* Progress Overlay during recognition */}
               {isRecognizing && (
                 <div className="absolute inset-0 bg-neutral-950/85 backdrop-blur-sm flex flex-col items-center justify-center p-6 z-30 text-white select-none animate-in fade-in duration-200">
                   <div className="w-14 h-14 rounded-2xl bg-amber-500/20 text-amber-400 flex items-center justify-center mb-4 border border-amber-500/30 shadow-lg shadow-amber-500/10">
                     <Loader2 size={32} className="animate-spin text-amber-400" />
                   </div>
 
-                  <h4 className="text-lg font-extrabold text-white mb-1.5 flex items-center gap-1.5">
+                  <h4 className="text-lg font-extrabold text-white flex items-center gap-1.5">
                     💡 체크리스트 분석 중...
                   </h4>
-                  <p className="text-xs text-amber-300 font-medium mb-6">
-                    {ocrStageMessage || "서식 항목을 분석하고 있습니다..."}
-                  </p>
-
-                  {/* 4-Stage Stepper Pills */}
-                  <div className="flex items-center gap-1.5 mb-6 max-w-md w-full justify-between px-2">
-                    {[
-                      { key: "preparing", label: "이미지 준비", step: 1 },
-                      { key: "analyzing", label: "AI 분석", step: 2 },
-                      { key: "mapping", label: "필드 매핑", step: 3 },
-                      { key: "complete", label: "완료", step: 4 },
-                    ].map((st, idx) => {
-                      const isDone =
-                        (ocrStage === "analyzing" && st.step < 2) ||
-                        (ocrStage === "mapping" && st.step < 3) ||
-                        (ocrStage === "complete" && st.step <= 4);
-                      const isCurrent = ocrStage === st.key;
-
-                      return (
-                        <React.Fragment key={st.key}>
-                          <div className="flex flex-col items-center gap-1">
-                            <div
-                              className={cn(
-                                "w-7 h-7 rounded-full flex items-center justify-center font-bold text-xs transition-all",
-                                isDone
-                                  ? "bg-emerald-500 text-white shadow-md shadow-emerald-500/30"
-                                  : isCurrent
-                                  ? "bg-amber-500 text-white ring-4 ring-amber-500/20 animate-pulse shadow-md shadow-amber-500/30"
-                                  : "bg-neutral-800 text-neutral-500 border border-neutral-700"
-                              )}
-                            >
-                              {isDone ? <Check size={14} strokeWidth={3} /> : st.step}
-                            </div>
-                            <span
-                              className={cn(
-                                "text-[10px] font-bold whitespace-nowrap",
-                                isCurrent || isDone ? "text-amber-300" : "text-neutral-500"
-                              )}
-                            >
-                              {st.label}
-                            </span>
-                          </div>
-                          {idx < 3 && (
-                            <div
-                              className={cn(
-                                "flex-1 h-1 rounded-full transition-all mx-1 mb-4",
-                                isDone ? "bg-emerald-500" : "bg-neutral-800"
-                              )}
-                            />
-                          )}
-                        </React.Fragment>
-                      );
-                    })}
-                  </div>
-
-                  <div className="w-72 bg-neutral-800 rounded-full h-2 overflow-hidden border border-neutral-700">
-                    <div
-                      className="bg-gradient-to-r from-amber-500 to-emerald-400 h-full rounded-full transition-all duration-300"
-                      style={{ width: `${recognitionProgress}%` }}
-                    />
-                  </div>
-                  <span className="text-[10px] font-mono text-neutral-400 mt-2">
-                    {recognitionProgress}% 완료 ({lastEngineName || "OCR 분석"})
-                  </span>
                 </div>
               )}
 
