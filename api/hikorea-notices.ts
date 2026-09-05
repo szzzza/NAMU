@@ -1,0 +1,285 @@
+import type { IncomingMessage, ServerResponse } from "http";
+import axios from "axios";
+import * as cheerio from "cheerio";
+import { getAdminDb } from "../server/firebaseAdmin.ts";
+
+interface HiKoreaNotice {
+  isNotice: boolean;
+  title: string;
+  date: string;
+  link: string;
+}
+
+interface HiKoreaManual {
+  title: string;
+  link: string;
+}
+
+const DEFAULT_MANUALS: HiKoreaManual[] = [
+  {
+    title: "260901 사증.체류 민원 자격별 안내 매뉴얼 수정 이력.hwp",
+    link: "https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1",
+  },
+  {
+    title: "사증민원 자격별 안내 매뉴얼.hwp",
+    link: "https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1",
+  },
+  {
+    title: "체류민원 자격별 안내 매뉴얼.hwp",
+    link: "https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1",
+  },
+];
+
+const DEFAULT_FALLBACK_NOTICES: HiKoreaNotice[] = [
+  {
+    isNotice: true,
+    title: "하이코리아 공지사항 바로가기 (출입국·외국인정책본부)",
+    date: new Date().toISOString().split("T")[0],
+    link: "https://www.hikorea.go.kr/board/BoardListR.pt?BBS_SEQ=1&BBS_GB_CD=1",
+  },
+];
+
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  // CORS & Security Headers
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+
+  if (req.method === "OPTIONS") {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
+
+  const url = req.url || "";
+  const isForce = url.includes("force=true");
+
+  let adminDb: any = null;
+  try {
+    adminDb = getAdminDb();
+  } catch (err: any) {
+    console.warn("[HiKorea API] Firebase Admin DB not available, proceeding with direct fetch:", err.message);
+  }
+
+  // 1. Check Firestore cache first if not forced
+  if (!isForce && adminDb) {
+    try {
+      const cacheSnap = await adminDb.collection("system_cache").doc("hikorea").get();
+      if (cacheSnap.exists) {
+        const cacheData = cacheSnap.data();
+        if (
+          cacheData &&
+          Array.isArray(cacheData.notices) &&
+          cacheData.notices.length > 0
+        ) {
+          const lastFetch = cacheData.lastFetchTime || cacheData.timestamp || 0;
+          const age = Date.now() - lastFetch;
+          // If cache is less than 1 hour old, return immediately
+          if (age < 1000 * 60 * 60) {
+            res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=1800");
+            res.statusCode = 200;
+            res.end(
+              JSON.stringify({
+                notices: cacheData.notices,
+                manuals: cacheData.manuals || DEFAULT_MANUALS,
+                lastFetchTime: lastFetch,
+                fromCache: true,
+              })
+            );
+            return;
+          }
+        }
+      }
+    } catch (e: any) {
+      console.warn("[HiKorea API] Error reading Firestore cache:", e.message);
+    }
+  }
+
+  // 2. Scrape live HiKorea notices
+  const targetUrl = `https://www.hikorea.go.kr/board/BoardListR.pt?BBS_SEQ=1&BBS_GB_CD=1&_=${Date.now()}`;
+  let htmlData: string | null = null;
+
+  // Direct fetch (desktop Korean headers)
+  try {
+    const directRes = await axios.get(targetUrl, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept":
+          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,image/apng,*/*;q=0.8",
+        "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+      },
+      timeout: 10000,
+    });
+    if (directRes.status === 200 && typeof directRes.data === "string" && directRes.data.includes("table")) {
+      htmlData = directRes.data;
+    }
+  } catch (err: any) {
+    console.warn("[HiKorea API] Direct fetch failed:", err.message);
+  }
+
+  // ScrapingAnt fallback
+  if (!htmlData) {
+    const apiKey = process.env.SCRAPING_ANT_API_KEY || "c36f76be971e4e698f4f2cdf7f8850d1";
+    try {
+      const saRes = await axios.get("https://api.scrapingant.com/v2/general", {
+        params: {
+          url: targetUrl,
+          "x-api-key": apiKey,
+          proxy_country: "KR",
+        },
+        timeout: 15000,
+      });
+      if (saRes.status === 200 && typeof saRes.data === "string" && saRes.data.includes("table")) {
+        htmlData = saRes.data;
+      }
+    } catch (err: any) {
+      console.warn("[HiKorea API] ScrapingAnt fallback failed:", err.message);
+    }
+  }
+
+  const notices: HiKoreaNotice[] = [];
+  if (htmlData) {
+    try {
+      const $ = cheerio.load(htmlData);
+      $("table tbody tr").each((_, el) => {
+        const isNoticeCell = $(el).find("td").eq(0).text().trim();
+        const isNotice =
+          isNoticeCell === "Notice" || isNoticeCell === "공지" || isNoticeCell === "";
+        const title = $(el).find("a").text().trim().replace(/\s+/g, " ");
+        const date =
+          $(el).find("td").eq(4).text().trim() ||
+          $(el).find("td:last-child").text().trim();
+        let link = $(el).find("a").attr("onclick") || "";
+        if (link && link.includes("'")) {
+          const matches = link.match(/'([^']+)'/g);
+          if (matches && matches.length >= 1) {
+            const seq = matches[matches.length - 1].replace(/'/g, "");
+            link = `https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ_GB_CD=&BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=${seq}&page=1`;
+          }
+        } else {
+          link = $(el).find("a").attr("href") || "";
+          if (link && !link.includes("http")) {
+            link = `https://www.hikorea.go.kr${link}`;
+          }
+        }
+        if (title && !title.includes("등록된") && title.length > 2) {
+          notices.push({ isNotice, title, date, link });
+        }
+      });
+    } catch (e: any) {
+      console.warn("[HiKorea API] Cheerio parsing failed:", e.message);
+    }
+  }
+
+  // 3. Fetch Manuals
+  let manuals: HiKoreaManual[] = [];
+  const manualsUrl =
+    "https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1";
+  try {
+    const manualsRes = await axios.get(manualsUrl, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept":
+          "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+        "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+      },
+      timeout: 8000,
+    });
+    if (manualsRes.status === 200 && typeof manualsRes.data === "string") {
+      const $m = cheerio.load(manualsRes.data);
+      $m("a").each((_, el) => {
+        const o = $m(el).attr("onclick") || "";
+        const t = $m(el).text().trim();
+        if (
+          t &&
+          (t.includes("pdf") ||
+            t.includes("hwp") ||
+            t.includes("doc") ||
+            o.includes("ownload") ||
+            o.includes("file"))
+        ) {
+          if (!manuals.find((m) => m.title === t)) {
+            manuals.push({ title: t, link: manualsUrl });
+          }
+        }
+      });
+    }
+  } catch (err: any) {
+    console.warn("[HiKorea API] Manuals fetch failed:", err.message);
+  }
+
+  if (manuals.length === 0) {
+    manuals = DEFAULT_MANUALS;
+  }
+
+  // 4. If scraping succeeded, save to Firestore and return
+  if (notices.length > 0) {
+    const fetchTime = Date.now();
+    if (adminDb) {
+      try {
+        await adminDb.collection("system_cache").doc("hikorea").set(
+          {
+            notices: notices.slice(0, 10),
+            manuals,
+            lastFetchTime: fetchTime,
+            timestamp: fetchTime,
+          },
+          { merge: true }
+        );
+      } catch (err: any) {
+        console.warn("[HiKorea API] Failed to save cache in Firestore:", err.message);
+      }
+    }
+
+    res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=1800");
+    res.statusCode = 200;
+    res.end(
+      JSON.stringify({
+        notices: notices.slice(0, 5),
+        manuals,
+        lastFetchTime: fetchTime,
+      })
+    );
+    return;
+  }
+
+  // 5. If scraping failed, try existing Firestore cache
+  if (adminDb) {
+    try {
+      const fallbackSnap = await adminDb.collection("system_cache").doc("hikorea").get();
+      if (fallbackSnap.exists) {
+        const fbData = fallbackSnap.data();
+        if (fbData && Array.isArray(fbData.notices) && fbData.notices.length > 0) {
+          res.statusCode = 200;
+          res.end(
+            JSON.stringify({
+              notices: fbData.notices.slice(0, 5),
+              manuals: fbData.manuals || manuals,
+              lastFetchTime: fbData.lastFetchTime || Date.now(),
+              stale: true,
+            })
+          );
+          return;
+        }
+      }
+    } catch (e: any) {
+      console.warn("[HiKorea API] Failed to retrieve fallback cache:", e.message);
+    }
+  }
+
+  // 6. Last resort fallback (ensures the UI NEVER breaks or returns empty)
+  res.statusCode = 200;
+  res.end(
+    JSON.stringify({
+      notices: DEFAULT_FALLBACK_NOTICES,
+      manuals,
+      lastFetchTime: Date.now(),
+      fallback: true,
+    })
+  );
+}

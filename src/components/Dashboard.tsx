@@ -165,22 +165,50 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   const [isShortcutsDropdownOpen, setIsShortcutsDropdownOpen] = useState(false);
   const [isRefreshingHikorea, setIsRefreshingHikorea] = useState(false);
 
+  const DEFAULT_HIKOREA_FALLBACK_NOTICES = [
+    {
+      isNotice: true,
+      title: "하이코리아 공지사항 바로가기 (출입국·외국인정책본부)",
+      date: new Date().toISOString().split('T')[0],
+      link: "https://www.hikorea.go.kr/board/BoardListR.pt?BBS_SEQ=1&BBS_GB_CD=1"
+    }
+  ];
+
+  const DEFAULT_HIKOREA_FALLBACK_MANUALS = [
+    {
+      title: "260901 사증.체류 민원 자격별 안내 매뉴얼 수정 이력.hwp",
+      link: "https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1"
+    },
+    {
+      title: "사증민원 자격별 안내 매뉴얼.hwp",
+      link: "https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1"
+    },
+    {
+      title: "체류민원 자격별 안내 매뉴얼.hwp",
+      link: "https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1"
+    }
+  ];
+
   const fetchHikorea = async (force: boolean = false) => {
     try {
       if (force) {
         setIsRefreshingHikorea(true);
       }
       
-    let hasFreshData = false;
+      let hasFreshData = false;
       let currentCacheFetchTime = 0;
       if (!force) {
         try {
           const cacheDoc = await getDoc(doc(db, 'system_cache', 'hikorea'));
           if (cacheDoc.exists()) {
             const data = cacheDoc.data();
-            if (data && data.notices && data.notices.length > 0) {
+            if (data && Array.isArray(data.notices) && data.notices.length > 0) {
               setHikoreaNotices(data.notices.slice(0, 5));
-              if (data.manuals) setHikoreaManuals(data.manuals);
+              if (data.manuals && Array.isArray(data.manuals) && data.manuals.length > 0) {
+                setHikoreaManuals(data.manuals);
+              } else {
+                setHikoreaManuals(DEFAULT_HIKOREA_FALLBACK_MANUALS);
+              }
               if (data.lastFetchTime) {
                 setHikoreaLastFetchTime(data.lastFetchTime);
                 currentCacheFetchTime = data.lastFetchTime;
@@ -196,15 +224,22 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
         if (!hasFreshData && cachedStr) {
           try {
             const cached = JSON.parse(cachedStr);
-            if (cached.notices) {
+            if (cached.notices && Array.isArray(cached.notices) && cached.notices.length > 0) {
               setHikoreaNotices(cached.notices);
-              if (cached.manuals) setHikoreaManuals(cached.manuals);
+              if (cached.manuals && Array.isArray(cached.manuals) && cached.manuals.length > 0) {
+                setHikoreaManuals(cached.manuals);
+              } else {
+                setHikoreaManuals(DEFAULT_HIKOREA_FALLBACK_MANUALS);
+              }
               if (cached.lastFetchTime && cached.lastFetchTime > currentCacheFetchTime) {
                 setHikoreaLastFetchTime(cached.lastFetchTime);
                 currentCacheFetchTime = cached.lastFetchTime;
               }
-            } else if (Array.isArray(cached)) {
+              hasFreshData = true;
+            } else if (Array.isArray(cached) && cached.length > 0) {
               setHikoreaNotices(cached);
+              setHikoreaManuals(DEFAULT_HIKOREA_FALLBACK_MANUALS);
+              hasFreshData = true;
             }
           } catch(e) {}
         }
@@ -217,48 +252,59 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
         const manuals = data.manuals || [];
         const fetchTime = data.lastFetchTime;
         
-        // Always overwrite if forced, or if the server has newer data.
-        // We only skip if the server's data is strictly older than what we confidently have.
-        if (!force && fetchTime && fetchTime < currentCacheFetchTime) {
-          console.log("Server data is older than Firestore cache. Skipping overwrite.");
-          return;
-        }
-        
-        const isFallback = notices.length === 1 && notices[0].title.includes('불러오는 중');
-        if (!isFallback) {
-          const sliced = notices.slice(0, 5);
-          
-          // CRITICAL: Always overwrite the UI with the newly fetched data
-          setHikoreaNotices(sliced);
-          setHikoreaManuals(manuals);
-          if (fetchTime) setHikoreaLastFetchTime(fetchTime);
-          
-          localStorage.setItem('hikoreaNotices_frontend_cache', JSON.stringify({
-            notices: sliced,
-            manuals: manuals,
-            lastFetchTime: fetchTime || Date.now()
-          }));
-          
-          try {
-            await setDoc(doc(db, 'system_cache', 'hikorea'), { 
-              notices: sliced, 
-              manuals: manuals, 
-              lastFetchTime: fetchTime || Date.now(), 
-              timestamp: Date.now() 
-            }, { merge: true });
-          } catch (e) {
-            handleFirestoreError(e, OperationType.WRITE, 'system_cache/hikorea');
+        // Guard: If returned notices is empty, do NOT overwrite existing notices or wipe cache
+        if (Array.isArray(notices) && notices.length > 0) {
+          // Skip overwrite if server data is strictly older than what we already have (unless forced)
+          if (!force && fetchTime && fetchTime < currentCacheFetchTime) {
+            console.log("Server data is older than Firestore cache. Skipping overwrite.");
+            return;
           }
-        } else if (!hasFreshData && !force) {
-          const cachedStr = localStorage.getItem('hikoreaNotices_frontend_cache');
-          if (!cachedStr) {
+          
+          const isFallback = notices.length === 1 && notices[0].title && notices[0].title.includes('불러오는 중');
+          const finalManuals = manuals.length > 0 ? manuals : DEFAULT_HIKOREA_FALLBACK_MANUALS;
+
+          if (!isFallback) {
+            const sliced = notices.slice(0, 5);
+            setHikoreaNotices(sliced);
+            setHikoreaManuals(finalManuals);
+            if (fetchTime) setHikoreaLastFetchTime(fetchTime);
+            
+            localStorage.setItem('hikoreaNotices_frontend_cache', JSON.stringify({
+              notices: sliced,
+              manuals: finalManuals,
+              lastFetchTime: fetchTime || Date.now()
+            }));
+            
+            try {
+              await setDoc(doc(db, 'system_cache', 'hikorea'), { 
+                notices: sliced, 
+                manuals: finalManuals, 
+                lastFetchTime: fetchTime || Date.now(), 
+                timestamp: Date.now() 
+              }, { merge: true });
+            } catch (e) {
+              handleFirestoreError(e, OperationType.WRITE, 'system_cache/hikorea');
+            }
+          } else if (!hasFreshData && !force) {
             setHikoreaNotices(notices.slice(0, 5));
+            setHikoreaManuals(finalManuals);
             if (fetchTime) setHikoreaLastFetchTime(fetchTime);
           }
+        } else if (!hasFreshData) {
+          // If server returned no notices and we don't have fresh data, supply fallback
+          setHikoreaNotices(DEFAULT_HIKOREA_FALLBACK_NOTICES);
+          setHikoreaManuals(DEFAULT_HIKOREA_FALLBACK_MANUALS);
         }
+      } else if (!hasFreshData) {
+        // If HTTP error and no cache
+        setHikoreaNotices(DEFAULT_HIKOREA_FALLBACK_NOTICES);
+        setHikoreaManuals(DEFAULT_HIKOREA_FALLBACK_MANUALS);
       }
     } catch (err) {
       console.error('Failed to fetch HiKorea notices:', err);
+      // Fallback if completely empty
+      setHikoreaNotices((prev) => prev.length > 0 ? prev : DEFAULT_HIKOREA_FALLBACK_NOTICES);
+      setHikoreaManuals((prev) => prev.length > 0 ? prev : DEFAULT_HIKOREA_FALLBACK_MANUALS);
     } finally {
       if (force) {
         setIsRefreshingHikorea(false);
