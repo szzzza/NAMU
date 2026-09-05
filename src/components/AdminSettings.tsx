@@ -2572,117 +2572,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
     const list: any[] = [...legacyTemplates];
 
-    const requiredTemplates = [
-      {
-        id: "warrant_general",
-        templateKey: "warrant_general",
-        name: "일반 위임장",
-        fileName: "warrant.pdf",
-        category: "출입국(VISA)",
-        order: 1,
-        createdAt: "2026-01-01T00:00:00.000Z",
-        files: [
-          {
-            fileName: "warrant.pdf",
-            fileData: "/contract/warrant.pdf",
-            fileType: "application/pdf",
-            useFor: "both",
-            fileCategory: "pdf"
-          }
-        ]
-      },
-      {
-        id: "warrant_immigration",
-        templateKey: "warrant_immigration",
-        name: "출입국 민원 대행 위임장",
-        fileName: "warrant_immigration.pdf",
-        category: "출입국(VISA)",
-        order: 2,
-        createdAt: "2026-01-01T00:00:01.000Z",
-        files: [
-          {
-            fileName: "warrant_immigration.pdf",
-            fileData: "/contract/warrant_immigration.pdf",
-            fileType: "application/pdf",
-            useFor: "both",
-            fileCategory: "pdf"
-          }
-        ]
-      },
-      {
-        id: "agency_confirmation",
-        templateKey: "agency_confirmation",
-        name: "대행업무확인서",
-        fileName: "Agency Certificate.pdf",
-        category: "출입국(VISA)",
-        order: 3,
-        createdAt: "2026-01-01T00:00:02.000Z",
-        files: [
-          {
-            fileName: "Agency Certificate.pdf",
-            fileData: "/contract/Agency Certificate.pdf",
-            fileType: "application/pdf",
-            useFor: "both",
-            fileCategory: "pdf"
-          }
-        ]
-      },
-      {
-        id: "delegation_contract",
-        templateKey: "delegation_contract",
-        name: "위임계약서",
-        fileName: "mandate.pdf",
-        category: "출입국(VISA)",
-        order: 4,
-        createdAt: "2026-01-01T00:00:03.000Z",
-        files: [
-          {
-            fileName: "mandate.pdf",
-            fileData: "/contract/mandate.pdf",
-            fileType: "application/pdf",
-            useFor: "both",
-            fileCategory: "pdf"
-          }
-        ]
-      },
-      {
-        id: "residence_provider",
-        templateKey: "residence_provider",
-        name: "거주·숙소제공확인서",
-        fileName: "Confirmation_of_Residence.pdf",
-        category: "출입국(VISA)",
-        order: 5,
-        createdAt: "2026-01-01T00:00:04.000Z",
-        files: [
-          {
-            fileName: "Confirmation_of_Residence.pdf",
-            fileData: "/contract/Confirmation_of_Residence.pdf",
-            fileType: "application/pdf",
-            useFor: "both",
-            fileCategory: "pdf"
-          }
-        ]
-      },
-      {
-        id: "integrated_application",
-        templateKey: "integrated_application",
-        name: "통합신청서",
-        fileName: "application.pdf",
-        category: "출입국(VISA)",
-        order: 6,
-        createdAt: "2026-01-01T00:00:05.000Z",
-        files: [
-          {
-            fileName: "application.pdf",
-            fileData: "/contract/application.pdf",
-            fileType: "application/pdf",
-            useFor: "both",
-            fileCategory: "pdf"
-          }
-        ]
-      },
-    ];
-
     Object.entries(canonicalGroups).forEach(([key, groupDocs]) => {
       if (groupDocs.length > 0) {
         const firestoreDocs = groupDocs.filter((d) => d.isFirestoreRecord);
@@ -2731,11 +2620,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                 candidates.slice(1).map((c) => `${c.file.fileName} (from ${c.recordId})`)
               );
             }
-          } else if (slotCategory === "pdf") {
-            const req = requiredTemplates.find((r) => r.templateKey === key);
-            if (req && req.files && req.files[0]) {
-              mergedFiles.push(req.files[0]);
-            }
           }
         });
 
@@ -2751,9 +2635,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           });
         });
 
-        const req = requiredTemplates.find((r) => r.templateKey === key);
         const regEntry = pdfTemplateRegistry.find((r) => r.templateKey === key);
-        const registryName = regEntry?.displayName || req?.name || key;
+        const registryName = regEntry?.displayName || key;
 
         let resolvedName = registryName;
         if (canonicalDoc) {
@@ -2767,9 +2650,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         }
 
         const mergedCard = {
-          ...(req || {}),
           ...(canonicalDoc || {}),
-          id: canonicalDoc ? canonicalDoc.id : (req ? req.id : key),
+          id: canonicalDoc ? canonicalDoc.id : key,
           name: resolvedName,
           files: mergedFiles,
           templateKey: key,
@@ -2825,30 +2707,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         });
       } else {
         list.push(dt);
-      }
-    });
-
-    requiredTemplates.forEach((req) => {
-      const idx = list.findIndex(
-        (item) =>
-          item.id === req.id ||
-          item.templateKey === req.templateKey ||
-          (item.fileName && item.fileName.toLowerCase().trim() === req.fileName.toLowerCase().trim()) ||
-          item.name === req.name
-      );
-      if (idx !== -1) {
-        const finalName = list[idx].name || req.name;
-        list[idx] = {
-          ...req,
-          ...list[idx],
-          id: list[idx].id || req.id,
-          templateKey: req.templateKey,
-          name: finalName,
-          fileName: req.fileName,
-          files: list[idx].files || req.files,
-        };
-      } else {
-        list.push(req);
       }
     });
 

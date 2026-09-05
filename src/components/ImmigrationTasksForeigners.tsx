@@ -203,10 +203,15 @@ export default function ImmigrationTasksForeigners() {
         });
       }
     } catch (error) {
-      console.error("Error generating job seeker management number:", error);
-      const snap = await getDoc(counterRef);
-      if (snap.exists()) {
-        sequence = (snap.data().count || 0) + 1;
+      handleFirestoreError(error, OperationType.GET, `counters/job_seekers_${dateStr}`);
+      try {
+        const snap = await getDoc(counterRef);
+        if (snap.exists()) {
+          sequence = (snap.data().count || 0) + 1;
+        }
+      } catch (innerErr) {
+        // Fallback to local time-based sequence if Firestore is inaccessible/exhausted
+        sequence = (now.getHours() * 60 + now.getMinutes()) % 90 + 10;
       }
     }
 
@@ -237,10 +242,14 @@ export default function ImmigrationTasksForeigners() {
         }
       });
     } catch (error) {
-      console.error("Error generating serial number:", error);
-      const snap = await getDoc(counterRef);
-      if (snap.exists()) {
-        sequence = snap.data().count + 1;
+      handleFirestoreError(error, OperationType.GET, `counters/tasks_${year}_${typeChar}`);
+      try {
+        const snap = await getDoc(counterRef);
+        if (snap.exists()) {
+          sequence = snap.data().count + 1;
+        }
+      } catch (innerErr) {
+        sequence = Math.floor(Math.random() * 800) + 100;
       }
     }
 
@@ -1619,7 +1628,7 @@ export default function ImmigrationTasksForeigners() {
         consultationDate: prev.consultationDate || autoDate || ''
       }));
     } catch (err) {
-      console.error("Failed to peek job seeker management number:", err);
+      handleFirestoreError(err, OperationType.GET, 'counters/job_seekers');
     }
   };
 

@@ -824,11 +824,14 @@ export default function TaskList({
         });
       }
     } catch (error) {
-      console.error("Error generating serial number:", error);
-      // Fallback: use current count + 1 if transaction fails
-      const snap = await getDoc(counterRef);
-      if (snap.exists()) {
-        sequence = snap.data().count + 1;
+      handleFirestoreError(error, OperationType.GET, `counters/tasks_${year}_${typeChar}`);
+      try {
+        const snap = await getDoc(counterRef);
+        if (snap.exists()) {
+          sequence = snap.data().count + 1;
+        }
+      } catch (innerErr) {
+        sequence = Math.floor(Math.random() * 800) + 100;
       }
     }
 

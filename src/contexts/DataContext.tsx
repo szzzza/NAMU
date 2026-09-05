@@ -161,8 +161,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
           return 0;
         });
         setVisaTypes(docs);
+        try { localStorage.setItem('cached_visa_types', JSON.stringify(docs)); } catch (e) {}
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, 'visa_types');
+        try {
+          const cached = localStorage.getItem('cached_visa_types');
+          if (cached) setVisaTypes(JSON.parse(cached));
+        } catch (e) {}
       }
 
       // Nationalities
@@ -171,8 +176,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
         const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Nationality));
         docs.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
         setNationalities(docs);
+        try { localStorage.setItem('cached_nationalities', JSON.stringify(docs)); } catch (e) {}
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, 'nationalities');
+        try {
+          const cached = localStorage.getItem('cached_nationalities');
+          if (cached) setNationalities(JSON.parse(cached));
+        } catch (e) {}
       }
 
       // Visa Task Contents
@@ -181,8 +191,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
         const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as VisaTaskContent));
         docs.sort((a, b) => (a.order || 0) - (b.order || 0));
         setVisaTaskContents(docs);
+        try { localStorage.setItem('cached_visa_task_contents', JSON.stringify(docs)); } catch (e) {}
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, 'visa_task_contents');
+        try {
+          const cached = localStorage.getItem('cached_visa_task_contents');
+          if (cached) setVisaTaskContents(JSON.parse(cached));
+        } catch (e) {}
       }
 
       // Task Checklists
@@ -195,8 +210,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
           return dateB.localeCompare(dateA);
         });
         setTaskChecklists(docs);
+        try { localStorage.setItem('cached_task_checklists', JSON.stringify(docs)); } catch (e) {}
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, 'task_checklists');
+        try {
+          const cached = localStorage.getItem('cached_task_checklists');
+          if (cached) setTaskChecklists(JSON.parse(cached));
+        } catch (e) {}
       }
 
       // Document Templates
@@ -212,8 +232,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
           return dateB.localeCompare(dateA);
         });
         setTemplates(docs);
+        try { localStorage.setItem('cached_document_templates', JSON.stringify(docs)); } catch (e) {}
       } catch (error) {
         handleFirestoreError(error, OperationType.LIST, 'document_templates');
+        try {
+          const cached = localStorage.getItem('cached_document_templates');
+          if (cached) setTemplates(JSON.parse(cached));
+        } catch (e) {}
       }
 
       // Checklist Orders Settings
@@ -223,19 +248,34 @@ export function DataProvider({ children }: { children: ReactNode }) {
           const data = snap.data();
           setCategoryTaskOrder(data.categoryTaskOrder || {});
           setTaskChecklistOrder(data.taskChecklistOrder || {});
+          try { localStorage.setItem('cached_checklist_orders', JSON.stringify(data)); } catch (e) {}
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, 'settings/checklistOrders');
+        try {
+          const cached = localStorage.getItem('cached_checklist_orders');
+          if (cached) {
+            const data = JSON.parse(cached);
+            setCategoryTaskOrder(data.categoryTaskOrder || {});
+            setTaskChecklistOrder(data.taskChecklistOrder || {});
+          }
+        } catch (e) {}
       }
 
       // Badge Descriptions Settings
       try {
         const snap = await getDoc(doc(db, 'settings', 'badgeDescriptions'));
         if (snap.exists()) {
-          setBadgeDescriptions(snap.data() as Record<string, string>);
+          const data = snap.data() as Record<string, string>;
+          setBadgeDescriptions(data);
+          try { localStorage.setItem('cached_badge_descriptions', JSON.stringify(data)); } catch (e) {}
         }
       } catch (error) {
         handleFirestoreError(error, OperationType.GET, 'settings/badgeDescriptions');
+        try {
+          const cached = localStorage.getItem('cached_badge_descriptions');
+          if (cached) setBadgeDescriptions(JSON.parse(cached));
+        } catch (e) {}
       }
     };
 
