@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, Pencil, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2, ExternalLink, Folder, Upload, Image, FileCheck, AlertCircle, Paperclip, Eye, BookOpen, Coins, Link } from 'lucide-react';
-import { cn, parseDate, formatPhoneNumber, getCustomerDisplayName, numberToKorean } from '../lib/utils';
+import { cn, parseDate, formatDate, formatPhoneNumber, getCustomerDisplayName, numberToKorean } from '../lib/utils';
 import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, deleteDoc, runTransaction, onSnapshot } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import SearchableSelect from './SearchableSelect';
@@ -90,6 +90,7 @@ interface JobSeeker {
   visaType: string;
   desiredVisaType?: string;
   visaExpiryDate?: string;
+  jobSeekExpiryDate?: string;
   residencePeriod?: string;
   educationLevel?: string; // 'high' | 'bachelor' | 'master' | 'doctor'
   schoolName?: string;
@@ -343,6 +344,7 @@ export default function ImmigrationTasksForeigners() {
     visaType: '',
     desiredVisaType: '',
     visaExpiryDate: '',
+    jobSeekExpiryDate: '',
     residencePeriod: '',
     educationLevel: '',
     schoolName: '',
@@ -1348,6 +1350,7 @@ export default function ImmigrationTasksForeigners() {
         registrationNumber: formData.registrationNumber || '',
         visaType: formData.visaType || '',
         visaExpiryDate: formData.visaExpiryDate || '',
+        jobSeekExpiryDate: formData.jobSeekExpiryDate || '',
         contact: formData.contact || '',
         birthDate: formData.birthDate || '',
         gender: formData.gender === 'female' ? ('female' as const) : ('male' as const),
@@ -2076,13 +2079,14 @@ export default function ImmigrationTasksForeigners() {
                 setIsViewMode(true);
                 setIsModalOpen(true);
               }}
-              className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-4 hover:shadow-md transition-all flex flex-col md:flex-row items-start md:items-center justify-between gap-4 cursor-pointer"
+              className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-4 md:p-5 hover:shadow-md transition-all grid grid-cols-1 md:grid-cols-12 items-center gap-4 cursor-pointer"
             >
-              <div className="flex items-start gap-4">
-                <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-lg hidden md:block shrink-0 mt-0.5">
+              {/* 1. 좌측: 아이콘 + 인적사항/기본정보 (3컬럼) */}
+              <div className="md:col-span-3 flex items-start gap-3 min-w-0">
+                <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-lg hidden sm:block shrink-0 mt-0.5">
                   <Users size={20} />
                 </div>
-                <div className="flex flex-col gap-0.5 min-w-0">
+                <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                   {/* 1. 관리번호 + 상태 뱃지 */}
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
@@ -2098,13 +2102,13 @@ export default function ImmigrationTasksForeigners() {
                     </span>
                   </div>
 
-                  {/* 2. 이름: 프램(KHATRI PREM BAHADUR) - (영문)의 텍스트 크기를 작게+회색, 공백없이 표기 */}
+                  {/* 2. 이름: 프램(KHATRI PREM BAHADUR) */}
                   <h3 className="text-base md:text-lg font-bold text-neutral-900 dark:text-white leading-snug truncate flex items-baseline flex-wrap">
                     {seeker.nameKor ? (
                       <>
                         <span>{seeker.nameKor.trim()}</span>
                         {seeker.name && seeker.name.trim() !== seeker.nameKor.trim() && (
-                          <span className="text-xs md:text-sm font-normal text-neutral-400 dark:text-neutral-500">
+                          <span className="text-xs md:text-sm font-normal text-neutral-400 dark:text-neutral-500 ml-1">
                             ({seeker.name.trim()})
                           </span>
                         )}
@@ -2126,50 +2130,52 @@ export default function ImmigrationTasksForeigners() {
                   </p>
                 </div>
               </div>
-              
-              <div className="flex flex-col sm:flex-row sm:items-center gap-3 sm:gap-4 w-full md:w-auto mt-2 md:mt-0">
-                <div className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-300">
-                  <Briefcase size={16} className="text-neutral-400" />
-                  <span>희망: <strong>{seeker.desiredJob1 || '미지정'}</strong></span>
+
+              {/* 2. 구직만료일 (면접 탭 아래 부근 위치, 2컬럼, 왼쪽 정렬 텍스트만) */}
+              <div className="md:col-span-2 flex items-center justify-start">
+                {seeker.jobSeekExpiryDate ? (
+                  <div className="flex flex-col items-start leading-tight">
+                    <span className="text-xs text-neutral-400 dark:text-neutral-500">구직만료</span>
+                    <span className="text-sm font-medium text-neutral-800 dark:text-neutral-200 mt-0.5">
+                      {formatDate(seeker.jobSeekExpiryDate)}
+                    </span>
+                  </div>
+                ) : (
+                  <span className="text-xs text-neutral-300 dark:text-neutral-700">-</span>
+                )}
+              </div>
+
+              {/* 3. 희망직무 (넉넉하게 분리된 영역, 4컬럼) */}
+              <div className="md:col-span-4 flex items-center justify-start min-w-0">
+                <div className="flex items-center gap-2 min-w-0 max-w-full text-sm">
+                  <Briefcase size={16} className="text-neutral-400 shrink-0" />
+                  <strong className="text-neutral-900 dark:text-neutral-200 truncate">
+                    {seeker.desiredJob1 || '미지정'}
+                  </strong>
                 </div>
-                <div className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-300">
-                  <MapPin size={16} className="text-neutral-400" />
-                  <span>지역: <strong>{seeker.desiredLocation || '미지정'}</strong></span>
-                </div>
-                <div className="flex items-center gap-2 text-sm text-neutral-600 dark:text-neutral-300">
-                  <Phone size={16} className="text-neutral-400" />
+              </div>
+
+              {/* 4. 전화번호 (2컬럼) */}
+              <div className="md:col-span-2 flex items-center justify-start text-sm text-neutral-600 dark:text-neutral-300">
+                <div className="flex items-center gap-2 shrink-0">
+                  <Phone size={15} className="text-neutral-400 shrink-0" />
                   <span>{seeker.contact || '미입력'}</span>
                 </div>
-                
-                <div className="flex items-center gap-2 shrink-0">
-                  {(seeker.driveFolderWebViewLink || seeker.driveFolderId) && (
-                    <button
-                      type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        window.open(seeker.driveFolderWebViewLink || `https://drive.google.com/drive/folders/${seeker.driveFolderId}`, '_blank');
-                      }}
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border border-amber-200 dark:border-amber-800 rounded-lg text-xs font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors"
-                      title="Google Drive 전용 폴더 열기"
-                    >
-                      <Folder size={14} className="text-amber-500" />
-                      드라이브
-                      <ExternalLink size={12} className="opacity-70" />
-                    </button>
-                  )}
+              </div>
 
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeleteJobSeeker(seeker);
-                    }}
-                    className="p-1.5 text-neutral-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
-                    title="구직자 삭제 (전용 폴더 휴지통 이동)"
-                  >
-                    <Trash2 size={16} />
-                  </button>
-                </div>
+              {/* 5. 제일 오른쪽 삭제 아이콘 (1컬럼) */}
+              <div className="md:col-span-1 flex items-center justify-end">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleDeleteJobSeeker(seeker);
+                  }}
+                  className="p-2 text-neutral-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                  title="구직자 삭제 (전용 폴더 휴지통 이동)"
+                >
+                  <Trash2 size={16} />
+                </button>
               </div>
             </motion.div>
           ))}
@@ -2212,20 +2218,7 @@ export default function ImmigrationTasksForeigners() {
                   {isViewMode ? '구직 외국인 상세정보' : ((formData as any).id ? '구직 외국인 정보 수정' : '신규 구직 외국인 등록')}
                 </h3>
                 <div className="flex items-center gap-2">
-                  {(formData.driveFolderWebViewLink || formData.driveFolderId) && (
-                    <a
-                      href={formData.driveFolderWebViewLink || `https://drive.google.com/drive/folders/${formData.driveFolderId}`}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex items-center gap-1.5 px-3 py-2 bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60 rounded-lg text-sm font-semibold hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
-                      title="Google Drive 전용 폴더 열기"
-                    >
-                      <Folder size={16} className="text-amber-500" />
-                      <span>드라이브 폴더</span>
-                      <ExternalLink size={14} className="opacity-70" />
-                    </a>
-                  )}
-                  {/* 상태 드롭다운 (수정하기 왼쪽) */}
+                  {/* 상태 드롭다운 */}
                   <select
                     value={getSeekerStatus(formData as any)}
                     onChange={async (e) => {
@@ -2255,6 +2248,7 @@ export default function ImmigrationTasksForeigners() {
                     ))}
                   </select>
 
+                  {/* 수정하기 버튼 */}
                   {isViewMode && (
                     <button
                       type="button"
@@ -2264,6 +2258,19 @@ export default function ImmigrationTasksForeigners() {
                     >
                       <Edit2 size={18} />
                     </button>
+                  )}
+
+                  {/* 드라이브 전용 폴더 아이콘 버튼 (수정 아이콘 오른쪽) */}
+                  {(formData.driveFolderWebViewLink || formData.driveFolderId) && (
+                    <a
+                      href={formData.driveFolderWebViewLink || `https://drive.google.com/drive/folders/${formData.driveFolderId}`}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="p-2 text-amber-600 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-400 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800/60 rounded-lg transition-colors flex items-center justify-center"
+                      title="Google Drive 전용 폴더 열기"
+                    >
+                      <Folder size={18} />
+                    </a>
                   )}
                   <button
                     type="button"
@@ -2554,14 +2561,14 @@ export default function ImmigrationTasksForeigners() {
                         <input type="text" name="schoolName" placeholder="예: ISLAMIA GOVERNMENT COLLEGE" value={formData.schoolName} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
                       </div>
 
-                      {/* 5행: 국내 체류기간, 체류 만료일 */}
-                      <div className="md:col-span-6">
+                      {/* 5행: 국내 체류기간, 체류기간 만료일, 구직기간 만료일 */}
+                      <div className="md:col-span-4">
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국내 체류기간</label>
                         <input type="text" name="residencePeriod" placeholder="예: 2023.02.13 ~ 2027.09.23" value={formData.residencePeriod} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
                       </div>
 
-                      <div className="md:col-span-6">
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">체류 만료일</label>
+                      <div className="md:col-span-4">
+                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">체류기간 만료일</label>
                         <div className="relative">
                           <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
                           <DatePicker disabled={isViewMode}
@@ -2570,6 +2577,26 @@ export default function ImmigrationTasksForeigners() {
                             dateFormat="yyyy-MM-dd"
                             locale="ko"
                             placeholderText="만료일 선택"
+                            showYearDropdown
+                            showMonthDropdown
+                            dropdownMode="select"
+                            yearDropdownItemNumber={10}
+                            scrollableYearDropdown
+                            className="w-full pl-9 pr-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none text-sm"
+                          />
+                        </div>
+                      </div>
+
+                      <div className="md:col-span-4">
+                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">구직기간 만료일</label>
+                        <div className="relative">
+                          <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
+                          <DatePicker disabled={isViewMode}
+                            selected={parseDate(formData.jobSeekExpiryDate)}
+                            onChange={(date) => setFormData({ ...formData, jobSeekExpiryDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                            dateFormat="yyyy-MM-dd"
+                            locale="ko"
+                            placeholderText="구직 만료일 선택"
                             showYearDropdown
                             showMonthDropdown
                             dropdownMode="select"
@@ -4018,18 +4045,6 @@ export default function ImmigrationTasksForeigners() {
                       <Trash2 size={14} />
                       <span>{isDeletingSeeker ? '삭제 중...' : '구직자 삭제'}</span>
                     </button>
-                  )}
-                  {formData.driveFolderWebViewLink && (
-                    <a
-                      href={formData.driveFolderWebViewLink}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="hidden sm:inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 rounded-xl hover:bg-amber-100 dark:hover:bg-amber-900/50 transition-colors"
-                    >
-                      <Folder size={14} className="text-amber-500" />
-                      <span>Drive 전용 폴더</span>
-                      <ExternalLink size={11} />
-                    </a>
                   )}
                 </div>
 

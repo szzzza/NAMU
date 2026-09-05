@@ -314,6 +314,7 @@ export interface Customer {
   passportExpiryDate?: string;
   visaType?: string; // Add back
   visaExpiryDate?: string; // Add back
+  jobSeekExpiryDate?: string;
   stayStartDate?: string;
   bankName?: string;
   accountNumber?: string;
