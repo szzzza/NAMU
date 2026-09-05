@@ -2,7 +2,8 @@ import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, User, Save, LogOut, Phone, Camera, Trash2 } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
-import { db } from '../firebase';
+import { updateProfile } from 'firebase/auth';
+import { db, auth } from '../firebase';
 import { UserProfile } from '../types';
 import { formatPhoneNumber } from '../lib/utils';
 import Toast from './Toast';
@@ -11,9 +12,10 @@ interface ProfileSettingsProps {
   profile: UserProfile;
   onClose: () => void;
   onLogout: () => void;
+  onUpdateProfile?: (updated: Partial<UserProfile>) => void;
 }
 
-export default function ProfileSettings({ profile, onClose, onLogout }: ProfileSettingsProps) {
+export default function ProfileSettings({ profile, onClose, onLogout, onUpdateProfile }: ProfileSettingsProps) {
   const [displayName, setDisplayName] = useState(profile.displayName || '');
   const [contact, setContact] = useState(profile.contact || '');
   const [photoURL, setPhotoURL] = useState(profile.photoURL || '');
@@ -49,8 +51,8 @@ export default function ProfileSettings({ profile, onClose, onLogout }: ProfileS
           const ctx = canvas.getContext('2d');
           if (ctx) {
              ctx.drawImage(img, 0, 0, width, height);
-             // Use webp for better compression if available, fallback to jpeg
-             resolve(canvas.toDataURL('image/webp', 0.8));
+             // Use jpeg for universal compatibility and high compression
+             resolve(canvas.toDataURL('image/jpeg', 0.85));
           } else {
              reject(new Error('Canvas context not available'));
           }
@@ -72,7 +74,7 @@ export default function ProfileSettings({ profile, onClose, onLogout }: ProfileS
     try {
       const base64Url = await resizeImage(file);
       setPhotoURL(base64Url);
-      setToast({ message: '사진이 성공적으로 선택되었습니다.', type: 'success' });
+      setToast({ message: '사진이 선택되었습니다. [저장] 버튼을 눌러 확정해 주세요.', type: 'success' });
     } catch (error: any) {
       console.error('Error processing avatar:', error);
       setToast({ message: `사진 처리 실패: ${error.message}`, type: 'error' });
@@ -83,18 +85,37 @@ export default function ProfileSettings({ profile, onClose, onLogout }: ProfileS
     e.preventDefault();
     setIsSaving(true);
     try {
+      // 1. Update Firestore user document
       await updateDoc(doc(db, 'users', profile.uid), {
         displayName,
         contact,
         photoURL
       });
+
+      // 2. Update Firebase Auth currentUser profile if logged in
+      if (auth.currentUser) {
+        try {
+          await updateProfile(auth.currentUser, {
+            displayName,
+            photoURL
+          });
+        } catch (authErr) {
+          console.warn('Firebase Auth updateProfile failed (non-critical):', authErr);
+        }
+      }
+
+      // 3. Update parent React state and localStorage cache
+      if (onUpdateProfile) {
+        onUpdateProfile({ displayName, contact, photoURL });
+      }
+
       setToast({ message: '프로필이 성공적으로 저장되었습니다.', type: 'success' });
       setTimeout(() => {
         onClose();
-      }, 1500);
-    } catch (error) {
+      }, 1000);
+    } catch (error: any) {
       console.error('Error updating profile:', error);
-      setToast({ message: '프로필 저장 중 오류가 발생했습니다.', type: 'error' });
+      setToast({ message: `프로필 저장 중 오류가 발생했습니다: ${error?.message || ''}`, type: 'error' });
     } finally {
       setIsSaving(false);
     }

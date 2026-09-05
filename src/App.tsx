@@ -317,6 +317,21 @@ export default function App() {
     };
   }, []);
 
+  const handleUpdateProfile = (updatedFields: Partial<UserProfile>) => {
+    setProfile(prev => {
+      if (!prev) return null;
+      const updated = { ...prev, ...updatedFields };
+      if (user?.uid) {
+        try {
+          localStorage.setItem(`cached_profile_${user.uid}`, JSON.stringify(updated));
+        } catch (e) {
+          // ignore
+        }
+      }
+      return updated;
+    });
+  };
+
   const playNotificationSound = () => {
     if (profile?.taskNotificationSound === false) return;
     const vol = profile?.taskNotificationVolume !== undefined ? profile.taskNotificationVolume : 80;
@@ -1280,6 +1295,7 @@ export default function App() {
             profile={profile!} 
             onClose={() => setIsProfileSettingsOpen(false)} 
             onLogout={handleLogout}
+            onUpdateProfile={handleUpdateProfile}
           />
         )}
       </AnimatePresence>

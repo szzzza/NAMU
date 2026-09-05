@@ -122,7 +122,6 @@ export default async function handler(req: any, res: any) {
       "gemini-2.5-flash",
       "gemini-2.0-flash",
       "gemini-1.5-flash",
-      "gemini-2.5-flash-lite",
     ];
 
     let rawJson = "";
@@ -201,6 +200,8 @@ export default async function handler(req: any, res: any) {
 
       if (userFriendlyMsg.includes("503") || userFriendlyMsg.includes("UNAVAILABLE") || userFriendlyMsg.includes("high demand")) {
         userFriendlyMsg = "Google AI 서버에 일시적인 사용량 급증(503)이 발생했습니다. 잠시 후 [재인식]을 클릭하시거나 [빠른 OCR] 또는 [하이브리드] 엔진을 선택해 주세요.";
+      } else if (userFriendlyMsg.includes("no longer available") || userFriendlyMsg.includes("gemini-2.5-flash-lite")) {
+        userFriendlyMsg = "Google AI 서비스 일시 업데이트로 인해 판독 요청이 실패했습니다. [재인식]을 클릭하여 최신 Gemini Flash 모델로 다시 시도해 주세요.";
       }
 
       return res.status(200).json({
