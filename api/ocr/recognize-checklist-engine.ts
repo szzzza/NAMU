@@ -118,11 +118,11 @@ export default async function handler(req: any, res: any) {
     const prompt = `이 이미지는 한국 구직자 체크리스트 서식입니다. 46개 모든 항목을 정확하게 파싱하여 지정된 JSON 키로 반환하세요.\n[JSON 키]\n${CHECKLIST_PROMPT_KEYS}`;
 
     const candidateModels = [
-      "gemini-2.5-flash",
-      "gemini-2.0-flash",
-      "gemini-1.5-flash",
-      "gemini-2.5-flash-lite",
       "gemini-flash-latest",
+      "gemini-3.8-flash",
+      "gemini-2.5-flash",
+      "gemini-3.1-flash-lite",
+      "gemini-3.7-flash",
     ];
 
     let rawJson = "";
@@ -130,67 +130,122 @@ export default async function handler(req: any, res: any) {
     let callSucceeded = false;
     let lastErr: any = null;
 
+    const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
     for (const modelName of candidateModels) {
-      try {
-        // First try with thinkingBudget: 0 for ultra-low latency response
+      // Try up to 2 attempts per candidate model with short backoff on transient errors (503/429/etc.)
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-                  { text: prompt },
-                ],
-              },
-            ],
-            config: {
-              responseMimeType: "application/json",
-              thinkingConfig: { thinkingBudget: 0 },
-            } as any,
-          });
-
-          rawJson = (response.text || "").trim();
-          if (rawJson) {
-            modelUsed = modelName;
-            callSucceeded = true;
-            break;
+          if (attempt > 0) {
+            await delay(400 + Math.random() * 300);
           }
-        } catch {
-          // Fallback without thinkingConfig if unsupported by model version
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-                  { text: prompt },
-                ],
-              },
-            ],
-            config: { responseMimeType: "application/json" },
-          });
 
-          rawJson = (response.text || "").trim();
-          if (rawJson) {
-            modelUsed = modelName;
-            callSucceeded = true;
-            break;
+          // First try with thinkingBudget: 0 for ultra-low latency response
+          try {
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: [
+                {
+                  role: "user",
+                  parts: [
+                    { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
+                    { text: prompt },
+                  ],
+                },
+              ],
+              config: {
+                responseMimeType: "application/json",
+                thinkingConfig: { thinkingBudget: 0 },
+              } as any,
+            });
+
+            rawJson = (response.text || "").trim();
+            if (rawJson) {
+              modelUsed = modelName;
+              callSucceeded = true;
+              break;
+            }
+          } catch (firstErr: any) {
+            const errMsg = String(firstErr?.message || firstErr);
+            const is503OrRateLimit =
+              errMsg.includes("503") ||
+              errMsg.includes("UNAVAILABLE") ||
+              errMsg.includes("high demand") ||
+              errMsg.includes("429") ||
+              errMsg.includes("RESOURCE_EXHAUSTED");
+
+            if (is503OrRateLimit && attempt === 0) {
+              // Retry with delay on next attempt
+              continue;
+            }
+
+            // Fallback without thinkingConfig if unsupported or errored
+            const response = await ai.models.generateContent({
+              model: modelName,
+              contents: [
+                {
+                  role: "user",
+                  parts: [
+                    { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
+                    { text: prompt },
+                  ],
+                },
+              ],
+              config: { responseMimeType: "application/json" },
+            });
+
+            rawJson = (response.text || "").trim();
+            if (rawJson) {
+              modelUsed = modelName;
+              callSucceeded = true;
+              break;
+            }
           }
+        } catch (err: any) {
+          lastErr = err;
+          const errMsg = String(err?.message || err);
+          console.warn(`[ai_lite OCR] Model ${modelName} (attempt ${attempt + 1}) failed:`, errMsg);
+          const is503OrRateLimit =
+            errMsg.includes("503") ||
+            errMsg.includes("UNAVAILABLE") ||
+            errMsg.includes("high demand") ||
+            errMsg.includes("429") ||
+            errMsg.includes("RESOURCE_EXHAUSTED");
+
+          if (is503OrRateLimit && attempt === 0) {
+            await delay(500);
+            continue;
+          }
+          // Move on to next candidate model
+          break;
         }
-      } catch (err: any) {
-        lastErr = err;
-        console.warn(`[ai_lite OCR] Model ${modelName} failed:`, err?.message || err);
       }
+
+      if (callSucceeded) break;
     }
 
     if (!callSucceeded) {
+      const rawErrMsg = lastErr?.message || "초고속 AI OCR 실행 중 Gemini API 호출 실패";
+      let userFriendlyMsg = rawErrMsg;
+      try {
+        if (rawErrMsg.includes("{") && rawErrMsg.includes("}")) {
+          const parsed = JSON.parse(rawErrMsg);
+          if (parsed?.error?.message) {
+            userFriendlyMsg = parsed.error.message;
+          }
+        }
+      } catch {
+        // keep userFriendlyMsg as is
+      }
+
+      if (userFriendlyMsg.includes("503") || userFriendlyMsg.includes("UNAVAILABLE") || userFriendlyMsg.includes("high demand")) {
+        userFriendlyMsg = "Google AI 서버에 일시적인 사용량 급증(503)이 발생했습니다. 잠시 후 [재인식]을 클릭하시거나 [빠른 OCR] 또는 [하이브리드] 엔진을 선택해 주세요.";
+      }
+
       return res.status(200).json({
         success: false,
-        error: lastErr?.message || "초고속 AI OCR 실행 중 Gemini API 호출 실패",
-        message: "Gemini API 호출에 실패했습니다. API 키 권한 또는 Quota 상태를 확인하세요."
+        error: userFriendlyMsg,
+        message: userFriendlyMsg
       });
     }
 

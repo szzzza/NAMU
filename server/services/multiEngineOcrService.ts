@@ -205,6 +205,72 @@ export function mapChecklistRules(rawText: string): Record<string, string> {
   return result;
 }
 
+const OCR_GEMINI_CANDIDATE_MODELS = [
+  "gemini-flash-latest",
+  "gemini-3.8-flash",
+  "gemini-2.5-flash",
+  "gemini-3.1-flash-lite",
+  "gemini-3.7-flash",
+];
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function executeGeminiWithFallback(
+  ai: GoogleGenAI,
+  parts: any[],
+  responseMimeType?: string
+): Promise<{ text: string; modelUsed: string }> {
+  let lastErr: any = null;
+
+  for (const modelName of OCR_GEMINI_CANDIDATE_MODELS) {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        if (attempt > 0) {
+          await sleep(400 + Math.random() * 300);
+        }
+
+        try {
+          const res = await ai.models.generateContent({
+            model: modelName,
+            contents: [{ role: "user", parts }],
+            config: {
+              responseMimeType: responseMimeType || "application/json",
+              thinkingConfig: { thinkingBudget: 0 },
+            } as any,
+          });
+          const text = (res.text || "").trim();
+          if (text) return { text, modelUsed: modelName };
+        } catch {
+          const res = await ai.models.generateContent({
+            model: modelName,
+            contents: [{ role: "user", parts }],
+            config: responseMimeType ? { responseMimeType } : undefined,
+          });
+          const text = (res.text || "").trim();
+          if (text) return { text, modelUsed: modelName };
+        }
+      } catch (err: any) {
+        lastErr = err;
+        const errMsg = String(err?.message || err);
+        const is503OrRateLimit =
+          errMsg.includes("503") ||
+          errMsg.includes("UNAVAILABLE") ||
+          errMsg.includes("high demand") ||
+          errMsg.includes("429") ||
+          errMsg.includes("RESOURCE_EXHAUSTED");
+
+        if (is503OrRateLimit && attempt === 0) {
+          await sleep(500);
+          continue;
+        }
+        break;
+      }
+    }
+  }
+
+  throw lastErr || new Error("모든 Gemini 모델 호출에 실패했습니다.");
+}
+
 /**
  * Text-only Gemini Structuring (super fast, ~0.8s)
  */
@@ -224,21 +290,14 @@ ${rawText}
 [JSON 키 목록]
 ${CHECKLIST_PROMPT_KEYS}`;
 
-  const response = await ai.models.generateContent({
-    model: "gemini-3.1-flash-lite",
-    contents: [{ role: "user", parts: [{ text: prompt }] }],
-    config: { responseMimeType: "application/json" },
-  });
-
-  const rawJson = (response.text || "").trim();
-  let cleanJson = rawJson;
-  if (cleanJson.startsWith("```json")) {
-    cleanJson = cleanJson.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
-  } else if (cleanJson.startsWith("```")) {
-    cleanJson = cleanJson.replace(/^```\s*/, "").replace(/\s*```$/, "");
-  }
-
   try {
+    const { text } = await executeGeminiWithFallback(ai, [{ text: prompt }], "application/json");
+    let cleanJson = text;
+    if (cleanJson.startsWith("```json")) {
+      cleanJson = cleanJson.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
+    } else if (cleanJson.startsWith("```")) {
+      cleanJson = cleanJson.replace(/^```\s*/, "").replace(/\s*```$/, "");
+    }
     return JSON.parse(cleanJson);
   } catch (e) {
     console.warn("[Structure OCR Text] JSON parse warning:", e);
@@ -270,29 +329,22 @@ ${CHECKLIST_PROMPT_KEYS}
 
 설명 없이 오직 순수 JSON 객체만 반환하세요.`;
 
-  const response = await ai.models.generateContent({
-    model: "gemini-3.1-flash-lite",
-    contents: [
-      {
-        role: "user",
-        parts: [
-          { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-          { text: prompt },
-        ],
-      },
-    ],
-    config: { responseMimeType: "application/json" },
-  });
-
-  const rawJson = (response.text || "").trim();
-  let cleanJson = rawJson;
-  if (cleanJson.startsWith("```json")) {
-    cleanJson = cleanJson.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
-  } else if (cleanJson.startsWith("```")) {
-    cleanJson = cleanJson.replace(/^```\s*/, "").replace(/\s*```$/, "");
-  }
-
   try {
+    const { text } = await executeGeminiWithFallback(
+      ai,
+      [
+        { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
+        { text: prompt },
+      ],
+      "application/json"
+    );
+
+    let cleanJson = text;
+    if (cleanJson.startsWith("```json")) {
+      cleanJson = cleanJson.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
+    } else if (cleanJson.startsWith("```")) {
+      cleanJson = cleanJson.replace(/^```\s*/, "").replace(/\s*```$/, "");
+    }
     return JSON.parse(cleanJson);
   } catch (e) {
     console.warn("[Hybrid Selective OCR] JSON parse warning:", e);
@@ -344,22 +396,17 @@ export async function processMultiEngineOcr(
       if (!ai) {
         throw visionErr;
       }
-      // Fallback: Use Gemini Flash-Lite to extract visible text directly from image
+      // Fallback: Use Gemini with resilient multi-model fallback to extract visible text directly from image
       const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
       const prompt = `이 구직자 체크리스트 서식 이미지에서 보이는 모든 텍스트를 있는 그대로 줄바꿈하여 출력하세요.`;
-      const response = await ai.models.generateContent({
-        model: "gemini-3.1-flash-lite",
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-              { text: prompt },
-            ],
-          },
-        ],
-      });
-      rawText = response.text || "";
+      const { text } = await executeGeminiWithFallback(
+        ai,
+        [
+          { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
+          { text: prompt },
+        ]
+      );
+      rawText = text || "";
     }
 
     let parsedData: Record<string, string> = mapChecklistRules(rawText);
@@ -398,19 +445,14 @@ export async function processMultiEngineOcr(
       }
       const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
       const prompt = `이 구직자 체크리스트 서식 이미지에서 보이는 모든 텍스트를 있는 그대로 줄바꿈하여 출력하세요.`;
-      const response = await ai.models.generateContent({
-        model: "gemini-3.1-flash-lite",
-        contents: [
-          {
-            role: "user",
-            parts: [
-              { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-              { text: prompt },
-            ],
-          },
-        ],
-      });
-      rawText = response.text || "";
+      const { text } = await executeGeminiWithFallback(
+        ai,
+        [
+          { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
+          { text: prompt },
+        ]
+      );
+      rawText = text || "";
     }
 
     const ruleData = mapChecklistRules(rawText);
@@ -513,75 +555,14 @@ export async function processMultiEngineOcr(
     const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
     const prompt = `이 이미지는 한국 구직자 체크리스트 서식입니다. 46개 모든 항목을 정확하게 파싱하여 지정된 JSON 키로 반환하세요.\n[JSON 키]\n${CHECKLIST_PROMPT_KEYS}`;
 
-    const candidateModels = [
-      "gemini-flash-latest",
-      "gemini-3.1-flash-lite",
-      "gemini-3.8-flash",
-      "gemini-2.5-flash",
-    ];
-
-    let rawJson = "";
-    let modelUsed = candidateModels[0];
-    let callSucceeded = false;
-    let lastErr: any = null;
-
-    for (const modelName of candidateModels) {
-      try {
-        try {
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-                  { text: prompt },
-                ],
-              },
-            ],
-            config: {
-              responseMimeType: "application/json",
-              thinkingConfig: { thinkingBudget: 0 },
-            } as any,
-          });
-
-          rawJson = (response.text || "").trim();
-          if (rawJson) {
-            modelUsed = modelName;
-            callSucceeded = true;
-            break;
-          }
-        } catch {
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-                  { text: prompt },
-                ],
-              },
-            ],
-            config: { responseMimeType: "application/json" },
-          });
-
-          rawJson = (response.text || "").trim();
-          if (rawJson) {
-            modelUsed = modelName;
-            callSucceeded = true;
-            break;
-          }
-        }
-      } catch (err: any) {
-        lastErr = err;
-        console.warn(`[ai_lite OCR] Model ${modelName} failed:`, err?.message || err);
-      }
-    }
-
-    if (!callSucceeded) {
-      throw new Error(lastErr?.message || "초고속 AI OCR 실행 중 Gemini API 호출 실패");
-    }
+    const { text: rawJson, modelUsed } = await executeGeminiWithFallback(
+      ai,
+      [
+        { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
+        { text: prompt },
+      ],
+      "application/json"
+    );
 
     let cleanJson = rawJson;
     if (cleanJson.startsWith("```json")) {
@@ -618,21 +599,15 @@ export async function processMultiEngineOcr(
   const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
   const prompt = `이 이미지는 한국 구직자 체크리스트 서식입니다. 46개 모든 항목을 정밀 판독하여 지정된 JSON 키로 반환하세요.\n[JSON 키]\n${CHECKLIST_PROMPT_KEYS}`;
 
-  const response = await ai.models.generateContent({
-    model: "gemini-3.7-flash",
-    contents: [
-      {
-        role: "user",
-        parts: [
-          { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-          { text: prompt },
-        ],
-      },
+  const { text: rawJson, modelUsed } = await executeGeminiWithFallback(
+    ai,
+    [
+      { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
+      { text: prompt },
     ],
-    config: { responseMimeType: "application/json" },
-  });
+    "application/json"
+  );
 
-  const rawJson = (response.text || "").trim();
   let cleanJson = rawJson;
   if (cleanJson.startsWith("```json")) {
     cleanJson = cleanJson.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
@@ -652,10 +627,10 @@ export async function processMultiEngineOcr(
   return {
     status: "ok",
     engine: "ai_precise",
-    engineName: "AI 정밀 OCR (Gemini 3.7 Flash)",
+    engineName: `AI 정밀 OCR (${modelUsed})`,
     data: normalizeWorkShiftValue(parsedData),
     executionTimeMs: elapsed,
     apiCalls: { vision: 0, gemini: 1, drive: 0 },
-    modelUsed: "gemini-3.7-flash",
+    modelUsed,
   };
 }
