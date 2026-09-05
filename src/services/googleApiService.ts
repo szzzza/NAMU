@@ -580,7 +580,7 @@ export const uploadTemplateToDrive = async (
 
 export const ensureCustomerFolder = async (
   customerId: string,
-  customerName: string
+  customerData?: string | Record<string, any>
 ): Promise<{
   folderId: string;
   subfolders: {
@@ -591,14 +591,21 @@ export const ensureCustomerFolder = async (
   };
 }> => {
   try {
+    const payload: Record<string, any> = {
+      customerId,
+      userEmail: auth.currentUser?.email,
+    };
+
+    if (typeof customerData === 'string') {
+      payload.customerName = customerData;
+    } else if (customerData && typeof customerData === 'object') {
+      Object.assign(payload, customerData);
+    }
+
     const res = await fetch('/api/ensure-customer-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        customerId,
-        customerName,
-        userEmail: auth.currentUser?.email,
-      }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -623,18 +630,25 @@ export interface EnsureJobSeekerFolderResult {
 export const ensureJobSeekerFolder = async (
   customerId: string,
   managementNo: string,
-  customerName?: string
+  customerData?: string | Record<string, any>
 ): Promise<EnsureJobSeekerFolderResult> => {
   try {
+    const payload: Record<string, any> = {
+      customerId,
+      managementNo,
+      userEmail: auth.currentUser?.email,
+    };
+
+    if (typeof customerData === 'string') {
+      payload.customerName = customerData;
+    } else if (customerData && typeof customerData === 'object') {
+      Object.assign(payload, customerData);
+    }
+
     const res = await fetch('/api/ensure-jobseeker-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        customerId,
-        managementNo,
-        customerName,
-        userEmail: auth.currentUser?.email,
-      }),
+      body: JSON.stringify(payload),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));

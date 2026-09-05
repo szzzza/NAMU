@@ -11,6 +11,7 @@ import fs from "fs";
 import * as cheerio from "cheerio";
 import cron from 'node-cron';
 import { getAdminDb, getAdminAuth, getAdminStorage } from "./server/firebaseAdmin.ts";
+import { buildCustomerFolderName, buildJobSeekerFolderName } from "./server/driveFolderNameUtils.ts";
 import { getWork24TestJobs } from "./server/services/work24Recruitment.ts";
 import { getOrSyncWork24Jobs, runWork24ScheduledSync } from "./server/services/work24SyncService.ts";
 import {
@@ -1319,10 +1320,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   app.post("/api/ensure-customer-folder", async (req, res) => {
     console.log("POST /api/ensure-customer-folder requested");
     try {
-      const { customerId, customerName, userEmail } = req.body;
+      const { customerId, userEmail } = req.body;
       console.log("ensure-customer-folder request body:", {
         customerId,
-        customerName,
         userEmail,
       });
 
@@ -1350,44 +1350,33 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       // Check Firestore to see if customer already has a driveFolderId or name
       const db = getAdminDb();
       let existingDriveFolderId = null;
-      let resolvedCustomerName = (customerName || "").trim();
+      let cData: any = {};
 
       if (db) {
         try {
           const docRef = db.collection("customers").doc(customerId);
           const docSnap = await docRef.get();
           if (docSnap.exists) {
-            const cData = docSnap.data() || {};
+            cData = docSnap.data() || {};
             existingDriveFolderId = cData.driveFolderId || null;
-            if (!resolvedCustomerName) {
-              const nameKor = cData.nameKor?.trim();
-              const name = cData.name?.trim();
-              if (nameKor && name && name !== nameKor) {
-                resolvedCustomerName = `${nameKor}(${name})`;
-              } else {
-                resolvedCustomerName = nameKor || name || "고객";
-              }
-            }
           }
         } catch (dbErr) {
           console.error("Failed to fetch customer from Firestore in ensure-customer-folder:", dbErr);
         }
       }
 
-      if (!resolvedCustomerName) {
-        resolvedCustomerName = "고객";
-      }
+      const mergedData = {
+        ...cData,
+        ...req.body,
+      };
 
-      // 2. Ensure customer folder: "고객이름_customerId앞6자리"
-      const prefix = customerId.substring(0, 6);
-      const customerFolderName = `${resolvedCustomerName}_${prefix}`;
-      
+      const customerFolderName = buildCustomerFolderName(mergedData);
       let customerFolder = existingDriveFolderId;
       
       // If no folder exists in DB, check Drive by name to avoid duplicates (idempotency)
       if (!customerFolder) {
         const searchRes = await drive.files.list({
-          q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName}' and '${customerDocsFolder}' in parents and trashed=false`,
+          q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName.replace(/'/g, "\\'")}' and '${customerDocsFolder}' in parents and trashed=false`,
           fields: "files(id)",
           includeItemsFromAllDrives: true,
           supportsAllDrives: true,
@@ -1446,17 +1435,15 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   });
 
   // --- Ensure Jobseeker Folder Endpoint ---
-  // Structure: NAMU_Uploads/고객문서/{고객이름}_{customerId 앞 6자리}/{관리번호}_{고객이름}
+  // Structure: NAMU_Uploads/고객문서/{CustomerFolderName}/{ManagementNo}_{RepresentativeName}
   app.post("/api/ensure-jobseeker-folder", async (req, res) => {
     console.log("POST /api/ensure-jobseeker-folder requested");
     try {
       const { customerId, managementNo, userEmail } = req.body;
-      let { customerName } = req.body;
 
       console.log("ensure-jobseeker-folder request body:", {
         customerId,
         managementNo,
-        customerName,
         userEmail,
       });
 
@@ -1470,15 +1457,14 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       // 1. Fetch customer from Firestore using customerId to get verified customer data and driveFolderId
       let customerDriveFolderId: string | null = null;
+      let custData: any = {};
+
       if (db) {
         try {
           const custDocRef = db.collection("customers").doc(customerId);
           const custDocSnap = await custDocRef.get();
           if (custDocSnap.exists) {
-            const custData = custDocSnap.data() || {};
-            if (!customerName && custData.name) {
-              customerName = custData.name;
-            }
+            custData = custDocSnap.data() || {};
             customerDriveFolderId = custData.driveFolderId || null;
           }
         } catch (dbErr) {
@@ -1486,9 +1472,12 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         }
       }
 
-      const safeCustomerName = (customerName || "고객").trim();
+      const mergedCustomerData = {
+        ...custData,
+        ...req.body,
+      };
 
-      // 2. Ensure customer parent folder (NAMU_Uploads/고객문서/{고객이름}_{customerId 앞 6자리})
+      // 2. Ensure customer parent folder (NAMU_Uploads/고객문서/{CustomerFolderName})
       const rootFolder = await getFolderId(
         drive,
         null,
@@ -1502,13 +1491,12 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         userEmail,
       );
 
-      const prefix = customerId.substring(0, 6);
-      const customerFolderName = `${safeCustomerName}_${prefix}`;
+      const customerFolderName = buildCustomerFolderName(mergedCustomerData);
 
       // If customer document does not have driveFolderId or needs creation/lookup
       if (!customerDriveFolderId) {
         const searchCustomerFolderRes = await drive.files.list({
-          q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName}' and '${customerDocsFolder}' in parents and trashed=false`,
+          q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName.replace(/'/g, "\\'")}' and '${customerDocsFolder}' in parents and trashed=false`,
           fields: "files(id)",
           includeItemsFromAllDrives: true,
           supportsAllDrives: true,
@@ -1541,14 +1529,14 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         }
       }
 
-      // 3. Ensure Job Seeker Folder: "{관리번호}_{고객이름}" (e.g. "260904_101_홍길동")
-      const jobseekerFolderName = `${managementNo}_${safeCustomerName}`;
+      // 3. Ensure Job Seeker Folder: "{관리번호}_{대표성명}" (e.g. "260715-101_KHATRI PREM BAHADUR")
+      const jobseekerFolderName = buildJobSeekerFolderName(managementNo, mergedCustomerData);
       let jobseekerFolderId: string | null = null;
       let jobseekerWebViewLink: string | null = null;
 
       // Check if folder already exists in Drive under customer folder (Idempotency / avoid duplicates)
       const searchJobseekerRes = await drive.files.list({
-        q: `mimeType='application/vnd.google-apps.folder' and name='${jobseekerFolderName}' and '${customerDriveFolderId}' in parents and trashed=false`,
+        q: `mimeType='application/vnd.google-apps.folder' and name='${jobseekerFolderName.replace(/'/g, "\\'")}' and '${customerDriveFolderId}' in parents and trashed=false`,
         fields: "files(id, name, webViewLink)",
         includeItemsFromAllDrives: true,
         supportsAllDrives: true,

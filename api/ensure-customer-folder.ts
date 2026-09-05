@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { google } from "googleapis";
 import { getAdminDb } from "../server/firebaseAdmin.ts";
+import { buildCustomerFolderName } from "../server/driveFolderNameUtils.ts";
 
 const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
@@ -106,7 +107,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   try {
     const body = await parseBody(req);
-    const { customerId, customerName, userEmail } = body;
+    const { customerId, userEmail } = body;
 
     if (!customerId) {
       res.statusCode = 400;
@@ -131,37 +132,27 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     let existingDriveFolderId = null;
-    let resolvedCustomerName = (customerName || "").trim();
+    let cData: any = {};
 
     if (db) {
       try {
         const docRef = db.collection("customers").doc(customerId);
         const docSnap = await docRef.get();
         if (docSnap.exists) {
-          const cData = docSnap.data() || {};
+          cData = docSnap.data() || {};
           existingDriveFolderId = cData.driveFolderId || null;
-          if (!resolvedCustomerName) {
-            const nameKor = cData.nameKor?.trim();
-            const name = cData.name?.trim();
-            if (nameKor && name && name !== nameKor) {
-              resolvedCustomerName = `${nameKor}(${name})`;
-            } else {
-              resolvedCustomerName = nameKor || name || "고객";
-            }
-          }
         }
       } catch (dbErr) {
         console.error("Failed to fetch customer from Firestore:", dbErr);
       }
     }
 
-    if (!resolvedCustomerName) {
-      resolvedCustomerName = "고객";
-    }
+    const mergedData = {
+      ...cData,
+      ...body,
+    };
 
-    // 2. Ensure customer folder: "{고객이름}_{customerId 앞 6자리}"
-    const prefix = customerId.substring(0, 6);
-    const customerFolderName = `${resolvedCustomerName}_${prefix}`;
+    const customerFolderName = buildCustomerFolderName(mergedData);
     let customerFolder = existingDriveFolderId;
 
     if (!customerFolder) {

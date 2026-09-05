@@ -1,5 +1,6 @@
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
+import { subscribeUnifiedFiles } from "../services/unifiedFileService";
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { ResidenceCardUploadModal } from "./document-ocr/ResidenceCardUploadModal";
@@ -10,6 +11,7 @@ import React, { useState, useEffect, useRef } from "react";
 import {
   uploadFileToDrive,
   deleteFileFromDrive,
+  trashDriveFile,
   renameDriveFolder,
   renameDriveFile,
   ensureCustomerFolder,
@@ -1495,24 +1497,37 @@ export default function TaskList({
 
   useEffect(() => {
     if (selectedTask) {
-      const q = query(
-        collection(db, "task_files"),
-        where("taskId", "==", selectedTask.id),
-      );
-      const unsubscribe = onSnapshot(
-        q,
-        (snap) => {
-          setTaskFiles(snap.docs.map((doc) => ({ ...doc.data(), id: doc.id })));
+      const links = {
+        taskId: selectedTask.id,
+        customerId: selectedTask.customerId || formData.customerId,
+        jobSeekerId: selectedTask.jobSeekerId || (selectedTask as any).foreignJobSeekerId || formData.jobSeekerId || (formData as any).foreignJobSeekerId,
+        managementNo: selectedTask.managementNo || formData.managementNo
+      };
+
+      const unsubscribe = subscribeUnifiedFiles(
+        links,
+        (files) => {
+          setTaskFiles(files as any);
         },
         (error) => {
           handleFirestoreError(error, OperationType.LIST, "task_files");
-        },
+        }
       );
       return () => unsubscribe();
     } else {
       setTaskFiles([]);
     }
-  }, [selectedTask]);
+  }, [
+    selectedTask?.id,
+    selectedTask?.customerId,
+    selectedTask?.jobSeekerId,
+    (selectedTask as any)?.foreignJobSeekerId,
+    selectedTask?.managementNo,
+    formData.customerId,
+    formData.jobSeekerId,
+    (formData as any)?.foreignJobSeekerId,
+    formData.managementNo
+  ]);
 
   useEffect(() => {
     const fetchLinkedDocs = async () => {
@@ -1614,10 +1629,10 @@ export default function TaskList({
           const fileData = fileDoc.data();
           if (fileData.driveFileId) {
             try {
-              await deleteFileFromDrive(fileData.driveFileId);
+              await trashDriveFile(fileData.driveFileId);
             } catch (driveErr) {
               console.error(
-                "Failed to delete from Drive, but deleting from record anyway:",
+                "Failed to move file to trash in Drive, but deleting from record anyway:",
                 driveErr,
               );
             }
@@ -1629,9 +1644,9 @@ export default function TaskList({
         const fileToDel = pendingFiles[index];
         if (fileToDel && fileToDel.driveFileId) {
           try {
-            await deleteFileFromDrive(fileToDel.driveFileId);
+            await trashDriveFile(fileToDel.driveFileId);
           } catch (driveErr) {
-            console.error("Failed to delete from Drive:", driveErr);
+            console.error("Failed to move pending file to trash in Drive:", driveErr);
           }
         }
         setPendingFiles((prev) => prev.filter((_, i) => i !== index));
@@ -2556,11 +2571,16 @@ export default function TaskList({
 
         await addDoc(collection(db, "task_files"), {
           taskId: selectedTask.id,
+          customerId: selectedTask.customerId || formData.customerId || "",
+          jobSeekerId: selectedTask.jobSeekerId || (selectedTask as any).foreignJobSeekerId || formData.jobSeekerId || (formData as any).foreignJobSeekerId || "",
+          managementNo: selectedTask.managementNo || formData.managementNo || "",
           name: uploadFileObj.name,
           size: uploadFileObj.size,
           type: uploadFileObj.type,
           data: driveFile.webViewLink,
           driveFileId: driveFile.id,
+          driveFolderId: driveFile.folderId || "",
+          webViewLink: driveFile.webViewLink,
           uploadedById: profile.uid,
           uploadedByName: profile.displayName,
           uploadedAt: new Date().toISOString(),
@@ -2847,11 +2867,16 @@ export default function TaskList({
           try {
             await addDoc(collection(db, "task_files"), {
               taskId,
+              customerId: formData.customerId || "",
+              jobSeekerId: formData.jobSeekerId || (formData as any).foreignJobSeekerId || "",
+              managementNo: formData.managementNo || "",
               name: file.name,
               size: file.size,
               type: file.type,
               data: file.webViewLink || file.data, // Prefer webViewLink if available
               driveFileId: file.driveFileId,
+              driveFolderId: file.driveFolderId || "",
+              webViewLink: file.webViewLink || "",
               uploadedById: profile.uid,
               uploadedByName: profile.displayName,
               uploadedAt: new Date().toISOString(),
@@ -3064,11 +3089,16 @@ export default function TaskList({
                 // Save to task_files
                 await addDoc(collection(db, "task_files"), {
                   taskId,
+                  customerId: formData.customerId || "",
+                  jobSeekerId: formData.jobSeekerId || (formData as any).foreignJobSeekerId || "",
+                  managementNo: formData.managementNo || "",
                   name: uploadFileObj.name,
                   size: uploadFileObj.size,
                   type: uploadFileObj.type,
                   data: driveFile.webViewLink || "",
                   driveFileId: driveFile.id,
+                  driveFolderId: driveFile.folderId || "",
+                  webViewLink: driveFile.webViewLink || "",
                   uploadedById: profile.uid,
                   uploadedByName: profile.displayName,
                   uploadedAt: new Date().toISOString(),

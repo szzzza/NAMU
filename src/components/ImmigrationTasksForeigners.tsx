@@ -13,6 +13,7 @@ import { ko } from 'date-fns/locale';
 import { useData } from '../contexts/DataContext';
 import { WorkChecklistUploadOcrModal } from './document-ocr/WorkChecklistUploadOcrModal';
 import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus } from '../services/googleApiService';
+import { subscribeUnifiedFiles, getUnifiedFiles } from '../services/unifiedFileService';
 import { parseBilingualName } from '../utils/checklistOcrMapper';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 import { syncFromJobSeeker } from '../utils/entitySync';
@@ -586,33 +587,15 @@ export default function ImmigrationTasksForeigners() {
     });
   }, [isModalOpen]);
 
-  const loadExistingFiles = async (managementNo?: string, customerId?: string) => {
-    if (!managementNo && !customerId) {
+  const loadExistingFiles = async (managementNo?: string, customerId?: string, jobSeekerId?: string, taskId?: string) => {
+    if (!managementNo && !customerId && !jobSeekerId && !taskId) {
       setExistingFiles([]);
       return;
     }
     setLoadingFiles(true);
     try {
-      let files: TaskFileRecord[] = [];
-      if (managementNo) {
-        const q1 = query(collection(db, 'task_files'), where('managementNo', '==', managementNo));
-        const snap1 = await getDocs(q1);
-        files = snap1.docs.map(d => ({ id: d.id, ...d.data() } as TaskFileRecord));
-      }
-      if (customerId) {
-        const q2 = query(
-          collection(db, 'task_files'),
-          where('customerId', '==', customerId),
-          where('category', 'in', ['공통서류', '프로필사진', '여권', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '체크리스트'])
-        );
-        const snap2 = await getDocs(q2);
-        const commonDocs = snap2.docs.map(d => ({ id: d.id, ...d.data() } as TaskFileRecord));
-        const existingIds = new Set(files.map(f => f.id));
-        commonDocs.forEach(cd => {
-          if (!existingIds.has(cd.id)) files.push(cd);
-        });
-      }
-      setExistingFiles(files);
+      const files = await getUnifiedFiles({ managementNo, customerId, jobSeekerId, taskId });
+      setExistingFiles(files as any);
     } catch (err) {
       console.error('Failed to load existing files:', err);
       setExistingFiles([]);
@@ -620,6 +603,52 @@ export default function ImmigrationTasksForeigners() {
       setLoadingFiles(false);
     }
   };
+
+  useEffect(() => {
+    if (!isModalOpen) {
+      setExistingFiles([]);
+      return;
+    }
+
+    const jobSeekerId = (formData as any).id || (formData as any).foreignJobSeekerId || '';
+    const managementNo = formData.managementNo || '';
+    const customerId = formData.customerId || '';
+    const taskId = (formData as any).taskId || '';
+
+    if (!jobSeekerId && !managementNo && !customerId && !taskId) {
+      setExistingFiles([]);
+      return;
+    }
+
+    setLoadingFiles(true);
+    const unsubscribe = subscribeUnifiedFiles(
+      {
+        jobSeekerId,
+        managementNo,
+        customerId,
+        taskId
+      },
+      (files) => {
+        setExistingFiles(files as any);
+        setLoadingFiles(false);
+      },
+      (err) => {
+        console.error('Error subscribing to unified files:', err);
+        setLoadingFiles(false);
+      }
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [
+    isModalOpen,
+    (formData as any).id,
+    (formData as any).foreignJobSeekerId,
+    formData.managementNo,
+    formData.customerId,
+    (formData as any).taskId
+  ]);
 
   const handleDeleteSingleFile = async (fileRecord: TaskFileRecord) => {
     if (!window.confirm(`'${fileRecord.name}' 파일을 삭제(휴지통으로 이동)하시겠습니까?`)) {
@@ -2113,7 +2142,7 @@ export default function ImmigrationTasksForeigners() {
                 setCommonFiles([]);
                 setAdditionalFiles([]);
                 setUploadStatusMsg('');
-                loadExistingFiles(seeker.managementNo, seeker.customerId);
+                loadExistingFiles(seeker.managementNo, seeker.customerId, seeker.id, seeker.taskId);
                 setIsViewMode(true);
                 setIsModalOpen(true);
               }}

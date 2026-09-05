@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { google } from "googleapis";
 import { getAdminDb } from "../server/firebaseAdmin.ts";
+import { buildCustomerFolderName, buildJobSeekerFolderName } from "../server/driveFolderNameUtils.ts";
 
 const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
@@ -107,7 +108,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   try {
     const body = await parseBody(req);
     const { customerId, managementNo, userEmail } = body;
-    let { customerName } = body;
 
     if (!customerId || !managementNo) {
       res.statusCode = 400;
@@ -128,15 +128,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // 1. Fetch customer from Firestore using customerId to get verified customer data and driveFolderId
     let customerDriveFolderId: string | null = null;
+    let custData: any = {};
+
     if (db) {
       try {
         const custDocRef = db.collection("customers").doc(customerId);
         const custDocSnap = await custDocRef.get();
         if (custDocSnap.exists) {
-          const custData = custDocSnap.data() || {};
-          if (!customerName && custData.name) {
-            customerName = custData.name;
-          }
+          custData = custDocSnap.data() || {};
           customerDriveFolderId = custData.driveFolderId || null;
         }
       } catch (dbErr) {
@@ -144,14 +143,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
-    const safeCustomerName = (customerName || "고객").trim();
+    const mergedCustomerData = {
+      ...custData,
+      ...body,
+    };
 
-    // 2. Ensure customer parent folder (NAMU_Uploads/고객문서/{고객이름}_{customerId 앞 6자리})
+    // 2. Ensure customer parent folder (NAMU_Uploads/고객문서/{CustomerFolderName})
     const rootFolder = await getFolderId(drive, null, "NAMU_Uploads", userEmail);
     const customerDocsFolder = await getFolderId(drive, rootFolder, "고객문서", userEmail);
 
-    const prefix = customerId.substring(0, 6);
-    const customerFolderName = `${safeCustomerName}_${prefix}`;
+    const customerFolderName = buildCustomerFolderName(mergedCustomerData);
 
     // If customer document does not have driveFolderId or needs creation/lookup
     if (!customerDriveFolderId) {
@@ -189,8 +190,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
-    // 3. Ensure Job Seeker Folder: "{관리번호}_{고객이름}" (e.g. "260904_101_홍길동")
-    const jobseekerFolderName = `${managementNo}_${safeCustomerName}`;
+    // 3. Ensure Job Seeker Folder: "{관리번호}_{대표성명}" (e.g. "260715-101_KHATRI PREM BAHADUR")
+    const jobseekerFolderName = buildJobSeekerFolderName(managementNo, mergedCustomerData);
     let jobseekerFolderId: string | null = null;
     let jobseekerWebViewLink: string | null = null;
 
