@@ -309,7 +309,7 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
           <div className="flex items-center gap-2">
             <span className="flex items-center justify-center w-6 h-6 rounded-full bg-amber-500 text-white text-xs font-bold">01</span>
             <h3 className="text-sm font-bold text-amber-800 dark:text-amber-400">
-              기본 정보 (인적, 학력 및 자격)
+              기본정보
             </h3>
           </div>
           {!isReadOnly && (
@@ -422,6 +422,24 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
             />
           </div>
 
+          {/* Job Seek Expiry Date (구직기간 만료일) */}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">구직기간 만료일</label>
+            <input
+              type="date"
+              disabled={isReadOnly}
+              className={inputClass}
+              value={info.jobSeekExpiryDate || customerData?.jobSeekExpiryDate || ''}
+              onChange={(e) => {
+                const val = e.target.value;
+                updateInfo({ jobSeekExpiryDate: val });
+                if (onApplyCustomerFields) {
+                  onApplyCustomerFields({ jobSeekExpiryDate: val });
+                }
+              }}
+            />
+          </div>
+
           {/* Marital Status */}
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">결혼 여부</label>
@@ -468,6 +486,19 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
             </div>
           </div>
 
+          {/* Certifications */}
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">자격증</label>
+            <input
+              type="text"
+              disabled={isReadOnly}
+              placeholder="보유 자격증 입력 (예: 컴퓨터활용능력, 용접 기능사 등)"
+              className={inputClass}
+              value={info.certifications || ''}
+              onChange={(e) => updateInfo({ certifications: e.target.value })}
+            />
+          </div>
+
           {/* Education Level */}
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">최종 학력</label>
@@ -495,19 +526,6 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
               className={inputClass}
               value={info.finalSchoolName || ''}
               onChange={(e) => updateInfo({ finalSchoolName: e.target.value })}
-            />
-          </div>
-
-          {/* Certifications */}
-          <div className="space-y-1.5 md:col-span-2">
-            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">자격증</label>
-            <input
-              type="text"
-              disabled={isReadOnly}
-              placeholder="보유 자격증 입력 (예: 컴퓨터활용능력, 용접 기능사 등)"
-              className={inputClass}
-              value={info.certifications || ''}
-              onChange={(e) => updateInfo({ certifications: e.target.value })}
             />
           </div>
         </div>

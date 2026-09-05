@@ -701,6 +701,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                       만료일: {formatDate(customer.visaExpiryDate)}
                     </p>
                   )}
+                  {(customer.jobSeekExpiryDate || customer.jobSearchInfo?.jobSeekExpiryDate) && (
+                    <p className="text-[10px] font-bold text-amber-600 dark:text-amber-400">
+                      구직만료일: {formatDate(customer.jobSeekExpiryDate || customer.jobSearchInfo?.jobSeekExpiryDate)}
+                    </p>
+                  )}
                 </div>
               )}
             </div>
@@ -1151,7 +1156,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                             );
                           })()}
                         </div>
-                        <div className="space-y-1.5 md:col-span-2">
+                        <div className="space-y-1.5 md:col-span-1">
                           <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">체류만료일</label>
                           <div className="w-full">
                             <DatePicker
@@ -1169,6 +1174,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                             />
                           </div>
                         </div>
+
                         <div className="col-span-2 flex gap-2 pt-2">
                           <button
                             type="button"

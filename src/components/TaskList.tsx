@@ -2940,6 +2940,7 @@ export default function TaskList({
             registrationNumber: savedData.registrationNumber,
             visaType: savedData.visaType,
             visaExpiryDate: savedData.stayEndDate,
+            jobSeekExpiryDate: savedData.jobSeekExpiryDate || savedData.jobSearchInfo?.jobSeekExpiryDate || "",
             stayStartDate: savedData.stayStartDate,
             address: savedData.customerAddress,
             zipCode: savedData.customerPostalCode,
@@ -5574,7 +5575,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   <div className="space-y-6">
                     <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
                       <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
-                        <User size={18} /> 고객 기본 정보
+                        <User size={18} /> 고객 기본정보
                       </h4>
                       <div className="flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl">
                         <button
@@ -6581,7 +6582,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               </div>
                             </div>
 
-                            <div className="grid grid-cols-2 gap-3">
+                             <div className="grid grid-cols-2 gap-3">
                               <div className="space-y-1.5">
                                 <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
                                   체류기간 시작일
@@ -6852,7 +6853,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   {/* Task General Info Section */}
                   <div className="space-y-4">
                     <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
-                      <Briefcase size={16} /> 업무 기본 정보
+                      <Briefcase size={16} /> 업무 기본정보
                     </h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                       <div className="space-y-1">

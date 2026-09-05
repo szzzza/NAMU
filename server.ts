@@ -558,8 +558,6 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       const candidateModels = [
         "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-1.5-flash",
       ];
       let extractedText = "";
       let usedModel = candidateModels[0];
@@ -711,8 +709,6 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       const candidateModels = [
         "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-1.5-flash",
       ];
 
       let rawResponseText = "";
@@ -899,8 +895,6 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       const candidateModels = [
         "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-1.5-flash",
       ];
 
       let streamStarted = false;
@@ -1124,8 +1118,6 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       const candidateModels = [
         "gemini-2.5-flash",
-        "gemini-2.0-flash",
-        "gemini-1.5-flash",
       ];
 
       let rawJson = "";

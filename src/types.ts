@@ -206,6 +206,7 @@ export interface IdentityGuarantor {
 }
 
 export interface JobSearchInfo {
+  jobSeekExpiryDate?: string;
   maritalStatus?: 'married' | 'single';
   educationLevel?: 'high' | 'bachelor' | 'master' | 'doctor';
   finalSchoolName?: string;
@@ -421,6 +422,7 @@ export interface Task {
   targetVisaType?: string;
   stayStartDate?: string;
   stayEndDate?: string;
+  jobSeekExpiryDate?: string;
   nationality?: string;
   nationalityId?: string;
   job?: string;
