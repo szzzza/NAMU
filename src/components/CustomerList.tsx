@@ -52,6 +52,7 @@ import { uploadFileToDrive, ensureCustomerFolder } from '../services/googleApiSe
 registerLocale('ko', ko);
 import { useData } from '../contexts/DataContext';
 import { Customer, UserProfile, Task } from '../types';
+import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 import { formatDate, parseDate, formatCurrency, cn, formatPhoneNumber, formatRegistrationNumber, getSafeImageUrl, escapeMarkdownLists, formatVisaInfoModal, formatVisaCardContent, normalizeName, normalizeBirthDate } from '../lib/utils';
 import ResidenceProviderModal from './ResidenceProviderModal';
 import IdentityGuarantorModal from './IdentityGuarantorModal';
@@ -323,22 +324,41 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           setToast({ message: '고객정보는 저장되었지만 문서 폴더를 준비하지 못했습니다.', type: 'error' });
         }
       } else {
-        const docRef = await addDoc(collection(db, 'customers'), {
-          ...data,
-          createdAt: new Date().toISOString()
-        });
+        // Check if matching customer already exists before creating new card
+        const candidate = {
+          name: data.name,
+          nameKor: data.nameKor,
+          registrationNumber: data.registrationNumber,
+          passportNumber: data.passportNumber,
+          birthDate: data.birthDate,
+          contact: data.contact,
+          email: data.email,
+        };
+        const existingMatched = findExistingCustomer(candidate, customers);
 
-        try {
-          const folderResult = await ensureCustomerFolder(docRef.id, data.name);
-          if (folderResult && folderResult.folderId) {
-            await updateDoc(doc(db, 'customers', docRef.id), {
-              driveFolderId: folderResult.folderId
-            });
+        if (existingMatched) {
+          // Update existing customer card instead of creating duplicate
+          const mergedData = mergeCustomerPayload(existingMatched, data);
+          await updateDoc(doc(db, 'customers', existingMatched.id), mergedData);
+          setToast({ message: '기존 등록된 고객 정보와 매칭되어 고객카드가 업데이트되었습니다.', type: 'success' });
+        } else {
+          const docRef = await addDoc(collection(db, 'customers'), {
+            ...data,
+            createdAt: new Date().toISOString()
+          });
+
+          try {
+            const folderResult = await ensureCustomerFolder(docRef.id, data.name);
+            if (folderResult && folderResult.folderId) {
+              await updateDoc(doc(db, 'customers', docRef.id), {
+                driveFolderId: folderResult.folderId
+              });
+            }
+            setToast({ message: '신규 고객이 등록되었습니다.', type: 'success' });
+          } catch (folderErr) {
+            console.error('Failed to ensure customer folder structure on create:', folderErr);
+            setToast({ message: '고객정보는 저장되었지만 문서 폴더를 준비하지 못했습니다.', type: 'error' });
           }
-          setToast({ message: '신규 고객이 등록되었습니다.', type: 'success' });
-        } catch (folderErr) {
-          console.error('Failed to ensure customer folder structure on create:', folderErr);
-          setToast({ message: '고객정보는 저장되었지만 문서 폴더를 준비하지 못했습니다.', type: 'error' });
         }
       }
       setIsModalOpen(false);

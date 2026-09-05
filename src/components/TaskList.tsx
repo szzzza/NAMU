@@ -5,6 +5,7 @@ import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { ResidenceCardUploadModal } from "./document-ocr/ResidenceCardUploadModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
+import { findExistingCustomer, mergeCustomerPayload } from "../utils/customerMatcher";
 import React, { useState, useEffect, useRef } from "react";
 import {
   uploadFileToDrive,
@@ -2816,29 +2817,28 @@ export default function TaskList({
         }
       }
 
-      // 2. Automate Customer Registration/Update
+      // 2. Automate Customer Registration/Update with Smart Duplicate Prevention
       const customerName = savedData.customerName?.trim();
       const customerBirthDate = savedData.customerBirthDate;
 
-      if (customerName && customerBirthDate) {
+      if (customerName) {
         try {
           const now = new Date().toISOString();
-          let matchedCustomerId = formData.customerId;
+          
+          // Match existing customer comprehensively using findExistingCustomer
+          const candidate = {
+            customerId: formData.customerId || (selectedTask ? selectedTask.customerId : null),
+            name: customerName,
+            nameKor: savedData.customerNameKor,
+            registrationNumber: savedData.registrationNumber,
+            passportNumber: savedData.passportNumber,
+            birthDate: customerBirthDate,
+            contact: savedData.customerContact,
+            email: savedData.customerEmail,
+          };
 
-          // If no customerId is linked yet, do a final verification using name + birthDate
-          if (!matchedCustomerId) {
-            const normalizedInputName = normalizeName(customerName);
-            const normalizedInputDate = normalizeBirthDate(customerBirthDate);
-            const matches = (customers || []).filter((c) => {
-              const custDateNormalized = normalizeBirthDate(c.birthDate);
-              const normDName = normalizeName(c.normalizedName ? c.normalizedName : (c.name || ""));
-              return custDateNormalized === normalizedInputDate && normDName === normalizedInputName;
-            });
-
-            if (matches.length === 1) {
-              matchedCustomerId = matches[0].id;
-            }
-          }
+          const matchedCustomer = findExistingCustomer(candidate, customers || []);
+          let matchedCustomerId = matchedCustomer ? matchedCustomer.id : null;
 
           // See if we have a photo in pendingFiles or existing task
           let currentPhotoUrl = (formData as any).customerPhotoUrl || (formData as any).photoUrl || "";
@@ -2860,52 +2860,44 @@ export default function TaskList({
           }
 
           // Build customerData with non-empty/non-blank field merging
-          let existingData: any = null;
-          if (matchedCustomerId) {
+          let existingData: any = matchedCustomer || null;
+          if (matchedCustomerId && !existingData) {
             const custDoc = await getDoc(doc(db, "customers", matchedCustomerId));
             if (custDoc.exists()) {
-              existingData = custDoc.data();
+              existingData = { id: custDoc.id, ...custDoc.data() };
             }
           }
 
-          const getMergedValue = (newVal: any, existingVal: any) => {
-            if (newVal === undefined || newVal === null || String(newVal).trim() === "") {
-              return existingVal || "";
-            }
-            return newVal;
-          };
-
-          const customerData: any = {
+          const customerData = mergeCustomerPayload(existingData, {
             name: customerName,
-            normalizedName: normalizeName(customerName),
-            contact: getMergedValue(savedData.customerContact, existingData?.contact),
-            email: getMergedValue(savedData.customerEmail, existingData?.email),
+            nameKor: savedData.customerNameKor,
+            contact: savedData.customerContact,
+            email: savedData.customerEmail,
             birthDate: customerBirthDate,
-            gender: getMergedValue(savedData.customerGender, existingData?.gender),
-            type: getMergedValue(savedData.customerType, existingData?.type),
-            registrationNumber: getMergedValue(savedData.registrationNumber, existingData?.registrationNumber),
-            visaType: getMergedValue(savedData.visaType, existingData?.visaType),
-            visaExpiryDate: getMergedValue(savedData.stayEndDate, existingData?.visaExpiryDate),
-            stayStartDate: getMergedValue(savedData.stayStartDate, existingData?.stayStartDate),
-            address: getMergedValue(savedData.customerAddress, existingData?.address),
-            zipCode: getMergedValue(savedData.customerPostalCode, existingData?.zipCode),
-            detailedAddress: getMergedValue(savedData.customerAddressDetail, existingData?.detailedAddress),
-            passportNumber: getMergedValue(savedData.passportNumber, existingData?.passportNumber),
-            passportIssueDate: getMergedValue(savedData.passportIssueDate, existingData?.passportIssueDate),
-            passportExpiryDate: getMergedValue(savedData.passportExpiryDate, existingData?.passportExpiryDate),
-            bankName: getMergedValue(savedData.bankName, existingData?.bankName),
-            accountNumber: getMergedValue(savedData.accountNumber, existingData?.accountNumber),
-            nationality: getMergedValue(savedData.nationality, existingData?.nationality),
-            job: getMergedValue(savedData.job, existingData?.job),
-            annualIncome: getMergedValue(savedData.annualIncome, existingData?.annualIncome),
-            isJobSeeker: getMergedValue(savedData.isJobSeeker, existingData?.isJobSeeker || false),
-            schoolStatus: getMergedValue(savedData.schoolStatus, existingData?.schoolStatus || "none"),
-            schoolType: getMergedValue(savedData.schoolType, existingData?.schoolType || "accredited"),
-            workplace: getMergedValue(savedData.workplace, existingData?.workplace),
-            residenceProvider: getMergedValue(savedData.residenceProvider, existingData?.residenceProvider || null),
-            identityGuarantor: getMergedValue(savedData.identityGuarantor, existingData?.identityGuarantor || null),
-            updatedAt: now,
-          };
+            gender: savedData.customerGender,
+            type: savedData.customerType || (savedData.visaType ? 'foreigner' : 'domestic'),
+            registrationNumber: savedData.registrationNumber,
+            visaType: savedData.visaType,
+            visaExpiryDate: savedData.stayEndDate,
+            stayStartDate: savedData.stayStartDate,
+            address: savedData.customerAddress,
+            zipCode: savedData.customerPostalCode,
+            detailedAddress: savedData.customerAddressDetail,
+            passportNumber: savedData.passportNumber,
+            passportIssueDate: savedData.passportIssueDate,
+            passportExpiryDate: savedData.passportExpiryDate,
+            bankName: savedData.bankName,
+            accountNumber: savedData.accountNumber,
+            nationality: savedData.nationality,
+            job: savedData.job,
+            annualIncome: savedData.annualIncome,
+            isJobSeeker: savedData.isJobSeeker || false,
+            schoolStatus: savedData.schoolStatus || "none",
+            schoolType: savedData.schoolType || "accredited",
+            workplace: savedData.workplace,
+            residenceProvider: savedData.residenceProvider || null,
+            identityGuarantor: savedData.identityGuarantor || null,
+          });
 
           if (currentPhotoUrl) {
             customerData.photoUrl = currentPhotoUrl;
@@ -2920,7 +2912,7 @@ export default function TaskList({
             }
             await updateDoc(doc(db, "customers", matchedCustomerId), customerData);
           } else {
-            // Create new customer
+            // Create new customer only if no duplicate matched
             const newCustDoc = await addDoc(collection(db, "customers"), {
               ...customerData,
               createdAt: now,

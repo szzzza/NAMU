@@ -14,6 +14,7 @@ import { useData } from '../contexts/DataContext';
 import { WorkChecklistUploadOcrModal } from './document-ocr/WorkChecklistUploadOcrModal';
 import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus } from '../services/googleApiService';
 import { parseBilingualName } from '../utils/checklistOcrMapper';
+import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 
 registerLocale('ko', ko);
 
@@ -167,7 +168,7 @@ interface JobSeeker {
 }
 
 export default function ImmigrationTasksForeigners() {
-  const { nationalities, visaTypes, users } = useData();
+  const { nationalities, visaTypes, users, customers: allContextCustomers } = useData();
   const [seekers, setSeekers] = useState<JobSeeker[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
@@ -839,8 +840,7 @@ export default function ImmigrationTasksForeigners() {
 
   const fetchCustomers = async () => {
     try {
-      const q = query(collection(db, 'customers'), where('type', '==', 'foreigner'));
-      const snapshot = await getDocs(q);
+      const snapshot = await getDocs(collection(db, 'customers'));
       const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as Customer[];
       setCustomers(data);
     } catch (error) {
@@ -1108,10 +1108,40 @@ export default function ImmigrationTasksForeigners() {
 
       const seekerId = (formData as any).id;
 
-      // 1. 고객카드(customers) 연동 또는 신규 생성
+      // 1. 고객카드(customers) 연동 또는 신규 생성 (중복 방지 강화)
       let finalCustomerId = formData.customerId;
 
-      const customerPayload = {
+      const customerCandidate = {
+        customerId: finalCustomerId,
+        name: formData.name,
+        nameKor: formData.nameKor,
+        registrationNumber: formData.registrationNumber,
+        passportNumber: (formData as any).passportNumber,
+        birthDate: formData.birthDate,
+        contact: formData.contact,
+        email: (formData as any).email,
+      };
+
+      const searchPool = (allContextCustomers && allContextCustomers.length > 0) ? allContextCustomers : customers;
+      const matchedCustomer = findExistingCustomer(customerCandidate, searchPool);
+
+      if (matchedCustomer) {
+        finalCustomerId = matchedCustomer.id;
+      }
+
+      let existingCustomerData: any = matchedCustomer || null;
+      if (finalCustomerId && !existingCustomerData) {
+        try {
+          const custDoc = await getDoc(doc(db, 'customers', finalCustomerId));
+          if (custDoc.exists()) {
+            existingCustomerData = { id: custDoc.id, ...custDoc.data() };
+          }
+        } catch (e) {
+          console.error("Failed to get customer doc:", e);
+        }
+      }
+
+      const customerPayload = mergeCustomerPayload(existingCustomerData, {
         name: formData.name.trim(),
         nameKor: (formData.nameKor || '').trim(),
         type: 'foreigner' as const,
@@ -1127,47 +1157,19 @@ export default function ImmigrationTasksForeigners() {
         job: formData.desiredJob1 || '',
         workplace: formData.currentWorkplace || '',
         isJobSeeker: true,
-        updatedAt: new Date().toISOString()
-      };
+      });
 
       if (finalCustomerId) {
-        // 기존 고객카드 업데이트
+        // 기존 고객카드 업데이트 (중복 생성 없이 정보 보강)
         const customerRef = doc(db, 'customers', finalCustomerId);
         await updateDoc(customerRef, customerPayload);
       } else {
-        // 고객명, 연락처, 외국인등록번호로 기존 고객 검색
-        const trimmedName = formData.name.trim();
-        const cleanContact = (formData.contact || '').replace(/[^0-9]/g, '');
-        const cleanRegNo = (formData.registrationNumber || '').replace(/[^0-9a-zA-Z]/g, '');
-
-        const matchedCustomer = customers.find(c => {
-          const cName = (c.name || '').trim();
-          const cContact = (c.contact || '').replace(/[^0-9]/g, '');
-          const cRegNo = (c.registrationNumber || '').replace(/[^0-9a-zA-Z]/g, '');
-
-          // 1순위: 외국인등록번호 일치 (외국인등록번호가 둘 다 등록되어 있는 경우)
-          if (cleanRegNo && cRegNo && cleanRegNo === cRegNo) {
-            return true;
-          }
-          // 2순위: 성명 일치 AND (연락처 일치 OR 생년월일 일치)
-          const matchName = cName.toLowerCase() === trimmedName.toLowerCase();
-          const matchContact = cleanContact && cContact ? cContact === cleanContact : false;
-          const matchBirth = formData.birthDate && c.birthDate ? c.birthDate === formData.birthDate : false;
-          return matchName && (matchContact || matchBirth);
+        // 신규 고객카드 생성 (중복이 없을 때만)
+        const newCustRef = await addDoc(collection(db, 'customers'), {
+          ...customerPayload,
+          createdAt: new Date().toISOString()
         });
-
-        if (matchedCustomer) {
-          finalCustomerId = matchedCustomer.id;
-          const customerRef = doc(db, 'customers', finalCustomerId);
-          await updateDoc(customerRef, customerPayload);
-        } else {
-          // 신규 고객카드 생성
-          const newCustRef = await addDoc(collection(db, 'customers'), {
-            ...customerPayload,
-            createdAt: new Date().toISOString()
-          });
-          finalCustomerId = newCustRef.id;
-        }
+        finalCustomerId = newCustRef.id;
       }
 
       // 2. 구직자 관리번호 발급 (신규 등록 시 Firestore Transaction 원자적 증가)
