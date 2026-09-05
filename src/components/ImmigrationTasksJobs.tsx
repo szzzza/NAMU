@@ -14,10 +14,10 @@ import {
   X, 
   Check, 
   Heart, 
-  Download,
-  Building2,
-  Share2,
-  CheckCircle2
+  Download, 
+  Building2, 
+  Share2, 
+  CheckCircle2 
 } from 'lucide-react';
 import * as XLSX from 'xlsx';
 import { cn } from '../lib/utils';
@@ -25,7 +25,6 @@ import axios from 'axios';
 import { collection, getDocs, doc, setDoc, deleteDoc, addDoc, query, orderBy, where } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
-import Work24JobList from './Work24JobList';
 import { Work24Job, SNSPost } from '../types';
 import { getInitialFallbackJobs, parseRawJobItem } from '../utils/jobDataHelper';
 
@@ -537,8 +536,9 @@ export default function ImmigrationTasksJobs() {
   const currentDisplayedJobs = useMemo(() => {
     if (activeTab === 'favorites') return filteredFavorites;
     if (activeTab === 'registered') return filteredRegisteredJobs;
+    if (activeTab === 'sites') return displayedWork24Jobs;
     return combinedAllJobs;
-  }, [activeTab, filteredFavorites, filteredRegisteredJobs, combinedAllJobs]);
+  }, [activeTab, filteredFavorites, filteredRegisteredJobs, displayedWork24Jobs, combinedAllJobs]);
 
   // Determine if there are more Work24 items to display or fetch
   const hasMoreToDisplay = visibleWork24Count < filteredWork24Jobs.length || hasMoreServerWork24;
@@ -586,7 +586,9 @@ export default function ImmigrationTasksJobs() {
       ? filteredFavorites 
       : activeTab === 'registered' 
         ? filteredRegisteredJobs 
-        : combinedAllJobs;
+        : activeTab === 'sites'
+          ? filteredWork24Jobs
+          : combinedAllJobs;
 
     try {
       const data = listToDownload.map((job, idx) => {
@@ -834,20 +836,35 @@ export default function ImmigrationTasksJobs() {
           </div>
 
           <div className="flex items-center gap-2 flex-wrap">
+            {/* 1. 새로고침 아이콘 */}
+            <button
+              onClick={() => loadAllData(true)}
+              disabled={loading}
+              title="새로고침"
+              aria-label="새로고침"
+              className="flex items-center justify-center p-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 transition-colors disabled:opacity-50 cursor-pointer shadow-sm"
+            >
+              <RefreshCw size={18} className={loading ? "animate-spin text-blue-500" : ""} />
+            </button>
+
+            {/* 2. 구인회사 직접 등록 아이콘 */}
             {(activeTab === 'all' || activeTab === 'registered') && (
               <button
                 onClick={() => setShowAddModal(true)}
-                className="flex items-center gap-1.5 px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition-all shadow-sm shadow-blue-500/20 cursor-pointer"
+                title="구인회사 직접 등록"
+                aria-label="구인회사 직접 등록"
+                className="flex items-center justify-center p-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl transition-all shadow-sm shadow-blue-500/20 cursor-pointer"
               >
-                <Plus size={16} />
-                구인회사 직접 등록
+                <Plus size={18} />
               </button>
             )}
 
+            {/* 3. 엑셀 내려받기 아이콘 */}
             <button
               onClick={downloadExcel}
               disabled={downloadingExcel}
               title="엑셀 다운로드"
+              aria-label="엑셀 다운로드"
               className="relative flex items-center justify-center p-2.5 bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 border border-green-200 dark:border-green-800 rounded-xl hover:bg-green-100 dark:hover:bg-green-900/50 transition-colors disabled:opacity-50 overflow-hidden cursor-pointer"
             >
               {downloadingExcel ? (
@@ -861,15 +878,6 @@ export default function ImmigrationTasksJobs() {
                   style={{ width: `${downloadProgress}%` }}
                 />
               )}
-            </button>
-
-            <button
-              onClick={() => loadAllData(true)}
-              disabled={loading}
-              className="flex items-center justify-center gap-2 px-4 py-2 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors text-sm font-medium disabled:opacity-50 cursor-pointer"
-            >
-              <RefreshCw size={16} className={loading ? "animate-spin text-blue-500" : ""} />
-              새로고침
             </button>
           </div>
         </div>
@@ -940,13 +948,8 @@ export default function ImmigrationTasksJobs() {
           </button>
         </div>
 
-        {/* Tab Content */}
-        {activeTab === 'sites' ? (
-          <Work24JobList />
-        ) : (
-          <>
-            {/* Filter & Search Controls */}
-            <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-3 flex flex-col gap-3 relative z-20 filter-dropdown-container">
+        {/* Filter & Search Controls */}
+        <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-3 flex flex-col gap-3 relative z-20 filter-dropdown-container">
               <div className="flex flex-wrap items-center gap-2">
                 {/* Sort Dropdown */}
                 <div className="relative">
@@ -1177,7 +1180,9 @@ export default function ImmigrationTasksJobs() {
                     ? '찜한 채용정보가 없습니다.' 
                     : activeTab === 'registered'
                       ? '등록된 구인회사가 없습니다.'
-                      : '검색 조건에 맞는 채용정보가 없습니다.'}
+                      : activeTab === 'sites'
+                        ? '조건에 맞는 고용24 채용정보가 없습니다.'
+                        : '검색 조건에 맞는 채용정보가 없습니다.'}
                 </p>
                 <p className="text-sm text-neutral-400 mt-2">
                   {activeTab === 'registered'
@@ -1212,6 +1217,11 @@ export default function ImmigrationTasksJobs() {
                         (직접등록 {filteredDirectJobs.length}건 · SNS 등록 {filteredSnsJobs.length}건)
                       </span>
                     )}
+                    {activeTab === 'sites' && (
+                      <span className="ml-2 text-neutral-400">
+                        (고용24 채용정보 {displayedWork24Jobs.length}/{filteredWork24Jobs.length}건)
+                      </span>
+                    )}
                   </span>
                   {activeTab === 'all' && (
                     <span className="text-neutral-400 text-[11px]">
@@ -1228,7 +1238,7 @@ export default function ImmigrationTasksJobs() {
                 </div>
 
                 {/* Infinite Scroll Sentinel & End of list message */}
-                {activeTab === 'all' && (
+                {(activeTab === 'all' || activeTab === 'sites') && (
                   <div className="pt-8 pb-12 flex flex-col items-center justify-center">
                     {/* Observer target sentinel */}
                     <div ref={observerSentinelRef} className="h-6 w-full flex items-center justify-center">
@@ -1255,8 +1265,6 @@ export default function ImmigrationTasksJobs() {
                 )}
               </>
             )}
-          </>
-        )}
       </div>
 
       {/* Direct Company Registration Modal */}
