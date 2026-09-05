@@ -35,7 +35,8 @@ import {
   CheckCircle,
   AlertCircle,
   Camera,
-  Info
+  Info,
+  Folder
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Markdown from 'react-markdown';
@@ -102,7 +103,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   const [imageErrorIds, setImageErrorIds] = useState<Set<string>>(new Set());
   const [selectedDescriptionModal, setSelectedDescriptionModal] = useState<{ title: string, content: string } | null>(null);
 
-  const [toast, setToast] = useState<{ message: string, type: 'success' | 'error' } | null>(null);
+  const [toast, setToast] = useState<{ message: string, type: 'success' | 'error' | 'info' } | null>(null);
 
   useEffect(() => {
     if (initialSelectedCustomerId && customers.length > 0) {
@@ -246,6 +247,30 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     setIsPostcodeOpen(false);
   };
 
+  const handleOpenDriveFolder = async (customer: Customer, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (customer.driveFolderId) {
+      window.open(`https://drive.google.com/drive/folders/${customer.driveFolderId}`, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    try {
+      setToast({ message: 'Google Drive 폴더를 확인하고 있습니다...', type: 'info' });
+      const displayName = getCustomerDisplayName(customer) || customer.name;
+      const res = await ensureCustomerFolder(customer.id, displayName);
+      if (res?.folderId) {
+        await updateDoc(doc(db, 'customers', customer.id), {
+          driveFolderId: res.folderId
+        });
+        window.open(`https://drive.google.com/drive/folders/${res.folderId}`, '_blank', 'noopener,noreferrer');
+      } else {
+        setToast({ message: 'Google Drive 폴더를 생성할 수 없습니다.', type: 'error' });
+      }
+    } catch (err) {
+      console.error('Failed to open/create drive folder:', err);
+      setToast({ message: 'Google Drive 연동 중 오류가 발생했습니다.', type: 'error' });
+    }
+  };
+
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
     setSaveConfirm(true);
@@ -287,7 +312,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         }
 
         try {
-          const folderResult = await ensureCustomerFolder(selectedCustomer.id, data.name);
+          const folderResult = await ensureCustomerFolder(selectedCustomer.id, getCustomerDisplayName(data) || data.name);
           if (folderResult && folderResult.folderId) {
             await updateDoc(doc(db, 'customers', selectedCustomer.id), {
               driveFolderId: folderResult.folderId
@@ -340,7 +365,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           }
 
           try {
-            const folderResult = await ensureCustomerFolder(docRef.id, data.name);
+            const folderResult = await ensureCustomerFolder(docRef.id, getCustomerDisplayName(data) || data.name);
             if (folderResult && folderResult.folderId) {
               await updateDoc(doc(db, 'customers', docRef.id), {
                 driveFolderId: folderResult.folderId
@@ -627,6 +652,14 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                 );
               })()}
               <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                <button
+                  type="button"
+                  onClick={(e) => handleOpenDriveFolder(customer, e)}
+                  className="p-2 hover:bg-amber-50 dark:hover:bg-amber-900/20 rounded-lg text-amber-600 dark:text-amber-400 transition-colors"
+                  title="Google Drive 전용 폴더 열기"
+                >
+                  <Folder size={16} />
+                </button>
                 {['admin', 'manager'].includes(profile.role) && (
                   <>
                     <button onClick={(e) => { e.stopPropagation(); handleOpenModal(customer, false); }} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 dark:text-neutral-400"><Edit2 size={16} /></button>
@@ -639,11 +672,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             <div className="space-y-1">
               <h3 className="text-lg font-bold flex items-center gap-2 dark:text-white flex-wrap">
                 <span>
-                  {customer.nameKor
-                    ? (customer.name && customer.name.trim() !== customer.nameKor.trim()
-                        ? `${customer.nameKor.trim()}(${customer.name.trim()})`
-                        : customer.nameKor.trim())
-                    : (customer.name || '성명 미입력')}
+                  {getCustomerDisplayName(customer) || customer.name || '성명 미입력'}
                 </span>
                 <span className={cn(
                   "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase",
@@ -704,6 +733,17 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                   {isViewMode ? '고객 정보 조회' : selectedCustomer ? '고객 정보 수정' : '신규 고객 등록'}
                 </h3>
                 <div className="flex items-center gap-2">
+                  {selectedCustomer && (
+                    <button
+                      type="button"
+                      onClick={() => handleOpenDriveFolder(selectedCustomer)}
+                      className="px-3 py-1.5 text-sm font-bold bg-amber-50 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400 rounded-lg hover:bg-amber-100 transition-colors flex items-center gap-1.5"
+                      title="Google Drive 전용 폴더 열기"
+                    >
+                      <Folder size={15} />
+                      <span>드라이브</span>
+                    </button>
+                  )}
                   {isViewMode && ['admin', 'manager'].includes(profile.role) && (
                     <button 
                       type="button"

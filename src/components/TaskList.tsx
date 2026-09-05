@@ -910,6 +910,63 @@ export default function TaskList({
     profile_image?: CustomerDocument;
   }>({});
 
+  const commonCustomerFiles = React.useMemo(() => {
+    const list: any[] = [];
+    if (customerDocs.passport) {
+      list.push({
+        id: customerDocs.passport.id,
+        name: `[공통서류] ${customerDocs.passport.fileName}`,
+        size: customerDocs.passport.size,
+        type: customerDocs.passport.mimeType,
+        data: customerDocs.passport.webViewLink,
+        webViewLink: customerDocs.passport.webViewLink,
+        driveFileId: customerDocs.passport.driveFileId,
+        isCommonDoc: true,
+        version: customerDocs.passport.version,
+      });
+    }
+    if (customerDocs.profile_image) {
+      list.push({
+        id: customerDocs.profile_image.id,
+        name: `[공통서류/프로필사진] ${customerDocs.profile_image.fileName}`,
+        size: customerDocs.profile_image.size,
+        type: customerDocs.profile_image.mimeType,
+        data: customerDocs.profile_image.webViewLink,
+        webViewLink: customerDocs.profile_image.webViewLink,
+        driveFileId: customerDocs.profile_image.driveFileId,
+        isCommonDoc: true,
+        version: customerDocs.profile_image.version,
+      });
+    }
+    if (customerDocs.alien_registration_card) {
+      list.push({
+        id: customerDocs.alien_registration_card.id,
+        name: `[공통서류/앞면] ${customerDocs.alien_registration_card.fileName}`,
+        size: customerDocs.alien_registration_card.size,
+        type: customerDocs.alien_registration_card.mimeType,
+        data: customerDocs.alien_registration_card.webViewLink,
+        webViewLink: customerDocs.alien_registration_card.webViewLink,
+        driveFileId: customerDocs.alien_registration_card.driveFileId,
+        isCommonDoc: true,
+        version: customerDocs.alien_registration_card.version,
+      });
+    }
+    if (customerDocs.alien_registration_card_back) {
+      list.push({
+        id: customerDocs.alien_registration_card_back.id,
+        name: `[공통서류/뒷면] ${customerDocs.alien_registration_card_back.fileName}`,
+        size: customerDocs.alien_registration_card_back.size,
+        type: customerDocs.alien_registration_card_back.mimeType,
+        data: customerDocs.alien_registration_card_back.webViewLink,
+        webViewLink: customerDocs.alien_registration_card_back.webViewLink,
+        driveFileId: customerDocs.alien_registration_card_back.driveFileId,
+        isCommonDoc: true,
+        version: customerDocs.alien_registration_card_back.version,
+      });
+    }
+    return list;
+  }, [customerDocs]);
+
   const fetchCustomerDocuments = async (customerId: string) => {
     try {
       const q = query(
@@ -2315,10 +2372,10 @@ export default function TaskList({
       // 1. Ensure the customer folder structure in Google Drive
       const folderResult = await ensureCustomerFolder(customerId, customerName);
       const targetFolderId = documentType === "passport" 
-        ? folderResult.subfolders.passport 
+        ? folderResult?.subfolders?.passport 
         : documentType === "profile_image"
-          ? folderResult.subfolders.common
-          : folderResult.subfolders.alien_registration_card;
+          ? folderResult?.subfolders?.common
+          : (folderResult?.subfolders?.alien_registration_card || folderResult?.folderId);
 
       // 2. Prepare file with custom filename
       const kstTime = getKSTFormattedDateTime();
@@ -2939,7 +2996,7 @@ export default function TaskList({
           // Ensure Google Drive customer folder structure exists under "고객문서"
           if (matchedCustomerId) {
             try {
-              const custName = customerData.name || "알수없음";
+              const custName = customerData.nameKor || customerData.name || "고객";
               console.log(`Ensuring Google Drive folder structure for customer ${custName} (${matchedCustomerId})`);
               const folderResult = await ensureCustomerFolder(matchedCustomerId, custName);
               if (folderResult && folderResult.folderId) {
@@ -4198,7 +4255,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   <h4 className="text-sm font-bold text-neutral-800 dark:text-neutral-300 flex items-center gap-2">
                     <FileText size={16} className="text-neutral-400" /> 제출서류
                   </h4>
-                  {[...taskFiles, ...pendingFiles].length > 0 && (
+                  {[...taskFiles, ...pendingFiles, ...commonCustomerFiles].length > 0 && (
                     <button
                       type="button"
                       onClick={() => setIsDocumentViewerOpen(true)}
@@ -8038,58 +8095,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           const sortedTaskFiles = [...taskFiles].sort(
                             (a, b) => getFileSortScore(a) - getFileSortScore(b),
                           );
-                          const commonFilesList: any[] = [];
-                          if (customerDocs.passport) {
-                            commonFilesList.push({
-                              id: customerDocs.passport.id,
-                              name: `[공통서류] ${customerDocs.passport.fileName}`,
-                              size: customerDocs.passport.size,
-                              type: customerDocs.passport.mimeType,
-                              data: customerDocs.passport.webViewLink,
-                              driveFileId: customerDocs.passport.driveFileId,
-                              isCommonDoc: true,
-                              version: customerDocs.passport.version,
-                            });
-                          }
-                          if (customerDocs.profile_image) {
-                            commonFilesList.push({
-                              id: customerDocs.profile_image.id,
-                              name: `[공통서류/프로필사진] ${customerDocs.profile_image.fileName}`,
-                              size: customerDocs.profile_image.size,
-                              type: customerDocs.profile_image.mimeType,
-                              data: customerDocs.profile_image.webViewLink,
-                              driveFileId: customerDocs.profile_image.driveFileId,
-                              isCommonDoc: true,
-                              version: customerDocs.profile_image.version,
-                            });
-                          }
-                           if (customerDocs.alien_registration_card) {
-                            commonFilesList.push({
-                              id: customerDocs.alien_registration_card.id,
-                              name: `[공통서류/앞면] ${customerDocs.alien_registration_card.fileName}`,
-                              size: customerDocs.alien_registration_card.size,
-                              type: customerDocs.alien_registration_card.mimeType,
-                              data: customerDocs.alien_registration_card.webViewLink,
-                              driveFileId: customerDocs.alien_registration_card.driveFileId,
-                              isCommonDoc: true,
-                              version: customerDocs.alien_registration_card.version,
-                            });
-                          }
-                          if (customerDocs.alien_registration_card_back) {
-                            commonFilesList.push({
-                              id: customerDocs.alien_registration_card_back.id,
-                              name: `[공통서류/뒷면] ${customerDocs.alien_registration_card_back.fileName}`,
-                              size: customerDocs.alien_registration_card_back.size,
-                              type: customerDocs.alien_registration_card_back.mimeType,
-                              data: customerDocs.alien_registration_card_back.webViewLink,
-                              driveFileId: customerDocs.alien_registration_card_back.driveFileId,
-                              isCommonDoc: true,
-                              version: customerDocs.alien_registration_card_back.version,
-                            });
-                          }
                           const allFilesToRender = [
                             ...sortedTaskFiles,
-                            ...commonFilesList,
+                            ...commonCustomerFiles,
                           ];
                           return allFilesToRender.map((file, index) => {
                             const isEditing = editingFileId === file.id;
@@ -9033,7 +9041,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
       <AnimatePresence>
         {isDocumentViewerOpen && (
           <DocumentViewerModal
-            files={[...taskFiles, ...pendingFiles].sort((a, b) => {
+            files={[...taskFiles, ...pendingFiles, ...commonCustomerFiles].sort((a, b) => {
               const getFileSortScore = (file: any) => {
                 let score = 9999;
                 const reqDocs = formData?.requiredDocuments || [];

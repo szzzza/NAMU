@@ -1344,8 +1344,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         userEmail,
       });
 
-      if (!customerId || !customerName) {
-        return res.status(400).json({ error: "Missing customerId or customerName" });
+      if (!customerId) {
+        return res.status(400).json({ error: "Missing customerId" });
       }
 
       const client = getOAuth2Client();
@@ -1365,24 +1365,40 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         userEmail,
       );
 
-      // Check Firestore to see if customer already has a driveFolderId
+      // Check Firestore to see if customer already has a driveFolderId or name
       const db = getAdminDb();
       let existingDriveFolderId = null;
+      let resolvedCustomerName = (customerName || "").trim();
+
       if (db) {
         try {
           const docRef = db.collection("customers").doc(customerId);
           const docSnap = await docRef.get();
           if (docSnap.exists) {
-            existingDriveFolderId = docSnap.data().driveFolderId;
+            const cData = docSnap.data() || {};
+            existingDriveFolderId = cData.driveFolderId || null;
+            if (!resolvedCustomerName) {
+              const nameKor = cData.nameKor?.trim();
+              const name = cData.name?.trim();
+              if (nameKor && name && name !== nameKor) {
+                resolvedCustomerName = `${nameKor}(${name})`;
+              } else {
+                resolvedCustomerName = nameKor || name || "고객";
+              }
+            }
           }
         } catch (dbErr) {
           console.error("Failed to fetch customer from Firestore in ensure-customer-folder:", dbErr);
         }
       }
 
+      if (!resolvedCustomerName) {
+        resolvedCustomerName = "고객";
+      }
+
       // 2. Ensure customer folder: "고객이름_customerId앞6자리"
       const prefix = customerId.substring(0, 6);
-      const customerFolderName = `${customerName}_${prefix}`;
+      const customerFolderName = `${resolvedCustomerName}_${prefix}`;
       
       let customerFolder = existingDriveFolderId;
       

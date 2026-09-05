@@ -1592,7 +1592,7 @@ export default function ImmigrationTasksForeigners() {
       if (finalCustomerId) {
         try {
           const custFolderRes = await ensureCustomerFolder(finalCustomerId, formData.name.trim());
-          commonFolderId = custFolderRes.subfolders?.common || custFolderRes.folderId;
+          commonFolderId = custFolderRes?.subfolders?.common || custFolderRes?.folderId || '';
         } catch (commonErr) {
           console.error('Failed to resolve common folder ID:', commonErr);
         }
@@ -1756,7 +1756,7 @@ export default function ImmigrationTasksForeigners() {
         setUploadStatusMsg('고객 공통서류 업로드 중...');
         try {
           const custFolderRes = await ensureCustomerFolder(finalCustomerId, formData.name.trim());
-          const commonFolderId = custFolderRes.subfolders?.common || custFolderRes.folderId;
+          const commonFolderId = custFolderRes?.subfolders?.common || custFolderRes?.folderId;
 
           for (const cFile of commonFiles) {
             const driveResult = await uploadFileToDrive(

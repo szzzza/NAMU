@@ -108,10 +108,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const body = await parseBody(req);
     const { customerId, customerName, userEmail } = body;
 
-    if (!customerId || !customerName) {
+    if (!customerId) {
       res.statusCode = 400;
       res.setHeader("Content-Type", "application/json; charset=utf-8");
-      res.end(JSON.stringify({ error: "Missing customerId or customerName" }));
+      res.end(JSON.stringify({ error: "Missing customerId" }));
       return;
     }
 
@@ -122,7 +122,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const rootFolder = await getFolderId(drive, null, "NAMU_Uploads", userEmail);
     const customerDocsFolder = await getFolderId(drive, rootFolder, "고객문서", userEmail);
 
-    // Check Firestore to see if customer already has a driveFolderId
+    // Check Firestore to see if customer already has a driveFolderId or name
     let db: any = null;
     try {
       db = getAdminDb();
@@ -131,21 +131,37 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     let existingDriveFolderId = null;
+    let resolvedCustomerName = (customerName || "").trim();
+
     if (db) {
       try {
         const docRef = db.collection("customers").doc(customerId);
         const docSnap = await docRef.get();
         if (docSnap.exists) {
-          existingDriveFolderId = docSnap.data().driveFolderId;
+          const cData = docSnap.data() || {};
+          existingDriveFolderId = cData.driveFolderId || null;
+          if (!resolvedCustomerName) {
+            const nameKor = cData.nameKor?.trim();
+            const name = cData.name?.trim();
+            if (nameKor && name && name !== nameKor) {
+              resolvedCustomerName = `${nameKor}(${name})`;
+            } else {
+              resolvedCustomerName = nameKor || name || "고객";
+            }
+          }
         }
       } catch (dbErr) {
         console.error("Failed to fetch customer from Firestore:", dbErr);
       }
     }
 
+    if (!resolvedCustomerName) {
+      resolvedCustomerName = "고객";
+    }
+
     // 2. Ensure customer folder: "{고객이름}_{customerId 앞 6자리}"
     const prefix = customerId.substring(0, 6);
-    const customerFolderName = `${customerName}_${prefix}`;
+    const customerFolderName = `${resolvedCustomerName}_${prefix}`;
     let customerFolder = existingDriveFolderId;
 
     if (!customerFolder) {
