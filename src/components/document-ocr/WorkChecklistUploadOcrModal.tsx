@@ -441,6 +441,8 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
 
     console.log(`[Checklist OCR] Executing multi-engine OCR with mode: ${engineMode}`);
 
+    let progressTimer: any = null;
+
     try {
       // Step 1: Image Resize & Compression (max 1200px, JPEG 0.78 - Ultra-fast upload and OCR processing)
       const preparedImage = await prepareImageForOcr(img, 1200, 0.78);
@@ -460,13 +462,22 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         setOcrStageMessage("체크리스트 서식 문서 분석 중...");
       }
 
+      let currentProgress = 30;
       setRecognitionProgress(30);
 
-      // AbortController with 20s timeout to strictly prevent infinite loading on Vercel
+      // Smooth progress animation: 30% -> 95% over up to 45 seconds (~500ms intervals)
+      progressTimer = setInterval(() => {
+        if (currentProgress < 95) {
+          currentProgress += 1;
+          setRecognitionProgress(currentProgress);
+        }
+      }, 500);
+
+      // AbortController with 45s timeout to strictly prevent infinite loading on Vercel
       const controller = new AbortController();
       const timeoutId = setTimeout(() => {
         controller.abort();
-      }, 20000);
+      }, 45000);
 
       if (engineMode === "ai_precise") {
         // SSE Streaming path for Gemini 3.7 Flash
@@ -481,7 +492,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         } catch (fetchErr: any) {
           clearTimeout(timeoutId);
           if (fetchErr?.name === "AbortError") {
-            throw new Error("서버 응답 시간(20초)이 초과되었습니다. [초고속 AI (기본)] 모드를 이용해 주세요.");
+            throw new Error("서버 응답 시간(45초)이 초과되었습니다. [초고속 AI (기본)] 모드를 이용해 주세요.");
           }
           throw fetchErr;
         }
@@ -588,7 +599,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         } catch (fetchErr: any) {
           clearTimeout(timeoutId);
           if (fetchErr?.name === "AbortError") {
-            throw new Error("서버 응답 시간(20초)이 초과되었습니다. 다시 시도하시거나 네트워크 연결을 확인해 주세요.");
+            throw new Error("서버 응답 시간(45초)이 초과되었습니다. 다시 시도하시거나 네트워크 연결을 확인해 주세요.");
           }
           throw fetchErr;
         }
@@ -679,6 +690,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
       setOcrStage("error");
       setOcrStageMessage(err.message || "판독 처리 중 오류가 발생했습니다.");
     } finally {
+      if (progressTimer) clearInterval(progressTimer);
       setIsRecognizing(false);
     }
   };
@@ -802,6 +814,8 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         return jobSearchInfo?.hasDriverLicense === "yes" ? "유 (있음)" : jobSearchInfo?.hasDriverLicense === "no" ? "무 (없음)" : "";
       case "certificates":
         return jobSearchInfo?.certifications || "";
+      case "jobSeekingPeriod":
+        return (jobSearchInfo as any)?.jobSeekExpiryDate || (jobSearchInfo as any)?.jobSeekingPeriod || "";
       case "koreanTopik":
         return jobSearchInfo?.koreanLevel?.topik ? `${jobSearchInfo.koreanLevel.topik}급` : "";
       case "koreanKiip":

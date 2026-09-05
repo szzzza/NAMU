@@ -118,10 +118,9 @@ export default async function handler(req: any, res: any) {
 
     const candidateModels = [
       "gemini-2.5-flash",
-      "gemini-flash-latest",
+      "gemini-2.0-flash",
+      "gemini-1.5-flash",
       "gemini-2.5-flash-lite",
-      "gemini-3.1-flash-lite",
-      "gemini-3.8-flash",
     ];
 
     let rawJson = "";
@@ -138,59 +137,24 @@ export default async function handler(req: any, res: any) {
             await delay(400 + Math.random() * 300);
           }
 
-          // First try with thinkingBudget: 0 for ultra-low latency response
-          try {
-            const response = await ai.models.generateContent({
-              model: modelName,
-              contents: [
-                {
-                  role: "user",
-                  parts,
-                },
-              ],
-              config: {
-                responseMimeType: "application/json",
-                thinkingConfig: { thinkingBudget: 0 },
-              } as any,
-            });
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: "user",
+                parts,
+              },
+            ],
+            config: {
+              responseMimeType: "application/json",
+            },
+          });
 
-            rawJson = (response.text || "").trim();
-            if (rawJson) {
-              modelUsed = modelName;
-              callSucceeded = true;
-              break;
-            }
-          } catch (firstErr: any) {
-            const errMsg = String(firstErr?.message || firstErr);
-            const is503OrRateLimit =
-              errMsg.includes("503") ||
-              errMsg.includes("UNAVAILABLE") ||
-              errMsg.includes("high demand") ||
-              errMsg.includes("429") ||
-              errMsg.includes("RESOURCE_EXHAUSTED");
-
-            if (is503OrRateLimit && attempt === 0) {
-              continue;
-            }
-
-            // Fallback without thinkingConfig if unsupported by model version
-            const response = await ai.models.generateContent({
-              model: modelName,
-              contents: [
-                {
-                  role: "user",
-                  parts,
-                },
-              ],
-              config: { responseMimeType: "application/json" },
-            });
-
-            rawJson = (response.text || "").trim();
-            if (rawJson) {
-              modelUsed = modelName;
-              callSucceeded = true;
-              break;
-            }
+          rawJson = (response.text || "").trim();
+          if (rawJson) {
+            modelUsed = modelName;
+            callSucceeded = true;
+            break;
           }
         } catch (err: any) {
           lastErr = err;

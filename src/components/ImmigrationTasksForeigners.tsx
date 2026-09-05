@@ -891,6 +891,7 @@ export default function ImmigrationTasksForeigners() {
       desiredVisaType: jobSearchInfoUpdates.desiredVisaType || rawOcrData.desiredVisa || prev.desiredVisaType,
       visaExpiryDate: extractedVisaExpiryDate || prev.visaExpiryDate,
       residencePeriod: jobSearchInfoUpdates.residencePeriod || rawOcrData.stayPeriod || prev.residencePeriod,
+      jobSeekExpiryDate: (jobSearchInfoUpdates as any).jobSeekExpiryDate || rawOcrData.jobSeekingPeriod || rawOcrData.jobSeekExpiryDate || prev.jobSeekExpiryDate,
       educationLevel: eduLevel || prev.educationLevel,
       schoolName: jobSearchInfoUpdates.finalSchoolName || rawOcrData.finalSchoolName || prev.schoolName,
       hasDriverLicense: driverLic || prev.hasDriverLicense,

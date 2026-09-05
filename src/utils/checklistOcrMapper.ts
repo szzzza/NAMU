@@ -219,6 +219,31 @@ export function parseDateRange(str: string): { startDate?: string; endDate?: str
 }
 
 /**
+ * Extracts the expiration date from a job seeking period string.
+ * If formatted as "YYYY.MM.DD ~ YYYY.MM.DD", extracts the end/expiry date after the tilde (~).
+ */
+export function extractJobSeekingExpiryDate(str: string): string {
+  if (!str) return "";
+  const cleaned = str.trim();
+  
+  if (cleaned.includes("~") || cleaned.toLowerCase().includes(" to ")) {
+    const parts = cleaned.split(/~| to /i);
+    const lastPart = parts[parts.length - 1].trim();
+    return formatSingleDate(lastPart) || lastPart;
+  }
+  return formatSingleDate(cleaned) || cleaned;
+}
+
+function formatSingleDate(val: string): string {
+  if (!val) return "";
+  const m = val.match(/(\d{4})[.\-/년\s]+(\d{1,2})[.\-/월\s]+(\d{1,2})/);
+  if (m) {
+    return `${m[1]}-${m[2].padStart(2, "0")}-${m[3].padStart(2, "0")}`;
+  }
+  return val;
+}
+
+/**
  * Converts OCR dictionary into customer fields and JobSearchInfo object
  */
 export function mapChecklistOcrToJobSearchInfo(
@@ -349,6 +374,13 @@ export function mapChecklistOcrToJobSearchInfo(
 
   if (isSelected("certificates")) {
     jobSearchInfoUpdates.certifications = ocrValues["certificates"].trim();
+  }
+
+  if (isSelected("jobSeekingPeriod")) {
+    const rawVal = ocrValues["jobSeekingPeriod"].trim();
+    const expiryDate = extractJobSeekingExpiryDate(rawVal);
+    (jobSearchInfoUpdates as any).jobSeekExpiryDate = expiryDate;
+    (jobSearchInfoUpdates as any).jobSeekingPeriod = rawVal;
   }
 
   // Korean

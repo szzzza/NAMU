@@ -3999,7 +3999,7 @@ export function ResidenceCardUploadModal({
       const backDataUrlRotated = null; // Removed always-rotated 270 deg version to double the API performance
 
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 20000);
+      const timeoutId = setTimeout(() => controller.abort(), 45000);
 
       let res: Response;
       try {
@@ -4018,7 +4018,7 @@ export function ResidenceCardUploadModal({
       } catch (fetchErr: any) {
         clearTimeout(timeoutId);
         if (fetchErr?.name === "AbortError") {
-          throw new Error("서버 응답 시간(20초)이 초과되었습니다. 다시 시도해 주세요.");
+          throw new Error("서버 응답 시간(45초)이 초과되었습니다. 다시 시도해 주세요.");
         }
         throw fetchErr;
       }

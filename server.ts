@@ -557,11 +557,10 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       }
 
       const candidateModels = [
-        "gemini-flash-latest",
-        "gemini-3.8-flash",
         "gemini-2.5-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-3.7-flash",
+        "gemini-2.0-flash",
+        "gemini-1.5-flash",
+        "gemini-2.5-flash-lite",
       ];
       let extractedText = "";
       let usedModel = candidateModels[0];
@@ -674,11 +673,12 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   "marriageStatus": "결혼여부 및 동반가족 (결혼, 미혼, 결혼 (배우자 1, 자녀 1) 등)",
   "currentVisa": "현재 체류자격 (예: E-9)",
   "targetVisa": "희망 체류자격 (예: E-7-4R)",
-  "education": "최종학력 (고졸, 전문학사, 학사, 석사, 박사 중 체크된 것)",
-  "schoolName": "최종학교명",
+  "education": "최종학력 (고졸, 전문학사, 학사, 석사, 박사 등 체크되거나 기재된 학력 - 최종학력 라인의 앞쪽 칸)",
+  "schoolName": "최종학교명 (최종학력 라인의 뒤쪽 칸에 기재된 출신 학교명)",
   "stayPeriod": "국내 체류기간 (예: 2022.08.25 ~ 2027.06.25)",
   "drivingLicense": "국내 운전면허 (유 또는 무)",
   "certificates": "자격증 명칭",
+  "jobSeekingPeriod": "구직기간 만료일 (구직기간 칸에 기재된 만료일. 만약 'YYYY.MM.DD ~ YYYY.MM.DD' 표기시 물결표(~) 뒤의 만료일 날짜만 추출)",
   "koreanTopik": "TOPIK 등급 (예: 2급)",
   "koreanKiip": "사회통합프로그램 단계 (예: 3단계)",
   "koreanLevel": "한국어 구사수준 (상, 중, 하 중 체크된 것)",
@@ -711,11 +711,10 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 }`;
 
       const candidateModels = [
-        "gemini-flash-latest",
-        "gemini-3.8-flash",
         "gemini-2.5-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-3.7-flash",
+        "gemini-2.0-flash",
+        "gemini-1.5-flash",
+        "gemini-2.5-flash-lite",
       ];
 
       let rawResponseText = "";
@@ -863,11 +862,12 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   "marriageStatus": "결혼여부 및 동반가족 (결혼, 미혼, 결혼 (배우자 1, 자녀 1) 등)",
   "currentVisa": "현재 체류자격 (예: E-9)",
   "targetVisa": "희망 체류자격 (예: E-7-4R)",
-  "education": "최종학력 (고졸, 전문학사, 학사, 석사, 박사 중 체크된 것)",
-  "schoolName": "최종학교명",
+  "education": "최종학력 (고졸, 전문학사, 학사, 석사, 박사 등 체크되거나 기재된 학력 - 최종학력 라인의 앞쪽 칸)",
+  "schoolName": "최종학교명 (최종학력 라인의 뒤쪽 칸에 기재된 출신 학교명)",
   "stayPeriod": "국내 체류기간 (예: 2022.08.25 ~ 2027.06.25)",
   "drivingLicense": "국내 운전면허 (유 또는 무)",
   "certificates": "자격증 명칭",
+  "jobSeekingPeriod": "구직기간 만료일 (구직기간 칸에 기재된 만료일. 만약 'YYYY.MM.DD ~ YYYY.MM.DD' 표기시 물결표(~) 뒤의 만료일 날짜만 추출)",
   "koreanTopik": "TOPIK 등급 (예: 2급)",
   "koreanKiip": "사회통합프로그램 단계 (예: 3단계)",
   "koreanLevel": "한국어 구사수준 (상, 중, 하 중 체크된 것)",
@@ -900,11 +900,10 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 }`;
 
       const candidateModels = [
-        "gemini-flash-latest",
-        "gemini-3.8-flash",
         "gemini-2.5-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-3.7-flash",
+        "gemini-2.0-flash",
+        "gemini-1.5-flash",
+        "gemini-2.5-flash-lite",
       ];
 
       let streamStarted = false;
@@ -1127,11 +1126,10 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       parts.push({ text: prompt });
 
       const candidateModels = [
-        "gemini-flash-latest",
-        "gemini-3.8-flash",
         "gemini-2.5-flash",
-        "gemini-3.1-flash-lite",
-        "gemini-3.7-flash",
+        "gemini-2.0-flash",
+        "gemini-1.5-flash",
+        "gemini-2.5-flash-lite",
       ];
 
       let rawJson = "";
