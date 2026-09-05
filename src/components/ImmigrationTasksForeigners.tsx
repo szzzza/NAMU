@@ -13,6 +13,7 @@ import { ko } from 'date-fns/locale';
 import { useData } from '../contexts/DataContext';
 import { WorkChecklistUploadOcrModal } from './document-ocr/WorkChecklistUploadOcrModal';
 import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus } from '../services/googleApiService';
+import { parseBilingualName } from '../utils/checklistOcrMapper';
 
 registerLocale('ko', ko);
 
@@ -72,6 +73,7 @@ interface JobSeeker {
 
   // 인적사항
   name: string;
+  nameKor?: string;
   registrationNumber?: string;
   birthDate?: string;
   gender?: string;
@@ -255,6 +257,7 @@ export default function ImmigrationTasksForeigners() {
     checklistNo: '',
 
     name: '',
+    nameKor: '',
     registrationNumber: '',
     birthDate: '',
     gender: 'male',
@@ -663,16 +666,24 @@ export default function ImmigrationTasksForeigners() {
       }
     }
 
-    setFormData(prev => ({
-      ...prev,
-      fillDate: consultDate || rawOcrData.fillDate || prev.fillDate,
-      managementNo: rawOcrData.managementNo || prev.managementNo,
-      checklistNo: rawOcrData.checklistNo || prev.checklistNo,
-      height: jobSearchInfoUpdates.height || rawOcrData.height || prev.height,
-      weight: jobSearchInfoUpdates.weight || rawOcrData.weight || prev.weight,
+    setFormData(prev => {
+      // 성명(영문) 및 성명(한글) 분리 처리
+      const rawName = customerUpdates.name || (customerUpdates as any).customerName || rawOcrData.customerName || prev.name;
+      const parsedName = parseBilingualName(rawName);
+      const finalEngName = customerUpdates.name || parsedName.nameEng || rawName;
+      const finalKorName = customerUpdates.nameKor || (customerUpdates as any).customerNameKor || parsedName.nameKor || (prev as any).nameKor || '';
 
-      name: customerUpdates.name || (customerUpdates as any).customerName || rawOcrData.customerName || prev.name,
-      registrationNumber: regNum || prev.registrationNumber,
+      return {
+        ...prev,
+        fillDate: consultDate || rawOcrData.fillDate || prev.fillDate,
+        managementNo: rawOcrData.managementNo || prev.managementNo,
+        checklistNo: rawOcrData.checklistNo || prev.checklistNo,
+        height: jobSearchInfoUpdates.height || rawOcrData.height || prev.height,
+        weight: jobSearchInfoUpdates.weight || rawOcrData.weight || prev.weight,
+
+        name: finalEngName,
+        nameKor: finalKorName,
+        registrationNumber: regNum || prev.registrationNumber,
       gender: (customerUpdates.gender || ((customerUpdates as any).customerGender === 'female' ? 'female' : 'male')) || prev.gender,
       birthDate: extractedBirthDate || prev.birthDate,
       contact: formatPhoneNumber(customerUpdates.contact || (customerUpdates as any).customerContact || rawOcrData.customerContact || prev.contact),
@@ -754,7 +765,8 @@ export default function ImmigrationTasksForeigners() {
       // 상담일자 & 비고
       consultationDate: consultDate || prev.consultationDate,
       notes: rawOcrData.specialNotes || prev.notes,
-    }));
+    };
+  });
   };
 
   const handlePostcodeComplete = (data: any) => {
@@ -1092,6 +1104,7 @@ export default function ImmigrationTasksForeigners() {
 
       const customerPayload = {
         name: formData.name.trim(),
+        nameKor: (formData.nameKor || '').trim(),
         type: 'foreigner' as const,
         registrationNumber: formData.registrationNumber || '',
         visaType: formData.visaType || '',
@@ -1203,6 +1216,7 @@ export default function ImmigrationTasksForeigners() {
             serialNumber: createdTaskSerial,
             customerId: finalCustomerId,
             customerName: formData.name.trim(),
+            customerNameKor: (formData.nameKor || '').trim(),
             customerContact: formData.contact || '',
             customerBirthDate: formData.birthDate || '',
             customerGender: formData.gender === 'female' ? ('female' as const) : ('male' as const),
@@ -1610,6 +1624,8 @@ export default function ImmigrationTasksForeigners() {
 
   const filteredSeekers = seekers.filter(s => 
     s.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    s.nameKor?.toLowerCase().includes(searchQuery.toLowerCase()) ||
+    s.managementNo?.toLowerCase().includes(searchQuery.toLowerCase()) ||
     s.desiredJob1?.toLowerCase().includes(searchQuery.toLowerCase()) ||
     s.desiredLocation?.toLowerCase().includes(searchQuery.toLowerCase())
   );
@@ -1745,6 +1761,11 @@ export default function ImmigrationTasksForeigners() {
                 <div>
                   <h3 className="text-lg font-bold dark:text-white flex items-center gap-2">
                     {seeker.name}
+                    {seeker.nameKor && (
+                      <span className="text-sm font-semibold text-neutral-500 dark:text-neutral-400">
+                        ({seeker.nameKor})
+                      </span>
+                    )}
                     {seeker.managementNo && (
                       <span className="text-xs px-2 py-0.5 rounded-md font-mono font-semibold bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
                         {seeker.managementNo}
@@ -1929,10 +1950,30 @@ export default function ImmigrationTasksForeigners() {
                       <User className="text-blue-500" size={20} /> 기본 인적사항 & 체류사항
                     </h4>
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-x-5 gap-y-4">
-                      {/* 1행: 성명, 성별, 생년월일, + 체크리스트 버튼 */}
+                      {/* 1행: 성명(영문), 성명(한글), 성별, 생년월일 */}
                       <div className="md:col-span-3">
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">성명</label>
-                        <input type="text" name="name" required value={formData.name} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">성명(영문)</label>
+                        <input 
+                          type="text" 
+                          name="name" 
+                          required 
+                          placeholder="예: KHATRI PREM BAHADUR"
+                          value={formData.name} 
+                          onChange={handleInputChange} 
+                          className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" 
+                        />
+                      </div>
+
+                      <div className="md:col-span-3">
+                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">성명(한글)</label>
+                        <input 
+                          type="text" 
+                          name="nameKor" 
+                          placeholder="예: 프램"
+                          value={formData.nameKor || ''} 
+                          onChange={handleInputChange} 
+                          className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" 
+                        />
                       </div>
                       
                       <div className="md:col-span-3">
@@ -1987,6 +2028,45 @@ export default function ImmigrationTasksForeigners() {
                         </div>
                       </div>
 
+                      {/* 2행: 외국인등록번호, 연락처, 국적, 체크리스트 버튼 */}
+                      <div className="md:col-span-3">
+                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">외국인등록번호</label>
+                        <input type="text" name="registrationNumber" placeholder="000000-0000000" value={formData.registrationNumber} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+                      </div>
+
+                      <div className="md:col-span-3">
+                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">연락처(휴대폰)</label>
+                        <input type="text" name="contact" value={formData.contact} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+                      </div>
+
+                      <div className="md:col-span-3">
+                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국적</label>
+                        <div className={cn("grid gap-2", (!nationalities.some(n => n.name === (formData.nationality || '')) && formData.nationality !== '') ? "grid-cols-2" : "grid-cols-1")}>
+                          <SearchableSelect disabled={isViewMode}
+                            options={[
+                              ...nationalities.map(n => ({ value: n.name, label: n.englishName ? `${n.name}(${n.englishName})` : n.name })),
+                              { value: '기타', label: '기타' }
+                            ]}
+                            value={(nationalities.some(n => n.name === (formData.nationality || ''))) ? (formData.nationality || '') : (formData.nationality ? '기타' : '')}
+                            onChange={(val) => {
+                              setFormData({ ...formData, nationality: val === '기타' ? '기타' : val });
+                            }}
+                            placeholder="국적 검색 또는 선택"
+                            inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
+                          />
+                          {(!nationalities.some(n => n.name === (formData.nationality || '')) && formData.nationality !== '') && (
+                            <input 
+                              type="text"
+                              name="nationality"
+                              value={formData.nationality === '기타' ? '' : formData.nationality}
+                              onChange={(e) => setFormData({ ...formData, nationality: e.target.value })}
+                              placeholder="국적 직접 입력"
+                              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm"
+                            />
+                          )}
+                        </div>
+                      </div>
+
                       <div className="md:col-span-3 flex flex-col justify-end">
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5 invisible md:visible opacity-0 md:opacity-0 select-none">
                           체크리스트
@@ -1997,10 +2077,10 @@ export default function ImmigrationTasksForeigners() {
                           disabled={isViewMode}
                           onClick={() => setIsChecklistOcrModalOpen(true)}
                           className={cn(
-                            "group flex items-center justify-center gap-1.5 py-2.5 text-sm font-medium transition-all duration-200 cursor-pointer h-[42px] w-full active:opacity-75 hover:font-bold",
+                            "group flex items-center justify-center gap-1.5 py-2.5 text-sm font-medium transition-all duration-200 cursor-pointer h-[42px] w-full active:opacity-75 hover:font-bold border rounded-lg",
                             checklistFile
-                              ? "text-emerald-600 dark:text-emerald-400 hover:text-emerald-400 dark:hover:text-emerald-200"
-                              : "text-amber-600 dark:text-amber-400 hover:text-amber-400 dark:hover:text-amber-200"
+                              ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
+                              : "bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300"
                           )}
                           title="체크리스트 업로드 및 AI OCR 자동 판독"
                         >
@@ -2009,18 +2089,18 @@ export default function ImmigrationTasksForeigners() {
                             className={cn(
                               "transition-all duration-200 group-hover:scale-110",
                               checklistFile
-                                ? "text-emerald-600 dark:text-emerald-400 group-hover:text-emerald-400 dark:group-hover:text-emerald-200"
-                                : "text-amber-600 dark:text-amber-400 group-hover:text-amber-400 dark:group-hover:text-amber-200"
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-amber-600 dark:text-amber-400"
                             )}
                           />
-                          <span className="transition-colors duration-200">체크리스트</span>
+                          <span className="font-semibold">체크리스트</span>
                           <Sparkles
                             size={13}
                             className={cn(
                               "animate-pulse ml-0.5 transition-all duration-200 group-hover:scale-110",
                               checklistFile
-                                ? "text-emerald-500 dark:text-emerald-400 group-hover:text-emerald-400 dark:group-hover:text-emerald-200"
-                                : "text-amber-500 dark:text-amber-400 group-hover:text-amber-300 dark:group-hover:text-amber-100"
+                                ? "text-emerald-500 dark:text-emerald-400"
+                                : "text-amber-500 dark:text-amber-400"
                             )}
                           />
                         </button>
@@ -2055,45 +2135,6 @@ export default function ImmigrationTasksForeigners() {
                           </div>
                         </div>
                       )}
-
-                      {/* 2행: 외국인등록번호, 연락처, 국적 */}
-                      <div className="md:col-span-4">
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">외국인등록번호</label>
-                        <input type="text" name="registrationNumber" placeholder="000000-0000000" value={formData.registrationNumber} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
-                      </div>
-
-                      <div className="md:col-span-4">
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">연락처(휴대폰)</label>
-                        <input type="text" name="contact" value={formData.contact} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
-                      </div>
-
-                      <div className="md:col-span-4">
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국적</label>
-                        <div className={cn("grid gap-2", (!nationalities.some(n => n.name === (formData.nationality || '')) && formData.nationality !== '') ? "grid-cols-2" : "grid-cols-1")}>
-                          <SearchableSelect disabled={isViewMode}
-                            options={[
-                              ...nationalities.map(n => ({ value: n.name, label: n.englishName ? `${n.name}(${n.englishName})` : n.name })),
-                              { value: '기타', label: '기타' }
-                            ]}
-                            value={(nationalities.some(n => n.name === (formData.nationality || ''))) ? (formData.nationality || '') : (formData.nationality ? '기타' : '')}
-                            onChange={(val) => {
-                              setFormData({ ...formData, nationality: val === '기타' ? '기타' : val });
-                            }}
-                            placeholder="국적 검색 또는 선택"
-                            inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
-                          />
-                          {(!nationalities.some(n => n.name === (formData.nationality || '')) && formData.nationality !== '') && (
-                            <input 
-                              type="text"
-                              name="nationality"
-                              value={formData.nationality === '기타' ? '' : formData.nationality}
-                              onChange={(e) => setFormData({ ...formData, nationality: e.target.value })}
-                              placeholder="국적 직접 입력"
-                              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm"
-                            />
-                          )}
-                        </div>
-                      </div>
 
                       {/* 3행: 결혼여부, 현재 체류자격, 희망 체류자격 */}
                       <div className="md:col-span-4">

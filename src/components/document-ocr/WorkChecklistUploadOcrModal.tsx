@@ -43,9 +43,9 @@ export const OCR_ENGINES = [
   {
     id: "ai_lite" as OcrEngineMode,
     label: "초고속 AI (기본)",
-    badge: "Gemini Flash-Lite",
-    icon: RefreshCw,
-    description: "Gemini Flash-Lite 경량 모델 기반 초고속 AI 판독 (추천)",
+    badge: "Gemini 2.5 Flash",
+    icon: Zap,
+    description: "Gemini 2.5 Flash 기반 초고속 AI 판독 (추천, 가장 빠름)",
     color: "bg-amber-600 text-white shadow-amber-500/20",
   },
   {
@@ -93,7 +93,7 @@ import {
   OcrRegionNormalized 
 } from "./WorkChecklistOcrSettings";
 import { cropRegionToCanvas, testSingleRegionRecognition, OcrTestFieldResult } from "../../utils/ocrRegionTester";
-import { mapChecklistOcrToJobSearchInfo } from "../../utils/checklistOcrMapper";
+import { mapChecklistOcrToJobSearchInfo, parseBilingualName } from "../../utils/checklistOcrMapper";
 import { prepareImageForOcr } from "../../utils/ocrImageResizer";
 import { useData } from "../../contexts/DataContext";
 
@@ -442,8 +442,8 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
     console.log(`[Checklist OCR] Executing multi-engine OCR with mode: ${engineMode}`);
 
     try {
-      // Step 1: Image Resize & Compression (max 1400px, JPEG 0.80 - Optimized for fast upload and OCR)
-      const preparedImage = await prepareImageForOcr(img, 1400, 0.80);
+      // Step 1: Image Resize & Compression (max 1200px, JPEG 0.78 - Ultra-fast upload and OCR processing)
+      const preparedImage = await prepareImageForOcr(img, 1200, 0.78);
 
       setRecognitionProgress(15);
       setOcrStage("analyzing");
@@ -455,20 +455,38 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
       } else if (engineMode === "hybrid") {
         setOcrStageMessage("체크리스트 항목 자동 매핑 중...");
       } else if (engineMode === "ai_lite") {
-        setOcrStageMessage("체크리스트 서식 항목 분석 중...");
+        setOcrStageMessage("체크리스트 서식 항목 초고속 분석 중...");
       } else if (engineMode === "google_drive") {
         setOcrStageMessage("체크리스트 서식 문서 분석 중...");
       }
 
       setRecognitionProgress(30);
 
+      // AbortController with 20s timeout to strictly prevent infinite loading on Vercel
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => {
+        controller.abort();
+      }, 20000);
+
       if (engineMode === "ai_precise") {
         // SSE Streaming path for Gemini 3.7 Flash
-        const response = await fetch("/api/ocr/stream-checklist-full", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ imageBase64: preparedImage.base64 }),
-        });
+        let response: Response;
+        try {
+          response = await fetch("/api/ocr/stream-checklist-full", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ imageBase64: preparedImage.base64 }),
+            signal: controller.signal,
+          });
+        } catch (fetchErr: any) {
+          clearTimeout(timeoutId);
+          if (fetchErr?.name === "AbortError") {
+            throw new Error("서버 응답 시간(20초)이 초과되었습니다. [초고속 AI (기본)] 모드를 이용해 주세요.");
+          }
+          throw fetchErr;
+        }
+
+        clearTimeout(timeoutId);
 
         if (!response.ok) {
           throw new Error(`서버 응답 오류 (${response.status})`);
@@ -537,7 +555,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
 
                 const livePct = Math.min(85, 30 + Math.round((processedKeys.size / 46) * 55));
                 setRecognitionProgress(livePct);
-                setOcrStageMessage(`Gemini 3.7 AI 정밀 판독 중... (${processedKeys.size} / 46개 항목)`);
+                setOcrStageMessage(`Gemini AI 정밀 판독 중... (${processedKeys.size} / 46개 항목)`);
               }
             } catch (e: any) {
               if (e.message && !e.message.includes("JSON")) throw e;
@@ -551,19 +569,31 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         setLastApiCalls({ vision: 0, gemini: 1, drive: 0 });
 
         setOcrStage("complete");
-        setOcrStageMessage("Gemini 3.7 Flash 정밀 AI 판독 완료!");
+        setOcrStageMessage("Gemini 정밀 AI 판독 완료!");
         setRecognitionProgress(100);
         incrementTodayOcrCount();
       } else {
         // Multi-Engine Server API Endpoint
-        const response = await fetch("/api/ocr/recognize-checklist-engine", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            imageBase64: preparedImage.base64,
-            engineMode,
-          }),
-        });
+        let response: Response;
+        try {
+          response = await fetch("/api/ocr/recognize-checklist-engine", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              imageBase64: preparedImage.base64,
+              engineMode,
+            }),
+            signal: controller.signal,
+          });
+        } catch (fetchErr: any) {
+          clearTimeout(timeoutId);
+          if (fetchErr?.name === "AbortError") {
+            throw new Error("서버 응답 시간(20초)이 초과되었습니다. 다시 시도하시거나 네트워크 연결을 확인해 주세요.");
+          }
+          throw fetchErr;
+        }
+
+        clearTimeout(timeoutId);
 
         const contentType = response.headers.get("content-type") || "";
         let resData: any = null;
@@ -1352,6 +1382,33 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                             )}
                           </div>
                         );
+                      })()}
+
+                      {/* 성명(영문/한글) 자동 분리 안내 표시 */}
+                      {fieldDef.key === "customerName" && (() => {
+                        const parsed = parseBilingualName(editedVal);
+                        if (parsed.nameEng && parsed.nameKor) {
+                          return (
+                            <div className="mt-2.5 flex items-center flex-wrap gap-2 text-[11px] bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800/60 rounded-xl p-2.5 text-blue-900 dark:text-blue-200">
+                              <span className="font-bold flex items-center gap-1 text-blue-700 dark:text-blue-300">
+                                <Sparkles size={12} className="text-blue-500 shrink-0" />
+                                자동 분리 감지:
+                              </span>
+                              <span className="bg-white dark:bg-neutral-800 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-800/60">
+                                <span className="font-medium text-neutral-500 dark:text-neutral-400">성명(영문):</span>{" "}
+                                <strong className="text-blue-700 dark:text-blue-300">{parsed.nameEng}</strong>
+                              </span>
+                              <span className="bg-white dark:bg-neutral-800 px-2 py-0.5 rounded border border-blue-200 dark:border-blue-800/60">
+                                <span className="font-medium text-neutral-500 dark:text-neutral-400">성명(한글):</span>{" "}
+                                <strong className="text-blue-700 dark:text-blue-300">{parsed.nameKor}</strong>
+                              </span>
+                              <span className="text-[10px] text-blue-600/80 dark:text-blue-400/80 ml-auto">
+                                ※ 적용 시 성명(영문) 및 성명(한글)에 각각 나뉘어 자동 입력됩니다.
+                              </span>
+                            </div>
+                          );
+                        }
+                        return null;
                       })()}
 
                       {/* Small Cropped Thumbnail Preview for confidence check */}

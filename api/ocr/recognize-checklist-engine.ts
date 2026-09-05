@@ -118,11 +118,11 @@ export default async function handler(req: any, res: any) {
     const prompt = `이 이미지는 한국 구직자 체크리스트 서식입니다. 46개 모든 항목을 정확하게 파싱하여 지정된 JSON 키로 반환하세요.\n[JSON 키]\n${CHECKLIST_PROMPT_KEYS}`;
 
     const candidateModels = [
-      "gemini-flash-latest",
-      "gemini-3.8-flash",
       "gemini-2.5-flash",
+      "gemini-flash-latest",
+      "gemini-2.5-flash-lite",
       "gemini-3.1-flash-lite",
-      "gemini-3.7-flash",
+      "gemini-3.8-flash",
     ];
 
     let rawJson = "";

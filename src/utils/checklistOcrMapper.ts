@@ -3,7 +3,9 @@ import { Customer, JobSearchInfo } from "../types";
 export interface ChecklistOcrMappingResult {
   customerUpdates: {
     customerName?: string;
+    customerNameKor?: string;
     name?: string;
+    nameKor?: string;
     registrationNumber?: string;
     customerGender?: "male" | "female";
     gender?: "male" | "female";
@@ -16,6 +18,83 @@ export interface ChecklistOcrMappingResult {
   };
   jobSearchInfoUpdates: Partial<JobSearchInfo>;
   rawValues: Record<string, string>;
+}
+
+/**
+ * Parses a name string that may contain both English and Korean names (e.g. "KHATRI PREM BAHADUR (프램)")
+ * into distinct English and Korean name components.
+ */
+export function parseBilingualName(rawName: string): { nameEng: string; nameKor: string; combined: string } {
+  if (!rawName) return { nameEng: "", nameKor: "", combined: "" };
+  const str = rawName.trim();
+
+  // 1. Check for parentheses or brackets: "ENG (한글)" or "한글 (ENG)" or "(한글) ENG"
+  const parenMatch = str.match(/^(.*?)\s*[\(\[\{（〔]([^\)\]\}）〕]+)[\)\]\}）〕]\s*(.*)$/);
+  if (parenMatch) {
+    const part1 = (parenMatch[1] + " " + parenMatch[3]).trim();
+    const part2 = parenMatch[2].trim();
+
+    const isPart1Kor = /[가-힣]/.test(part1);
+    const isPart2Kor = /[가-힣]/.test(part2);
+    const isPart1Eng = /[a-zA-Z]/.test(part1);
+    const isPart2Eng = /[a-zA-Z]/.test(part2);
+
+    if (isPart1Eng && isPart2Kor && !isPart1Kor) {
+      return { nameEng: part1, nameKor: part2, combined: str };
+    }
+    if (isPart2Eng && isPart1Kor && !isPart2Kor) {
+      return { nameEng: part2, nameKor: part1, combined: str };
+    }
+    if (isPart1Eng && !isPart1Kor) {
+      return { nameEng: part1, nameKor: part2, combined: str };
+    }
+    if (isPart2Eng && !isPart2Kor) {
+      return { nameEng: part2, nameKor: part1, combined: str };
+    }
+    if (isPart2Kor) {
+      return { nameEng: part1, nameKor: part2, combined: str };
+    }
+    if (isPart1Kor) {
+      return { nameEng: part2, nameKor: part1, combined: str };
+    }
+  }
+
+  // 2. Check for delimiter like " / " or " , "
+  const slashMatch = str.split(/\s*[\/,]\s*/);
+  if (slashMatch.length === 2) {
+    const p1 = slashMatch[0].trim();
+    const p2 = slashMatch[1].trim();
+    const isP1Kor = /[가-힣]/.test(p1);
+    const isP2Kor = /[가-힣]/.test(p2);
+    const isP1Eng = /[a-zA-Z]/.test(p1);
+    const isP2Eng = /[a-zA-Z]/.test(p2);
+
+    if (isP1Eng && isP2Kor && !isP1Kor) {
+      return { nameEng: p1, nameKor: p2, combined: str };
+    }
+    if (isP2Eng && isP1Kor && !isP2Kor) {
+      return { nameEng: p2, nameKor: p1, combined: str };
+    }
+  }
+
+  // 3. Fallback: Check if string has both English and Korean characters mixed
+  const hasEng = /[a-zA-Z]/.test(str);
+  const hasKor = /[가-힣]/.test(str);
+  if (hasEng && hasKor) {
+    const engMatches = str.match(/[a-zA-Z\s]+/g);
+    const korMatches = str.match(/[가-힣\s]+/g);
+    const eng = engMatches ? engMatches.join(" ").replace(/\s+/g, " ").trim() : "";
+    const kor = korMatches ? korMatches.join(" ").replace(/\s+/g, " ").trim() : "";
+    if (eng && kor) {
+      return { nameEng: eng, nameKor: kor, combined: str };
+    }
+  }
+
+  if (hasKor && !hasEng) {
+    return { nameEng: "", nameKor: str, combined: str };
+  }
+
+  return { nameEng: str, nameKor: "", combined: str };
 }
 
 /**
@@ -176,9 +255,23 @@ export function mapChecklistOcrToJobSearchInfo(
 
   // 1. Personal & Stay
   if (isSelected("customerName")) {
-    const val = ocrValues["customerName"].trim();
-    customerUpdates.customerName = val;
-    customerUpdates.name = val;
+    const rawVal = ocrValues["customerName"].trim();
+    const { nameEng, nameKor } = parseBilingualName(rawVal);
+    
+    // 성명(영문) / customerName / name
+    customerUpdates.customerName = nameEng || rawVal;
+    customerUpdates.name = nameEng || rawVal;
+
+    // 성명(한글) / customerNameKor / nameKor
+    if (nameKor) {
+      customerUpdates.customerNameKor = nameKor;
+      customerUpdates.nameKor = nameKor;
+    }
+
+    // 위임인 성명(delegatorName) 연동
+    if (!isSelected("delegatorName")) {
+      jobSearchInfoUpdates.delegatorName = nameEng || rawVal;
+    }
   }
 
   if (isSelected("registrationNumber")) {

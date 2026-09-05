@@ -3998,17 +3998,31 @@ export function ResidenceCardUploadModal({
       const backDataUrl = (rawBackDataUrl && backRotation !== 0) ? await createRotatedDataUrl(rawBackDataUrl, backRotation) : rawBackDataUrl;
       const backDataUrlRotated = null; // Removed always-rotated 270 deg version to double the API performance
 
-      const res = await fetch("/api/ocr/recognize-card-engine", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          frontDataUrl,
-          frontDataUrlRotated,
-          backDataUrl,
-          backDataUrlRotated,
-          cardType,
-        }),
-      });
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 20000);
+
+      let res: Response;
+      try {
+        res = await fetch("/api/ocr/recognize-card-engine", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            frontDataUrl,
+            frontDataUrlRotated,
+            backDataUrl,
+            backDataUrlRotated,
+            cardType,
+          }),
+          signal: controller.signal,
+        });
+      } catch (fetchErr: any) {
+        clearTimeout(timeoutId);
+        if (fetchErr?.name === "AbortError") {
+          throw new Error("서버 응답 시간(20초)이 초과되었습니다. 다시 시도해 주세요.");
+        }
+        throw fetchErr;
+      }
+      clearTimeout(timeoutId);
 
       const data = await res.json();
       if (!data.success) {

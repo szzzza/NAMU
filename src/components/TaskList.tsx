@@ -6743,6 +6743,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             setFormData((prev) => {
                               const next: Partial<Task> = { ...prev };
                               if (fields.customerName || fields.name) next.customerName = fields.customerName || fields.name;
+                              if (fields.customerNameKor || fields.nameKor) (next as any).customerNameKor = fields.customerNameKor || fields.nameKor;
                               if (fields.customerContact || fields.contact) next.customerContact = fields.customerContact || fields.contact;
                               if (fields.customerAddress || fields.address) next.customerAddress = fields.customerAddress || fields.address;
                               if (fields.registrationNumber) next.registrationNumber = fields.registrationNumber;
