@@ -104,7 +104,7 @@ export default async function handler(req: any, res: any) {
 
     // GEMINI_API_KEY 검증 - 없으면 절대 크래시 없이 JSON 응답 반환
     if (!apiKey) {
-      return res.status(200).json({
+      return res.status(500).json({
         success: false,
         error: "GEMINI_API_KEY is not configured",
         message: "Vercel 환경변수에 GEMINI_API_KEY가 설정되어 있지 않습니다. Vercel Project Settings > Environment Variables에서 추가해 주세요."
@@ -118,10 +118,8 @@ export default async function handler(req: any, res: any) {
     const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
     const prompt = `이 이미지는 한국 구직자 체크리스트 서식입니다. 46개 모든 항목을 정확하게 파싱하여 지정된 JSON 키로 반환하세요.\n[JSON 키]\n${CHECKLIST_PROMPT_KEYS}`;
 
-    const candidateModels = [
-      "gemini-2.5-flash",
-      "gemini-2.5-flash",
-    ];
+    const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
+    const candidateModels = [ocrModel];
 
     let rawJson = "";
     let modelUsed = candidateModels[0];
@@ -203,7 +201,7 @@ export default async function handler(req: any, res: any) {
         userFriendlyMsg = "Google AI 서비스 일시 업데이트로 인해 판독 요청이 실패했습니다. [재인식]을 클릭하여 최신 Gemini Flash 모델로 다시 시도해 주세요.";
       }
 
-      return res.status(200).json({
+      return res.status(502).json({
         success: false,
         error: userFriendlyMsg,
         message: userFriendlyMsg
@@ -238,7 +236,7 @@ export default async function handler(req: any, res: any) {
     });
   } catch (err: any) {
     console.error("[Vercel OCR Handler Error]", err);
-    return res.status(200).json({
+    return res.status(500).json({
       success: false,
       error: err?.message || "OCR 처리 중 서버 오류가 발생했습니다.",
       message: err?.message || "초고속 AI OCR 실행 실패"

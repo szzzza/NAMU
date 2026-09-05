@@ -39,7 +39,7 @@ export default async function handler(req: any, res: any) {
     const apiKey = process.env.GEMINI_API_KEY?.trim();
 
     if (!apiKey) {
-      return res.status(200).json({
+      return res.status(500).json({
         success: false,
         error: "GEMINI_API_KEY is not configured",
         message: "Vercel 환경변수에 GEMINI_API_KEY가 설정되어 있지 않습니다."
@@ -116,10 +116,8 @@ export default async function handler(req: any, res: any) {
     }
     parts.push({ text: prompt });
 
-    const candidateModels = [
-      "gemini-2.5-flash",
-      "gemini-2.5-flash",
-    ];
+    const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
+    const candidateModels = [ocrModel];
 
     let rawJson = "";
     let modelUsed = candidateModels[0];
@@ -194,7 +192,7 @@ export default async function handler(req: any, res: any) {
         userFriendlyMsg = "Google AI 서버에 일시적인 사용량 급증(503)이 발생했습니다. 잠시 후 다시 시도해 주세요.";
       }
 
-      return res.status(200).json({
+      return res.status(502).json({
         success: false,
         error: userFriendlyMsg,
         message: userFriendlyMsg
@@ -228,7 +226,7 @@ export default async function handler(req: any, res: any) {
     });
   } catch (err: any) {
     console.error("[Card OCR Error]", err);
-    return res.status(200).json({
+    return res.status(500).json({
       success: false,
       error: err?.message || "신분증 OCR 처리 중 서버 오류가 발생했습니다.",
       message: err?.message || "Gemini Flash OCR 실행 실패"

@@ -556,10 +556,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 - 마크다운 따옴표(\`\`\`), 주석, 접두사 없이 인식된 값만 출력하세요.`;
       }
 
-      const candidateModels = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash",
-      ];
+      const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
+      const candidateModels = [ocrModel];
       let extractedText = "";
       let usedModel = candidateModels[0];
       let lastErr: any = null;
@@ -708,10 +706,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   "specialNotes": "특이사항 (비고)"
 }`;
 
-      const candidateModels = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash",
-      ];
+      const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
+      const candidateModels = [ocrModel];
 
       let rawResponseText = "";
       let usedModel = candidateModels[0];
@@ -895,10 +891,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   "specialNotes": "특이사항 (비고)"
 }`;
 
-      const candidateModels = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash",
-      ];
+      const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
+      const candidateModels = [ocrModel];
 
       let streamStarted = false;
 
@@ -969,7 +963,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       // 초고속 AI OCR 및 Gemini 기반 엔진 요청 시 GEMINI_API_KEY 사전 검증
       const isGeminiRequired = engineMode === "ai_lite" || engineMode === "ai_precise";
       if (isGeminiRequired && !process.env.GEMINI_API_KEY) {
-        return res.status(200).json({
+        return res.status(500).json({
           success: false,
           error: "GEMINI_API_KEY is not configured",
           message: "서버 환경변수에 GEMINI_API_KEY가 설정되어 있지 않습니다."
@@ -1035,7 +1029,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       const apiKey = process.env.GEMINI_API_KEY?.trim();
       if (!apiKey) {
-        return res.status(200).json({
+        return res.status(500).json({
           success: false,
           error: "GEMINI_API_KEY is not configured",
           message: "서버 환경변수에 GEMINI_API_KEY가 설정되어 있지 않습니다."
@@ -1119,10 +1113,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       }
       parts.push({ text: prompt });
 
-      const candidateModels = [
-        "gemini-2.5-flash",
-        "gemini-2.5-flash",
-      ];
+      const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
+      const candidateModels = [ocrModel];
 
       let rawJson = "";
       let modelUsed = candidateModels[0];
@@ -1153,7 +1145,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       }
 
       if (!callSucceeded) {
-        return res.status(200).json({
+        return res.status(502).json({
           success: false,
           error: lastErr?.message || "신분증 초고속 AI OCR 실행 실패",
           message: "Gemini API 호출 실패"

@@ -205,14 +205,6 @@ export function mapChecklistRules(rawText: string): Record<string, string> {
   return result;
 }
 
-const OCR_GEMINI_CANDIDATE_MODELS = [
-  "gemini-2.5-flash",
-  "gemini-flash-latest",
-  "gemini-2.5-flash-lite",
-  "gemini-3.1-flash-lite",
-  "gemini-3.8-flash",
-];
-
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function executeGeminiWithFallback(
@@ -221,8 +213,10 @@ async function executeGeminiWithFallback(
   responseMimeType?: string
 ): Promise<{ text: string; modelUsed: string }> {
   let lastErr: any = null;
+  const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
+  const candidateModels = [ocrModel];
 
-  for (const modelName of OCR_GEMINI_CANDIDATE_MODELS) {
+  for (const modelName of candidateModels) {
     for (let attempt = 0; attempt < 2; attempt++) {
       try {
         if (attempt > 0) {
