@@ -118,6 +118,7 @@ export default async function handler(req: any, res: any) {
 
     const candidateModels = [
       "gemini-2.5-flash",
+      "gemini-2.5-flash",
     ];
 
     let rawJson = "";

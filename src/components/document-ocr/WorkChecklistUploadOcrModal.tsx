@@ -935,34 +935,8 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
             <span>OCR: <strong className="text-emerald-600 dark:text-emerald-400 font-black">{remainingOcrCount.toLocaleString()}회</strong></span>
           </div>
 
-          {/* OCR Model Dropdown Selector & Re-recognize Button */}
+          {/* Re-recognize Button */}
           <div className="flex items-center gap-2 shrink-0">
-            <label
-              htmlFor="ocr-engine-select"
-              className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5 cursor-pointer select-none"
-            >
-              <Zap size={14} className="text-amber-500 fill-amber-500" />
-              <span>OCR 모델 선택:</span>
-            </label>
-            <select
-              id="ocr-engine-select"
-              value={selectedEngine}
-              disabled={isRecognizing}
-              onChange={(e) => {
-                const newEngine = e.target.value as OcrEngineMode;
-                setSelectedEngine(newEngine);
-                if (imageElementRef.current && !isRecognizing) {
-                  startFullChecklistRecognition(imageElementRef.current, selectedFile || undefined, newEngine);
-                }
-              }}
-              className="px-3 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200 text-xs font-bold rounded-xl shadow-sm focus:outline-none focus:ring-2 focus:ring-amber-500/50 cursor-pointer disabled:opacity-50 transition-all min-w-[200px]"
-            >
-              {OCR_ENGINES.map((eng) => (
-                <option key={eng.id} value={eng.id}>
-                  {eng.label} ({eng.badge})
-                </option>
-              ))}
-            </select>
             <button
               type="button"
               onClick={() => startFullChecklistRecognition()}
@@ -1188,32 +1162,18 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                   </p>
 
                   <div className="flex flex-col items-center gap-3 bg-neutral-900/90 p-4 rounded-2xl border border-neutral-800 max-w-lg w-full">
-                    <span className="text-xs font-bold text-neutral-300">
-                      다른 OCR 엔진을 선택하여 재시도하세요:
-                    </span>
-                    <div className="flex flex-wrap justify-center gap-2">
-                      {OCR_ENGINES.map((eng) => (
-                        <button
-                          key={eng.id}
-                          type="button"
-                          onClick={() => {
-                            setSelectedEngine(eng.id);
-                            if (imageElementRef.current) {
-                              startFullChecklistRecognition(imageElementRef.current, selectedFile || undefined, eng.id);
-                            }
-                          }}
-                          className={cn(
-                            "flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-bold transition-all border shadow-sm",
-                            selectedEngine === eng.id
-                              ? eng.color
-                              : "bg-neutral-800 border-neutral-700 text-neutral-200 hover:bg-neutral-700"
-                          )}
-                        >
-                          <eng.icon size={13} />
-                          <span>{eng.label}</span>
-                        </button>
-                      ))}
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (imageElementRef.current) {
+                          startFullChecklistRecognition(imageElementRef.current, selectedFile || undefined);
+                        }
+                      }}
+                      className="flex items-center gap-2 px-5 py-2.5 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-500 transition-all shadow-md cursor-pointer"
+                    >
+                      <RefreshCw size={14} />
+                      <span>AI 판독 다시 시도</span>
+                    </button>
                   </div>
                 </div>
               )}
