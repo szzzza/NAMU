@@ -53,7 +53,8 @@ registerLocale('ko', ko);
 import { useData } from '../contexts/DataContext';
 import { Customer, UserProfile, Task } from '../types';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
-import { formatDate, parseDate, formatCurrency, cn, formatPhoneNumber, formatRegistrationNumber, getSafeImageUrl, escapeMarkdownLists, formatVisaInfoModal, formatVisaCardContent, normalizeName, normalizeBirthDate } from '../lib/utils';
+import { syncFromCustomer } from '../utils/entitySync';
+import { formatDate, parseDate, formatCurrency, cn, formatPhoneNumber, formatRegistrationNumber, getSafeImageUrl, escapeMarkdownLists, formatVisaInfoModal, formatVisaCardContent, normalizeName, normalizeBirthDate, getCustomerDisplayName } from '../lib/utils';
 import ResidenceProviderModal from './ResidenceProviderModal';
 import IdentityGuarantorModal from './IdentityGuarantorModal';
 import { JobSearchInfoSection } from './JobSearchInfoSection';
@@ -275,40 +276,14 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       if (selectedCustomer) {
         await updateDoc(doc(db, 'customers', selectedCustomer.id), data);
         
-        // Sync tasks with updated customer info
-        const tasksQuery = query(
-          collection(db, 'tasks'),
-          where('customerName', '==', selectedCustomer.name),
-          where('customerContact', '==', selectedCustomer.contact)
-        );
-        const tasksSnap = await getDocs(tasksQuery);
-        
-        if (!tasksSnap.empty) {
-          const batch = writeBatch(db);
-          tasksSnap.forEach((taskDoc) => {
-            batch.update(taskDoc.ref, {
-              customerName: data.name,
-              customerNameKor: data.nameKor || '',
-              customerContact: data.contact,
-              customerType: data.type,
-              registrationNumber: data.registrationNumber || '',
-              customerEmail: data.email || '',
-              customerBirthDate: data.birthDate || '',
-              customerGender: data.gender || 'male',
-              customerAddress: data.address || '',
-              customerPostalCode: data.zipCode || '',
-              customerAddressDetail: data.detailedAddress || '',
-              visaType: data.visaType || '',
-              stayStartDate: data.stayStartDate || '',
-              stayEndDate: data.visaExpiryDate || '',
-              passportNumber: data.passportNumber || '',
-              passportIssueDate: data.passportIssueDate || '',
-              passportExpiryDate: data.passportExpiryDate || '',
-              residenceProvider: data.residenceProvider || null,
-              identityGuarantor: data.identityGuarantor || null,
-            });
+        // Sync tasks and foreign job seekers with updated customer info
+        try {
+          await syncFromCustomer({
+            id: selectedCustomer.id,
+            ...data,
           });
-          await batch.commit();
+        } catch (syncErr) {
+          console.error('Failed to sync customer changes across collections:', syncErr);
         }
 
         try {
@@ -340,12 +315,29 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           // Update existing customer card instead of creating duplicate
           const mergedData = mergeCustomerPayload(existingMatched, data);
           await updateDoc(doc(db, 'customers', existingMatched.id), mergedData);
+          try {
+            await syncFromCustomer({
+              id: existingMatched.id,
+              ...mergedData,
+            });
+          } catch (syncErr) {
+            console.error('Failed to sync existing customer changes across collections:', syncErr);
+          }
           setToast({ message: '기존 등록된 고객 정보와 매칭되어 고객카드가 업데이트되었습니다.', type: 'success' });
         } else {
           const docRef = await addDoc(collection(db, 'customers'), {
             ...data,
             createdAt: new Date().toISOString()
           });
+
+          try {
+            await syncFromCustomer({
+              id: docRef.id,
+              ...data,
+            });
+          } catch (syncErr) {
+            console.error('Failed to sync new customer across collections:', syncErr);
+          }
 
           try {
             const folderResult = await ensureCustomerFolder(docRef.id, data.name);
@@ -645,8 +637,14 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             </div>
             
             <div className="space-y-1">
-              <h3 className="text-lg font-bold flex items-center gap-2 dark:text-white">
-                {customer.name}
+              <h3 className="text-lg font-bold flex items-center gap-2 dark:text-white flex-wrap">
+                <span>
+                  {customer.nameKor
+                    ? (customer.name && customer.name.trim() !== customer.nameKor.trim()
+                        ? `${customer.nameKor.trim()}(${customer.name.trim()})`
+                        : customer.nameKor.trim())
+                    : (customer.name || '성명 미입력')}
+                </span>
                 <span className={cn(
                   "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase",
                   customer.type === 'domestic' ? "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300" : "bg-orange-100 dark:bg-orange-900/40 text-orange-700 dark:text-orange-300"

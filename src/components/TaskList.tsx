@@ -36,6 +36,7 @@ import {
   Upload,
   MoreVertical,
   Edit2,
+  Pencil,
   Trash2,
   Briefcase,
   Calendar,
@@ -104,6 +105,7 @@ import {
   OcrNationalityCandidate,
   OcrNationalitySelectionState,
 } from "../types";
+import { syncFromTask } from "../utils/entitySync";
 import {
   formatDate,
   parseDate,
@@ -2969,6 +2971,17 @@ export default function TaskList({
             }
           }
 
+          // Cross-entity synchronization across tasks, customers, and foreign_job_seekers
+          try {
+            await syncFromTask({
+              id: selectedTask ? selectedTask.id : (taskId || ''),
+              ...savedData,
+              customerId: matchedCustomerId || formData.customerId,
+            });
+          } catch (syncErr) {
+            console.error("Failed to sync task data to customer and job seekers:", syncErr);
+          }
+
           // Checklist file upload handling
           if (checklistFile) {
             try {
@@ -3267,6 +3280,19 @@ export default function TaskList({
       }
 
       await updateDoc(doc(db, "tasks", selectedTask.id), feeUpdates);
+      
+      // Cross-entity sync fee to foreign_job_seekers and customer
+      try {
+        await syncFromTask({
+          id: selectedTask.id,
+          ...selectedTask,
+          ...formData,
+          ...feeUpdates,
+        });
+      } catch (syncErr) {
+        console.error("Failed to sync fee updates from task:", syncErr);
+      }
+
       setSelectedTask((prev) => prev ? ({
         ...prev,
         ...feeUpdates,
@@ -8211,7 +8237,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     onClick={() => setIsFeeEditing(true)}
                                     className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
                                   >
-                                    <Edit2 size={14} /> 수정
+                                    <Pencil size={14} /> 수정
                                   </button>
                                 ) : (
                                   <>
@@ -8225,9 +8251,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     <button
                                       type="button"
                                       onClick={handleSaveFee}
-                                      className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm"
+                                      className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm"
                                     >
-                                      <Save size={14} /> 저장
+                                      저장
                                     </button>
                                   </>
                                 )

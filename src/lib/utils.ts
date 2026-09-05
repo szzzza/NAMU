@@ -405,3 +405,31 @@ export function getTaskCustomerDisplayName(
 
   return (task.customerName || '').trim();
 }
+
+/**
+ * Returns the display name for a customer or job seeker with Korean priority:
+ * 1. nameKor
+ * 2. name (English / primary)
+ */
+export function getCustomerDisplayName(
+  item: { name?: string; nameKor?: string } | null | undefined
+): string {
+  if (!item) return '';
+  const kor = (item.nameKor || '').trim();
+  if (kor) return kor;
+  return (item.name || '').trim();
+}
+
+/**
+ * Returns formatted dual name display: Primary Korean, Secondary English in parentheses (if distinct)
+ */
+export function getCustomerFullDisplayName(
+  item: { name?: string; nameKor?: string } | null | undefined
+): { primary: string; secondary?: string } {
+  if (!item) return { primary: '' };
+  const kor = (item.nameKor || '').trim();
+  const eng = (item.name || '').trim();
+  if (kor && eng && kor !== eng) return { primary: kor, secondary: eng };
+  return { primary: kor || eng || '' };
+}
+

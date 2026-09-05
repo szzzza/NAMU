@@ -1,8 +1,8 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2, ExternalLink, Folder, Upload, Image, FileCheck, AlertCircle, Paperclip, Eye, BookOpen } from 'lucide-react';
-import { cn, parseDate, formatPhoneNumber } from '../lib/utils';
-import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, deleteDoc, runTransaction } from 'firebase/firestore';
+import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, Pencil, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2, ExternalLink, Folder, Upload, Image, FileCheck, AlertCircle, Paperclip, Eye, BookOpen, Coins, Link } from 'lucide-react';
+import { cn, parseDate, formatPhoneNumber, getCustomerDisplayName, numberToKorean } from '../lib/utils';
+import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, deleteDoc, runTransaction, onSnapshot } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import SearchableSelect from './SearchableSelect';
 import { Customer, JobSearchInfo } from '../types';
@@ -15,6 +15,7 @@ import { WorkChecklistUploadOcrModal } from './document-ocr/WorkChecklistUploadO
 import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus } from '../services/googleApiService';
 import { parseBilingualName } from '../utils/checklistOcrMapper';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
+import { syncFromJobSeeker } from '../utils/entitySync';
 
 registerLocale('ko', ko);
 
@@ -64,6 +65,7 @@ export interface TaskFileRecord {
 interface JobSeeker {
   id: string;
   customerId?: string;
+  status?: string;
   
   // 헤더 및 관리정보
   fillDate?: string;
@@ -164,15 +166,75 @@ interface JobSeeker {
   driveFolderName?: string;
   driveFolderWebViewLink?: string;
 
+  // 수임료 정보
+  totalFee?: number;
+  downPayment?: number;
+  downPaymentDate?: string;
+  isDownPaymentPaid?: boolean;
+  balance?: number;
+  balanceDate?: string;
+  isBalancePaid?: boolean;
+  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; }[];
+
   createdAt: any;
 }
 
+export const JOB_SEEKER_STATUS_OPTIONS = [
+  '등록',
+  '진행',
+  '면접',
+  '서류',
+  '완료(자사)',
+  '완료(타사)',
+  '보류'
+] as const;
+
+export const STATUS_TABS = [
+  '전체',
+  '등록',
+  '진행',
+  '면접',
+  '서류',
+  '완료(자사)',
+  '완료(타사)',
+  '보류'
+] as const;
+
+export const getSeekerStatus = (s?: Partial<JobSeeker> | null): string => {
+  if (!s) return '등록';
+  const st = (s.status || '').trim();
+  if (!st || st === '진행 중') return st === '진행 중' ? '진행' : '등록';
+  return st;
+};
+
+export const getSeekerStatusBadgeStyle = (status: string) => {
+  switch (status) {
+    case '진행':
+    case '진행 중':
+      return 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800';
+    case '면접':
+      return 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800';
+    case '서류':
+      return 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800';
+    case '완료(자사)':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800';
+    case '완료(타사)':
+      return 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800';
+    case '보류':
+      return 'bg-neutral-100 text-neutral-600 border-neutral-200 dark:bg-neutral-800 dark:text-neutral-400 dark:border-neutral-700';
+    case '등록':
+    default:
+      return 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800';
+  }
+};
+
 export default function ImmigrationTasksForeigners() {
-  const { nationalities, visaTypes, users, customers: allContextCustomers } = useData();
+  const { nationalities, visaTypes, users, customers: allContextCustomers, tasks: allContextTasks } = useData();
   const [seekers, setSeekers] = useState<JobSeeker[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
+  const [activeStatusTab, setActiveStatusTab] = useState<string>("전체");
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const generateJobSeekerManagementNo = async (peek: boolean = false): Promise<string> => {
@@ -260,6 +322,7 @@ export default function ImmigrationTasksForeigners() {
   
   const initialFormState = {
     customerId: '',
+    status: '등록',
     fillDate: '',
     height: '',
     weight: '',
@@ -353,7 +416,17 @@ export default function ImmigrationTasksForeigners() {
 
     driveFolderId: '',
     driveFolderName: '',
-    driveFolderWebViewLink: ''
+    driveFolderWebViewLink: '',
+
+    // 수임료 정보
+    totalFee: 0,
+    downPayment: 0,
+    downPaymentDate: '',
+    isDownPaymentPaid: false,
+    balance: 0,
+    balanceDate: '',
+    isBalancePaid: false,
+    itemizedFees: [] as { id: string; label: string; amount: number; isPaid?: boolean; date?: string; }[],
   };
 
   type PostcodeTarget =
@@ -365,6 +438,117 @@ export default function ImmigrationTasksForeigners() {
   const [submitting, setSubmitting] = useState(false);
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
   const [postcodeTarget, setPostcodeTarget] = useState<PostcodeTarget | null>(null);
+
+  const [isFeeEditing, setIsFeeEditing] = useState(false);
+
+  const formatWithCommas = (num: number | undefined | null) => {
+    if (num === undefined || num === null) return "";
+    return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  };
+
+  const parseCommas = (str: string) => {
+    return Number(str.replace(/,/g, ""));
+  };
+
+  const addItemizedFee = () => {
+    setFormData((prev) => ({
+      ...prev,
+      itemizedFees: [
+        ...(prev.itemizedFees || []),
+        {
+          id: `fee-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          label: "",
+          amount: 0,
+          date: "",
+        },
+      ],
+    }));
+  };
+
+  const updateItemizedFeeItem = (
+    id: string,
+    updates: Partial<{ label: string; amount: number; isPaid?: boolean; date?: string }>
+  ) => {
+    setFormData((prev) => {
+      const updatedList = (prev.itemizedFees || []).map((item) =>
+        item.id === id ? { ...item, ...updates } : item
+      );
+      const totalItemized = updatedList.reduce(
+        (sum, item) => sum + (item.amount || 0),
+        0
+      );
+      const total = prev.totalFee || 0;
+      const down = prev.downPayment || 0;
+      return {
+        ...prev,
+        itemizedFees: updatedList,
+        balance: Math.max(0, total - down - totalItemized),
+      };
+    });
+  };
+
+  const removeItemizedFee = (id: string) => {
+    setFormData((prev) => {
+      const updatedList = (prev.itemizedFees || []).filter((item) => item.id !== id);
+      const totalItemized = updatedList.reduce(
+        (sum, item) => sum + (item.amount || 0),
+        0
+      );
+      const total = prev.totalFee || 0;
+      const down = prev.downPayment || 0;
+      return {
+        ...prev,
+        itemizedFees: updatedList,
+        balance: Math.max(0, total - down - totalItemized),
+      };
+    });
+  };
+
+  const handleSaveFee = async () => {
+    const seekerId = (formData as any).id;
+    if (!seekerId) return;
+    try {
+      const feeUpdates = {
+        totalFee: formData.totalFee || 0,
+        downPayment: formData.downPayment || 0,
+        downPaymentDate: formData.downPaymentDate || '',
+        isDownPaymentPaid: !!formData.downPaymentDate,
+        balance: formData.balance || 0,
+        balanceDate: formData.balanceDate || '',
+        isBalancePaid: !!formData.balanceDate,
+        itemizedFees: formData.itemizedFees || [],
+        updatedAt: serverTimestamp(),
+      };
+      await updateDoc(doc(db, 'foreign_job_seekers', seekerId), feeUpdates);
+      setSeekers(prev => prev.map(s => s.id === seekerId ? { ...s, ...feeUpdates } : s));
+
+      const matchedTask = (allContextTasks || []).find(t => 
+        ((formData as any).taskId && t.id === (formData as any).taskId) ||
+        (formData.managementNo && t.managementNo === formData.managementNo) ||
+        (seekerId && (t.foreignJobSeekerId === seekerId || t.jobSeekerId === seekerId)) ||
+        (formData.customerId && t.customerId === formData.customerId) ||
+        (formData.name && t.customerName && t.customerName.trim() === formData.name.trim())
+      );
+      const currentTaskId = (formData as any).taskId || matchedTask?.id;
+
+      // Sync fee to linked task & customer
+      await syncFromJobSeeker({
+        id: seekerId,
+        customerId: formData.customerId,
+        managementNo: formData.managementNo,
+        taskId: currentTaskId,
+        name: formData.name,
+        ...formData,
+        ...feeUpdates,
+      });
+
+      setIsFeeEditing(false);
+      alert('수임료 정보가 연동된 업무카드와 함께 성공적으로 저장되었습니다.');
+    } catch (err) {
+      console.error('Failed to save fee:', err);
+      alert('수임료 정보 저장에 실패했습니다.');
+    }
+  };
 
   const handleOpenPostcode = (target: PostcodeTarget) => {
     setPostcodeTarget(target);
@@ -817,8 +1001,24 @@ export default function ImmigrationTasksForeigners() {
   };
 
   useEffect(() => {
-    fetchSeekers();
+    setLoading(true);
+    const q = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const data = snapshot.docs.map(doc => ({
+        ...doc.data(),
+        id: doc.id,
+      })) as JobSeeker[];
+      setSeekers(data);
+      setLoading(false);
+    }, (error) => {
+      console.error('Error listening to foreign_job_seekers:', error);
+      handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
+      setLoading(false);
+    });
+
     fetchCustomers();
+
+    return () => unsubscribe();
   }, []);
 
   const fetchSeekers = async () => {
@@ -1247,11 +1447,14 @@ export default function ImmigrationTasksForeigners() {
             status: '접수' as const,
             contractDate: formData.consultationDate || todayStr,
             receptionDate: formData.consultationDate || todayStr,
-            totalFee: 0,
-            downPayment: 0,
-            balance: 0,
-            isDownPaymentPaid: false,
-            isBalancePaid: false,
+            totalFee: formData.totalFee || 0,
+            downPayment: formData.downPayment || 0,
+            downPaymentDate: formData.downPaymentDate || '',
+            isDownPaymentPaid: !!formData.downPaymentDate,
+            itemizedFees: formData.itemizedFees || [],
+            balance: formData.balance || 0,
+            balanceDate: formData.balanceDate || '',
+            isBalancePaid: !!formData.balanceDate,
             assignedStaffId: staffId,
             assignedStaffName: staffName,
             schedules: [],
@@ -1356,6 +1559,20 @@ export default function ImmigrationTasksForeigners() {
         savedSeekerId = newSeekerRef.id;
       }
 
+      // 4.5 연동 업무 및 고객 카드와 정보 양방향 동기화
+      const currentTaskId = createdTaskId || (formData as any).taskId || '';
+      try {
+        await syncFromJobSeeker({
+          id: savedSeekerId,
+          customerId: finalCustomerId,
+          managementNo: finalManagementNo,
+          taskId: currentTaskId,
+          ...dataToSave,
+        });
+      } catch (syncErr) {
+        console.error('Cross-entity synchronization failed:', syncErr);
+      }
+
       // 5. 첨부파일 업로드 및 교체 처리
       // 규칙 1: 공통서류 -> 고객 폴더의 '공통서류' 하위 폴더에 저장
       // 규칙 2: 공통서류 이외의 모든 파일 -> 구직자 관리번호 폴더에 저장
@@ -1366,7 +1583,6 @@ export default function ImmigrationTasksForeigners() {
       const uploaderUid = currentUser?.uid || '';
       const uploaderName = userProfile?.displayName || currentUser?.displayName || '담당자';
       const nowIso = new Date().toISOString();
-      const currentTaskId = createdTaskId || (formData as any).taskId || '';
 
       // 고객 공통서류 폴더 ID 미리 구하기
       let commonFolderId = '';
@@ -1609,6 +1825,7 @@ export default function ImmigrationTasksForeigners() {
 
   const handleOpenRegistrationModal = async () => {
     setFormData(initialFormState);
+    setIsFeeEditing(false);
     setProfilePhotoFile(null);
     setPassportFile(null);
     setArcFile(null);
@@ -1634,17 +1851,50 @@ export default function ImmigrationTasksForeigners() {
     }
   };
 
-  const filteredSeekers = seekers.filter(s => 
-    s.name?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    s.nameKor?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    s.managementNo?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    s.desiredJob1?.toLowerCase().includes(searchQuery.toLowerCase()) ||
-    s.desiredLocation?.toLowerCase().includes(searchQuery.toLowerCase())
-  );
+  const statusCounts = React.useMemo(() => {
+    const counts: Record<string, number> = {
+      "전체": seekers.length,
+      "등록": 0,
+      "진행": 0,
+      "면접": 0,
+      "서류": 0,
+      "완료(자사)": 0,
+      "완료(타사)": 0,
+      "보류": 0
+    };
+    seekers.forEach(s => {
+      const st = getSeekerStatus(s);
+      if (counts[st] !== undefined) {
+        counts[st] += 1;
+      } else {
+        counts["등록"] += 1;
+      }
+    });
+    return counts;
+  }, [seekers]);
+
+  const filteredSeekers = seekers.filter(s => {
+    const st = getSeekerStatus(s);
+    if (activeStatusTab !== "전체" && st !== activeStatusTab) {
+      return false;
+    }
+    if (!searchQuery) return true;
+    const queryLower = searchQuery.toLowerCase();
+    return (
+      s.name?.toLowerCase().includes(queryLower) ||
+      s.nameKor?.toLowerCase().includes(queryLower) ||
+      s.managementNo?.toLowerCase().includes(queryLower) ||
+      s.desiredJob1?.toLowerCase().includes(queryLower) ||
+      s.desiredLocation?.toLowerCase().includes(queryLower) ||
+      s.nationality?.toLowerCase().includes(queryLower) ||
+      s.visaType?.toLowerCase().includes(queryLower) ||
+      s.desiredVisaType?.toLowerCase().includes(queryLower)
+    );
+  });
 
   return (
-    <div className="max-w-6xl mx-auto space-y-6">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-4">
+    <div className="max-w-6xl mx-auto space-y-4">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-1">
         <div className="flex items-center gap-3">
           <div className="p-3 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-2xl">
             <Users size={24} />
@@ -1657,14 +1907,16 @@ export default function ImmigrationTasksForeigners() {
           </div>
         </div>
         <button
+          type="button"
           onClick={handleOpenRegistrationModal}
-          className="flex items-center justify-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors text-sm font-medium shadow-sm"
+          className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm"
+          title="구직 외국인 신규 등록"
         >
-          <Plus size={16} />
-          등록
+          <Plus size={20} />
         </button>
       </div>
 
+      {/* 1. 검색창 */}
       <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-2 flex relative z-20">
         <div className="relative flex-1">
           <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -1691,6 +1943,39 @@ export default function ImmigrationTasksForeigners() {
         </div>
       </div>
 
+      {/* 2. 탭별 (구직자 목록 탭) */}
+      <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-xs no-scrollbar">
+        {STATUS_TABS.map((tab) => {
+          const isActive = activeStatusTab === tab;
+          const count = statusCounts[tab] || 0;
+          return (
+            <button
+              key={tab}
+              type="button"
+              onClick={() => setActiveStatusTab(tab)}
+              className={cn(
+                "flex items-center gap-2 px-3.5 py-2 rounded-xl text-sm font-semibold transition-all whitespace-nowrap shrink-0",
+                isActive
+                  ? "bg-blue-50 text-blue-600 dark:bg-blue-900/30 dark:text-blue-400 font-bold"
+                  : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+              )}
+            >
+              <span>{tab}</span>
+              <span
+                className={cn(
+                  "px-2 py-0.5 text-xs rounded-full font-bold transition-all",
+                  isActive
+                    ? "bg-blue-600 text-white dark:bg-blue-500"
+                    : "bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400"
+                )}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
+      </div>
+
       {loading ? (
         <div className="flex flex-col items-center justify-center py-20 text-neutral-500">
           <Loader2 size={48} className="animate-spin mb-4 text-blue-500" />
@@ -1700,7 +1985,7 @@ export default function ImmigrationTasksForeigners() {
         <div className="flex flex-col items-center justify-center py-20 text-neutral-500 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-100 dark:border-neutral-800">
           <Users size={48} className="mb-4 text-neutral-300 dark:text-neutral-700" />
           <p className="text-lg font-medium dark:text-neutral-300">
-            {searchQuery ? '검색 결과가 없습니다.' : '등록된 구직자가 없습니다.'}
+            {searchQuery ? '검색 결과가 없습니다.' : `${activeStatusTab !== '전체' ? `[${activeStatusTab}] 상태의 ` : ''}구직자가 없습니다.`}
           </p>
           {!searchQuery && (
             <p className="text-sm text-neutral-400 mt-2">상단의 등록 버튼을 눌러 인재풀에 추가해보세요.</p>
@@ -1743,14 +2028,41 @@ export default function ImmigrationTasksForeigners() {
                   ? seeker.manualExperience
                   : (seeker.experience || []).filter(e => e.sourceType === 'manual');
 
+                // Check for linked task to synchronize fee and task info
+                const linkedTask = (allContextTasks || []).find(t => 
+                  (seeker.taskId && t.id === seeker.taskId) ||
+                  (seeker.managementNo && t.managementNo === seeker.managementNo) ||
+                  (seeker.id && (t.foreignJobSeekerId === seeker.id || t.jobSeekerId === seeker.id)) ||
+                  (seeker.customerId && t.customerId === seeker.customerId) ||
+                  (seeker.name && t.customerName && t.customerName.trim() === seeker.name.trim())
+                );
+
+                const finalTotalFee = (linkedTask?.totalFee !== undefined && linkedTask.totalFee !== null) ? linkedTask.totalFee : (seeker.totalFee ?? 0);
+                const finalDownPayment = (linkedTask?.downPayment !== undefined && linkedTask.downPayment !== null) ? linkedTask.downPayment : (seeker.downPayment ?? 0);
+                const finalDownPaymentDate = (linkedTask?.downPaymentDate !== undefined) ? linkedTask.downPaymentDate : (seeker.downPaymentDate || '');
+                const finalBalance = (linkedTask?.balance !== undefined && linkedTask.balance !== null) ? linkedTask.balance : (seeker.balance ?? 0);
+                const finalBalanceDate = (linkedTask?.balanceDate !== undefined) ? linkedTask.balanceDate : (seeker.balanceDate || '');
+                const finalItemizedFees = (linkedTask?.itemizedFees && linkedTask.itemizedFees.length > 0) ? linkedTask.itemizedFees : (seeker.itemizedFees || []);
+
                 setFormData({
                   ...initialFormState,
                   ...seeker,
+                  taskId: linkedTask?.id || seeker.taskId || '',
+                  taskSerialNumber: linkedTask?.serialNumber || seeker.taskSerialNumber || '',
+                  totalFee: finalTotalFee,
+                  downPayment: finalDownPayment,
+                  downPaymentDate: finalDownPaymentDate,
+                  isDownPaymentPaid: !!finalDownPaymentDate,
+                  balance: finalBalance,
+                  balanceDate: finalBalanceDate,
+                  isBalancePaid: !!finalBalanceDate,
+                  itemizedFees: finalItemizedFees,
                   contact: formatPhoneNumber(seeker.contact || ''),
                   currentWorkplaceContact: formatPhoneNumber(seeker.currentWorkplaceContact || ''),
                   prevWorkplaces: loadedPrevWorkplaces,
                   manualExperience: manualExps
                 } as any);
+                setIsFeeEditing(false);
                 setProfilePhotoFile(null);
                 setPassportFile(null);
                 setArcFile(null);
@@ -1766,30 +2078,52 @@ export default function ImmigrationTasksForeigners() {
               }}
               className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-4 hover:shadow-md transition-all flex flex-col md:flex-row items-start md:items-center justify-between gap-4 cursor-pointer"
             >
-              <div className="flex items-center gap-4">
-                <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-lg hidden md:block">
+              <div className="flex items-start gap-4">
+                <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-lg hidden md:block shrink-0 mt-0.5">
                   <Users size={20} />
                 </div>
-                <div>
-                  <h3 className="text-lg font-bold dark:text-white flex items-center gap-2">
-                    {seeker.name}
-                    {seeker.nameKor && (
-                      <span className="text-sm font-semibold text-neutral-500 dark:text-neutral-400">
-                        ({seeker.nameKor})
-                      </span>
-                    )}
-                    {seeker.managementNo && (
-                      <span className="text-xs px-2 py-0.5 rounded-md font-mono font-semibold bg-purple-100 dark:bg-purple-900/30 text-purple-700 dark:text-purple-300 border border-purple-200 dark:border-purple-800">
-                        {seeker.managementNo}
-                      </span>
-                    )}
-                    {seeker.taskContent && (
-                      <span className="text-xs px-2 py-0.5 rounded-md font-medium bg-emerald-100 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800">
-                        {seeker.taskContent}
-                      </span>
+                <div className="flex flex-col gap-0.5 min-w-0">
+                  {/* 1. 관리번호 + 상태 뱃지 */}
+                  <div className="flex items-center gap-2">
+                    <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
+                      {seeker.managementNo || '관리번호 미발급'}
+                    </span>
+                    <span
+                      className={cn(
+                        "text-[11px] font-bold px-2 py-0.5 rounded-md border",
+                        getSeekerStatusBadgeStyle(getSeekerStatus(seeker))
+                      )}
+                    >
+                      {getSeekerStatus(seeker)}
+                    </span>
+                  </div>
+
+                  {/* 2. 이름: 프램(KHATRI PREM BAHADUR) - (영문)의 텍스트 크기를 작게+회색, 공백없이 표기 */}
+                  <h3 className="text-base md:text-lg font-bold text-neutral-900 dark:text-white leading-snug truncate flex items-baseline flex-wrap">
+                    {seeker.nameKor ? (
+                      <>
+                        <span>{seeker.nameKor.trim()}</span>
+                        {seeker.name && seeker.name.trim() !== seeker.nameKor.trim() && (
+                          <span className="text-xs md:text-sm font-normal text-neutral-400 dark:text-neutral-500">
+                            ({seeker.name.trim()})
+                          </span>
+                        )}
+                      </>
+                    ) : (
+                      <span>{seeker.name || '성명 미입력'}</span>
                     )}
                   </h3>
-                  <p className="text-sm text-neutral-500 dark:text-neutral-400">{seeker.nationality} • {seeker.visaType}</p>
+
+                  {/* 3. 체류자격 변경허가 */}
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    {seeker.taskContent || (seeker.desiredVisaType ? '체류자격 변경허가' : '체류자격 변경허가')}
+                  </p>
+
+                  {/* 4. 국적 | 현재 체류자격 ➡️ 희망 체류자격 */}
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    {seeker.nationality || '미지정'} | {seeker.visaType || '미지정'}
+                    {seeker.desiredVisaType ? ` ➡️ ${seeker.desiredVisaType}` : ''}
+                  </p>
                 </div>
               </div>
               
@@ -1891,14 +2225,44 @@ export default function ImmigrationTasksForeigners() {
                       <ExternalLink size={14} className="opacity-70" />
                     </a>
                   )}
+                  {/* 상태 드롭다운 (수정하기 왼쪽) */}
+                  <select
+                    value={getSeekerStatus(formData as any)}
+                    onChange={async (e) => {
+                      const newStatus = e.target.value;
+                      setFormData(prev => ({ ...prev, status: newStatus }));
+                      if ((formData as any).id) {
+                        try {
+                          await updateDoc(doc(db, 'foreign_job_seekers', (formData as any).id), {
+                            status: newStatus,
+                            updatedAt: new Date().toISOString()
+                          });
+                          setSeekers(prev => prev.map(s => s.id === (formData as any).id ? { ...s, status: newStatus } : s));
+                        } catch (err) {
+                          console.error('Failed to update status in modal:', err);
+                        }
+                      }
+                    }}
+                    className={cn(
+                      "text-xs font-bold px-3 py-2 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
+                      getSeekerStatusBadgeStyle(getSeekerStatus(formData as any))
+                    )}
+                  >
+                    {JOB_SEEKER_STATUS_OPTIONS.map(opt => (
+                      <option key={opt} value={opt} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+
                   {isViewMode && (
                     <button
                       type="button"
                       onClick={() => setIsViewMode(false)}
-                      className="flex items-center gap-2 px-4 py-2 bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400 rounded-lg font-bold text-sm hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors"
+                      className="p-2 text-blue-600 bg-blue-50 dark:bg-blue-900/20 dark:text-blue-400 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors"
+                      title="수정하기"
                     >
-                      <Edit2 size={16} />
-                      수정하기
+                      <Edit2 size={18} />
                     </button>
                   )}
                   <button
@@ -3287,6 +3651,358 @@ export default function ImmigrationTasksForeigners() {
                     </div>
                   </section>
                 </fieldset>
+
+                {/* 6. 수임료 정보 (Fee Management) */}
+                {(() => {
+                  const canEditFee = !isViewMode || isFeeEditing;
+                  const linkedTask = (allContextTasks || []).find(t => 
+                    ((formData as any).taskId && t.id === (formData as any).taskId) ||
+                    (formData.managementNo && t.managementNo === formData.managementNo) ||
+                    ((formData as any).id && (t.foreignJobSeekerId === (formData as any).id || t.jobSeekerId === (formData as any).id)) ||
+                    (formData.customerId && t.customerId === formData.customerId) ||
+                    (formData.name && t.customerName && t.customerName.trim() === formData.name.trim())
+                  );
+                  const serial = linkedTask?.serialNumber || (formData as any).taskSerialNumber;
+
+                  return (
+                    <section className="space-y-4 pt-4 border-t border-neutral-100 dark:border-neutral-800">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
+                        <div className="flex items-center gap-3">
+                          <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
+                            <Coins className="text-blue-500" size={20} /> 수임료 정보
+                          </h4>
+                          {serial && (
+                            <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 flex items-center gap-1.5">
+                              <Link size={13} /> 연동 업무: {serial} {linkedTask?.taskContent ? `(${linkedTask.taskContent})` : ''}
+                            </span>
+                          )}
+                        </div>
+                        {(formData as any).id ? (
+                          <div className="flex items-center gap-2">
+                            {isViewMode ? (
+                              !isFeeEditing ? (
+                                <button
+                                  type="button"
+                                  onClick={() => setIsFeeEditing(true)}
+                                  className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-xs cursor-pointer"
+                                >
+                                  <Pencil size={14} /> 수임료 수정
+                                </button>
+                              ) : (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={addItemizedFee}
+                                    className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-xs cursor-pointer"
+                                  >
+                                    <Plus size={14} /> 항목 추가
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={handleSaveFee}
+                                    className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-xs cursor-pointer"
+                                  >
+                                    수임료 저장
+                                  </button>
+                                </>
+                              )
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={addItemizedFee}
+                                className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-xs cursor-pointer"
+                              >
+                                <Plus size={14} /> 항목 추가
+                              </button>
+                            )}
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={addItemizedFee}
+                            className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-xs cursor-pointer"
+                          >
+                            <Plus size={14} /> 항목 추가
+                          </button>
+                        )}
+                      </div>
+
+                      <div className="space-y-4 p-5 rounded-2xl bg-neutral-50/50 dark:bg-neutral-800/50 border border-neutral-100 dark:border-neutral-700/50">
+                        {/* Row: 총 수임료 */}
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 first:pt-0">
+                          <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                            <div className="h-2 w-2 rounded-full bg-blue-500" />
+                            <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">총 수임료</span>
+                          </div>
+                          
+                          <div className="flex-1 max-w-md">
+                            <div className="relative">
+                              <input
+                                type="text"
+                                disabled={!canEditFee}
+                                className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                                value={formatWithCommas(formData.totalFee)}
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) => {
+                                  const val = parseCommas(e.target.value);
+                                  if (isNaN(val)) return;
+                                  const currentItemized = formData.itemizedFees || [];
+                                  const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+                                  setFormData({
+                                    ...formData,
+                                    totalFee: val,
+                                    balance: Math.max(0, val - (formData.downPayment || 0) - sumItemized),
+                                  });
+                                }}
+                                placeholder="0"
+                              />
+                              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                                원
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-1 pl-1">
+                              {numberToKorean(formData.totalFee || 0)}
+                            </p>
+                          </div>
+
+                          {/* Divider */}
+                          <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                          {/* Right slot - Information text */}
+                          <div className="flex-1 max-w-xs text-xs text-neutral-400 dark:text-neutral-500 pl-1 self-center">
+                            전체 계약 보수 총액
+                          </div>
+                        </div>
+
+                        <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
+
+                        {/* Row: 계약금 */}
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2">
+                          <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                            <div className="h-2 w-2 rounded-full bg-emerald-500" />
+                            <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">계약금</span>
+                          </div>
+
+                          <div className="flex-1 max-w-md">
+                            <div className="relative">
+                              <input
+                                type="text"
+                                disabled={!canEditFee}
+                                className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                                value={formatWithCommas(formData.downPayment)}
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) => {
+                                  const val = parseCommas(e.target.value);
+                                  if (isNaN(val)) return;
+                                  const cappedVal = Math.min(val, formData.totalFee || 0);
+                                  const currentItemized = formData.itemizedFees || [];
+                                  const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+                                  setFormData({
+                                    ...formData,
+                                    downPayment: cappedVal,
+                                    balance: Math.max(0, (formData.totalFee || 0) - cappedVal - sumItemized),
+                                  });
+                                }}
+                                placeholder="0"
+                              />
+                              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                                원
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold mt-1 pl-1">
+                              {numberToKorean(formData.downPayment || 0)}
+                            </p>
+                          </div>
+
+                          {/* Divider */}
+                          <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                          {/* Right slot - DatePicker */}
+                          <div className="flex-1 max-w-xs">
+                            <div className="relative">
+                              <DatePicker
+                                selected={parseDate(formData.downPaymentDate)}
+                                onChange={(date) => {
+                                  const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                                  setFormData({
+                                    ...formData,
+                                    downPaymentDate: dateStr,
+                                    isDownPaymentPaid: !!dateStr,
+                                  });
+                                }}
+                                dateFormat="yyyy-MM-dd"
+                                locale="ko"
+                                disabled={!canEditFee}
+                                className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                                placeholderText="입금일자 선택"
+                              />
+                              {formData.downPaymentDate && (
+                                <CheckCircle2
+                                  size={14}
+                                  className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                                />
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Row: 항목별 금액 (itemizedFees) */}
+                        {formData.itemizedFees?.map((item, feeIdx) => (
+                          <div key={item.id ? `${item.id}-${feeIdx}` : `fee-${feeIdx}`} className="space-y-4">
+                            <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
+                            <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 relative group">
+                              <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                                <div className="h-2 w-2 rounded-full bg-amber-500" />
+                                <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                                  <input
+                                    type="text"
+                                    disabled={!canEditFee}
+                                    placeholder="항목명 (예: 중도금, 인지대)"
+                                    className="text-sm font-bold text-amber-700 dark:text-amber-400 bg-transparent border-b border-neutral-200 dark:border-neutral-700 focus:border-blue-500 outline-none pb-0.5 w-full placeholder:text-neutral-400 dark:placeholder:text-neutral-600 disabled:opacity-70"
+                                    value={item.label || ""}
+                                    onChange={(e) =>
+                                      updateItemizedFeeItem(item.id, {
+                                        label: e.target.value,
+                                      })
+                                    }
+                                  />
+                                </div>
+                              </div>
+
+                              <div className="flex-1 max-w-md">
+                                <div className="relative">
+                                  <input
+                                    type="text"
+                                    disabled={!canEditFee}
+                                    className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                                    value={formatWithCommas(item.amount)}
+                                    onFocus={(e) => e.target.select()}
+                                    onChange={(e) => {
+                                      const val = parseCommas(e.target.value);
+                                      if (isNaN(val)) return;
+                                      updateItemizedFeeItem(item.id, { amount: val });
+                                    }}
+                                    placeholder="0"
+                                  />
+                                  <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                                    원
+                                  </span>
+                                </div>
+                                <p className="text-[10px] text-amber-600 dark:text-amber-400 font-bold mt-1 pl-1">
+                                  {numberToKorean(item.amount || 0)}
+                                </p>
+                              </div>
+
+                              {/* Divider */}
+                              <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                              {/* Right slot - DatePicker & Delete button */}
+                              <div className="flex-1 max-w-xs flex items-center gap-2">
+                                <div className="relative flex-1">
+                                  <DatePicker
+                                    selected={parseDate(item.date)}
+                                    onChange={(date) => {
+                                      const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                                      updateItemizedFeeItem(item.id, {
+                                        date: dateStr,
+                                      });
+                                    }}
+                                    dateFormat="yyyy-MM-dd"
+                                    locale="ko"
+                                    disabled={!canEditFee}
+                                    className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                                    placeholderText="입금일자 선택"
+                                  />
+                                  {item.date && (
+                                    <CheckCircle2
+                                      size={14}
+                                      className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                                    />
+                                  )}
+                                </div>
+                                {canEditFee && (
+                                  <button
+                                    type="button"
+                                    onClick={() => removeItemizedFee(item.id)}
+                                    className="text-neutral-400 hover:text-red-500 p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all shrink-0"
+                                    title="항목 삭제"
+                                  >
+                                    <Trash2 size={16} />
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+
+                        <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
+
+                        {/* Row: 잔금 */}
+                        <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 last:pb-0">
+                          <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                            <div className="h-2 w-2 rounded-full bg-blue-600" />
+                            <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">잔금</span>
+                          </div>
+
+                          <div className="flex-1 max-w-md">
+                            <div className="relative">
+                              <input
+                                type="text"
+                                disabled={!canEditFee}
+                                className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                                value={formatWithCommas(formData.balance)}
+                                onFocus={(e) => e.target.select()}
+                                onChange={(e) => {
+                                  const val = parseCommas(e.target.value);
+                                  if (isNaN(val)) return;
+                                  setFormData({ ...formData, balance: val });
+                                }}
+                                placeholder="0"
+                              />
+                              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                                원
+                              </span>
+                            </div>
+                            <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-1 pl-1">
+                              {numberToKorean(formData.balance || 0)}
+                            </p>
+                          </div>
+
+                          {/* Divider */}
+                          <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                          {/* Right slot - DatePicker */}
+                          <div className="flex-1 max-w-xs">
+                            <div className="relative">
+                              <DatePicker
+                                selected={parseDate(formData.balanceDate)}
+                                onChange={(date) => {
+                                  const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                                  setFormData({
+                                    ...formData,
+                                    balanceDate: dateStr,
+                                    isBalancePaid: !!dateStr,
+                                  });
+                                }}
+                                dateFormat="yyyy-MM-dd"
+                                locale="ko"
+                                disabled={!canEditFee}
+                                className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                                placeholderText="입금일자 선택"
+                              />
+                              {formData.balanceDate && (
+                                <CheckCircle2
+                                  size={14}
+                                  className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                                />
+                              )}
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    </section>
+                  );
+                })()}
                 </form>
               </div>
 
@@ -3326,24 +4042,15 @@ export default function ImmigrationTasksForeigners() {
                     {isViewMode ? '닫기' : '취소'}
                   </button>
 
-                  {isViewMode ? (
-                    <button
-                      type="button"
-                      onClick={() => setIsViewMode(false)}
-                      className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium text-sm flex items-center gap-1.5 shadow-sm"
-                    >
-                      <Edit2 size={15} />
-                      수정하기
-                    </button>
-                  ) : (
+                  {!isViewMode && (
                     <button
                       form="foreign-job-seeker-form"
                       type="submit"
                       disabled={submitting}
                       className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium text-sm flex items-center gap-2 disabled:opacity-50 shadow-sm"
                     >
-                      {submitting ? <Loader2 size={16} className="animate-spin" /> : <Save size={16} />}
-                      {submitting ? (uploadStatusMsg || '저장 중...') : '저장'}
+                      {submitting && <Loader2 size={16} className="animate-spin" />}
+                      <span>{submitting ? (uploadStatusMsg || '저장 중...') : '저장'}</span>
                     </button>
                   )}
                 </div>
