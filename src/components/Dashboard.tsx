@@ -1086,7 +1086,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
           
           {isDeadlineExpanded && (
             <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {upcomingDeadlines.map(task => {
+              {upcomingDeadlines.map((task, idx) => {
                 const deadlineInfo = (() => {
                   const items: { date: Date, isAllDay: boolean }[] = [];
                   if (task.submissionDeadline) {
@@ -1114,7 +1114,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                 
                 return (
                   <div 
-                    key={task.id} 
+                    key={task.id ? `dl-${task.id}-${idx}` : `dl-${idx}`} 
                     onClick={() => onTaskClick(task.id)}
                     className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-amber-100 dark:border-amber-900/20 shadow-sm flex items-center justify-between cursor-pointer hover:border-amber-400 dark:hover:border-amber-500 transition-all group"
                   >
@@ -1158,7 +1158,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
           
           {isSubmissionDeadlineExpanded && (
             <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {upcomingSubmissionDeadlines.map(task => {
+              {upcomingSubmissionDeadlines.map((task, idx) => {
                 const deadlineInfo = (() => {
                   const items: { date: Date, isAllDay: boolean }[] = [];
                   if (task.submissionDeadline) {
@@ -1187,7 +1187,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
                 return (
                   <div 
-                    key={task.id} 
+                    key={task.id ? `sub-${task.id}-${idx}` : `sub-${idx}`} 
                     onClick={() => onTaskClick(task.id)}
                     className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-purple-100 dark:border-purple-900/20 shadow-sm flex items-center justify-between cursor-pointer hover:border-purple-400 dark:hover:border-purple-500 transition-all group"
                   >
@@ -1231,9 +1231,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
           
           {isVisaExpanded && (
             <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {expiringVisas.map(customer => (
+              {expiringVisas.map((customer, idx) => (
                 <div 
-                  key={customer.id} 
+                  key={customer.id ? `visa-${customer.id}-${idx}` : `visa-${idx}`} 
                   onClick={() => {
                     onCustomerClick(customer.id);
                   }}
@@ -1306,9 +1306,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
             </button>
           </div>
           <div className="space-y-4">
-            {recentTasks.map((task) => (
+            {recentTasks.map((task, idx) => (
               <div 
-                key={task.id} 
+                key={task.id ? `rec-${task.id}-${idx}` : `rec-${idx}`} 
                 onClick={() => onTaskClick(task.id)}
                 className="flex items-start gap-4 p-3 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-xl transition-colors cursor-pointer"
               >
@@ -1368,9 +1368,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
           
           {isSNSExpanded && (
             <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {upcomingSNS.map(post => (
+              {upcomingSNS.map((post, idx) => (
                 <div 
-                  key={post.id} 
+                  key={post.id ? `sns-${post.id}-${idx}` : `sns-${idx}`} 
                   onClick={() => {
                     setSelectedSNSPost(post);
                     setIsSNSModalOpen(true);

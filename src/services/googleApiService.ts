@@ -20,12 +20,14 @@ export const checkDriveStatus = async (): Promise<boolean> => {
     const res = await fetch('/api/drive-status');
     if (res.ok) {
       const data = await res.json();
-      return !!data.connected;
+      if (typeof data?.connected === 'boolean') {
+        return data.connected;
+      }
     }
   } catch (e) {
     console.warn('Failed to check drive status:', e);
   }
-  return !!getGoogleAccessToken();
+  return false;
 };
 
 const handleJsonResponse = async (res: Response, defaultErrorMsg: string) => {

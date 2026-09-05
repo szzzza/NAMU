@@ -577,7 +577,7 @@ export default function ImmigrationTasksForeigners() {
   const [isDeletingSeeker, setIsDeletingSeeker] = useState(false);
 
   const [isChecklistOcrModalOpen, setIsChecklistOcrModalOpen] = useState(false);
-  const [isDriveConnected, setIsDriveConnected] = useState<boolean>(true);
+  const [isDriveConnected, setIsDriveConnected] = useState<boolean>(false);
 
   useEffect(() => {
     checkDriveStatus().then(connected => {
