@@ -30,7 +30,8 @@ import {
 import { doc, updateDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { Task, UserProfile, TaskSchedule } from '../types';
-import { cn } from '../lib/utils';
+import { cn, getTaskCustomerDisplayName } from '../lib/utils';
+import { useData } from '../contexts/DataContext';
 import { AnimatePresence, motion } from 'motion/react';
 
 interface CalendarViewProps {
@@ -63,6 +64,7 @@ type ScheduleWithTaskInfo = TaskSchedule & {
 };
 
 export default function CalendarView({ tasks, profile }: CalendarViewProps) {
+  const { customers } = useData();
   const [currentDate, setCurrentDate] = useState(new Date());
   const [selectedDate, setSelectedDate] = useState<Date | null>(new Date());
   const [editingSchedule, setEditingSchedule] = useState<ScheduleWithTaskInfo | null>(null);
@@ -86,7 +88,7 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
           ...s,
           taskId: task.id,
           taskType: task.type,
-          customerName: task.customerName,
+          customerName: getTaskCustomerDisplayName(task, customers),
           assignedStaffId: task.assignedStaffId,
           allSchedules: task.schedules || []
         });
@@ -94,7 +96,7 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
     });
 
     return allSchedules;
-  }, [tasks]);
+  }, [tasks, customers]);
 
   const getSchedulesForDate = (date: Date) => {
     return filteredSchedules.filter(s => {

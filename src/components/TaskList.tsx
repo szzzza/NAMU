@@ -123,6 +123,7 @@ import {
   getKSTFormattedDateTime,
   findNationalitiesByMrzCode,
   resolveGenderFromMrz,
+  getTaskCustomerDisplayName,
 } from "../lib/utils";
 
 interface TaskListProps {
@@ -1015,9 +1016,10 @@ export default function TaskList({
       const toStaff = staff.find((s) => s.uid === selectedTransferStaffId);
       if (!toStaff) return;
 
+      const customerDisplayName = getTaskCustomerDisplayName(selectedTask, customers);
       await addDoc(collection(db, "task_transfer_requests"), {
         taskId: selectedTask.id,
-        customerName: selectedTask.customerName,
+        customerName: customerDisplayName,
         taskType: selectedTask.type,
         fromUserId: profile.uid,
         fromUserName: profile.displayName,
@@ -1033,7 +1035,7 @@ export default function TaskList({
         userId: selectedTransferStaffId,
         taskId: selectedTask.id,
         title: "업무이관 요청",
-        message: `[${selectedTask.customerName}] 고객님의 업무이관 요청이 도착했습니다.`,
+        message: `[${customerDisplayName}] 고객님의 업무이관 요청이 도착했습니다.`,
         type: "info",
         isRead: false,
         createdAt: new Date().toISOString(),
@@ -3369,8 +3371,12 @@ export default function TaskList({
       return false;
     }
 
+    const customerDisplayName = getTaskCustomerDisplayName(t, customers);
     const matchesSearch =
       t.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      (t.customerNameKor &&
+        t.customerNameKor.toLowerCase().includes(searchTerm.toLowerCase())) ||
+      customerDisplayName.toLowerCase().includes(searchTerm.toLowerCase()) ||
       t.type.toLowerCase().includes(searchTerm.toLowerCase()) ||
       (t.serialNumber &&
         t.serialNumber.toLowerCase().includes(searchTerm.toLowerCase())) ||
@@ -5115,7 +5121,12 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       size={14}
                       className="text-neutral-400 dark:text-neutral-500"
                     />{" "}
-                    {task.customerName}
+                    <span>{getTaskCustomerDisplayName(task, customers)}</span>
+                    {task.customerNameKor && task.customerName && task.customerName !== task.customerNameKor && (
+                      <span className="text-xs font-normal text-neutral-400 dark:text-neutral-500">
+                        ({task.customerName})
+                      </span>
+                    )}
                   </p>
                   <p className="text-xs text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
                     <Phone

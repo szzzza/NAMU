@@ -381,3 +381,27 @@ export function resolveGenderFromMrz(mrzSex: string | null | undefined): "male" 
   }
   return null;
 }
+
+/**
+ * Returns the customer display name with Korean priority:
+ * 1. task.customerNameKor
+ * 2. linked customer.nameKor
+ * 3. task.customerName (English or primary name)
+ */
+export function getTaskCustomerDisplayName(
+  task: { customerName?: string; customerNameKor?: string; customerId?: string } | null | undefined,
+  customers?: { id: string; name?: string; nameKor?: string }[]
+): string {
+  if (!task) return '';
+  const kor = (task.customerNameKor || '').trim();
+  if (kor) return kor;
+
+  if (task.customerId && customers && customers.length > 0) {
+    const cust = customers.find(c => c.id === task.customerId);
+    if (cust?.nameKor && cust.nameKor.trim()) {
+      return cust.nameKor.trim();
+    }
+  }
+
+  return (task.customerName || '').trim();
+}

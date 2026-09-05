@@ -10,7 +10,7 @@ import { cn } from '../lib/utils';
 
 registerLocale('ko', ko);
 import { TaskProcessingLog, UserProfile, Task, Customer } from '../types';
-import { formatDate } from '../lib/utils';
+import { formatDate, getTaskCustomerDisplayName } from '../lib/utils';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
 
@@ -55,7 +55,7 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
       const task = tasks.find(t => t.id === log.taskId);
       return {
         '일자': log.date,
-        '고객명': task?.customerName || '',
+        '고객명': task ? getTaskCustomerDisplayName(task, customers) : '',
         '일련번호': task?.serialNumber || '',
         '업무유형': task?.type || '',
         '내용': log.content,
@@ -270,7 +270,7 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between mb-1">
                       <div className="flex items-center gap-2">
-                        <span className="font-bold text-lg dark:text-white">{task ? `${task.customerName} - ${task.type}` : '알 수 없는 업무'}</span>
+                        <span className="font-bold text-lg dark:text-white">{task ? `${getTaskCustomerDisplayName(task, customers)} - ${task.type}` : '알 수 없는 업무'}</span>
                       </div>
                       <span className="text-sm text-neutral-500 dark:text-neutral-400">{log.date}</span>
                     </div>
@@ -312,7 +312,7 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
                       <div className="flex gap-2">
                         <div className="flex-1 p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl dark:text-white min-h-[48px] flex items-center">
                           {selectedTaskInfo ? (
-                            <span className="font-medium">{selectedTaskInfo.serialNumber} - {selectedTaskInfo.customerName} ({selectedTaskInfo.type})</span>
+                            <span className="font-medium">{selectedTaskInfo.serialNumber} - {getTaskCustomerDisplayName(selectedTaskInfo, customers)} ({selectedTaskInfo.type})</span>
                           ) : (
                             <span className="text-neutral-400">업무를 선택해주세요</span>
                           )}

@@ -47,7 +47,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import { UserProfile, Task, Customer, Announcement, SNSPost, DashboardSettings } from '../types';
-import { formatCurrency, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists } from '../lib/utils';
+import { formatCurrency, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists, getTaskCustomerDisplayName } from '../lib/utils';
 import CalendarView from './CalendarView';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
@@ -1073,7 +1073,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                     className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-amber-100 dark:border-amber-900/20 shadow-sm flex items-center justify-between cursor-pointer hover:border-amber-400 dark:hover:border-amber-500 transition-all group"
                   >
                     <div className="flex-1 min-w-0">
-                      <p className="font-bold text-sm dark:text-white truncate group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">{task.customerName}</p>
+                      <p className="font-bold text-sm dark:text-white truncate group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">{getTaskCustomerDisplayName(task, customers)}</p>
                       <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{task.taskContent || task.type}</p>
                     </div>
                     <div className="text-right ml-4 shrink-0">
@@ -1146,7 +1146,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                     className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-purple-100 dark:border-purple-900/20 shadow-sm flex items-center justify-between cursor-pointer hover:border-purple-400 dark:hover:border-purple-500 transition-all group"
                   >
                     <div className="flex-1 min-w-0">
-                      <p className="font-bold text-sm dark:text-white truncate group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">{task.customerName}</p>
+                      <p className="font-bold text-sm dark:text-white truncate group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">{getTaskCustomerDisplayName(task, customers)}</p>
                       <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{task.taskContent || task.type}</p>
                     </div>
                     <div className="text-right ml-4 shrink-0">
@@ -1272,7 +1272,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                 )} />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-bold truncate dark:text-white">{task.type}</p>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{task.customerName}</p>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{getTaskCustomerDisplayName(task, customers)}</p>
                 </div>
                 <div className="text-right">
                   <p className="text-xs font-medium text-neutral-400 dark:text-neutral-500">{formatDate(task.contractDate)}</p>
