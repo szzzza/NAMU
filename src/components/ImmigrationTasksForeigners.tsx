@@ -3,7 +3,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2, ExternalLink, Folder, Upload, Image, FileCheck, AlertCircle, Paperclip, Eye, BookOpen } from 'lucide-react';
 import { cn, parseDate, formatPhoneNumber } from '../lib/utils';
 import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, deleteDoc, runTransaction } from 'firebase/firestore';
-import { db, auth } from '../firebase';
+import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import SearchableSelect from './SearchableSelect';
 import { Customer, JobSearchInfo } from '../types';
 import DatePicker, { registerLocale } from 'react-datepicker';
@@ -822,7 +822,7 @@ export default function ImmigrationTasksForeigners() {
       })) as JobSeeker[];
       setSeekers(data);
     } catch (error) {
-      console.error('Error fetching job seekers:', error);
+      handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
     } finally {
       setLoading(false);
     }
@@ -835,7 +835,7 @@ export default function ImmigrationTasksForeigners() {
       const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as Customer[];
       setCustomers(data);
     } catch (error) {
-      console.error('Error fetching customers:', error);
+      handleFirestoreError(error, OperationType.LIST, 'customers');
     }
   };
 
@@ -1586,9 +1586,10 @@ export default function ImmigrationTasksForeigners() {
       setUploadStatusMsg('');
       fetchSeekers();
       fetchCustomers();
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error adding/saving job seeker:', error);
-      alert('저장 중 오류가 발생했습니다.');
+      const errMsg = error?.message || '알 수 없는 오류가 발생했습니다.';
+      alert(`저장 중 오류가 발생했습니다.\n\n원인: ${errMsg}`);
     } finally {
       setSubmitting(false);
       setUploadStatusMsg('');

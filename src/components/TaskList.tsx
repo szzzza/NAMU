@@ -1185,7 +1185,7 @@ export default function TaskList({
           }
         }
       } catch (error) {
-        console.error("Error fetching customer for auto-fill:", error);
+        handleFirestoreError(error, OperationType.GET, "customers");
       }
     };
 

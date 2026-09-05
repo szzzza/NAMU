@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { uploadFileToDrive, deleteFileFromDrive, deleteFolderFromDrive } from '../services/googleApiService';
 import { 
   collection, 
@@ -32,7 +32,7 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import EmojiPicker, { EmojiClickData, Theme } from 'emoji-picker-react';
-import { db } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import { UserProfile, Message } from '../types';
 import { cn, formatDate, formatDateTime } from '../lib/utils';
@@ -45,7 +45,6 @@ interface MessengerProps {
 export default function Messenger({ profile }: MessengerProps) {
   const { users: staff } = useData();
   const [isOpen, setIsOpen] = useState(false);
-  const [messages, setMessages] = useState<Message[]>([]);
   const [newMessage, setNewMessage] = useState('');
   const [recipientId, setRecipientId] = useState<string>('all');
   const [isRecipientMenuOpen, setIsRecipientMenuOpen] = useState(false);
@@ -114,41 +113,46 @@ export default function Messenger({ profile }: MessengerProps) {
   const scrollRef = useRef<HTMLDivElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const [allMessages, setAllMessages] = useState<Message[]>([]);
+
   useEffect(() => {
     // Listen to messages even when closed to count unread
-    const q = collection(db, 'messages');
+    const q = query(
+      collection(db, 'messages'),
+      orderBy('createdAt', 'desc'),
+      limit(150)
+    );
 
     const unsubscribe = onSnapshot(q, (snap) => {
       const msgs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Message));
-      // Sort in memory
-      msgs.sort((a, b) => {
-        const dateA = a.createdAt || '';
-        const dateB = b.createdAt || '';
-        return dateB.localeCompare(dateA);
-      });
-      // Filter messages based on recipient
-      let filtered = msgs.filter(m => 
-        m.recipientId === 'all' || 
-        m.recipientId === profile.uid || 
-        m.senderId === profile.uid
-      );
-
-      // Further filter based on current selection
-      if (recipientId === 'all') {
-        filtered = filtered.filter(m => m.recipientId === 'all');
-      } else {
-        filtered = filtered.filter(m => 
-          (m.senderId === profile.uid && m.recipientId === recipientId) ||
-          (m.senderId === recipientId && m.recipientId === profile.uid)
-        );
-      }
-      setMessages(filtered.slice(-100));
+      // Sort oldest to newest
+      msgs.sort((a, b) => (a.createdAt || '').localeCompare(b.createdAt || ''));
+      setAllMessages(msgs);
     }, (error) => {
-      console.error('Error fetching messages in Messenger:', error);
+      handleFirestoreError(error, OperationType.LIST, 'messages');
     });
 
     return () => unsubscribe();
-  }, [profile.uid, recipientId]);
+  }, [profile.uid]);
+
+  const messages = useMemo(() => {
+    let filtered = allMessages.filter(m => 
+      m.recipientId === 'all' || 
+      m.recipientId === profile.uid || 
+      m.senderId === profile.uid
+    );
+
+    // Further filter based on current selection
+    if (recipientId === 'all') {
+      filtered = filtered.filter(m => m.recipientId === 'all');
+    } else {
+      filtered = filtered.filter(m => 
+        (m.senderId === profile.uid && m.recipientId === recipientId) ||
+        (m.senderId === recipientId && m.recipientId === profile.uid)
+      );
+    }
+    return filtered.slice(-100);
+  }, [allMessages, profile.uid, recipientId]);
 
   useEffect(() => {
     // Mark messages as read when they are fetched and the chat is open

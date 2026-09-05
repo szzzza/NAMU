@@ -1260,12 +1260,17 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   }, [contextVisaTaskContents]);
 
   useEffect(() => {
-    const unsub = onSnapshot(doc(db, "settings", "gniSetting"), (doc) => {
-      if (doc.exists()) {
-        setGniSetting(doc.data() as GniSetting);
+    const fetchGni = async () => {
+      try {
+        const docSnap = await getDoc(doc(db, "settings", "gniSetting"));
+        if (docSnap.exists()) {
+          setGniSetting(docSnap.data() as GniSetting);
+        }
+      } catch (e) {
+        // ignore
       }
-    });
-    return () => unsub();
+    };
+    fetchGni();
   }, []);
 
   useEffect(() => {
@@ -1405,9 +1410,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   });
 
   useEffect(() => {
-    const unsub = onSnapshot(
-      doc(db, "settings", "rolePermissions"),
-      (docSnap) => {
+    const fetchRolePermissions = async () => {
+      try {
+        const docSnap = await getDoc(doc(db, "settings", "rolePermissions"));
         if (docSnap.exists()) {
           const data = docSnap.data();
           setRolePermissions(data);
@@ -1415,9 +1420,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             setRoleSettingsFormData(data[selectedRoleSetting]);
           }
         }
-      },
-    );
-    return () => unsub();
+      } catch (e) {
+        // ignore
+      }
+    };
+    fetchRolePermissions();
   }, [selectedRoleSetting]);
   const [activeTab, setActiveTab] = useState<
     "users" | "messenger" | "visa" | "templates" | "dashboard" | "backup" | "ocr"
@@ -2123,9 +2130,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   };
 
   useEffect(() => {
-    const unsub = onSnapshot(
-      doc(db, "admin_settings", "dashboard"),
-      (docSnap) => {
+    const fetchDashboard = async () => {
+      try {
+        const docSnap = await getDoc(doc(db, "admin_settings", "dashboard"));
         if (docSnap.exists()) {
           const data = docSnap.data();
           if (data.companyName) {
@@ -2152,9 +2159,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             ],
           });
         }
-      },
-    );
-    return () => unsub();
+      } catch (e) {
+        // ignore
+      }
+    };
+    fetchDashboard();
   }, []);
 
   const handleSaveDashboardSettings = async () => {

@@ -20,15 +20,11 @@ const finalConfig = {
 };
 
 const app = initializeApp(finalConfig);
-const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID || (firebaseConfig as any).firestoreDatabaseId || "ai-studio-a162ce8e-5165-4f7f-b8f9-5eb3c6675c33";
+const firestoreDatabaseId = import.meta.env.VITE_FIREBASE_DATABASE_ID || (firebaseConfig as any).firestoreDatabaseId || "ai-studio-namu-bc5ab363-86fc-4648-84aa-9b64eb678387";
 
 export const db = firestoreDatabaseId
-  ? initializeFirestore(app, {
-      experimentalForceLongPolling: true
-    }, firestoreDatabaseId)
-  : initializeFirestore(app, {
-      experimentalForceLongPolling: true
-    });
+  ? getFirestore(app, firestoreDatabaseId)
+  : getFirestore(app);
 export const storage = getStorage(app, `gs://${finalConfig.storageBucket}`);
 export const auth = getAuth(app);
 
@@ -41,17 +37,6 @@ export const getSecondaryAuth = () => {
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.addScope('https://www.googleapis.com/auth/drive');
 googleProvider.setCustomParameters({ prompt: 'consent' });
-
-async function testConnection() {
-  try {
-    await getDocFromServer(doc(db, 'test', 'connection'));
-  } catch (error) {
-    if(error instanceof Error && error.message.includes('the client is offline')) {
-      console.error("Please check your Firebase configuration.");
-    }
-  }
-}
-testConnection();
 
 export enum OperationType {
   CREATE = 'create',
@@ -82,8 +67,11 @@ export interface FirestoreErrorInfo {
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
+  const errorMessage = error instanceof Error ? error.message : String(error);
+  const isQuotaExceeded = errorMessage.includes('Quota limit exceeded') || errorMessage.includes('RESOURCE_EXHAUSTED');
+  
   const errInfo: FirestoreErrorInfo = {
-    error: error instanceof Error ? error.message : String(error),
+    error: errorMessage,
     authInfo: {
       userId: auth.currentUser?.uid,
       email: auth.currentUser?.email,
@@ -99,7 +87,12 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     },
     operationType,
     path
+  };
+
+  if (isQuotaExceeded) {
+    console.warn(`[Firestore Free Quota Exceeded] ${operationType} on path '${path}': 일일 무료 읽기/쓰기 할당량 한도에 도달했습니다.`, errInfo);
+    return;
   }
+
   console.error('Firestore Error: ', JSON.stringify(errInfo));
-  throw new Error(JSON.stringify(errInfo));
 }

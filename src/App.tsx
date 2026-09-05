@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 // Deployment trigger comment - v2
 import { 
   onAuthStateChanged, 
@@ -151,22 +151,26 @@ export default function App() {
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' | 'info' } | null>(null);
+  const [loadingTakingLonger, setLoadingTakingLonger] = useState(false);
 
   useEffect(() => {
-    let profileUnsubscribe: (() => void) | null = null;
+    const timer = setTimeout(() => {
+      if (loading || (user && !profile)) {
+        setLoadingTakingLonger(true);
+      }
+    }, 6000);
+    return () => clearTimeout(timer);
+  }, [loading, user, profile]);
 
+  useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
       setUser(firebaseUser);
-      
-      // Clean up previous profile listener
-      if (profileUnsubscribe) {
-        profileUnsubscribe();
-        profileUnsubscribe = null;
-      }
 
       if (firebaseUser) {
-        // Real-time listener for user profile
-        profileUnsubscribe = onSnapshot(doc(db, 'users', firebaseUser.uid), async (docSnap) => {
+        try {
+          // One-time fetch for user profile
+          const docSnap = await getDoc(doc(db, 'users', firebaseUser.uid));
+
           if (docSnap.exists()) {
             const data = docSnap.data() as UserProfile;
             if (data.approved === false || data.status === 'disabled') {
@@ -178,6 +182,11 @@ export default function App() {
               return;
             }
             setProfile(data);
+            try {
+              localStorage.setItem(`cached_profile_${firebaseUser.uid}`, JSON.stringify(data));
+            } catch (e) {
+              // ignore localStorage write errors
+            }
             if (data.theme) {
               setTheme(data.theme);
             }
@@ -188,7 +197,7 @@ export default function App() {
             const isSuper = userEmail === 'sangyeon.kor@gmail.com' || userEmail === 'mp.sangyeon@gmail.com';
 
             if (isSuper) {
-              await setDoc(doc(db, 'users', firebaseUser.uid), {
+              const superProfile: UserProfile = {
                 uid: firebaseUser.uid,
                 email: firebaseUser.email,
                 displayName: firebaseUser.displayName || '최고관리자',
@@ -199,7 +208,14 @@ export default function App() {
                 contact: '',
                 address: '',
                 permissions: { customers: 'write', tasks: 'write', sns: 'write' }
-              });
+              };
+              try {
+                await setDoc(doc(db, 'users', firebaseUser.uid), superProfile);
+              } catch (e) {
+                // Ignore write errors if quota exceeded
+              }
+              setProfile(superProfile);
+              setLoading(false);
               return;
             }
 
@@ -217,7 +233,7 @@ export default function App() {
                 setToast({ message: '⏳ 승인 대기 중: 관리자의 승인이 필요한 계정입니다.', type: 'error' });
                 return;
               }
-              await setDoc(doc(db, 'users', firebaseUser.uid), {
+              const newProfile: UserProfile = {
                 ...existingData,
                 uid: firebaseUser.uid,
                 email: firebaseUser.email,
@@ -225,10 +241,17 @@ export default function App() {
                 photoURL: firebaseUser.photoURL || existingData.photoURL || '',
                 status: 'approved',
                 approved: true
-              });
-              if (existingDoc.id !== firebaseUser.uid) {
-                await deleteDoc(doc(db, 'users', existingDoc.id));
+              };
+              try {
+                await setDoc(doc(db, 'users', firebaseUser.uid), newProfile);
+                if (existingDoc.id !== firebaseUser.uid) {
+                  await deleteDoc(doc(db, 'users', existingDoc.id));
+                }
+              } catch (e) {
+                // Ignore write errors if quota exceeded
               }
+              setProfile(newProfile);
+              setLoading(false);
               return;
             }
 
@@ -239,11 +262,39 @@ export default function App() {
             setLoading(false);
             setToast({ message: '🛑 접근 권한 거부: 관리자 설정에 등록되지 않은 이메일(아이디)입니다. 관리자에게 직원 등록을 요청하세요.', type: 'error' });
           }
-        }, (error) => {
-          console.error('Profile listener error:', error);
+        } catch (error) {
+          handleFirestoreError(error, OperationType.GET, `users/${firebaseUser.uid}`);
           setLoading(false);
-          setToast({ message: '프로필 정보를 불러오는 중 오류가 발생했습니다.', type: 'error' });
-        });
+
+          // Fallback: cached profile or super admin fallback
+          const userEmail = (firebaseUser.email || '').toLowerCase().trim();
+          const isSuper = userEmail === 'sangyeon.kor@gmail.com' || userEmail === 'mp.sangyeon@gmail.com';
+
+          const cached = localStorage.getItem(`cached_profile_${firebaseUser.uid}`);
+          if (cached) {
+            try {
+              const parsed = JSON.parse(cached) as UserProfile;
+              setProfile(parsed);
+              if (parsed.theme) setTheme(parsed.theme);
+              return;
+            } catch (e) {
+              // ignore parse error
+            }
+          }
+
+          if (isSuper) {
+            setProfile({
+              uid: firebaseUser.uid,
+              email: firebaseUser.email,
+              displayName: firebaseUser.displayName || '최고관리자',
+              photoURL: firebaseUser.photoURL || '',
+              role: 'admin',
+              status: 'approved',
+              approved: true,
+              permissions: { customers: 'write', tasks: 'write', sns: 'write' }
+            });
+          }
+        }
       } else {
         setProfile(null);
         setLoading(false);
@@ -263,7 +314,6 @@ export default function App() {
 
     return () => {
       unsubscribe();
-      if (profileUnsubscribe) profileUnsubscribe();
     };
   }, []);
 
@@ -279,6 +329,8 @@ export default function App() {
     playNamuMessageSound(vol);
   };
 
+  const prevNotificationsRef = useRef<Notification[]>([]);
+
   useEffect(() => {
     if (user) {
       const q = query(
@@ -289,19 +341,21 @@ export default function App() {
       );
       const unsubscribe = onSnapshot(q, (snap) => {
         const newNotifications = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Notification));
+        const prevList = prevNotificationsRef.current;
         
         // Play sound if new unread notification arrives
-        if (newNotifications.length > notifications.length && newNotifications.some(n => !n.isRead && !notifications.find(old => old.id === n.id))) {
+        if (newNotifications.length > prevList.length && newNotifications.some(n => !n.isRead && !prevList.find(old => old.id === n.id))) {
           playNotificationSound();
         }
         
+        prevNotificationsRef.current = newNotifications;
         setNotifications(newNotifications);
       }, (error) => {
         handleFirestoreError(error, OperationType.LIST, 'notifications');
       });
       return () => unsubscribe();
     }
-  }, [user, notifications.length]);
+  }, [user]);
 
   // Messenger sound listener
   useEffect(() => {
@@ -338,34 +392,36 @@ export default function App() {
     }
   }, [theme]);
 
-  // Dashboard settings listener (always active to fetch logo/company name immediately)
+  // Dashboard settings fetcher (fetch once to set logo/company name)
   useEffect(() => {
-    const unsub = onSnapshot(doc(db, 'admin_settings', 'dashboard'), (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        if (data.companyName) {
-          setCompanyName(data.companyName);
-          document.title = data.companyName;
-          try {
-            localStorage.setItem('cached_company_name', data.companyName);
-          } catch (e) {
-            console.error('Failed to cache company name:', e);
+    const fetchDashboardSettings = async () => {
+      try {
+        const docSnap = await getDoc(doc(db, 'admin_settings', 'dashboard'));
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          if (data.companyName) {
+            setCompanyName(data.companyName);
+            document.title = data.companyName;
+            try {
+              localStorage.setItem('cached_company_name', data.companyName);
+            } catch (e) {
+              // ignore
+            }
+          } else {
+            setCompanyName('NAMU');
+            document.title = 'NAMU';
           }
-        } else {
-          setCompanyName('NAMU');
-          document.title = 'NAMU';
-          try {
-            localStorage.removeItem('cached_company_name');
-          } catch {}
         }
-      } else {
-        setCompanyName('NAMU');
-        document.title = 'NAMU';
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, 'admin_settings/dashboard');
+        const cached = localStorage.getItem('cached_company_name');
+        if (cached) {
+          setCompanyName(cached);
+          document.title = cached;
+        }
       }
-    }, (error) => {
-      console.error('Error fetching dashboard settings:', error);
-    });
-    return () => unsub();
+    };
+    fetchDashboardSettings();
   }, []);
 
   const toggleTheme = async () => {
@@ -498,12 +554,49 @@ export default function App() {
 
   if (loading || (user && !profile)) {
     return (
-      <div className="flex items-center justify-center h-screen bg-neutral-50 dark:bg-neutral-950">
+      <div className="flex flex-col items-center justify-center h-screen bg-neutral-50 dark:bg-neutral-950 p-6 text-center">
         <motion.div 
           animate={{ rotate: 360 }}
           transition={{ repeat: Infinity, duration: 1, ease: 'linear' }}
-          className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full"
+          className="w-12 h-12 border-4 border-blue-600 border-t-transparent rounded-full mb-4"
         />
+        {loadingTakingLonger && (
+          <motion.div 
+            initial={{ opacity: 0, y: 10 }}
+            animate={{ opacity: 1, y: 0 }}
+            className="max-w-md bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl p-5 shadow-lg space-y-3"
+          >
+            <p className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">
+              데이터베이스 및 사용자 정보를 불러오는 중입니다...
+            </p>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400">
+              Vercel 서버리스 첫 부팅(Cold Start) 또는 Firebase 인증 연결 상태에 따라 다소 시간이 소요될 수 있습니다.
+            </p>
+            <div className="flex items-center justify-center gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => window.location.reload()}
+                className="px-3.5 py-1.5 text-xs font-semibold bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors cursor-pointer"
+              >
+                페이지 새로고침
+              </button>
+              {user && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await signOut(auth);
+                    setUser(null);
+                    setProfile(null);
+                    setLoading(false);
+                  }}
+                  className="px-3.5 py-1.5 text-xs font-semibold bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg transition-colors cursor-pointer"
+                >
+                  로그아웃 후 다시 로그인
+                </button>
+              )}
+            </div>
+          </motion.div>
+        )}
       </div>
     );
   }

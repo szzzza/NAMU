@@ -7,8 +7,7 @@ import {
   doc, 
   deleteDoc, 
   query, 
-  orderBy, 
-  where
+  where 
 } from 'firebase/firestore';
 import { 
   Plus, 
@@ -31,7 +30,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import { ko } from 'date-fns/locale';
-import { db } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 
 registerLocale('ko', ko);
 import { SNSPost, UserProfile, SNSChannel, SNSPostStatus } from '../types';
@@ -86,7 +85,13 @@ const STATUS_COLORS: Record<SNSPostStatus, string> = {
 };
 
 export default function SNSCalendar({ profile }: SNSCalendarProps) {
-  const [posts, setPosts] = useState<SNSPost[]>([]);
+  const [posts, setPosts] = useState<SNSPost[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_sns_posts');
+      if (cached) return JSON.parse(cached);
+    } catch (e) {}
+    return [];
+  });
   const [currentDate, setCurrentDate] = useState(new Date());
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -106,29 +111,36 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
     createdByName: profile.displayName
   });
 
+  // On-demand listener: Only active while SNSCalendar is mounted
   useEffect(() => {
     let q = collection(db, 'sns_posts') as any;
-    
-    // Role-based visibility: Employees only see their own posts
+
     if (profile.role === 'employee') {
       q = query(
-        collection(db, 'sns_posts'), 
+        collection(db, 'sns_posts'),
         where('createdById', '==', profile.uid)
       );
     }
 
-    const unsubscribe = onSnapshot(q, (snap) => {
-      const allPosts = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as SNSPost));
-      allPosts.sort((a, b) => {
+    const unsubscribe = onSnapshot(q, (snap: any) => {
+      const allPosts = snap.docs.map((d: any) => ({ id: d.id, ...d.data() } as SNSPost));
+      allPosts.sort((a: SNSPost, b: SNSPost) => {
         const dateA = a.uploadDate || '';
         const dateB = b.uploadDate || '';
         return dateA.localeCompare(dateB);
       });
       setPosts(allPosts);
+      try {
+        localStorage.setItem('cached_sns_posts', JSON.stringify(allPosts));
+      } catch (e) {}
     }, (error) => {
-      console.error('Error fetching SNS posts:', error);
+      handleFirestoreError(error, OperationType.LIST, 'sns_posts');
     });
-    return () => unsubscribe();
+
+    // Cleanup: Immediately unsubscribes when leaving the SNS screen
+    return () => {
+      unsubscribe();
+    };
   }, [profile.uid, profile.role]);
 
   const handleOpenModal = (post?: SNSPost, date?: Date) => {

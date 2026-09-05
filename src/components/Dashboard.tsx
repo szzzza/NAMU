@@ -110,22 +110,27 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   });
 
   useEffect(() => {
-    const unsub = onSnapshot(doc(db, 'admin_settings', 'dashboard'), (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        setDashboardSettings({
-          companyName: data.companyName,
-          visaExpiryMonths: data.visaExpiryMonths ?? 3,
-          deadlineDays: data.deadlineDays ?? 3,
-          snsDays: data.snsDays ?? 7,
-          hikoreaShortcuts: data.hikoreaShortcuts || [
-            { id: "1", title: "전자민원", url: "https://www.hikorea.go.kr/cvlappl/CvlapplStep1.pt" },
-            { id: "2", title: "방문예약", url: "https://www.hikorea.go.kr/resv/ResvIntroR.pt" }
-          ]
-        });
+    const fetchDashboardSettings = async () => {
+      try {
+        const docSnap = await getDoc(doc(db, 'admin_settings', 'dashboard'));
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          setDashboardSettings({
+            companyName: data.companyName,
+            visaExpiryMonths: data.visaExpiryMonths ?? 3,
+            deadlineDays: data.deadlineDays ?? 3,
+            snsDays: data.snsDays ?? 7,
+            hikoreaShortcuts: data.hikoreaShortcuts || [
+              { id: "1", title: "전자민원", url: "https://www.hikorea.go.kr/cvlappl/CvlapplStep1.pt" },
+              { id: "2", title: "방문예약", url: "https://www.hikorea.go.kr/resv/ResvIntroR.pt" }
+            ]
+          });
+        }
+      } catch (error) {
+        handleFirestoreError(error, OperationType.GET, 'admin_settings/dashboard');
       }
-    }, (error) => console.error("Error fetching dashboard settings:", error));
-    return () => unsub();
+    };
+    fetchDashboardSettings();
   }, []);
   
   // Announcement Modal States
@@ -184,7 +189,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
             }
           }
         } catch (e) {
-          console.error("Firestore cache read error", e);
+          handleFirestoreError(e, OperationType.GET, 'system_cache/hikorea');
         }
 
         const cachedStr = localStorage.getItem('hikoreaNotices_frontend_cache');
@@ -242,7 +247,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
               timestamp: Date.now() 
             }, { merge: true });
           } catch (e) {
-            console.error("Firestore cache write error", e);
+            handleFirestoreError(e, OperationType.WRITE, 'system_cache/hikorea');
           }
         } else if (!hasFreshData && !force) {
           const cachedStr = localStorage.getItem('hikoreaNotices_frontend_cache');
