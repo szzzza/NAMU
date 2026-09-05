@@ -8,6 +8,14 @@
   },
   "rewrites": [
     {
+      "source": "/api/auth/google/callback",
+      "destination": "/api/auth/google/callback.ts"
+    },
+    {
+      "source": "/api/auth/google",
+      "destination": "/api/auth/google.ts"
+    },
+    {
       "source": "/api/ocr/recognize-checklist-engine",
       "destination": "/api/ocr/recognize-checklist-engine.ts"
     },
