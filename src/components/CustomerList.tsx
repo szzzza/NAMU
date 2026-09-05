@@ -186,6 +186,42 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     loadDeletePreview();
   }, [deleteConfirmId, customers]);
 
+  const [seekerPhotos, setSeekerPhotos] = useState<Record<string, string>>({});
+  const [profileFilePhotos, setProfileFilePhotos] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const unsub = onSnapshot(collection(db, 'foreign_job_seekers'), (snap) => {
+      const map: Record<string, string> = {};
+      snap.docs.forEach((docSnap) => {
+        const d = docSnap.data();
+        if (d.photoUrl) {
+          if (d.customerId) map[d.customerId] = d.photoUrl;
+          if (d.name) map[d.name.trim()] = d.photoUrl;
+          if (d.nameKor) map[d.nameKor.trim()] = d.photoUrl;
+        }
+      });
+      setSeekerPhotos(map);
+    });
+    return () => unsub();
+  }, []);
+
+  useEffect(() => {
+    const q = query(collection(db, 'task_files'), where('category', '==', '프로필사진'));
+    const unsub = onSnapshot(q, (snap) => {
+      const map: Record<string, string> = {};
+      snap.docs.forEach((docSnap) => {
+        const d = docSnap.data();
+        const photo = d.webViewLink || (d.driveFileId ? `/api/drive-image/${d.driveFileId}` : '') || d.data;
+        if (photo) {
+          if (d.customerId) map[d.customerId] = photo;
+          if (d.jobSeekerId) map[d.jobSeekerId] = photo;
+        }
+      });
+      setProfileFilePhotos(map);
+    });
+    return () => unsub();
+  }, []);
+
   // Form State
   const [formData, setFormData] = useState<Partial<Customer>>({
     name: '',
@@ -207,14 +243,17 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   const handleOpenModal = (customer?: Customer, viewMode: boolean = false) => {
     if (customer) {
       setSelectedCustomer(customer);
-      // Fallback: check if task has photoUrl
+      // Fallback: check linked tasks, foreign_job_seekers, or task_files
       const matchedTask = (tasks || []).find(
         (t) => (t.customerId === customer.id || t.customerName === customer.name) && ((t as any).customerPhotoUrl || (t as any).photoUrl)
       );
-      const fallbackPhoto = matchedTask ? ((matchedTask as any).customerPhotoUrl || (matchedTask as any).photoUrl) : '';
+      const seekerPhoto = seekerPhotos[customer.id] || (customer.name ? seekerPhotos[customer.name.trim()] : '') || (customer.nameKor ? seekerPhotos[customer.nameKor.trim()] : '');
+      const filePhoto = profileFilePhotos[customer.id];
+      const taskPhoto = matchedTask ? ((matchedTask as any).customerPhotoUrl || (matchedTask as any).photoUrl) : '';
+      const fallbackPhoto = customer.photoUrl || seekerPhoto || filePhoto || taskPhoto || '';
       setFormData({
         ...customer,
-        photoUrl: customer.photoUrl || fallbackPhoto || '',
+        photoUrl: fallbackPhoto,
       });
       setIsViewMode(viewMode);
     } else {
@@ -606,10 +645,14 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                     (t.customerId === customer.id || t.customerName === customer.name) &&
                     (t.customerPhotoUrl || t.photoUrl)
                 ) as any;
+                const seekerPhoto = seekerPhotos[customer.id] || (customer.name ? seekerPhotos[customer.name.trim()] : '') || (customer.nameKor ? seekerPhotos[customer.nameKor.trim()] : '');
+                const filePhoto = profileFilePhotos[customer.id];
+                const taskPhoto = matchedTaskWithPhoto?.customerPhotoUrl || matchedTaskWithPhoto?.photoUrl;
                 const displayPhoto =
                   customer.photoUrl ||
-                  matchedTaskWithPhoto?.customerPhotoUrl ||
-                  matchedTaskWithPhoto?.photoUrl;
+                  seekerPhoto ||
+                  filePhoto ||
+                  taskPhoto;
 
                 return (
                   <div

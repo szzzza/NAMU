@@ -5317,10 +5317,10 @@ export function ResidenceCardUploadModal({
                                 </div>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                  {diag.candidates?.map((candidate: any) => {
+                                  {diag.candidates?.map((candidate: any, cIdx: number) => {
                                     const isSelected = diag.selectedCandidate === candidate.name;
                                     return (
-                                      <div key={candidate.name} className={`p-2.5 rounded-lg border text-xs space-y-2 transition-all ${
+                                      <div key={candidate.name ? `cand-${cIdx}-${candidate.name}` : `cand-${cIdx}`} className={`p-2.5 rounded-lg border text-xs space-y-2 transition-all ${
                                         isSelected 
                                           ? "border-emerald-500 bg-emerald-50/25 dark:bg-emerald-950/10" 
                                           : "border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/20"
@@ -5412,12 +5412,12 @@ export function ResidenceCardUploadModal({
                                 </div>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                                  {diag.candidates?.map((candidate: any) => {
+                                  {diag.candidates?.map((candidate: any, cIdx: number) => {
                                     const isSelected = diag.selectedCandidate === candidate.name;
                                     const bestMatchNat = candidate.bestMatchNat || "None";
                                     const bestMatchScore = candidate.bestMatchScore || 0;
                                     return (
-                                      <div key={candidate.name} className={`p-2.5 rounded-lg border text-xs space-y-2 transition-all ${
+                                      <div key={candidate.name ? `cand-2-${candidate.name}-${cIdx}` : `cand-2-${cIdx}`} className={`p-2.5 rounded-lg border text-xs space-y-2 transition-all ${
                                         isSelected 
                                           ? "border-emerald-500 bg-emerald-50/25 dark:bg-emerald-950/10" 
                                           : "border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/20"
@@ -5760,10 +5760,10 @@ export function ResidenceCardUploadModal({
                                 <div className="space-y-1.5">
                                   <div className="font-bold text-neutral-700 dark:text-neutral-300 text-xs">개별 다각도 후보 분석 결과</div>
                                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                    {diag.candidates?.map((candidate: any) => {
+                                    {diag.candidates?.map((candidate: any, cIdx: number) => {
                                       const isSelected = diag.selectedCandidate === candidate.name;
                                       return (
-                                        <div key={candidate.name} className={`p-2.5 rounded-lg border text-xs space-y-2 transition-all ${
+                                        <div key={candidate.name ? `cand-3-${candidate.name}-${cIdx}` : `cand-3-${cIdx}`} className={`p-2.5 rounded-lg border text-xs space-y-2 transition-all ${
                                           isSelected 
                                             ? "border-emerald-500 bg-emerald-50/25 dark:bg-emerald-950/10" 
                                             : "border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/20"
@@ -5859,10 +5859,10 @@ export function ResidenceCardUploadModal({
                                 </div>
 
                                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                                  {diag.candidates?.map((candidate: any) => {
+                                  {diag.candidates?.map((candidate: any, cIdx: number) => {
                                     const isSelected = diag.selectedCandidate === candidate.name;
                                     return (
-                                      <div key={candidate.name} className={`p-2.5 rounded-lg border text-xs space-y-2 transition-all ${
+                                      <div key={candidate.name ? `cand-${cIdx}-${candidate.name}` : `cand-${cIdx}`} className={`p-2.5 rounded-lg border text-xs space-y-2 transition-all ${
                                         isSelected 
                                           ? "border-emerald-500 bg-emerald-50/25 dark:bg-emerald-950/10" 
                                           : "border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/20"

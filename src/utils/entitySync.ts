@@ -161,6 +161,11 @@ export async function syncFromJobSeeker(seekerData: {
           }
         }
 
+        if (seekerData.photoUrl) {
+          updates.customerPhotoUrl = seekerData.photoUrl;
+          updates.photoUrl = seekerData.photoUrl;
+        }
+
         batch.update(taskRef, updates);
       }
       await batch.commit();
@@ -198,6 +203,7 @@ export async function syncFromJobSeeker(seekerData: {
         if (seekerData.currentWorkplace) custUpdates.workplace = seekerData.currentWorkplace;
         if (seekerData.desiredJob1) custUpdates.job = seekerData.desiredJob1;
         if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = jobSeekExpDate;
+        if (seekerData.photoUrl) custUpdates.photoUrl = seekerData.photoUrl;
 
         await updateDoc(custRef, custUpdates);
       } catch (custErr) {

@@ -16,6 +16,7 @@ import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDr
 import { parseBilingualName } from '../utils/checklistOcrMapper';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 import { syncFromJobSeeker } from '../utils/entitySync';
+import { prepareImageForOcr } from '../utils/ocrImageResizer';
 
 registerLocale('ko', ko);
 
@@ -1344,6 +1345,20 @@ export default function ImmigrationTasksForeigners() {
         }
       }
 
+      // 프로필 사진 파일이 새로 업로드된 경우 미리보기/기본 photoUrl(Base64) 생성
+      let initialPhotoUrl = (formData as any).photoUrl || '';
+      if (profilePhotoFile) {
+        try {
+          const compressed = await prepareImageForOcr(profilePhotoFile, 400, 0.82);
+          if (compressed?.base64) {
+            initialPhotoUrl = compressed.base64;
+          }
+        } catch (err) {
+          console.warn('Failed to generate base64 for profile photo:', err);
+        }
+      }
+      (formData as any).photoUrl = initialPhotoUrl;
+
       const customerPayload = mergeCustomerPayload(existingCustomerData, {
         name: formData.name.trim(),
         nameKor: (formData.nameKor || '').trim(),
@@ -1361,6 +1376,7 @@ export default function ImmigrationTasksForeigners() {
         job: formData.desiredJob1 || '',
         workplace: formData.currentWorkplace || '',
         isJobSeeker: true,
+        photoUrl: initialPhotoUrl || existingCustomerData?.photoUrl || '',
       });
 
       if (finalCustomerId) {
@@ -1444,6 +1460,8 @@ export default function ImmigrationTasksForeigners() {
             nationality: formData.nationality || '',
             job: formData.desiredJob1 || '',
             workplace: formData.currentWorkplace || '',
+            customerPhotoUrl: initialPhotoUrl || existingCustomerData?.photoUrl || '',
+            photoUrl: initialPhotoUrl || existingCustomerData?.photoUrl || '',
             isJobSeeker: true,
 
             type: '출입국(VISA)' as const,
@@ -1524,6 +1542,7 @@ export default function ImmigrationTasksForeigners() {
       // 4. 구직 외국인 데이터 저장 (foreign_job_seekers)
       const dataToSave = {
         ...formData,
+        photoUrl: initialPhotoUrl || (formData as any).photoUrl || '',
         managementNo: finalManagementNo,
         customerId: finalCustomerId,
         driveFolderId: driveFolderInfo.driveFolderId || '',
@@ -1672,14 +1691,32 @@ export default function ImmigrationTasksForeigners() {
           setUploadStatusMsg('프로필 사진 업로드 중...');
           const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId;
           const result = await uploadOrReplaceStandardFile(profilePhotoFile, '프로필사진', uploadFolderId, '프로필사진');
-          if (result && result.webViewLink && finalCustomerId) {
-            try {
-              await updateDoc(doc(db, 'customers', finalCustomerId), {
-                photoUrl: result.webViewLink
-              });
-              (formData as any).photoUrl = result.webViewLink;
-            } catch (custPhotoErr) {
-              console.error('Failed to update customer photoUrl:', custPhotoErr);
+          const finalUploadedPhotoUrl = result?.webViewLink || initialPhotoUrl;
+          if (finalUploadedPhotoUrl) {
+            (formData as any).photoUrl = finalUploadedPhotoUrl;
+            if (finalCustomerId) {
+              try {
+                await updateDoc(doc(db, 'customers', finalCustomerId), { photoUrl: finalUploadedPhotoUrl });
+              } catch (custPhotoErr) {
+                console.error('Failed to update customer photoUrl:', custPhotoErr);
+              }
+            }
+            if (savedSeekerId) {
+              try {
+                await updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), { photoUrl: finalUploadedPhotoUrl });
+              } catch (seekerPhotoErr) {
+                console.error('Failed to update seeker photoUrl:', seekerPhotoErr);
+              }
+            }
+            if (currentTaskId) {
+              try {
+                await updateDoc(doc(db, 'tasks', currentTaskId), {
+                  customerPhotoUrl: finalUploadedPhotoUrl,
+                  photoUrl: finalUploadedPhotoUrl
+                });
+              } catch (taskPhotoErr) {
+                console.error('Failed to update task photoUrl:', taskPhotoErr);
+              }
             }
           }
         }
