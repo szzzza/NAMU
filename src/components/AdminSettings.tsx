@@ -4393,7 +4393,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       const dataToSave: any = {
         role: formData.role,
         displayName: formData.displayName,
-        email: formData.email,
+        email: (formData.email || '').toLowerCase().trim(),
         contact: formData.contact,
         birthDate: formData.birthDate,
         joinDate: formData.joinDate,
@@ -4401,6 +4401,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         address: formData.address,
         detailAddress: formData.detailAddress,
         permissions: formData.permissions,
+        status: formData.status || "approved",
+        approved: true,
       };
 
       if (profile.role === "admin") {
@@ -4417,8 +4419,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         // Create new user document (Note: actual auth creation requires Firebase Auth)
         // For now, we create a placeholder document that will link when they sign in
         const newUid = `user_${Date.now()}`;
-        await setDoc(doc(db, "users", newUid), { ...data, uid: newUid });
-        setToast({ message: "신규 직원이 등록되었습니다.", type: "success" });
+        await setDoc(doc(db, "users", newUid), { ...data, uid: newUid, status: "approved", approved: true });
+        setToast({ message: "신규 직원이 등록되었습니다. 이제 해당 구글 계정으로 로그인 시 즉시 접속됩니다.", type: "success" });
       }
       setIsModalOpen(false);
       setSaveConfirm(false);
