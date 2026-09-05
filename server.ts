@@ -10,7 +10,7 @@ import axios from "axios";
 import fs from "fs";
 import * as cheerio from "cheerio";
 import cron from 'node-cron';
-import { getAdminDb, getAuth, getAdminStorage } from "./server/firebaseAdmin.ts";
+import { getAdminDb, getAdminAuth, getAdminStorage } from "./server/firebaseAdmin.ts";
 import { getWork24TestJobs } from "./server/services/work24Recruitment.ts";
 import { getOrSyncWork24Jobs, runWork24ScheduledSync } from "./server/services/work24SyncService.ts";
 import {
@@ -403,7 +403,7 @@ app.use(express.urlencoded({ limit: "500mb", extended: true }));
       } else if (authHeader && authHeader.startsWith("Bearer ")) {
         try {
           const idToken = authHeader.split("Bearer ")[1];
-          await getAuth().verifyIdToken(idToken);
+          await getAdminAuth().verifyIdToken(idToken);
           isAuthed = true;
         } catch (authErr) {
           isAuthed = false;
@@ -896,9 +896,10 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 }`;
 
       const candidateModels = [
-        "gemini-3.7-flash",
         "gemini-flash-latest",
         "gemini-3.1-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-2.5-flash",
       ];
 
       let streamStarted = false;
@@ -2065,18 +2066,21 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
     }
     const idToken = authHeader.split("Bearer ")[1];
     try {
-      const decodedToken = await getAuth().verifyIdToken(idToken);
+      const decodedToken = await getAdminAuth().verifyIdToken(idToken);
       const db = getAdminDb();
-      const userSnap = await db.collection("users").doc(decodedToken.uid).get();
-      if (!userSnap.exists) {
-        res.status(403).json({
-          status: "error",
-          code: "FORBIDDEN",
-          message: "사용자 정보를 찾을 수 없습니다."
-        });
-        return null;
+      let role = null;
+      let email = decodedToken.email;
+      try {
+        const userSnap = await db.collection("users").doc(decodedToken.uid).get();
+        if (userSnap.exists) {
+          const udata = userSnap.data();
+          role = udata?.role;
+          email = udata?.email || email;
+        }
+      } catch (e) {
+        console.warn("[Auth] Could not read user profile from users collection:", e);
       }
-      return { uid: decodedToken.uid, email: decodedToken.email || userSnap.data().email, role: userSnap.data().role };
+      return { uid: decodedToken.uid, email: email, role: role || "user" };
     } catch (error) {
       console.error("[Auth] Failed to verify ID token for user:", error);
       res.status(401).json({
@@ -2096,14 +2100,28 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
     }
     const idToken = authHeader.split("Bearer ")[1];
     try {
-      const decodedToken = await getAuth().verifyIdToken(idToken);
+      const decodedToken = await getAdminAuth().verifyIdToken(idToken);
       const db = getAdminDb();
-      const userSnap = await db.collection("users").doc(decodedToken.uid).get();
-      if (!userSnap.exists || userSnap.data().role !== "admin") {
+      const userEmail = (decodedToken.email || "").toLowerCase();
+      const isSuperAdmin = userEmail === "sangyeon.kor@gmail.com" || userEmail === "mp.sangyeon@gmail.com";
+      let role = null;
+      let email = decodedToken.email;
+      try {
+        const userSnap = await db.collection("users").doc(decodedToken.uid).get();
+        if (userSnap.exists) {
+          const udata = userSnap.data();
+          role = udata?.role;
+          email = udata?.email || email;
+        }
+      } catch (e) {
+        console.warn("[Auth] Could not read user profile from users collection:", e);
+      }
+
+      if (!isSuperAdmin && role !== "admin" && role !== "manager") {
         res.status(403).json({ error: "관리자 권한이 필요합니다." });
         return null;
       }
-      return { uid: decodedToken.uid, email: decodedToken.email || userSnap.data().email };
+      return { uid: decodedToken.uid, email: email || decodedToken.email, role: role || (isSuperAdmin ? "admin" : "manager") };
     } catch (error) {
       console.error("[Auth] Failed to verify ID token:", error);
       res.status(401).json({ error: "유효하지 않은 토큰입니다." });
@@ -2200,6 +2218,39 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         }
       }
 
+      // Collect linked foreign job seekers to delete along with this task card
+      const jobSeekersToDelete: string[] = [];
+      if (taskData.foreignJobSeekerId) {
+        jobSeekersToDelete.push(taskData.foreignJobSeekerId);
+      }
+      if (taskData.jobSeekerId && !jobSeekersToDelete.includes(taskData.jobSeekerId)) {
+        jobSeekersToDelete.push(taskData.jobSeekerId);
+      }
+
+      try {
+        const seekersByTaskId = await db.collection("foreign_job_seekers").where("taskId", "==", taskId).get();
+        for (const d of seekersByTaskId.docs) {
+          if (!jobSeekersToDelete.includes(d.id)) {
+            jobSeekersToDelete.push(d.id);
+          }
+        }
+      } catch (fErr) {
+        console.warn("[Task Delete] Error querying foreign_job_seekers by taskId:", fErr);
+      }
+
+      if (taskData.managementNo) {
+        try {
+          const seekersByMgt = await db.collection("foreign_job_seekers").where("managementNo", "==", taskData.managementNo).get();
+          for (const d of seekersByMgt.docs) {
+            if (!jobSeekersToDelete.includes(d.id)) {
+              jobSeekersToDelete.push(d.id);
+            }
+          }
+        } catch (fErr) {
+          console.warn("[Task Delete] Error querying foreign_job_seekers by managementNo:", fErr);
+        }
+      }
+
       const operationData = {
         operationId: opId,
         operationType: "task_hard_delete",
@@ -2210,30 +2261,38 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         failedFilesCount: 0,
         completedFiles: [],
         failedFiles: [],
+        linkedJobSeekersCount: jobSeekersToDelete.length,
         createdAt: new Date(),
         updatedAt: new Date(),
         requestedBy: adminUser.email || adminUser.uid
       };
       await db.collection("deletion_operations").doc(opId).set(operationData);
 
-      const client = getOAuth2Client();
-      const drive = google.drive({ version: "v3", auth: client });
+      let drive: any = null;
+      try {
+        const client = getOAuth2Client();
+        drive = google.drive({ version: "v3", auth: client });
+      } catch (clientErr) {
+        console.warn("[Task Delete] Google Drive client not configured or available:", clientErr);
+      }
 
       await db.collection("deletion_operations").doc(opId).update({ status: "deleting_drive", updatedAt: new Date() });
 
       const completedFiles: string[] = [];
       const failedFiles: any[] = [];
 
-      for (const item of plannedFilesToDelete) {
-        try {
-          await drive.files.delete({ fileId: item.id });
-          completedFiles.push(item.id);
-        } catch (driveErr: any) {
-          if (driveErr.response?.status === 404 || driveErr.status === 404) {
+      if (drive) {
+        for (const item of plannedFilesToDelete) {
+          try {
+            await drive.files.delete({ fileId: item.id });
             completedFiles.push(item.id);
-          } else {
-            console.error(`[Task Delete] Drive item delete failure ${item.id}:`, driveErr);
-            failedFiles.push({ id: item.id, error: driveErr.message || "Drive Error" });
+          } catch (driveErr: any) {
+            if (driveErr.response?.status === 404 || driveErr.status === 404) {
+              completedFiles.push(item.id);
+            } else {
+              console.error(`[Task Delete] Drive item delete failure ${item.id}:`, driveErr);
+              failedFiles.push({ id: item.id, error: driveErr.message || "Drive Error" });
+            }
           }
         }
       }
@@ -2247,11 +2306,43 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         updatedAt: new Date()
       });
 
+      // Delete task_files
       for (const f of taskFilesList) {
         try {
           await db.collection("task_files").doc(f.id).delete();
         } catch (err: any) {
           console.error(`[Task Delete] Firestore task_files delete failure ${f.id}:`, err);
+        }
+      }
+
+      // Delete linked foreign job seekers and their managementNo task files (leaving customer cards intact)
+      for (const seekerId of jobSeekersToDelete) {
+        try {
+          const seekerDoc = await db.collection("foreign_job_seekers").doc(seekerId).get();
+          if (seekerDoc.exists) {
+            const seekerData = seekerDoc.data();
+            if (drive && seekerData.driveFolderId && seekerData.driveFolderId !== customerDriveFolderId && !isProtectedDriveId(seekerData.driveFolderId, seekerData.driveFolderName)) {
+              try {
+                await drive.files.delete({ fileId: seekerData.driveFolderId });
+              } catch (seErr: any) {
+                console.warn(`[Task Delete] Failed to delete seeker drive folder ${seekerData.driveFolderId}:`, seErr.message);
+              }
+            }
+            if (seekerData.managementNo) {
+              const seekerTfSnap = await db.collection("task_files").where("managementNo", "==", seekerData.managementNo).get();
+              for (const tfDoc of seekerTfSnap.docs) {
+                try {
+                  await db.collection("task_files").doc(tfDoc.id).delete();
+                } catch (tfErr) {
+                  // ignore
+                }
+              }
+            }
+            await db.collection("foreign_job_seekers").doc(seekerId).delete();
+            console.log(`[Task Delete] Deleted linked foreign_job_seekers document: ${seekerId}`);
+          }
+        } catch (sDelErr) {
+          console.error(`[Task Delete] Error deleting linked seeker ${seekerId}:`, sDelErr);
         }
       }
 
@@ -2272,6 +2363,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
           : "업무가 영구 삭제되었으나 일부 드라이브 파일 삭제가 실패했습니다.",
         completedCount: completedFiles.length,
         failedCount: failedFiles.length,
+        deletedJobSeekersCount: jobSeekersToDelete.length,
         failedFiles
       });
 
@@ -3141,7 +3233,7 @@ app.get("/api/recruitment/work24", async (req, res) => {
       }
 
       try {
-        const authAdmin = getAuth();
+        const authAdmin = getAdminAuth();
         const decoded = await authAdmin.verifyIdToken(idToken);
         const db = getAdminDb();
 

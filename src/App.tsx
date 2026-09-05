@@ -288,7 +288,7 @@ export default function App() {
         limit(20)
       );
       const unsubscribe = onSnapshot(q, (snap) => {
-        const newNotifications = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Notification));
+        const newNotifications = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Notification));
         
         // Play sound if new unread notification arrives
         if (newNotifications.length > notifications.length && newNotifications.some(n => !n.isRead && !notifications.find(old => old.id === n.id))) {
@@ -1005,9 +1005,9 @@ export default function App() {
                       </div>
                       <div className="max-h-96 overflow-y-auto">
                         {notifications.length > 0 ? (
-                          notifications.map(n => (
+                          notifications.map((n, idx) => (
                             <div 
-                              key={n.id} 
+                              key={n.id || `notif-${idx}`} 
                               className={cn(
                                 "p-4 border-b border-neutral-50 dark:border-neutral-800/50 flex gap-3 group relative hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors",
                                 !n.isRead && "bg-blue-50/30 dark:bg-blue-900/10"

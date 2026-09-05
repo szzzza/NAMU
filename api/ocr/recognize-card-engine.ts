@@ -117,8 +117,10 @@ export default async function handler(req: any, res: any) {
     parts.push({ text: prompt });
 
     const candidateModels = [
-      "gemini-3.6-flash",
-      "gemini-3.7-flash",
+      "gemini-2.5-flash",
+      "gemini-2.0-flash",
+      "gemini-1.5-flash",
+      "gemini-2.5-flash-lite",
       "gemini-flash-latest",
     ];
 
@@ -129,21 +131,48 @@ export default async function handler(req: any, res: any) {
 
     for (const modelName of candidateModels) {
       try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: [
-            {
-              role: "user",
-              parts,
-            },
-          ],
-          config: { responseMimeType: "application/json" },
-        });
+        // First try with thinkingBudget: 0 for ultra-low latency response
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: "user",
+                parts,
+              },
+            ],
+            config: {
+              responseMimeType: "application/json",
+              thinkingConfig: { thinkingBudget: 0 },
+            } as any,
+          });
 
-        rawJson = (response.text || "").trim();
-        modelUsed = modelName;
-        callSucceeded = true;
-        break;
+          rawJson = (response.text || "").trim();
+          if (rawJson) {
+            modelUsed = modelName;
+            callSucceeded = true;
+            break;
+          }
+        } catch {
+          // Fallback without thinkingConfig if unsupported by model version
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: "user",
+                parts,
+              },
+            ],
+            config: { responseMimeType: "application/json" },
+          });
+
+          rawJson = (response.text || "").trim();
+          if (rawJson) {
+            modelUsed = modelName;
+            callSucceeded = true;
+            break;
+          }
+        }
       } catch (err: any) {
         lastErr = err;
         console.warn(`[Card OCR] Model ${modelName} failed:`, err?.message || err);

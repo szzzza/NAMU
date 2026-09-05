@@ -805,8 +805,8 @@ export default function ImmigrationTasksForeigners() {
       const q = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
       const snapshot = await getDocs(q);
       const data = snapshot.docs.map(doc => ({
+        ...doc.data(),
         id: doc.id,
-        ...doc.data()
       })) as JobSeeker[];
       setSeekers(data);
     } catch (error) {
@@ -1682,7 +1682,7 @@ export default function ImmigrationTasksForeigners() {
         <div className="flex flex-col gap-3 relative z-10">
           {filteredSeekers.map((seeker, idx) => (
             <motion.div
-              key={seeker.id}
+              key={seeker.id ? `${seeker.id}-${idx}` : `seeker-${idx}`}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ delay: (idx % 15) * 0.05 }}
@@ -2377,7 +2377,7 @@ export default function ImmigrationTasksForeigners() {
 
                     <div className="space-y-4">
                       {(formData.prevWorkplaces || []).map((pw, idx) => (
-                        <div key={pw.id || idx} className="bg-teal-50/30 dark:bg-teal-950/10 p-4 border border-teal-100 dark:border-teal-800/30 rounded-xl space-y-3">
+                        <div key={pw.id ? `${pw.id}-${idx}` : `pw-${idx}`} className="bg-teal-50/30 dark:bg-teal-950/10 p-4 border border-teal-100 dark:border-teal-800/30 rounded-xl space-y-3">
                           <div className="flex items-center justify-between pb-2 border-b border-teal-100 dark:border-teal-800/40">
                             <span className="text-sm font-bold text-teal-800 dark:text-teal-300 flex items-center gap-1.5">
                               <Building2 size={16} className="text-teal-600 dark:text-teal-400" />
@@ -2653,7 +2653,7 @@ export default function ImmigrationTasksForeigners() {
 
                         {/* 2. 이전 근무처 1, 2, 3... (자동 추가) */}
                         {formData.prevWorkplaces.map((pw, idx) => (
-                          <div key={pw.id || idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 bg-teal-50/50 dark:bg-teal-950/20 border border-teal-200/70 dark:border-teal-800/40 rounded-xl">
+                          <div key={pw.id ? `${pw.id}-${idx}` : `pw-row-${idx}`} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 bg-teal-50/50 dark:bg-teal-950/20 border border-teal-200/70 dark:border-teal-800/40 rounded-xl">
                             <div className="sm:col-span-2 flex items-center gap-1.5">
                               <span className="inline-flex items-center text-[11px] font-bold text-teal-700 dark:text-teal-300 bg-teal-100 dark:bg-teal-900/60 px-2.5 py-1 rounded-md">
                                 이전 근무처 {idx + 1}
@@ -2694,7 +2694,7 @@ export default function ImmigrationTasksForeigners() {
 
                         {/* 3. 추가 수동 경력 */}
                         {(formData.manualExperience || []).map((exp, idx) => (
-                          <div key={exp.id || idx} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl">
+                          <div key={exp.id ? `${exp.id}-${idx}` : `exp-${idx}`} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl">
                             <div className="sm:col-span-2 flex items-center justify-between">
                               <span className="inline-flex items-center text-[11px] font-bold text-neutral-600 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 px-2.5 py-1 rounded-md">
                                 추가 경력 {idx + 1}
@@ -3172,8 +3172,8 @@ export default function ImmigrationTasksForeigners() {
                         {/* 기존 추가 첨부파일 목록 */}
                         {existingFiles.filter(f => !['프로필사진', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '여권', '체크리스트', '공통서류'].includes(f.category)).length > 0 && (
                           <div className="space-y-1.5">
-                            {existingFiles.filter(f => !['프로필사진', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '여권', '체크리스트', '공통서류'].includes(f.category)).map(fileItem => (
-                              <div key={fileItem.id || fileItem.driveFileId} className="p-2 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 text-xs border border-neutral-200 dark:border-neutral-700">
+                            {existingFiles.filter(f => !['프로필사진', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '여권', '체크리스트', '공통서류'].includes(f.category)).map((fileItem, fIdx) => (
+                              <div key={`${fileItem.id || fileItem.driveFileId || 'file'}-${fIdx}`} className="p-2 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 text-xs border border-neutral-200 dark:border-neutral-700">
                                 <span className="truncate font-medium text-neutral-700 dark:text-neutral-300">{fileItem.name}</span>
                                 <div className="flex items-center gap-1 shrink-0">
                                   {fileItem.webViewLink && (

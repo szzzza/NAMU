@@ -603,11 +603,11 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
           </div>
         ) : (
           <div className="space-y-4">
-            {careers.map((career) => {
+            {careers.map((career, cIdx) => {
               const isSynced = !!career.sourceId;
               return (
                 <div 
-                  key={career.id} 
+                  key={career.id ? `${career.id}-${cIdx}` : `career-${cIdx}`} 
                   className={cn(
                     "grid grid-cols-1 md:grid-cols-12 gap-4 p-4 rounded-2xl border transition-all relative pt-8 md:pt-4",
                     isSynced 
@@ -831,7 +831,7 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
           <div className="space-y-6">
             {prevWorkplaces.map((pw, index) => (
               <div 
-                key={pw.id} 
+                key={pw.id ? `${pw.id}-${index}` : `pw-${index}`} 
                 className="p-5 bg-white dark:bg-neutral-900/30 rounded-2xl border border-amber-100/40 dark:border-amber-900/10 space-y-4 relative"
               >
                 {!isReadOnly && (
@@ -1313,9 +1313,9 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
             </div>
           ) : (
             <div className="space-y-3">
-              {accounts.map((account) => (
+              {accounts.map((account, aIdx) => (
                 <div 
-                  key={account.id} 
+                  key={account.id ? `${account.id}-${aIdx}` : `acc-${aIdx}`} 
                   className="grid grid-cols-1 md:grid-cols-12 gap-3 p-3.5 bg-white dark:bg-neutral-900/30 rounded-2xl border border-amber-100/40"
                 >
                   <div className="md:col-span-4 space-y-1">

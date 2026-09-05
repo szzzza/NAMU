@@ -442,8 +442,8 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
     console.log(`[Checklist OCR] Executing multi-engine OCR with mode: ${engineMode}`);
 
     try {
-      // Step 1: Image Resize & Compression (max 1800px, JPEG 0.85)
-      const preparedImage = await prepareImageForOcr(img, 1800, 0.85);
+      // Step 1: Image Resize & Compression (max 1400px, JPEG 0.80 - Optimized for fast upload and OCR)
+      const preparedImage = await prepareImageForOcr(img, 1400, 0.80);
 
       setRecognitionProgress(15);
       setOcrStage("analyzing");

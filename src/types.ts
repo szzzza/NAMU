@@ -428,6 +428,9 @@ export interface Task {
   schoolType?: 'accredited' | 'non-accredited';
   workplace?: string;
   isJobSeeker?: boolean;
+  foreignJobSeekerId?: string;
+  jobSeekerId?: string;
+  managementNo?: string;
   schoolName?: string;
   schoolPhoneNumber?: string;
   residenceProvider?: ResidenceProvider;

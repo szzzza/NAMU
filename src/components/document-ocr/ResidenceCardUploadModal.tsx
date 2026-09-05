@@ -3958,7 +3958,7 @@ export function ResidenceCardUploadModal({
             reader.readAsDataURL(file);
           });
         }
-        return await compressAndOptimizeDataUrl(baseDataUrl, 1600, 0.85);
+        return await compressAndOptimizeDataUrl(baseDataUrl, 1200, 0.80);
       };
 
       const createRotatedDataUrl = (dataUrl: string, degrees: number): Promise<string> => {
@@ -3979,7 +3979,7 @@ export function ResidenceCardUploadModal({
               ctx.translate(canvas.width / 2, canvas.height / 2);
               ctx.rotate((degrees * Math.PI) / 180);
               ctx.drawImage(img, -img.width / 2, -img.height / 2);
-              resolve(canvas.toDataURL("image/jpeg", 0.85));
+              resolve(canvas.toDataURL("image/jpeg", 0.80));
             };
             img.onerror = () => resolve(dataUrl);
             img.src = dataUrl;

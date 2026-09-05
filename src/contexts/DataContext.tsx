@@ -88,7 +88,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // Users listener
     const unsubUsers = onSnapshot(collection(db, 'users'), (snap) => {
-      const docs = snap.docs.map(doc => ({ uid: doc.id, ...doc.data() } as UserProfile));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), uid: doc.id } as UserProfile));
       docs.sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
       setUsers(docs);
     }, (error) => {
@@ -97,7 +97,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // Visa Types listener
     const unsubVisaTypes = onSnapshot(collection(db, 'visa_types'), (snap) => {
-      const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as VisaType));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as VisaType));
       docs.sort((a, b) => {
         const codeA = a.code || '';
         const codeB = b.code || '';
@@ -128,7 +128,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // Nationalities listener
     const unsubNationalities = onSnapshot(collection(db, 'nationalities'), (snap) => {
-      const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Nationality));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Nationality));
       docs.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
       setNationalities(docs);
     }, (error) => {
@@ -137,7 +137,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // Visa Task Contents listener
     const unsubVisaContents = onSnapshot(collection(db, 'visa_task_contents'), (snap) => {
-      const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as VisaTaskContent));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as VisaTaskContent));
       docs.sort((a, b) => (a.order || 0) - (b.order || 0));
       setVisaTaskContents(docs);
     }, (error) => {
@@ -146,7 +146,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // Task Checklists listener
     const unsubChecklists = onSnapshot(collection(db, 'task_checklists'), (snap) => {
-      const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as TaskChecklist));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as TaskChecklist));
       docs.sort((a, b) => {
         const dateA = a.createdAt || '';
         const dateB = b.createdAt || '';
@@ -159,7 +159,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // Document Templates listener
     const unsubTemplates = onSnapshot(collection(db, 'document_templates'), (snap) => {
-      const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
       docs.sort((a: any, b: any) => {
         if (a.order !== b.order) {
           return (a.order || 0) - (b.order || 0);
@@ -175,7 +175,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // Tasks listener
     const unsubTasks = onSnapshot(collection(db, 'tasks'), (snap) => {
-      const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Task));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Task));
       docs.sort((a, b) => {
         const valA = a.createdAt || a.serialNumber || '';
         const valB = b.createdAt || b.serialNumber || '';
@@ -188,7 +188,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // Customers listener
     const unsubCustomers = onSnapshot(collection(db, 'customers'), (snap) => {
-      const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Customer));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Customer));
       docs.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
       setCustomers(docs);
     }, (error) => {
@@ -197,7 +197,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // Announcements listener
     const unsubAnnouncements = onSnapshot(collection(db, 'announcements'), (snap) => {
-      const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Announcement));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Announcement));
       docs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
       setAnnouncements(docs);
     }, (error) => {
@@ -206,7 +206,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
     // SNS Posts listener
     const unsubSNS = onSnapshot(collection(db, 'sns_posts'), (snap) => {
-      const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as SNSPost));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as SNSPost));
       docs.sort((a, b) => (b.uploadDate || '').localeCompare(a.uploadDate || ''));
       setSnsPosts(docs);
     }, (error) => {

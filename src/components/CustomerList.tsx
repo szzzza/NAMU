@@ -56,6 +56,7 @@ import { formatDate, parseDate, formatCurrency, cn, formatPhoneNumber, formatReg
 import ResidenceProviderModal from './ResidenceProviderModal';
 import IdentityGuarantorModal from './IdentityGuarantorModal';
 import { JobSearchInfoSection } from './JobSearchInfoSection';
+import { prepareImageForOcr } from '../utils/ocrImageResizer';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
 import SearchableSelect from './SearchableSelect';
@@ -203,7 +204,15 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   const handleOpenModal = (customer?: Customer, viewMode: boolean = false) => {
     if (customer) {
       setSelectedCustomer(customer);
-      setFormData(customer);
+      // Fallback: check if task has photoUrl
+      const matchedTask = (tasks || []).find(
+        (t) => (t.customerId === customer.id || t.customerName === customer.name) && ((t as any).customerPhotoUrl || (t as any).photoUrl)
+      );
+      const fallbackPhoto = matchedTask ? ((matchedTask as any).customerPhotoUrl || (matchedTask as any).photoUrl) : '';
+      setFormData({
+        ...customer,
+        photoUrl: customer.photoUrl || fallbackPhoto || '',
+      });
       setIsViewMode(viewMode);
     } else {
       setSelectedCustomer(null);
@@ -391,7 +400,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       orderBy('contractDate', 'desc')
     );
     const snap = await getDocs(q);
-    setCustomerHistory(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Task)));
+    setCustomerHistory(snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Task)));
     setIsHistoryOpen(true);
   };
 
@@ -423,9 +432,9 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       const fileName = `${custName}_사진${ext}`;
       const uploadFileObj = new File([file], fileName, { type: file.type });
 
-      let driveFile;
+      let newPhotoUrl = "";
       try {
-        driveFile = await uploadFileToDrive(
+        const driveFile = await uploadFileToDrive(
           uploadFileObj, 
           '고객 사진', 
           profile.displayName || '', 
@@ -433,17 +442,25 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           undefined,
           'default'
         );
+        if (driveFile?.id) {
+          newPhotoUrl = `/api/drive-image/${driveFile.id}`;
+        } else if (driveFile?.webViewLink) {
+          newPhotoUrl = driveFile.webViewLink;
+        }
       } catch (uploadError: any) {
-        // Log details of the upload error
-        console.error("Upload error details:", uploadError);
-        throw new Error(`파일 업로드 실패: ${uploadError.message || JSON.stringify(uploadError)}`);
+        console.warn("Drive upload failed, generating optimized base64 thumbnail:", uploadError);
+        try {
+          const compressed = await prepareImageForOcr(file, 400, 0.82);
+          newPhotoUrl = compressed.base64;
+        } catch {
+          // Ignore
+        }
       }
 
-      if (!driveFile) {
-        throw new Error('드라이브 파일 반환 값이 없습니다.');
+      if (!newPhotoUrl) {
+        const compressed = await prepareImageForOcr(file, 400, 0.82);
+        newPhotoUrl = compressed.base64;
       }
-
-      const newPhotoUrl = driveFile.id ? `/api/drive-image/${driveFile.id}` : (driveFile.webViewLink || '');
       
       if (newPhotoUrl) {
         setFormData(prev => ({ ...prev, photoUrl: newPhotoUrl }));
@@ -538,24 +555,65 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
 
       {/* Customer Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {filteredCustomers.map((customer) => (
+        {filteredCustomers.map((customer, cIdx) => (
           <motion.div 
             layout
-            key={customer.id}
+            key={customer.id ? `${customer.id}-${cIdx}` : `customer-${cIdx}`}
             onClick={() => handleOpenModal(customer, true)}
             className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-all group relative cursor-pointer"
           >
             <div className="flex items-start justify-between mb-4">
-              <div className={cn(
-                "w-16 h-16 rounded-xl flex items-center justify-center overflow-hidden shrink-0 shadow-sm",
-                (!customer.photoUrl || imageErrorIds.has(customer.id)) ? (customer.type === 'domestic' ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400" : "bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400") : ""
-              )}>
-                {customer.photoUrl && !imageErrorIds.has(customer.id) ? (
-                  <img src={getSafeImageUrl(customer.photoUrl)} alt={customer.name} referrerPolicy="no-referrer" className="w-full h-full object-cover cursor-pointer" onClick={(e) => { e.stopPropagation(); setZoomedPhotoUrl(getSafeImageUrl(customer.photoUrl!)); }} onError={() => setImageErrorIds(prev => new Set(prev).add(customer.id))} />
-                ) : (
-                  <User size={24} />
-                )}
-              </div>
+              {(() => {
+                const matchedTaskWithPhoto = (tasks || []).find(
+                  (t: any) =>
+                    (t.customerId === customer.id || t.customerName === customer.name) &&
+                    (t.customerPhotoUrl || t.photoUrl)
+                ) as any;
+                const displayPhoto =
+                  customer.photoUrl ||
+                  matchedTaskWithPhoto?.customerPhotoUrl ||
+                  matchedTaskWithPhoto?.photoUrl;
+
+                return (
+                  <div
+                    className={cn(
+                      "w-16 h-16 rounded-xl flex items-center justify-center overflow-hidden shrink-0 shadow-sm",
+                      !displayPhoto || imageErrorIds.has(customer.id)
+                        ? customer.type === "domestic"
+                          ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
+                          : "bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400"
+                        : ""
+                    )}
+                  >
+                    {displayPhoto && !imageErrorIds.has(customer.id) ? (
+                      <img
+                        src={getSafeImageUrl(displayPhoto)}
+                        alt={customer.name}
+                        referrerPolicy="no-referrer"
+                        className="w-full h-full object-cover cursor-pointer"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setZoomedPhotoUrl(getSafeImageUrl(displayPhoto));
+                        }}
+                        onError={(e) => {
+                          const target = e.currentTarget as HTMLImageElement;
+                          if (target.src.includes("/api/drive-image/")) {
+                            const fileId = target.src.split("/api/drive-image/")[1]?.split("?")[0];
+                            if (fileId && !target.dataset.triedFallback) {
+                              target.dataset.triedFallback = "true";
+                              target.src = `https://lh3.googleusercontent.com/d/${fileId}`;
+                              return;
+                            }
+                          }
+                          setImageErrorIds((prev) => new Set(prev).add(customer.id));
+                        }}
+                      />
+                    ) : (
+                      <User size={24} />
+                    )}
+                  </div>
+                );
+              })()}
               <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                 {['admin', 'manager'].includes(profile.role) && (
                   <>
@@ -649,7 +707,25 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                       : "bg-neutral-100 dark:bg-neutral-800"
                   )}>
                     {formData.photoUrl && !imageErrorIds.has('form') ? (
-                      <img src={getSafeImageUrl(formData.photoUrl)} alt="고객 사진" referrerPolicy="no-referrer" className="w-full h-full object-cover cursor-pointer" onClick={(e) => { e.stopPropagation(); setZoomedPhotoUrl(getSafeImageUrl(formData.photoUrl!)); }} onError={() => setImageErrorIds(prev => new Set(prev).add('form'))} />
+                      <img 
+                        src={getSafeImageUrl(formData.photoUrl)} 
+                        alt="고객 사진" 
+                        referrerPolicy="no-referrer" 
+                        className="w-full h-full object-cover cursor-pointer" 
+                        onClick={(e) => { e.stopPropagation(); setZoomedPhotoUrl(getSafeImageUrl(formData.photoUrl!)); }} 
+                        onError={(e) => {
+                          const target = e.currentTarget as HTMLImageElement;
+                          if (target.src.includes('/api/drive-image/')) {
+                            const fileId = target.src.split('/api/drive-image/')[1]?.split('?')[0];
+                            if (fileId && !target.dataset.triedFallback) {
+                              target.dataset.triedFallback = 'true';
+                              target.src = `https://lh3.googleusercontent.com/d/${fileId}`;
+                              return;
+                            }
+                          }
+                          setImageErrorIds(prev => new Set(prev).add('form'));
+                        }} 
+                      />
                     ) : (
                       <User size={40} />
                     )}
@@ -1168,7 +1244,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                   <div className="relative border-l-2 border-neutral-100 dark:border-neutral-800 ml-3 pl-8 space-y-10">
                     {customerHistory.map((task, i) => (
                       <div 
-                        key={task.id} 
+                        key={task.id ? `${task.id}-${i}` : `hist-${i}`} 
                         className="relative cursor-pointer group/item"
                         onClick={() => {
                           if (onNavigateToTask) {

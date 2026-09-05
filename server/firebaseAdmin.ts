@@ -7,6 +7,7 @@ import fs from "fs";
 
 let adminDb: any = null;
 let adminStorage: any = null;
+let adminAuth: any = null;
 
 export function getAdminApp() {
   if (!getApps().length) {
@@ -97,6 +98,19 @@ export function getAdminStorage() {
     }
   }
   return adminStorage;
+}
+
+export function getAdminAuth() {
+  if (!adminAuth) {
+    try {
+      const app = getAdminApp();
+      adminAuth = getAuth(app);
+      console.log("[Firebase Admin] Admin Auth initialized successfully.");
+    } catch (e) {
+      console.error("[Firebase Admin] Failed to initialize firebase-admin auth:", e);
+    }
+  }
+  return adminAuth || getAuth(getAdminApp());
 }
 
 export { getAuth };

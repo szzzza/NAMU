@@ -514,9 +514,10 @@ export async function processMultiEngineOcr(
     const prompt = `이 이미지는 한국 구직자 체크리스트 서식입니다. 46개 모든 항목을 정확하게 파싱하여 지정된 JSON 키로 반환하세요.\n[JSON 키]\n${CHECKLIST_PROMPT_KEYS}`;
 
     const candidateModels = [
-      "gemini-3.1-flash-lite",
       "gemini-flash-latest",
-      "gemini-3.7-flash",
+      "gemini-3.1-flash-lite",
+      "gemini-3.8-flash",
+      "gemini-2.5-flash",
     ];
 
     let rawJson = "";
@@ -526,24 +527,52 @@ export async function processMultiEngineOcr(
 
     for (const modelName of candidateModels) {
       try {
-        const response = await ai.models.generateContent({
-          model: modelName,
-          contents: [
-            {
-              role: "user",
-              parts: [
-                { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-                { text: prompt },
-              ],
-            },
-          ],
-          config: { responseMimeType: "application/json" },
-        });
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
+                  { text: prompt },
+                ],
+              },
+            ],
+            config: {
+              responseMimeType: "application/json",
+              thinkingConfig: { thinkingBudget: 0 },
+            } as any,
+          });
 
-        rawJson = (response.text || "").trim();
-        modelUsed = modelName;
-        callSucceeded = true;
-        break;
+          rawJson = (response.text || "").trim();
+          if (rawJson) {
+            modelUsed = modelName;
+            callSucceeded = true;
+            break;
+          }
+        } catch {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
+                  { text: prompt },
+                ],
+              },
+            ],
+            config: { responseMimeType: "application/json" },
+          });
+
+          rawJson = (response.text || "").trim();
+          if (rawJson) {
+            modelUsed = modelName;
+            callSucceeded = true;
+            break;
+          }
+        }
       } catch (err: any) {
         lastErr = err;
         console.warn(`[ai_lite OCR] Model ${modelName} failed:`, err?.message || err);

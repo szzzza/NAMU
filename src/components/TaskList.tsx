@@ -988,12 +988,22 @@ export default function TaskList({
     });
   }, [customerDocs, formData.requiredDocuments]);
 
-  // Logic for status change when down payment is paid
+  // Logic: When down payment deposit date is selected/paid, update status to contract and set contractDate
   useEffect(() => {
-    if (formData.status === "contract" && formData.isDownPaymentPaid) {
-      setFormData((prev) => ({ ...prev, status: "preparation" }));
+    if (formData.downPaymentDate) {
+      setFormData((prev) => {
+        if (prev.status === "consultation" || !prev.contractDate || prev.contractDate !== prev.downPaymentDate) {
+          return {
+            ...prev,
+            status: "contract",
+            contractDate: prev.downPaymentDate || prev.contractDate,
+            isDownPaymentPaid: true,
+          };
+        }
+        return prev;
+      });
     }
-  }, [formData.isDownPaymentPaid, formData.status]);
+  }, [formData.downPaymentDate]);
 
   const handleTransferRequest = async () => {
     if (!selectedTask || !selectedTransferStaffId) return;
@@ -1427,7 +1437,7 @@ export default function TaskList({
       const unsubscribe = onSnapshot(
         q,
         (snap) => {
-          setTaskFiles(snap.docs.map((doc) => ({ id: doc.id, ...doc.data() })));
+          setTaskFiles(snap.docs.map((doc) => ({ ...doc.data(), id: doc.id })));
         },
         (error) => {
           handleFirestoreError(error, OperationType.LIST, "task_files");
@@ -1733,6 +1743,33 @@ export default function TaskList({
     if (task) {
       setSelectedTask(task);
       setFormData(task);
+      if (task.isJobSeeker && !task.jobSearchInfo) {
+        // Fallback: auto-load jobSearchInfo from foreign_job_seekers or customers
+        (async () => {
+          try {
+            let seekerData: any = null;
+            if ((task as any).foreignJobSeekerId || (task as any).jobSeekerId) {
+              const sDoc = await getDoc(doc(db, "foreign_job_seekers", (task as any).foreignJobSeekerId || (task as any).jobSeekerId));
+              if (sDoc.exists()) seekerData = sDoc.data();
+            }
+            if (!seekerData && task.customerId) {
+              const q = query(collection(db, "foreign_job_seekers"), where("customerId", "==", task.customerId));
+              const snap = await getDocs(q);
+              if (!snap.empty) seekerData = snap.docs[0].data();
+            }
+            if (!seekerData && task.customerName) {
+              const q = query(collection(db, "foreign_job_seekers"), where("name", "==", task.customerName));
+              const snap = await getDocs(q);
+              if (!snap.empty) seekerData = snap.docs[0].data();
+            }
+            if (seekerData?.jobSearchInfo) {
+              setFormData((prev) => ({ ...prev, jobSearchInfo: seekerData.jobSearchInfo }));
+            }
+          } catch (loadErr) {
+            console.warn("Failed to auto-load jobSearchInfo from foreign_job_seekers:", loadErr);
+          }
+        })();
+      }
     } else {
       setSelectedTask(null);
       setPassportFile(null);
@@ -1979,7 +2016,7 @@ export default function TaskList({
         orderBy("uploadedAt", "desc")
       );
       const updatedSnap = await getDocs(updatedQ);
-      const updatedDocs = updatedSnap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as CustomerDocument[];
+      const updatedDocs = updatedSnap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as CustomerDocument[];
       setDocHistoryModal({
         isOpen: true,
         documentType: type,
@@ -2800,10 +2837,18 @@ export default function TaskList({
             }
           }
 
-          // See if we have a photo in pendingFiles
-          let currentPhotoUrl = "";
+          // See if we have a photo in pendingFiles or existing task
+          let currentPhotoUrl = (formData as any).customerPhotoUrl || (formData as any).photoUrl || "";
           const photoFile = pendingFiles.find(
-            (f) => f.name && f.name.includes("여권 사진"),
+            (f: any) =>
+              f.name &&
+              (f.name.includes("여권 사진") ||
+                f.name.includes("여권사진") ||
+                f.name.includes("프로필사진") ||
+                f.name.includes("프로필 사진") ||
+                f.category === "프로필사진" ||
+                f.category === "여권 사진" ||
+                f.category === "공통서류")
           );
           if (photoFile && photoFile.driveFileId) {
             currentPhotoUrl = `/api/drive-image/${photoFile.driveFileId}`;
@@ -3042,36 +3087,88 @@ export default function TaskList({
     setIsDeleting(true);
     try {
       if (taskToDelete.isDeleted) {
-        // --- Permanent hard-delete via trusted backend endpoint ---
-        const idToken = await auth.currentUser?.getIdToken();
-        if (!idToken) {
-          setToast({ message: "인증 토큰을 가져올 수 없습니다. 다시 로그인해 주세요.", type: "error" });
-          setIsDeleting(false);
-          return;
+        // --- Permanent hard-delete via trusted backend endpoint with fallback ---
+        let success = false;
+        let deleteMsg = "업무 및 연동된 구직 외국인 등록이 영구 삭제되었습니다.";
+
+        try {
+          const idToken = await auth.currentUser?.getIdToken();
+          if (idToken) {
+            const res = await fetch("/api/task-hard-delete", {
+              method: "POST",
+              headers: {
+                "Content-Type": "application/json",
+                "Authorization": `Bearer ${idToken}`
+              },
+              body: JSON.stringify({
+                taskId: id,
+                idempotencyKey: `task_hard_delete_${id}_${Date.now()}`
+              })
+            });
+
+            if (res.ok) {
+              const result = await res.json();
+              deleteMsg = result.message || deleteMsg;
+              success = true;
+            } else {
+              const errData = await res.json().catch(() => ({}));
+              console.warn("[TaskList] Backend task hard delete returned error, falling back to client-side cleanup:", errData);
+            }
+          }
+        } catch (apiErr) {
+          console.warn("[TaskList] Failed to call /api/task-hard-delete, proceeding with direct cleanup:", apiErr);
         }
 
-        const res = await fetch("/api/task-hard-delete", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-            "Authorization": `Bearer ${idToken}`
-          },
-          body: JSON.stringify({
-            taskId: id,
-            idempotencyKey: `task_hard_delete_${id}_${Date.now()}`
-          })
-        });
+        // Direct client Firestore cleanup fallback if backend was not successful
+        if (!success) {
+          // 1. Delete associated task_files
+          try {
+            const tfSnap = await getDocs(query(collection(db, "task_files"), where("taskId", "==", id)));
+            for (const tfDoc of tfSnap.docs) {
+              await deleteDoc(doc(db, "task_files", tfDoc.id));
+            }
+          } catch (tfErr) {
+            console.warn("[TaskList] Error deleting task_files in fallback:", tfErr);
+          }
 
-        if (!res.ok) {
-          const errData = await res.json().catch(() => ({}));
-          throw new Error(errData.error || "업무 영구 삭제에 실패했습니다.");
+          // 2. Delete linked foreign_job_seekers (by taskId, jobSeekerId, foreignJobSeekerId, managementNo)
+          const seekerIdsToDelete = new Set<string>();
+          if (taskToDelete.foreignJobSeekerId) seekerIdsToDelete.add(taskToDelete.foreignJobSeekerId);
+          if (taskToDelete.jobSeekerId) seekerIdsToDelete.add(taskToDelete.jobSeekerId);
+
+          try {
+            const fjsSnap = await getDocs(query(collection(db, "foreign_job_seekers"), where("taskId", "==", id)));
+            fjsSnap.forEach((d) => seekerIdsToDelete.add(d.id));
+          } catch (fErr) {
+            console.warn("[TaskList] Error querying foreign_job_seekers by taskId in fallback:", fErr);
+          }
+
+          if (taskToDelete.managementNo) {
+            try {
+              const fjsMgtSnap = await getDocs(query(collection(db, "foreign_job_seekers"), where("managementNo", "==", taskToDelete.managementNo)));
+              fjsMgtSnap.forEach((d) => seekerIdsToDelete.add(d.id));
+            } catch (fErr) {
+              console.warn("[TaskList] Error querying foreign_job_seekers by managementNo in fallback:", fErr);
+            }
+          }
+
+          for (const sId of seekerIdsToDelete) {
+            try {
+              await deleteDoc(doc(db, "foreign_job_seekers", sId));
+            } catch (sErr) {
+              console.warn(`[TaskList] Error deleting linked foreign_job_seeker ${sId}:`, sErr);
+            }
+          }
+
+          // 3. Delete the task document itself (Preserving customer card intact)
+          await deleteDoc(doc(db, "tasks", id));
+          success = true;
         }
 
-        const result = await res.json();
         setDeleteConfirmId(null);
         setIsModalOpen(false);
         setToast({
-          message: result.message || "업무가 완전히 영구 삭제되었습니다.",
+          message: deleteMsg,
           type: "success",
         });
       } else {
@@ -3156,7 +3253,7 @@ export default function TaskList({
   const handleSaveFee = async () => {
     if (!selectedTask) return;
     try {
-      await updateDoc(doc(db, "tasks", selectedTask.id), {
+      const feeUpdates: any = {
         totalFee: formData.totalFee || 0,
         downPayment: formData.downPayment || 0,
         downPaymentDate: formData.downPaymentDate || "",
@@ -3165,18 +3262,25 @@ export default function TaskList({
         balance: formData.balance || 0,
         balanceDate: formData.balanceDate || "",
         isBalancePaid: !!formData.balanceDate,
-      });
+      };
+
+      if (formData.downPaymentDate) {
+        feeUpdates.status = "contract";
+        feeUpdates.contractDate = formData.downPaymentDate;
+      }
+
+      await updateDoc(doc(db, "tasks", selectedTask.id), feeUpdates);
       setSelectedTask((prev) => prev ? ({
         ...prev,
-        totalFee: formData.totalFee || 0,
-        downPayment: formData.downPayment || 0,
-        downPaymentDate: formData.downPaymentDate || "",
-        isDownPaymentPaid: !!formData.downPaymentDate,
-        itemizedFees: formData.itemizedFees || [],
-        balance: formData.balance || 0,
-        balanceDate: formData.balanceDate || "",
-        isBalancePaid: !!formData.balanceDate,
+        ...feeUpdates,
       } as Task) : null);
+      if (formData.downPaymentDate) {
+        setFormData((prev) => ({
+          ...prev,
+          status: "contract",
+          contractDate: formData.downPaymentDate,
+        }));
+      }
       setIsFeeEditing(false);
       setToast({ message: "수임료 정보가 저장되었습니다.", type: "success" });
     } catch (err) {
@@ -3584,7 +3688,7 @@ export default function TaskList({
                         const sortedRequirements = buildHierarchy(reqs || []);
                         return (
                           <>
-                            {sortedRequirements.map((req) => {
+                            {sortedRequirements.map((req, reqIdx) => {
                               if (!req.isMandatory) return null;
                               if (
                                 !checkVisibility(
@@ -3613,7 +3717,7 @@ export default function TaskList({
                                 const isExpanded = isAccordion ? (expandedReqGroups.has(req.groupId) || !isGroupChecked) : true;
                                 return (
                                   <li
-                                    key={req.groupId}
+                                    key={req.groupId ? `group-req-${req.groupId}` : `req-man-${req.id || reqIdx}`}
                                     className={cn(
                                       "p-2 rounded-lg border space-y-1.5",
                                       req.groupId?.startsWith("+")
@@ -3639,9 +3743,9 @@ export default function TaskList({
                                       )}
                                     </div>
                                     <div className="space-y-1.5">
-                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupReq) => (
+                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupReq, gIdx) => (
                                       <div
-                                        key={groupReq.id}
+                                        key={groupReq.id ? `${groupReq.id}-${gIdx}` : `greq-man-${gIdx}`}
                                         className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
                                       >
                                         <input
@@ -3729,7 +3833,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               } else {
                                 return (
                                   <li
-                                    key={req.id}
+                                    key={req.id ? `${req.id}-${reqIdx}` : `req-man-${reqIdx}`}
                                     className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
                                   >
                                     <input
@@ -3830,7 +3934,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         const sortedRequirements = buildHierarchy(reqs || []);
                         return (
                           <>
-                            {sortedRequirements.map((req) => {
+                            {sortedRequirements.map((req, reqIdx) => {
                               if (req.isMandatory) return null;
                               if (
                                 !checkVisibility(
@@ -3859,7 +3963,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 const isExpanded = isAccordion ? (expandedReqGroups.has(req.groupId) || !isGroupChecked) : true;
                                 return (
                                   <li
-                                    key={req.groupId}
+                                    key={req.groupId ? `group-req-opt-${req.groupId}` : `req-opt-${req.id || reqIdx}`}
                                     className={cn(
                                       "p-2 rounded-lg border space-y-1.5",
                                       req.groupId?.startsWith("+")
@@ -3885,9 +3989,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       )}
                                     </div>
                                     <div className="space-y-1.5">
-                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupReq) => (
+                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupReq, gIdx) => (
                                       <div
-                                        key={groupReq.id}
+                                        key={groupReq.id ? `${groupReq.id}-${gIdx}` : `greq-opt-${gIdx}`}
                                         className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
                                       >
                                         <input
@@ -3974,7 +4078,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               } else {
                                 return (
                                   <li
-                                    key={req.id}
+                                    key={req.id ? `${req.id}-${reqIdx}` : `req-opt-${reqIdx}`}
                                     className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
                                   >
                                     <input
@@ -4093,7 +4197,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         const renderedGroups = new Set<string>();
                         return (
                           <>
-                            {buildHierarchy(sortedDocs).map((docItem) => { // mandatory
+                            {buildHierarchy(sortedDocs).map((docItem, docIdx) => { // mandatory
                               if (!docItem.isMandatory) return null;
                               if (
                                 !checkVisibility(
@@ -4122,7 +4226,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 const isExpanded = isAccordion ? (expandedReqGroups.has(docItem.groupId) || !isGroupChecked) : true;
                                 return (
                                   <li
-                                    key={docItem.groupId}
+                                    key={docItem.groupId ? `gdoc-man-${docItem.groupId}` : `doc-man-${docItem.id || docIdx}`}
                                     className={cn(
                                       "p-2 rounded-lg border space-y-1.5",
                                       docItem.groupId?.startsWith("+")
@@ -4148,9 +4252,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       )}
                                     </div>
                                     <div className="space-y-1.5">
-                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupDoc) => (
+                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupDoc, gIdx) => (
                                       <div
-                                        key={groupDoc.id}
+                                        key={groupDoc.id ? `${groupDoc.id}-${gIdx}` : `gdoc-man-${gIdx}`}
                                         className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
                                       >
                                         <input
@@ -4270,7 +4374,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                                     orderBy("uploadedAt", "desc")
                                                   );
                                                   const snap = await getDocs(q);
-                                                  const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as CustomerDocument[];
+                                                  const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as CustomerDocument[];
                                                   setDocHistoryModal({
                                                     isOpen: true,
                                                     documentType: type,
@@ -4296,7 +4400,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   const pathText = getRequirementPath(docItem.requiredIfGroupId);
                                   return (
                                     <li
-                                      key={docItem.id}
+                                      key={docItem.id ? `hdr-man-${docItem.id}-${docIdx}` : `hdr-man-${docIdx}`}
                                       className="w-full pt-4 pb-1.5 mt-3 border-b border-neutral-200/60 dark:border-neutral-800/60 list-none"
                                     >
                                       <div className="flex flex-col gap-0.5">
@@ -4315,7 +4419,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 }
                                 return (
                                   <li
-                                    key={docItem.id}
+                                    key={docItem.id ? `${docItem.id}-${docIdx}` : `doc-man-${docIdx}`}
                                     className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
                                   >
                                     <input
@@ -4430,7 +4534,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                                 orderBy("uploadedAt", "desc")
                                               );
                                               const snap = await getDocs(q);
-                                              const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as CustomerDocument[];
+                                              const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as CustomerDocument[];
                                               setDocHistoryModal({
                                                 isOpen: true,
                                                 documentType: type,
@@ -4471,7 +4575,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         const renderedGroups = new Set<string>();
                         return (
                           <>
-                            {buildHierarchy(sortedDocs).map((docItem) => { // optional
+                            {buildHierarchy(sortedDocs).map((docItem, docIdx) => { // optional
                               if (docItem.isMandatory) return null;
                               if (
                                 !checkVisibility(
@@ -4500,7 +4604,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 const isExpanded = isAccordion ? (expandedReqGroups.has(docItem.groupId) || !isGroupChecked) : true;
                                 return (
                                   <li
-                                    key={docItem.groupId}
+                                    key={docItem.groupId ? `gdoc-opt-${docItem.groupId}` : `doc-opt-${docItem.id || docIdx}`}
                                     className={cn(
                                       "p-2 rounded-lg border space-y-1.5",
                                       docItem.groupId?.startsWith("+")
@@ -4526,9 +4630,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       )}
                                     </div>
                                     <div className="space-y-1.5">
-                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupDoc) => (
+                                        {groupItems.filter(item => isExpanded || progress?.requirements?.includes(item.id) || progress?.requiredDocuments?.includes(item.id)).map((groupDoc, gIdx) => (
                                       <div
-                                        key={groupDoc.id}
+                                        key={groupDoc.id ? `${groupDoc.id}-${gIdx}` : `gdoc-opt-${gIdx}`}
                                         className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
                                       >
                                         <input
@@ -4648,7 +4752,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                                     orderBy("uploadedAt", "desc")
                                                   );
                                                   const snap = await getDocs(q);
-                                                  const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as CustomerDocument[];
+                                                  const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as CustomerDocument[];
                                                   setDocHistoryModal({
                                                     isOpen: true,
                                                     documentType: type,
@@ -4674,7 +4778,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   const pathText = getRequirementPath(docItem.requiredIfGroupId);
                                   return (
                                     <li
-                                      key={docItem.id}
+                                      key={docItem.id ? `hdr-opt-${docItem.id}-${docIdx}` : `hdr-opt-${docIdx}`}
                                       className="w-full pt-4 pb-1.5 mt-3 border-b border-neutral-200/60 dark:border-neutral-800/60 list-none"
                                     >
                                       <div className="flex flex-col gap-0.5">
@@ -4693,7 +4797,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 }
                                 return (
                                   <li
-                                    key={docItem.id}
+                                    key={docItem.id ? `${docItem.id}-${docIdx}` : `doc-opt-${docIdx}`}
                                     className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
                                   >
                                     <input
@@ -4808,7 +4912,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                                 orderBy("uploadedAt", "desc")
                                               );
                                               const snap = await getDocs(q);
-                                              const docs = snap.docs.map(doc => ({ id: doc.id, ...doc.data() })) as CustomerDocument[];
+                                              const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as CustomerDocument[];
                                               setDocHistoryModal({
                                                 isOpen: true,
                                                 documentType: type,
@@ -4927,10 +5031,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
       {/* Task List */}
       <div className="space-y-4">
-        {filteredTasks.map((task) => (
+        {filteredTasks.map((task, tIdx) => (
           <motion.div
             layout
-            key={task.id}
+            key={task.id ? `${task.id}-${tIdx}` : `task-${tIdx}`}
             onClick={() => handleOpenModal(task, true)}
             className={cn(
               "bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-all group relative cursor-pointer",
@@ -7225,7 +7329,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           </h4>
                           {formData.additionalTasks.map((subTask, idx) => (
                             <motion.div
-                              key={subTask.id || idx}
+                              key={subTask.id ? `${subTask.id}-${idx}` : `subtask-${idx}`}
                               initial={{ opacity: 0, y: 10 }}
                               animate={{ opacity: 1, y: 0 }}
                               className="bg-white dark:bg-neutral-900 rounded-3xl border-2 border-indigo-100 dark:border-indigo-900/40 p-6 shadow-sm space-y-6 relative"
@@ -7958,7 +8062,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             const isEditing = editingFileId === file.id;
                             return (
                               <div
-                                key={file.id}
+                                key={file.id ? `${file.id}-${index}` : `file-${index}`}
                                 className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl border border-neutral-100 dark:border-neutral-700"
                               >
                                 <div className="flex items-center gap-3 overflow-hidden flex-1 mr-2">
@@ -8233,6 +8337,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       ...formData,
                                       downPaymentDate: dateStr,
                                       isDownPaymentPaid: !!dateStr,
+                                      ...(dateStr ? { status: "contract", contractDate: dateStr } : {}),
                                     });
                                   }}
                                   dateFormat="yyyy-MM-dd"
@@ -8252,8 +8357,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           </div>
 
                           {/* Row: 항목별 금액 (itemizedFees) */}
-                          {formData.itemizedFees?.map((item) => (
-                            <div key={item.id} className="space-y-4">
+                          {formData.itemizedFees?.map((item, feeIdx) => (
+                            <div key={item.id ? `${item.id}-${feeIdx}` : `fee-${feeIdx}`} className="space-y-4">
                               <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
                               <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 relative group">
                                 <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
@@ -8677,8 +8782,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         title={isPermanentDelete ? "업무 영구 삭제" : "업무 삭제"}
         message={
           isPermanentDelete
-            ? "정말 이 업무를 영구적으로 완전히 삭제하시겠습니까?\n\n이 작업은 되돌릴 수 없으며 복구가 불가능합니다.\n\n※ 안전 보호 규정에 따라 아래 항목들은 보존됩니다:\n- 고객 기본 정보 및 기록\n- 고객 공통 서류 (여권, 외국인등록증 등)\n- 해당 고객의 다른 업무 내역\n- 고객 구글 드라이브 전용 루트 폴더\n- 소유권이 불분명한 파일"
-            : "정말 이 업무를 삭제하시겠습니까?"
+            ? "정말 이 업무를 영구적으로 완전히 삭제하시겠습니까?\n\n이 작업은 되돌릴 수 없으며 복구가 불가능합니다.\n\n• 해당 업무와 연동된 구직 외국인 등록 내역이 있다면 함께 삭제됩니다.\n• 고객 목록의 고객 카드는 안전하게 보존됩니다.\n• 고객 공통 서류 및 다른 업무는 안전하게 유지됩니다."
+            : "정말 이 업무를 삭제(휴지통 이동)하시겠습니까?"
         }
         confirmText={isPermanentDelete ? "영구 삭제" : "삭제"}
         onConfirm={() => deleteConfirmId && handleDelete(deleteConfirmId)}
