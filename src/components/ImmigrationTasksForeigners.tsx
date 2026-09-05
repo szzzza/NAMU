@@ -1946,9 +1946,27 @@ export default function ImmigrationTasksForeigners() {
 
                   {/* 인적사항 */}
                   <section className="space-y-4">
-                    <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
-                      <User className="text-blue-500" size={20} /> 기본 인적사항 & 체류사항
-                    </h4>
+                    <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-2">
+                      <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
+                        <User className="text-blue-500" size={20} /> 인적사항
+                      </h4>
+                      {!isViewMode && (
+                        <button
+                          type="button"
+                          id="btn-checklist-ocr-trigger"
+                          onClick={() => setIsChecklistOcrModalOpen(true)}
+                          className={cn(
+                            "flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer",
+                            checklistFile
+                              ? "text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300"
+                              : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
+                          )}
+                          title={checklistFile ? "체크리스트 연결됨" : "체크리스트 업로드 및 AI OCR 자동 판독"}
+                        >
+                          <Plus size={13} /> {checklistFile ? "체크리스트 연결됨" : "체크리스트"}
+                        </button>
+                      )}
+                    </div>
                     <div className="grid grid-cols-1 md:grid-cols-12 gap-x-5 gap-y-4">
                       {/* 1행: 성명(영문), 성명(한글), 성별, 생년월일 */}
                       <div className="md:col-span-3">
@@ -2028,18 +2046,18 @@ export default function ImmigrationTasksForeigners() {
                         </div>
                       </div>
 
-                      {/* 2행: 외국인등록번호, 연락처, 국적, 체크리스트 버튼 */}
-                      <div className="md:col-span-3">
+                      {/* 2행: 외국인등록번호, 연락처, 국적 */}
+                      <div className="md:col-span-4">
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">외국인등록번호</label>
                         <input type="text" name="registrationNumber" placeholder="000000-0000000" value={formData.registrationNumber} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
                       </div>
 
-                      <div className="md:col-span-3">
+                      <div className="md:col-span-4">
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">연락처(휴대폰)</label>
                         <input type="text" name="contact" value={formData.contact} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
                       </div>
 
-                      <div className="md:col-span-3">
+                      <div className="md:col-span-4">
                         <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국적</label>
                         <div className={cn("grid gap-2", (!nationalities.some(n => n.name === (formData.nationality || '')) && formData.nationality !== '') ? "grid-cols-2" : "grid-cols-1")}>
                           <SearchableSelect disabled={isViewMode}
@@ -2065,45 +2083,6 @@ export default function ImmigrationTasksForeigners() {
                             />
                           )}
                         </div>
-                      </div>
-
-                      <div className="md:col-span-3 flex flex-col justify-end">
-                        <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5 invisible md:visible opacity-0 md:opacity-0 select-none">
-                          체크리스트
-                        </label>
-                        <button
-                          type="button"
-                          id="btn-checklist-ocr-trigger"
-                          disabled={isViewMode}
-                          onClick={() => setIsChecklistOcrModalOpen(true)}
-                          className={cn(
-                            "group flex items-center justify-center gap-1.5 py-2.5 text-sm font-medium transition-all duration-200 cursor-pointer h-[42px] w-full active:opacity-75 hover:font-bold border rounded-lg",
-                            checklistFile
-                              ? "bg-emerald-50 dark:bg-emerald-950/30 border-emerald-300 dark:border-emerald-800 text-emerald-700 dark:text-emerald-300"
-                              : "bg-amber-50/70 dark:bg-amber-950/30 border-amber-300 dark:border-amber-800 text-amber-700 dark:text-amber-300"
-                          )}
-                          title="체크리스트 업로드 및 AI OCR 자동 판독"
-                        >
-                          <Plus
-                            size={14}
-                            className={cn(
-                              "transition-all duration-200 group-hover:scale-110",
-                              checklistFile
-                                ? "text-emerald-600 dark:text-emerald-400"
-                                : "text-amber-600 dark:text-amber-400"
-                            )}
-                          />
-                          <span className="font-semibold">체크리스트</span>
-                          <Sparkles
-                            size={13}
-                            className={cn(
-                              "animate-pulse ml-0.5 transition-all duration-200 group-hover:scale-110",
-                              checklistFile
-                                ? "text-emerald-500 dark:text-emerald-400"
-                                : "text-amber-500 dark:text-amber-400"
-                            )}
-                          />
-                        </button>
                       </div>
 
                       {checklistFile && (
