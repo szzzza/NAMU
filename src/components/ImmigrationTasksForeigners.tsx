@@ -12,8 +12,8 @@ import { format } from 'date-fns';
 import { ko } from 'date-fns/locale';
 import { useData } from '../contexts/DataContext';
 import { WorkChecklistUploadOcrModal } from './document-ocr/WorkChecklistUploadOcrModal';
-import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus } from '../services/googleApiService';
-import { subscribeUnifiedFiles, getUnifiedFiles } from '../services/unifiedFileService';
+import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus, ensureTaskFolderInDrive } from '../services/googleApiService';
+import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile } from '../services/unifiedFileService';
 import { parseBilingualName } from '../utils/checklistOcrMapper';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 import { syncFromJobSeeker } from '../utils/entitySync';
@@ -656,11 +656,8 @@ export default function ImmigrationTasksForeigners() {
     }
     setDeletingFileId(fileRecord.id || fileRecord.driveFileId);
     try {
-      if (fileRecord.driveFileId) {
-        await trashDriveFile(fileRecord.driveFileId);
-      }
       if (fileRecord.id) {
-        await deleteDoc(doc(db, 'task_files', fileRecord.id));
+        await removeUnifiedFile(fileRecord.id);
       }
       setExistingFiles(prev => prev.filter(f => f.id !== fileRecord.id && f.driveFileId !== fileRecord.driveFileId));
       alert('파일이 휴지통으로 이동되었습니다.');
@@ -698,7 +695,7 @@ export default function ImmigrationTasksForeigners() {
           const q = query(collection(db, 'task_files'), where('managementNo', '==', seeker.managementNo));
           const snap = await getDocs(q);
           for (const d of snap.docs) {
-            await deleteDoc(doc(db, 'task_files', d.id));
+            await removeUnifiedFile(d.id);
           }
         } catch (tfErr) {
           console.warn('Failed to cleanup task_files for job seeker:', tfErr);
@@ -1518,6 +1515,24 @@ export default function ImmigrationTasksForeigners() {
           const taskRef = await addDoc(collection(db, 'tasks'), newTaskData);
           createdTaskId = taskRef.id;
 
+          // Create the task-specific subfolder in Google Drive
+          try {
+            const taskFolderRes = await ensureTaskFolderInDrive({
+              customerId: finalCustomerId,
+              taskId: createdTaskId,
+              serialNumber: createdTaskSerial,
+              taskContent: autoTaskContent,
+              customerName: formData.name,
+            });
+            await updateDoc(doc(db, 'tasks', createdTaskId), {
+              driveFolderId: taskFolderRes.driveFolderId,
+              driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
+              driveFolderName: taskFolderRes.driveFolderName,
+            });
+          } catch (taskFolderErr) {
+            console.error('Failed to create automatic task-specific folder:', taskFolderErr);
+          }
+
           // 알림 생성
           if (staffId) {
             try {
@@ -1664,12 +1679,9 @@ export default function ImmigrationTasksForeigners() {
         });
 
         for (const oldFile of oldFiles) {
-          if (oldFile && oldFile.driveFileId) {
+          if (oldFile && oldFile.id) {
             try {
-              await trashDriveFile(oldFile.driveFileId);
-              if (oldFile.id) {
-                await deleteDoc(doc(db, 'task_files', oldFile.id));
-              }
+              await removeUnifiedFile(oldFile.id);
             } catch (trashErr) {
               console.warn(`Failed to trash previous ${category} file:`, trashErr);
             }
@@ -1692,8 +1704,14 @@ export default function ImmigrationTasksForeigners() {
           targetFolderId
         );
 
+        const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+          category,
+          renamedFile.name,
+          { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: currentTaskId }
+        );
+
         // 4) task_files 메타데이터 저장
-        await addDoc(collection(db, 'task_files'), {
+        await addUnifiedFile({
           customerId: finalCustomerId,
           taskId: currentTaskId,
           managementNo: finalManagementNo,
@@ -1708,7 +1726,12 @@ export default function ImmigrationTasksForeigners() {
           type: renamedFile.type,
           uploadedById: uploaderUid,
           uploadedByName: uploaderName,
-          uploadedAt: nowIso
+          uploadedAt: nowIso,
+          fileScope,
+          scopeKey
+        }, {
+          uid: uploaderUid,
+          displayName: uploaderName
         });
 
         return driveResult;
@@ -1797,7 +1820,13 @@ export default function ImmigrationTasksForeigners() {
               driveFolderInfo.driveFolderId
             );
 
-            await addDoc(collection(db, 'task_files'), {
+            const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+              '기타',
+              renamedFile.name,
+              { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: currentTaskId }
+            );
+
+            await addUnifiedFile({
               customerId: finalCustomerId,
               taskId: currentTaskId,
               managementNo: finalManagementNo,
@@ -1812,7 +1841,12 @@ export default function ImmigrationTasksForeigners() {
               type: renamedFile.type,
               uploadedById: uploaderUid,
               uploadedByName: uploaderName,
-              uploadedAt: nowIso
+              uploadedAt: nowIso,
+              fileScope,
+              scopeKey
+            }, {
+              uid: uploaderUid,
+              displayName: uploaderName
             });
           }
         }
@@ -1836,7 +1870,13 @@ export default function ImmigrationTasksForeigners() {
               commonFolderId
             );
 
-            await addDoc(collection(db, 'task_files'), {
+            const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+              '공통서류',
+              cFile.name,
+              { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: currentTaskId }
+            );
+
+            await addUnifiedFile({
               customerId: finalCustomerId,
               taskId: currentTaskId,
               managementNo: finalManagementNo,
@@ -1851,7 +1891,12 @@ export default function ImmigrationTasksForeigners() {
               type: cFile.type,
               uploadedById: uploaderUid,
               uploadedByName: uploaderName,
-              uploadedAt: nowIso
+              uploadedAt: nowIso,
+              fileScope,
+              scopeKey
+            }, {
+              uid: uploaderUid,
+              displayName: uploaderName
             });
           }
         } catch (cErr) {

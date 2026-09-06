@@ -474,6 +474,8 @@ export interface Task {
   isDeleted?: boolean;
   processingOtherMatters?: string;
   driveFolderId?: string;
+  driveFolderWebViewLink?: string;
+  driveFolderName?: string;
   checklistProgress?: {
     requirements: string[];
     requiredDocuments: string[];

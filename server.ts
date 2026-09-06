@@ -1586,6 +1586,209 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
     }
   });
 
+  // --- Ensure Task Folder Endpoint ---
+  // Structure: NAMU_Uploads/고객문서/{CustomerFolderName}/{SerialNumber}_{TaskContent}
+  app.post("/api/ensure-task-folder", async (req, res) => {
+    console.log("POST /api/ensure-task-folder requested");
+    try {
+      const { customerId, taskId, serialNumber, taskContent, userEmail } = req.body;
+
+      console.log("ensure-task-folder request body:", {
+        customerId,
+        taskId,
+        serialNumber,
+        taskContent,
+        userEmail,
+      });
+
+      if (!customerId || !serialNumber) {
+        return res.status(400).json({ error: "Missing customerId or serialNumber" });
+      }
+
+      const client = getOAuth2Client();
+      const drive = google.drive({ version: "v3", auth: client });
+      const db = getAdminDb();
+
+      // 1. Fetch customer from Firestore using customerId to get verified customer data and driveFolderId
+      let customerDriveFolderId: string | null = null;
+      let custData: any = {};
+
+      if (db) {
+        try {
+          const custDocRef = db.collection("customers").doc(customerId);
+          const custDocSnap = await custDocRef.get();
+          if (custDocSnap.exists) {
+            custData = custDocSnap.data() || {};
+            customerDriveFolderId = custData.driveFolderId || null;
+          }
+        } catch (dbErr) {
+          console.error("Failed to fetch customer from Firestore in ensure-task-folder:", dbErr);
+        }
+      }
+
+      const mergedCustomerData = {
+        ...custData,
+        ...req.body,
+      };
+
+      // 2. Ensure customer parent folder (NAMU_Uploads/고객문서/{CustomerFolderName})
+      const rootFolder = await getFolderId(
+        drive,
+        null,
+        "NAMU_Uploads",
+        userEmail,
+      );
+      const customerDocsFolder = await getFolderId(
+        drive,
+        rootFolder,
+        "고객문서",
+        userEmail,
+      );
+
+      const customerFolderName = buildCustomerFolderName(mergedCustomerData);
+
+      // If customer document does not have driveFolderId or needs creation/lookup
+      if (!customerDriveFolderId) {
+        const searchCustomerFolderRes = await drive.files.list({
+          q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName.replace(/'/g, "\\'")}' and '${customerDocsFolder}' in parents and trashed=false`,
+          fields: "files(id)",
+          includeItemsFromAllDrives: true,
+          supportsAllDrives: true,
+          corpora: "allDrives",
+        });
+
+        if (searchCustomerFolderRes.data.files && searchCustomerFolderRes.data.files.length > 0) {
+          customerDriveFolderId = searchCustomerFolderRes.data.files[0].id!;
+        } else {
+          const newCustFolder = await drive.files.create({
+            requestBody: {
+              name: customerFolderName,
+              mimeType: "application/vnd.google-apps.folder",
+              parents: [customerDocsFolder],
+            },
+            fields: "id",
+          });
+          customerDriveFolderId = newCustFolder.data.id!;
+        }
+
+        // Save customer driveFolderId to Firestore
+        if (db && customerDriveFolderId) {
+          try {
+            await db.collection("customers").doc(customerId).set({
+              driveFolderId: customerDriveFolderId,
+            }, { merge: true });
+          } catch (dbErr) {
+            console.error("Failed to update customer driveFolderId:", dbErr);
+          }
+        }
+      }
+
+      // 3. Ensure Task Folder: "{serialNumber}_{taskContent}" or just "{serialNumber}"
+      const rawFolderName = taskContent ? `${serialNumber}_${taskContent}` : serialNumber;
+      
+      // Sanitize folder name by replacing / \ ? * : < > | with _ and trimming
+      const cleanFolderName = rawFolderName
+        .replace(/[\/\\?*:<>|]/g, "_")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      let taskFolderId: string | null = null;
+      let taskFolderWebViewLink: string | null = null;
+
+      // Check if folder already exists in Drive under customer folder (Idempotency / avoid duplicates)
+      const searchTaskFolderRes = await drive.files.list({
+        q: `mimeType='application/vnd.google-apps.folder' and name='${cleanFolderName.replace(/'/g, "\\'")}' and '${customerDriveFolderId}' in parents and trashed=false`,
+        fields: "files(id, name, webViewLink)",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        corpora: "allDrives",
+      });
+
+      if (searchTaskFolderRes.data.files && searchTaskFolderRes.data.files.length > 0) {
+        taskFolderId = searchTaskFolderRes.data.files[0].id!;
+        taskFolderWebViewLink = searchTaskFolderRes.data.files[0].webViewLink || `https://drive.google.com/drive/folders/${taskFolderId}`;
+      } else {
+        const createdFolder = await drive.files.create({
+          requestBody: {
+            name: cleanFolderName,
+            mimeType: "application/vnd.google-apps.folder",
+            parents: [customerDriveFolderId],
+          },
+          fields: "id, name, webViewLink",
+        });
+        taskFolderId = createdFolder.data.id!;
+        taskFolderWebViewLink = createdFolder.data.webViewLink || `https://drive.google.com/drive/folders/${taskFolderId}`;
+
+        if (userEmail && taskFolderId) {
+          try {
+            await drive.permissions.create({
+              fileId: taskFolderId,
+              requestBody: { role: "writer", type: "user", emailAddress: userEmail },
+            });
+          } catch (e) {}
+        }
+      }
+
+      // 4. Update task document directly in Firestore if taskId is provided
+      if (db && taskId && taskFolderId) {
+        try {
+          await db.collection("tasks").doc(taskId).set({
+            driveFolderId: taskFolderId,
+            driveFolderWebViewLink: taskFolderWebViewLink || `https://drive.google.com/drive/folders/${taskFolderId}`,
+            driveFolderName: cleanFolderName,
+          }, { merge: true });
+          console.log(`Successfully saved task drive folder to tasks/${taskId}`);
+        } catch (dbErr) {
+          console.error("Failed to update tasks collection driveFolderId:", dbErr);
+        }
+      }
+
+      res.json({
+        success: true,
+        serialNumber,
+        customerId,
+        taskId: taskId || null,
+        driveFolderId: taskFolderId,
+        driveFolderName: cleanFolderName,
+        driveFolderWebViewLink: taskFolderWebViewLink || `https://drive.google.com/drive/folders/${taskFolderId}`,
+      });
+    } catch (error: any) {
+      console.error("Critical error in ensure-task-folder:", error);
+      const message =
+        error.response?.data?.error?.message ||
+        error.message ||
+        "Unknown Drive error";
+      res.status(error.response?.status || 500).json({ error: message });
+    }
+  });
+
+  // --- Move Drive File Endpoint ---
+  app.post("/api/move-drive-file", async (req, res) => {
+    try {
+      const { fileId, addParents, removeParents } = req.body;
+      if (!fileId || !addParents) {
+        return res.status(400).json({ error: "Missing fileId or addParents" });
+      }
+      const client = getOAuth2Client();
+      const drive = google.drive({ version: "v3", auth: client });
+      
+      const updateParams: any = {
+        fileId,
+        addParents,
+        fields: "id, parents",
+      };
+      if (removeParents) {
+        updateParams.removeParents = removeParents;
+      }
+      
+      const response = await drive.files.update(updateParams);
+      res.json({ success: true, file: response.data });
+    } catch (error: any) {
+      console.error("Failed to move drive file:", error);
+      res.status(500).json({ error: error.message || "Failed to move file" });
+    }
+  });
+
   app.get("/api/templates", async (req, res) => {
     try {
       const client = getOAuth2Client();

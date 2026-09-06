@@ -1,6 +1,6 @@
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
-import { subscribeUnifiedFiles } from "../services/unifiedFileService";
+import { subscribeUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference } from "../services/unifiedFileService";
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { ResidenceCardUploadModal } from "./document-ocr/ResidenceCardUploadModal";
@@ -15,6 +15,8 @@ import {
   renameDriveFolder,
   renameDriveFile,
   ensureCustomerFolder,
+  ensureTaskFolderInDrive,
+  moveDriveFile,
 } from "../services/googleApiService";
 import {
   collection,
@@ -1623,22 +1625,7 @@ export default function TaskList({
     setIsDeleting(true);
     try {
       if (fileId) {
-        // Fetch file details to get Drive ID
-        const fileDoc = await getDoc(doc(db, "task_files", fileId));
-        if (fileDoc.exists()) {
-          const fileData = fileDoc.data();
-          if (fileData.driveFileId) {
-            try {
-              await trashDriveFile(fileData.driveFileId);
-            } catch (driveErr) {
-              console.error(
-                "Failed to move file to trash in Drive, but deleting from record anyway:",
-                driveErr,
-              );
-            }
-          }
-        }
-        await deleteDoc(doc(db, "task_files", fileId));
+        await removeUnifiedFile(fileId);
         setToast({ message: "파일이 삭제되었습니다.", type: "success" });
       } else if (index !== undefined) {
         const fileToDel = pendingFiles[index];
@@ -1965,87 +1952,25 @@ export default function TaskList({
     documentSide?: "front" | "back",
     documentGroupId?: string
   ): Promise<string | null> => {
-    try {
-      const newDocRef = doc(collection(db, "customer_documents"));
-
-      const resultId = await runTransaction(db, async (transaction) => {
-        const docQuery = query(
-          collection(db, "customer_documents"),
-          where("customerId", "==", customerId),
-          where("documentType", "==", documentType)
-        );
-        const snap = await getDocs(docQuery);
-
-        let maxVersion = 0;
-        let lastDocId = "";
-
-        for (const docSnap of snap.docs) {
-          const transSnap = await transaction.get(docSnap.ref);
-          if (transSnap.exists()) {
-            const data = transSnap.data();
-            if (documentGroupId && data.documentGroupId === documentGroupId) {
-              continue;
-            }
-            if (data.version && data.version > maxVersion) {
-              maxVersion = data.version;
-            }
-            if (data.isCurrent) {
-              lastDocId = docSnap.id;
-              transaction.update(docSnap.ref, { 
-                isCurrent: false,
-                status: "archived" 
-              });
-            }
-          }
-        }
-
-        const nextVersion = maxVersion + 1;
-        const now = new Date().toISOString();
-
-        const newDocData: any = {
-          id: newDocRef.id,
-          customerId,
-          documentType,
-          fileName,
-          driveFileId,
-          webViewLink,
-          size,
-          mimeType,
-          version: nextVersion,
-          isCurrent: true,
-          status: "active",
-          uploadedById: profile.uid,
-          uploadedByName: profile.displayName,
-          uploadedAt: now,
-          ocrData: null,
-          ocrStatus: null,
-          ocrConfidence: null,
-          documentExpiryDate: null,
-          lastUsedTaskId: selectedTask?.id || null,
-          lastUsedAt: now,
-        };
-
-        if (documentSide) {
-          newDocData.documentSide = documentSide;
-        }
-        if (documentGroupId) {
-          newDocData.documentGroupId = documentGroupId;
-        }
-
-        if (lastDocId) {
-          newDocData.replacedDocumentId = lastDocId;
-        }
-
-        transaction.set(newDocRef, newDocData);
-        return newDocRef.id;
-      });
-
-      console.log(`Archived customer document: ${documentType} created with id ${resultId}`);
-      return resultId;
-    } catch (err) {
-      console.error("Failed to archive customer document inside transaction:", err);
-      return null;
+    let category = "기타";
+    if (documentType === "profile_image") category = "프로필사진";
+    else if (documentType === "passport") category = "여권";
+    else if (documentType === "alien_registration_card") {
+      category = documentSide === "front" ? "외국인등록증_앞면" : (documentSide === "back" ? "외국인등록증_뒷면" : "외국인등록증");
     }
+
+    return await syncCustomerDocumentReference(
+      customerId,
+      category,
+      fileName,
+      driveFileId,
+      webViewLink,
+      size,
+      mimeType,
+      profile.uid,
+      profile.displayName,
+      selectedTask?.id
+    );
   };
 
   const handleSetRepresentativeDoc = async (docId: string, type: "passport" | "alien_registration_card" | "profile_image") => {
@@ -2547,6 +2472,64 @@ export default function TaskList({
         type: file.type,
       });
 
+      let targetFolderId: string | undefined = undefined;
+
+      if (selectedTask) {
+        const customerIdVal = selectedTask.customerId || formData.customerId || "";
+        const jobSeekerIdVal = selectedTask.jobSeekerId || (selectedTask as any).foreignJobSeekerId || formData.jobSeekerId || (formData as any).foreignJobSeekerId || "";
+        const categoryVal = docName || "기타";
+        const { fileScope } = getUploadFileScopeAndKey(
+          categoryVal,
+          uploadFileObj.name,
+          { customerId: customerIdVal, jobSeekerId: jobSeekerIdVal, taskId: selectedTask.id }
+        );
+
+        if (fileScope === "CUSTOMER") {
+          try {
+            const folderResult = await ensureCustomerFolder(customerIdVal, formData.customerName || "알수없음");
+            const lowerName = uploadFileObj.name.toLowerCase();
+            if (lowerName.includes("여권") || lowerName.includes("passport")) {
+              targetFolderId = folderResult.subfolders.passport;
+            } else if (lowerName.includes("등록증") || lowerName.includes("arc") || lowerName.includes("외국인")) {
+              targetFolderId = folderResult.subfolders.alien_registration_card;
+            } else if (lowerName.includes("사진") || lowerName.includes("photo") || lowerName.includes("프로필")) {
+              targetFolderId = folderResult.subfolders.common;
+            } else {
+              targetFolderId = folderResult.subfolders.common || folderResult.subfolders.etc;
+            }
+          } catch (err) {
+            console.error("Failed to ensure customer folder for customer scope file:", err);
+          }
+        } else if (fileScope === "TASK") {
+          if (selectedTask.driveFolderId) {
+            targetFolderId = selectedTask.driveFolderId;
+          } else {
+            try {
+              const taskFolderRes = await ensureTaskFolderInDrive({
+                customerId: customerIdVal,
+                taskId: selectedTask.id,
+                serialNumber: selectedTask.serialNumber,
+                taskContent: selectedTask.taskContent || "",
+                customerName: formData.customerName || "",
+              });
+              targetFolderId = taskFolderRes.driveFolderId;
+              
+              // Save it in Firestore and local selectedTask
+              await updateDoc(doc(db, "tasks", selectedTask.id), {
+                driveFolderId: taskFolderRes.driveFolderId,
+                driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
+                driveFolderName: taskFolderRes.driveFolderName,
+              });
+              selectedTask.driveFolderId = taskFolderRes.driveFolderId;
+              selectedTask.driveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
+              selectedTask.driveFolderName = taskFolderRes.driveFolderName;
+            } catch (folderErr) {
+              console.error("Failed to create task folder during upload:", folderErr);
+            }
+          }
+        }
+      }
+
       const driveFile = await uploadFileToDrive(
         uploadFileObj,
         "업무 제출서류",
@@ -2556,6 +2539,7 @@ export default function TaskList({
         },
         abortController.signal,
         finalSubfolder,
+        targetFolderId,
       );
 
       if (driveFile.folderId) {
@@ -2563,30 +2547,40 @@ export default function TaskList({
       }
 
       if (selectedTask) {
-        if (!selectedTask.driveFolderId && driveFile.folderId) {
+        if (!selectedTask.driveFolderId && driveFile.folderId && !targetFolderId) {
+          // If task didn't have folder but driveFile returned a folderId and we didn't specify targetFolderId
           await updateDoc(doc(db, "tasks", selectedTask.id), {
             driveFolderId: driveFile.folderId,
           });
+          selectedTask.driveFolderId = driveFile.folderId;
         }
 
-        await addDoc(collection(db, "task_files"), {
+        const customerIdVal = selectedTask.customerId || formData.customerId || "";
+        const jobSeekerIdVal = selectedTask.jobSeekerId || (selectedTask as any).foreignJobSeekerId || formData.jobSeekerId || (formData as any).foreignJobSeekerId || "";
+
+        await addUnifiedFile({
           taskId: selectedTask.id,
-          customerId: selectedTask.customerId || formData.customerId || "",
-          jobSeekerId: selectedTask.jobSeekerId || (selectedTask as any).foreignJobSeekerId || formData.jobSeekerId || (formData as any).foreignJobSeekerId || "",
+          customerId: customerIdVal,
+          jobSeekerId: jobSeekerIdVal,
           managementNo: selectedTask.managementNo || formData.managementNo || "",
           name: uploadFileObj.name,
           size: uploadFileObj.size,
           type: uploadFileObj.type,
           data: driveFile.webViewLink,
           driveFileId: driveFile.id,
-          driveFolderId: driveFile.folderId || "",
+          driveFolderId: targetFolderId || driveFile.folderId || "",
           webViewLink: driveFile.webViewLink,
+          category: docName || "기타",
           uploadedById: profile.uid,
           uploadedByName: profile.displayName,
           uploadedAt: new Date().toISOString(),
+        }, {
+          uid: profile.uid,
+          displayName: profile.displayName
         });
+
         setToast({
-          message: "현재 업무에만 파일이 등록되었습니다.",
+          message: "파일이 등록되었습니다.",
           type: "success",
         });
       } else {
@@ -2838,15 +2832,12 @@ export default function TaskList({
           formData.type || "출입국(VISA)",
         );
 
-        // Find driveFolderId from pending files if any
-        const folderId =
-          pendingFiles.find((f) => f.driveFolderId)?.driveFolderId ||
-          currentDriveFolderId;
-
         const finalFormData = {
           ...formData,
           serialNumber: actualSerialNumber,
-          driveFolderId: folderId || null,
+          driveFolderId: null,
+          driveFolderWebViewLink: "",
+          driveFolderName: "",
           createdAt: new Date().toISOString(),
           linkedDocuments: Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
         };
@@ -2861,25 +2852,91 @@ export default function TaskList({
           handleFirestoreError(err, OperationType.CREATE, "tasks");
         }
 
+        // Create the task-specific subfolder in Google Drive
+        let taskDriveFolderId = "";
+        let taskDriveFolderWebViewLink = "";
+        let taskDriveFolderName = "";
+
+        if (taskId) {
+          try {
+            const taskFolderRes = await ensureTaskFolderInDrive({
+              customerId: formData.customerId || "",
+              taskId,
+              serialNumber: actualSerialNumber,
+              taskContent: formData.taskContent || "",
+              customerName: formData.customerName || "",
+            });
+            taskDriveFolderId = taskFolderRes.driveFolderId;
+            taskDriveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
+            taskDriveFolderName = taskFolderRes.driveFolderName;
+
+            // Update the task doc with the newly created drive folder info
+            await updateDoc(doc(db, "tasks", taskId), {
+              driveFolderId: taskDriveFolderId,
+              driveFolderWebViewLink: taskDriveFolderWebViewLink,
+              driveFolderName: taskDriveFolderName,
+            });
+          } catch (folderErr) {
+            console.error("Failed to create task-specific subfolder:", folderErr);
+          }
+        }
+
         // Upload pending files metadata to Firestore
         console.log("DEBUG: taskId=", taskId, "pendingFiles=", pendingFiles);
         for (const file of pendingFiles) {
           try {
-            await addDoc(collection(db, "task_files"), {
+            const customerIdVal = formData.customerId || "";
+            const jobSeekerIdVal = formData.jobSeekerId || (formData as any).foreignJobSeekerId || "";
+            const categoryVal = (file as any).category || "기타";
+            const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+              categoryVal,
+              file.name,
+              { customerId: customerIdVal, jobSeekerId: jobSeekerIdVal, taskId }
+            );
+
+            let finalFileDriveFolderId = file.driveFolderId || "";
+            let finalFileWebViewLink = file.webViewLink || "";
+
+            // If the file is TASK scope, move it to the task folder!
+            if (fileScope === "TASK" && taskDriveFolderId && file.driveFileId) {
+              try {
+                const moveRes = await moveDriveFile(
+                  file.driveFileId,
+                  taskDriveFolderId,
+                  file.driveFolderId || undefined
+                );
+                if (moveRes.success) {
+                  finalFileDriveFolderId = taskDriveFolderId;
+                  if (moveRes.file?.webViewLink) {
+                    finalFileWebViewLink = moveRes.file.webViewLink;
+                  }
+                }
+              } catch (moveErr) {
+                console.error(`Failed to move pending file ${file.name} to task folder:`, moveErr);
+              }
+            }
+
+            await addUnifiedFile({
               taskId,
-              customerId: formData.customerId || "",
-              jobSeekerId: formData.jobSeekerId || (formData as any).foreignJobSeekerId || "",
+              customerId: customerIdVal,
+              jobSeekerId: jobSeekerIdVal,
               managementNo: formData.managementNo || "",
               name: file.name,
               size: file.size,
               type: file.type,
-              data: file.webViewLink || file.data, // Prefer webViewLink if available
+              data: finalFileWebViewLink || file.data, // Prefer webViewLink if available
               driveFileId: file.driveFileId,
-              driveFolderId: file.driveFolderId || "",
-              webViewLink: file.webViewLink || "",
+              driveFolderId: finalFileDriveFolderId,
+              webViewLink: finalFileWebViewLink || "",
+              category: categoryVal,
               uploadedById: profile.uid,
               uploadedByName: profile.displayName,
               uploadedAt: new Date().toISOString(),
+              fileScope,
+              scopeKey,
+            }, {
+              uid: profile.uid,
+              displayName: profile.displayName
             });
             console.log("DEBUG: File saved success:", file.name);
           } catch (err) {
@@ -3087,10 +3144,13 @@ export default function TaskList({
               
               if (driveFile.id && taskId) {
                 // Save to task_files
-                await addDoc(collection(db, "task_files"), {
+                const customerIdVal = formData.customerId || "";
+                const jobSeekerIdVal = formData.jobSeekerId || (formData as any).foreignJobSeekerId || "";
+
+                await addUnifiedFile({
                   taskId,
-                  customerId: formData.customerId || "",
-                  jobSeekerId: formData.jobSeekerId || (formData as any).foreignJobSeekerId || "",
+                  customerId: customerIdVal,
+                  jobSeekerId: jobSeekerIdVal,
                   managementNo: formData.managementNo || "",
                   name: uploadFileObj.name,
                   size: uploadFileObj.size,
@@ -3099,9 +3159,13 @@ export default function TaskList({
                   driveFileId: driveFile.id,
                   driveFolderId: driveFile.folderId || "",
                   webViewLink: driveFile.webViewLink || "",
+                  category: "체크리스트",
                   uploadedById: profile.uid,
                   uploadedByName: profile.displayName,
                   uploadedAt: new Date().toISOString(),
+                }, {
+                  uid: profile.uid,
+                  displayName: profile.displayName
                 });
               }
             } catch (err) {
@@ -3223,7 +3287,7 @@ export default function TaskList({
           try {
             const tfSnap = await getDocs(query(collection(db, "task_files"), where("taskId", "==", id)));
             for (const tfDoc of tfSnap.docs) {
-              await deleteDoc(doc(db, "task_files", tfDoc.id));
+              await removeUnifiedFile(tfDoc.id);
             }
           } catch (tfErr) {
             console.warn("[TaskList] Error deleting task_files in fallback:", tfErr);

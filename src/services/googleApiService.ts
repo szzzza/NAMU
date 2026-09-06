@@ -673,5 +673,64 @@ export const trashDriveFile = async (fileId: string): Promise<boolean> => {
   }
 };
 
+export interface EnsureTaskFolderResult {
+  success: boolean;
+  serialNumber: string;
+  customerId: string;
+  taskId: string | null;
+  driveFolderId: string;
+  driveFolderName: string;
+  driveFolderWebViewLink: string;
+}
+
+export const ensureTaskFolderInDrive = async (params: {
+  customerId: string;
+  taskId?: string;
+  serialNumber: string;
+  taskContent?: string;
+  customerName?: string;
+}): Promise<EnsureTaskFolderResult> => {
+  try {
+    const res = await fetch('/api/ensure-task-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        ...params,
+        userEmail: auth.currentUser?.email,
+      }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || '업무 전용 드라이브 폴더 생성에 실패했습니다.');
+    }
+    return await res.json();
+  } catch (error: any) {
+    console.error('ensureTaskFolderInDrive failed:', error);
+    throw new Error(error.message || '업무 폴더 생성 중 오류가 발생했습니다.');
+  }
+};
+
+export const moveDriveFile = async (
+  fileId: string,
+  addParents: string,
+  removeParents?: string
+): Promise<{ success: boolean; file: any }> => {
+  try {
+    const res = await fetch('/api/move-drive-file', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fileId, addParents, removeParents }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || '파일 이동에 실패했습니다.');
+    }
+    return await res.json();
+  } catch (error: any) {
+    console.error('moveDriveFile failed:', error);
+    throw new Error(error.message || '파일 이동 중 오류가 발생했습니다.');
+  }
+};
+
 
 

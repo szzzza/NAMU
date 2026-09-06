@@ -1,5 +1,5 @@
 import { db } from '../firebase';
-import { collection, query, where, getDocs, doc, getDoc, addDoc, deleteDoc, onSnapshot } from 'firebase/firestore';
+import { collection, query, where, getDocs, doc, getDoc, addDoc, deleteDoc, onSnapshot, updateDoc, writeBatch, setDoc } from 'firebase/firestore';
 import { trashDriveFile } from './googleApiService';
 
 export interface UnifiedFileRecord {
@@ -20,6 +20,8 @@ export interface UnifiedFileRecord {
   uploadedById?: string;
   uploadedByName?: string;
   uploadedAt?: string;
+  fileScope?: 'CUSTOMER' | 'JOB_SEEKER' | 'TASK';
+  scopeKey?: string;
   [key: string]: any;
 }
 
@@ -42,6 +44,8 @@ export interface UnifiedFilePayload {
   uploadedById?: string;
   uploadedByName?: string;
   uploadedAt?: string;
+  fileScope?: 'CUSTOMER' | 'JOB_SEEKER' | 'TASK';
+  scopeKey?: string;
   // Link hints
   customerId?: string;
   jobSeekerId?: string;
@@ -50,6 +54,83 @@ export interface UnifiedFilePayload {
   managementNo?: string;
   customerName?: string;
   registrationNumber?: string;
+}
+
+/**
+ * Centrally determines the standard fileScope and scopeKey based on file properties and entity links.
+ */
+export function getUploadFileScopeAndKey(
+  category: string,
+  fileName: string,
+  links: { customerId?: string; jobSeekerId?: string; taskId?: string }
+): { fileScope: 'CUSTOMER' | 'JOB_SEEKER' | 'TASK'; scopeKey: string } {
+  const cat = (category || '').trim();
+  const name = (fileName || '').trim();
+  const customerId = (links.customerId || '').trim();
+  const jobSeekerId = (links.jobSeekerId || '').trim();
+  const taskId = (links.taskId || '').trim();
+
+  // 1. CUSTOMER Scope: 프로필사진, 여권, 외국인등록증(앞/뒷면 포함), 공통서류 등
+  const isCustomerCategory = [
+    '프로필사진',
+    '여권',
+    '외국인등록증',
+    '외국인등록증_앞면',
+    '외국인등록증_뒷면',
+    '공통서류'
+  ].includes(cat) || name.includes('여권') || name.includes('외국인등록증') || name.includes('프로필사진');
+
+  if (isCustomerCategory && customerId) {
+    return {
+      fileScope: 'CUSTOMER',
+      scopeKey: `CUSTOMER:${customerId}`
+    };
+  }
+
+  // 2. JOB_SEEKER Scope: 체크리스트, 구직체크리스트, 이력서, 자기소개서, 자격증 등
+  const isJobSeekerCategory = [
+    '체크리스트',
+    '구직체크리스트',
+    '이력서',
+    '자기소개서',
+    '자격증',
+    '추가첨부파일'
+  ].includes(cat) || name.includes('체크리스트') || name.includes('이력서') || name.includes('자기소개서') || name.includes('자격증');
+
+  if (isJobSeekerCategory && jobSeekerId) {
+    return {
+      fileScope: 'JOB_SEEKER',
+      scopeKey: `JOB_SEEKER:${jobSeekerId}`
+    };
+  }
+
+  // 3. TASK Scope: 특정 업무에 종속되는 계약서, 영수증, 신청서, 접수증 등 및 기타 업무관리 첨부파일
+  if (taskId) {
+    return {
+      fileScope: 'TASK',
+      scopeKey: `TASK:${taskId}`
+    };
+  }
+
+  // Fallbacks if preferred entity references are absent
+  if (jobSeekerId) {
+    return {
+      fileScope: 'JOB_SEEKER',
+      scopeKey: `JOB_SEEKER:${jobSeekerId}`
+    };
+  }
+
+  if (customerId) {
+    return {
+      fileScope: 'CUSTOMER',
+      scopeKey: `CUSTOMER:${customerId}`
+    };
+  }
+
+  return {
+    fileScope: 'TASK',
+    scopeKey: `TASK:${taskId || 'unknown'}`
+  };
 }
 
 /**
@@ -206,6 +287,16 @@ export async function createUnifiedFileRecord(payload: UnifiedFilePayload) {
     registrationNumber: payload.registrationNumber
   });
 
+  const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+    payload.category || '기타',
+    payload.name || '',
+    {
+      customerId: resolvedLinks.customerId,
+      jobSeekerId: resolvedLinks.jobSeekerId,
+      taskId: resolvedLinks.taskId
+    }
+  );
+
   const record = {
     customerId: resolvedLinks.customerId,
     jobSeekerId: resolvedLinks.jobSeekerId, // Unified key name
@@ -221,7 +312,9 @@ export async function createUnifiedFileRecord(payload: UnifiedFilePayload) {
     category: payload.category || '기타',
     uploadedById: payload.uploadedById || '',
     uploadedByName: payload.uploadedByName || '',
-    uploadedAt: payload.uploadedAt || new Date().toISOString()
+    uploadedAt: payload.uploadedAt || new Date().toISOString(),
+    fileScope: payload.fileScope || fileScope,
+    scopeKey: payload.scopeKey || scopeKey
   };
 
   const docRef = await addDoc(collection(db, 'task_files'), record);
@@ -258,9 +351,366 @@ export async function trashUnifiedFile(fileId: string, driveFileId?: string) {
 }
 
 /**
+ * Synchronizes customer_documents reference and manages versions & linkedDocuments in tasks.
+ */
+export async function syncCustomerDocumentReference(
+  customerId: string,
+  category: string,
+  fileName: string,
+  driveFileId: string,
+  webViewLink: string,
+  size: number,
+  mimeType: string,
+  uploadedById: string,
+  uploadedByName: string,
+  taskId?: string
+): Promise<string | null> {
+  const cat = (category || '').trim();
+  const name = (fileName || '').trim();
+
+  let documentType: 'passport' | 'alien_registration_card' | 'profile_image' | null = null;
+  if (cat === '프로필사진' || name.includes('프로필사진')) {
+    documentType = 'profile_image';
+  } else if (cat === '여권' || name.includes('여권')) {
+    documentType = 'passport';
+  } else if (['외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '외국인등록증'].includes(cat) || name.includes('외국인등록증')) {
+    documentType = 'alien_registration_card';
+  }
+
+  if (!documentType) return null;
+
+  try {
+    let documentSide: 'front' | 'back' | undefined = undefined;
+    if (cat === '외국인등록증_앞면') documentSide = 'front';
+    if (cat === '외국인등록증_뒷면') documentSide = 'back';
+
+    const q = query(
+      collection(db, 'customer_documents'),
+      where('customerId', '==', customerId),
+      where('documentType', '==', documentType)
+    );
+    const snap = await getDocs(q);
+
+    let maxVersion = 0;
+    const batch = writeBatch(db);
+
+    for (const docSnap of snap.docs) {
+      const data = docSnap.data();
+      if (data.version && data.version > maxVersion) {
+        maxVersion = data.version;
+      }
+      if (data.isCurrent) {
+        batch.update(docSnap.ref, {
+          isCurrent: false,
+          status: 'archived'
+        });
+      }
+    }
+
+    const nextVersion = maxVersion + 1;
+    const now = new Date().toISOString();
+    const newDocRef = doc(collection(db, 'customer_documents'));
+
+    const newDocData: any = {
+      id: newDocRef.id,
+      customerId,
+      documentType,
+      fileName,
+      driveFileId,
+      webViewLink,
+      size,
+      mimeType,
+      version: nextVersion,
+      isCurrent: true,
+      status: 'active',
+      uploadedById,
+      uploadedByName,
+      uploadedAt: now,
+      ocrData: null,
+      ocrStatus: null,
+      ocrConfidence: null,
+      documentExpiryDate: null,
+      lastUsedTaskId: taskId || null,
+      lastUsedAt: now,
+    };
+
+    if (documentSide) {
+      newDocData.documentSide = documentSide;
+    }
+
+    batch.set(newDocRef, newDocData);
+    await batch.commit();
+
+    console.log(`syncCustomerDocumentReference: Created new customer_documents version ${nextVersion} (id: ${newDocRef.id})`);
+
+    // Update tasks linkedDocuments referencing the old versions
+    const tasksQuery = query(collection(db, 'tasks'), where('customerId', '==', customerId));
+    const tasksSnap = await getDocs(tasksQuery);
+
+    for (const taskDoc of tasksSnap.docs) {
+      const taskData = taskDoc.data();
+      const linkedDocs = taskData.linkedDocuments || {};
+
+      // Only update if they already linked it or if we want to ensure any active task for this customer links to the newest
+      // Since requirement is "tasks.linkedDocuments가 해당 공통서류를 참조 중이면 새 최신 버전으로 갱신", we check if that type exists
+      if (linkedDocs[documentType]) {
+        const updatedLinked = {
+          ...linkedDocs,
+          [documentType]: {
+            customerDocumentId: newDocRef.id,
+            version: nextVersion,
+            linkedAt: now
+          }
+        };
+        await updateDoc(taskDoc.ref, { linkedDocuments: updatedLinked });
+        console.log(`syncCustomerDocumentReference: Updated linkedDocuments.${documentType} in task ${taskDoc.id} to new version ${nextVersion}`);
+      }
+    }
+
+    return newDocRef.id;
+  } catch (error) {
+    console.error('syncCustomerDocumentReference error:', error);
+    return null;
+  }
+}
+
+/**
+ * Standardized CUD: Add a unified file record, preventing duplicate driveFileIds and handling CUSTOMER scope syncing.
+ */
+export async function addUnifiedFile(
+  payload: UnifiedFilePayload,
+  updaterProfile: { uid: string; displayName: string }
+): Promise<UnifiedFileRecord> {
+  // Check if file with same driveFileId already exists in task_files (Duplication prevention)
+  if (payload.driveFileId) {
+    const qDup = query(collection(db, 'task_files'), where('driveFileId', '==', payload.driveFileId));
+    const snapDup = await getDocs(qDup);
+    if (!snapDup.empty) {
+      console.log(`addUnifiedFile: Found existing task_files record for driveFileId ${payload.driveFileId}, returning it.`);
+      const existingDoc = snapDup.docs[0];
+      return { id: existingDoc.id, ...(existingDoc.data() as any) } as UnifiedFileRecord;
+    }
+  }
+
+  const resolvedLinks = await resolveFileEntityLinks({
+    customerId: payload.customerId,
+    jobSeekerId: payload.jobSeekerId || payload.foreignJobSeekerId,
+    taskId: payload.taskId,
+    managementNo: payload.managementNo,
+    customerName: payload.customerName,
+    registrationNumber: payload.registrationNumber
+  });
+
+  const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+    payload.category || '기타',
+    payload.name || '',
+    {
+      customerId: resolvedLinks.customerId,
+      jobSeekerId: resolvedLinks.jobSeekerId,
+      taskId: resolvedLinks.taskId
+    }
+  );
+
+  const recordPayload: any = {
+    customerId: resolvedLinks.customerId || '',
+    jobSeekerId: resolvedLinks.jobSeekerId || '',
+    taskId: resolvedLinks.taskId || '',
+    managementNo: resolvedLinks.managementNo || '',
+    name: payload.name,
+    size: payload.size || 0,
+    type: payload.type || 'application/octet-stream',
+    data: payload.data || payload.webViewLink || '',
+    driveFileId: payload.driveFileId || '',
+    driveFolderId: payload.driveFolderId || '',
+    webViewLink: payload.webViewLink || '',
+    category: payload.category || '기타',
+    uploadedById: updaterProfile.uid || payload.uploadedById || '',
+    uploadedByName: updaterProfile.displayName || payload.uploadedByName || '',
+    uploadedAt: payload.uploadedAt || new Date().toISOString(),
+    fileScope: payload.fileScope || fileScope,
+    scopeKey: payload.scopeKey || scopeKey
+  };
+
+  const docRef = await addDoc(collection(db, 'task_files'), recordPayload);
+  const createdRecord = { id: docRef.id, ...recordPayload };
+
+  // If fileScope is CUSTOMER, sync it to customer_documents
+  if (createdRecord.fileScope === 'CUSTOMER' && createdRecord.customerId) {
+    await syncCustomerDocumentReference(
+      createdRecord.customerId,
+      createdRecord.category || '기타',
+      createdRecord.name,
+      createdRecord.driveFileId,
+      createdRecord.webViewLink,
+      createdRecord.size,
+      createdRecord.type,
+      updaterProfile.uid,
+      updaterProfile.displayName,
+      createdRecord.taskId
+    );
+  }
+
+  return createdRecord;
+}
+
+/**
+ * Standardized CUD: Deletes file from Google Drive (trash) and cleans up database references.
+ */
+export async function removeUnifiedFile(
+  fileId: string
+): Promise<boolean> {
+  try {
+    const fileDocRef = doc(db, 'task_files', fileId);
+    const fileDocSnap = await getDoc(fileDocRef);
+    if (!fileDocSnap.exists()) {
+      console.warn(`removeUnifiedFile: File record ${fileId} not found.`);
+      return false;
+    }
+
+    const fileData = fileDocSnap.data();
+    const driveFileId = fileData.driveFileId;
+    const customerId = fileData.customerId;
+    const fileScope = fileData.fileScope;
+
+    // 1. Trash Google Drive file
+    if (driveFileId) {
+      try {
+        await trashDriveFile(driveFileId);
+      } catch (e) {
+        console.error(`removeUnifiedFile: Failed to trash file ${driveFileId} on Google Drive`, e);
+      }
+    }
+
+    // 2. Delete the task_files record
+    await deleteDoc(fileDocRef);
+
+    // 3. Clean up customer_documents if this is a CUSTOMER file
+    if (fileScope === 'CUSTOMER' && driveFileId && customerId) {
+      const qDocs = query(
+        collection(db, 'customer_documents'),
+        where('customerId', '==', customerId),
+        where('driveFileId', '==', driveFileId)
+      );
+      const docsSnap = await getDocs(qDocs);
+
+      for (const docSnap of docsSnap.docs) {
+        const docData = docSnap.data();
+        const documentType = docData.documentType;
+        const isCurrent = docData.isCurrent;
+
+        // Delete the matching customer_documents record
+        await deleteDoc(docSnap.ref);
+        console.log(`removeUnifiedFile: Deleted customer_documents record ${docSnap.id}`);
+
+        // If it was the current document, promote the next available version
+        if (isCurrent && documentType) {
+          const qOthers = query(
+            collection(db, 'customer_documents'),
+            where('customerId', '==', customerId),
+            where('documentType', '==', documentType)
+          );
+          const othersSnap = await getDocs(qOthers);
+
+          let candidateDoc: any = null;
+          let maxVersion = 0;
+
+          for (const otherDoc of othersSnap.docs) {
+            const otherData = otherDoc.data();
+            if (otherData.version && otherData.version > maxVersion) {
+              maxVersion = otherData.version;
+              candidateDoc = otherDoc;
+            }
+          }
+
+          let newCurrentDocId = '';
+          let newVersion = 0;
+
+          if (candidateDoc) {
+            await updateDoc(candidateDoc.ref, {
+              isCurrent: true,
+              status: 'active'
+            });
+            newCurrentDocId = candidateDoc.id;
+            newVersion = maxVersion;
+            console.log(`removeUnifiedFile: Promoted version ${maxVersion} (id: ${candidateDoc.id}) of type ${documentType} to current.`);
+          }
+
+          // Update linkedDocuments on tasks
+          const tasksQuery = query(collection(db, 'tasks'), where('customerId', '==', customerId));
+          const tasksSnap = await getDocs(tasksQuery);
+
+          for (const taskDoc of tasksSnap.docs) {
+            const taskData = taskDoc.data();
+            const linkedDocs = taskData.linkedDocuments || {};
+
+            if (linkedDocs[documentType] && linkedDocs[documentType].customerDocumentId === docSnap.id) {
+              const updatedLinked = { ...linkedDocs };
+              if (newCurrentDocId) {
+                updatedLinked[documentType] = {
+                  customerDocumentId: newCurrentDocId,
+                  version: newVersion,
+                  linkedAt: new Date().toISOString()
+                };
+                console.log(`removeUnifiedFile: Updated linkedDocuments.${documentType} in task ${taskDoc.id} to promoted version ${newVersion}`);
+              } else {
+                delete updatedLinked[documentType];
+                console.log(`removeUnifiedFile: Removed linkedDocuments.${documentType} from task ${taskDoc.id}`);
+              }
+              await updateDoc(taskDoc.ref, { linkedDocuments: updatedLinked });
+            }
+          }
+        }
+      }
+    }
+
+    return true;
+  } catch (err) {
+    console.error('removeUnifiedFile error:', err);
+    return false;
+  }
+}
+
+/**
+ * Standardized CUD: Replaces an existing file with a new file, maintaining fileScope & scopeKey, and updating isCurrent document versions.
+ */
+export async function replaceUnifiedFile(
+  oldFileId: string,
+  newPayload: UnifiedFilePayload,
+  updaterProfile: { uid: string; displayName: string }
+): Promise<UnifiedFileRecord> {
+  const oldDocSnap = await getDoc(doc(db, 'task_files', oldFileId));
+  let fallbackLinks: any = {};
+  let category = newPayload.category || '기타';
+
+  if (oldDocSnap.exists()) {
+    fallbackLinks = oldDocSnap.data();
+    if (!newPayload.category) {
+      category = oldDocSnap.data().category || '기타';
+    }
+  }
+
+  // Delete/trash the old file and its references
+  await removeUnifiedFile(oldFileId);
+
+  // Add the new file
+  const mergedPayload = {
+    ...fallbackLinks,
+    ...newPayload,
+    category
+  };
+
+  return await addUnifiedFile(mergedPayload, updaterProfile);
+}
+
+/**
  * Real-time subscription to task_files using entity link parameters (taskId, customerId, jobSeekerId, managementNo).
  * Merges results from each distinct query and deduplicates by Firestore document ID and driveFileId.
  * Returns an unsubscribe function to clean up all active listeners.
+ */
+/**
+ * Real-time subscription to task_files using entity link parameters (taskId, customerId, jobSeekerId).
+ * Queries task_files using the single optimized 'scopeKey' field via the Firestore 'in' operator.
+ * This guarantees a maximum of 1 active Firestore real-time listener per screen/modal.
  */
 export function subscribeUnifiedFiles(
   links: {
@@ -276,109 +726,55 @@ export function subscribeUnifiedFiles(
   const taskId = links.taskId?.trim() || '';
   const customerId = links.customerId?.trim() || '';
   const jobSeekerId = links.jobSeekerId?.trim() || links.foreignJobSeekerId?.trim() || '';
-  const foreignJobSeekerId = links.foreignJobSeekerId?.trim() || '';
-  const managementNo = links.managementNo?.trim() || '';
 
-  const queriesToRun: { key: string; q: ReturnType<typeof query> }[] = [];
-
-  if (taskId) {
-    queriesToRun.push({
-      key: `taskId:${taskId}`,
-      q: query(collection(db, 'task_files'), where('taskId', '==', taskId))
-    });
-  }
-
+  const scopeKeys: string[] = [];
   if (customerId) {
-    queriesToRun.push({
-      key: `customerId:${customerId}`,
-      q: query(collection(db, 'task_files'), where('customerId', '==', customerId))
-    });
+    scopeKeys.push(`CUSTOMER:${customerId}`);
   }
-
   if (jobSeekerId) {
-    queriesToRun.push({
-      key: `jobSeekerId:${jobSeekerId}`,
-      q: query(collection(db, 'task_files'), where('jobSeekerId', '==', jobSeekerId))
-    });
-
-    if (foreignJobSeekerId && foreignJobSeekerId !== jobSeekerId) {
-      queriesToRun.push({
-        key: `foreignJobSeekerId:${foreignJobSeekerId}`,
-        q: query(collection(db, 'task_files'), where('foreignJobSeekerId', '==', foreignJobSeekerId))
-      });
-    }
+    scopeKeys.push(`JOB_SEEKER:${jobSeekerId}`);
+  }
+  if (taskId) {
+    scopeKeys.push(`TASK:${taskId}`);
   }
 
-  if (managementNo) {
-    queriesToRun.push({
-      key: `managementNo:${managementNo}`,
-      q: query(collection(db, 'task_files'), where('managementNo', '==', managementNo))
-    });
-  }
-
-  if (queriesToRun.length === 0) {
+  if (scopeKeys.length === 0) {
     callback([]);
     return () => {};
   }
 
-  const queryResultsMap = new Map<number, UnifiedFileRecord[]>();
-  const unsubs: (() => void)[] = [];
+  const q = query(
+    collection(db, 'task_files'),
+    where('scopeKey', 'in', scopeKeys)
+  );
 
-  const updateCombinedResults = () => {
-    const allFiles: UnifiedFileRecord[] = [];
-    queryResultsMap.forEach((records) => {
-      allFiles.push(...records);
-    });
+  const unsub = onSnapshot(
+    q,
+    (snap) => {
+      const records = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as UnifiedFileRecord));
+      
+      // Sort files by uploadedAt desc
+      records.sort((a, b) => {
+        if (a.uploadedAt && b.uploadedAt) {
+          return b.uploadedAt.localeCompare(a.uploadedAt);
+        }
+        return (a.name || '').localeCompare(b.name || '');
+      });
 
-    const seenDocIds = new Set<string>();
-    const seenDriveFileIds = new Set<string>();
-    const deduplicated: UnifiedFileRecord[] = [];
-
-    for (const file of allFiles) {
-      if (!file.id || seenDocIds.has(file.id)) continue;
-      if (file.driveFileId && seenDriveFileIds.has(file.driveFileId)) continue;
-
-      seenDocIds.add(file.id);
-      if (file.driveFileId) {
-        seenDriveFileIds.add(file.driveFileId);
-      }
-      deduplicated.push(file);
+      callback(records);
+    },
+    (err) => {
+      console.error('subscribeUnifiedFiles single-query error:', err);
+      if (onError) onError(err);
     }
+  );
 
-    deduplicated.sort((a, b) => {
-      if (a.uploadedAt && b.uploadedAt) {
-        return b.uploadedAt.localeCompare(a.uploadedAt);
-      }
-      return (a.name || '').localeCompare(b.name || '');
-    });
-
-    callback(deduplicated);
-  };
-
-  queriesToRun.forEach(({ q }, idx) => {
-    const unsub = onSnapshot(
-      q,
-      (snap) => {
-        const records = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as UnifiedFileRecord));
-        queryResultsMap.set(idx, records);
-        updateCombinedResults();
-      },
-      (err) => {
-        console.error(`subscribeUnifiedFiles listener [${idx}] error:`, err);
-        if (onError) onError(err);
-      }
-    );
-    unsubs.push(unsub);
-  });
-
-  return () => {
-    unsubs.forEach((unsub) => unsub());
-  };
+  return unsub;
 }
 
 /**
- * One-time fetch of task_files using entity link parameters (taskId, customerId, jobSeekerId, managementNo).
- * Merges and deduplicates results by doc ID and driveFileId.
+ * One-time fetch of task_files using entity link parameters (taskId, customerId, jobSeekerId).
+ * Queries task_files using the single optimized 'scopeKey' field via the Firestore 'in' operator.
  */
 export async function getUnifiedFiles(links: {
   taskId?: string;
@@ -390,61 +786,41 @@ export async function getUnifiedFiles(links: {
   const taskId = links.taskId?.trim() || '';
   const customerId = links.customerId?.trim() || '';
   const jobSeekerId = links.jobSeekerId?.trim() || links.foreignJobSeekerId?.trim() || '';
-  const foreignJobSeekerId = links.foreignJobSeekerId?.trim() || '';
-  const managementNo = links.managementNo?.trim() || '';
 
-  const queriesToRun: ReturnType<typeof query>[] = [];
-
-  if (taskId) {
-    queriesToRun.push(query(collection(db, 'task_files'), where('taskId', '==', taskId)));
-  }
+  const scopeKeys: string[] = [];
   if (customerId) {
-    queriesToRun.push(query(collection(db, 'task_files'), where('customerId', '==', customerId)));
+    scopeKeys.push(`CUSTOMER:${customerId}`);
   }
   if (jobSeekerId) {
-    queriesToRun.push(query(collection(db, 'task_files'), where('jobSeekerId', '==', jobSeekerId)));
-    if (foreignJobSeekerId && foreignJobSeekerId !== jobSeekerId) {
-      queriesToRun.push(query(collection(db, 'task_files'), where('foreignJobSeekerId', '==', foreignJobSeekerId)));
-    }
+    scopeKeys.push(`JOB_SEEKER:${jobSeekerId}`);
   }
-  if (managementNo) {
-    queriesToRun.push(query(collection(db, 'task_files'), where('managementNo', '==', managementNo)));
+  if (taskId) {
+    scopeKeys.push(`TASK:${taskId}`);
   }
 
-  if (queriesToRun.length === 0) return [];
+  if (scopeKeys.length === 0) return [];
 
-  const allSnapshots = await Promise.all(queriesToRun.map((q) => getDocs(q)));
-  const allFiles: UnifiedFileRecord[] = [];
+  const q = query(
+    collection(db, 'task_files'),
+    where('scopeKey', 'in', scopeKeys)
+  );
 
-  allSnapshots.forEach((snap) => {
-    snap.docs.forEach((d) => {
-      allFiles.push({ id: d.id, ...(d.data() as any) } as UnifiedFileRecord);
+  try {
+    const snap = await getDocs(q);
+    const records = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as UnifiedFileRecord));
+    
+    records.sort((a, b) => {
+      if (a.uploadedAt && b.uploadedAt) {
+        return b.uploadedAt.localeCompare(a.uploadedAt);
+      }
+      return (a.name || '').localeCompare(b.name || '');
     });
-  });
 
-  const seenDocIds = new Set<string>();
-  const seenDriveFileIds = new Set<string>();
-  const deduplicated: UnifiedFileRecord[] = [];
-
-  for (const file of allFiles) {
-    if (!file.id || seenDocIds.has(file.id)) continue;
-    if (file.driveFileId && seenDriveFileIds.has(file.driveFileId)) continue;
-
-    seenDocIds.add(file.id);
-    if (file.driveFileId) {
-      seenDriveFileIds.add(file.driveFileId);
-    }
-    deduplicated.push(file);
+    return records;
+  } catch (err) {
+    console.error('getUnifiedFiles query error:', err);
+    return [];
   }
-
-  deduplicated.sort((a, b) => {
-    if (a.uploadedAt && b.uploadedAt) {
-      return b.uploadedAt.localeCompare(a.uploadedAt);
-    }
-    return (a.name || '').localeCompare(b.name || '');
-  });
-
-  return deduplicated;
 }
 
 export interface BackfillDryRunResult {
