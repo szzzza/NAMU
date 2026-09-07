@@ -4460,6 +4460,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       const collectionsToClear = [
         "tasks",
         "customers",
+        "foreign_job_seekers",
+        "customer_documents",
         "notifications",
         "sns_posts",
         "announcements",
