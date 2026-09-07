@@ -85,3 +85,358 @@ body:has(.fixed.inset-0:not([data-messenger-container])) [data-messenger-contain
 body.modal-open [data-messenger-container] {
   display: none !important;
 }
+
+/* ==========================================
+   Job Seeker Premium Theme Rules
+   ========================================== */
+.job-seeker-form-theme {
+  display: flex;
+  flex-direction: column;
+  gap: 1.75rem;
+}
+
+/* Beautiful nested cards for sections */
+.job-seeker-form-theme section {
+  background-color: #ffffff !important;
+  border: 1px solid rgb(243 244 246) !important; /* border-neutral-100 */
+  border-radius: 1.25rem !important; /* rounded-2xl */
+  padding: 1.5rem !important; /* p-6 */
+  box-shadow: 0 1px 3px 0 rgb(0 0 0 / 0.03), 0 1px 2px -1px rgb(0 0 0 / 0.03) !important;
+  transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1) !important;
+}
+
+.dark .job-seeker-form-theme section {
+  background-color: rgb(23 23 23 / 0.6) !important; /* bg-neutral-900 */
+  border-color: rgb(38 38 38) !important; /* border-neutral-800 */
+}
+
+/* Title bar within section */
+.job-seeker-form-theme section h4 {
+  font-size: 0.9375rem !important; /* text-[15px] */
+  font-weight: 800 !important;
+  color: rgb(29 78 216) !important; /* text-blue-700 */
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.625rem !important;
+  letter-spacing: -0.025em !important;
+}
+
+.dark .job-seeker-form-theme section h4 {
+  color: rgb(96 165 250) !important; /* text-blue-400 */
+}
+
+/* Section divider header */
+.job-seeker-form-theme section .border-b {
+  border-bottom-width: 1px !important;
+  border-color: rgb(243 244 246) !important; /* border-neutral-100 */
+  padding-bottom: 0.75rem !important;
+  margin-bottom: 1.25rem !important;
+}
+
+.dark .job-seeker-form-theme section .border-b {
+  border-color: rgb(38 38 38) !important;
+}
+
+/* Clean label design */
+.job-seeker-form-theme label {
+  font-size: 0.75rem !important; /* text-xs */
+  font-weight: 700 !important;
+  color: rgb(115 115 115) !important; /* text-neutral-500 */
+  text-transform: uppercase !important;
+  letter-spacing: 0.05em !important;
+  margin-left: 0.25rem !important;
+}
+
+.dark .job-seeker-form-theme label {
+  color: rgb(163 163 163) !important;
+}
+
+/* Premium Inputs, Selects & Textareas */
+.job-seeker-form-theme input,
+.job-seeker-form-theme select,
+.job-seeker-form-theme textarea {
+  width: 100% !important;
+  background-color: rgb(249 250 251 / 0.5) !important; /* bg-neutral-50/50 */
+  border: 1px solid rgb(243 244 246) !important; /* border-neutral-100 */
+  border-radius: 1rem !important; /* rounded-xl (16px) */
+  padding-left: 1rem !important;
+  padding-right: 1rem !important;
+  padding-top: 0.75rem !important;
+  padding-bottom: 0.75rem !important;
+  font-size: 0.8125rem !important; /* text-[13px] */
+  font-weight: 500 !important;
+  color: rgb(23 23 23) !important; /* text-neutral-900 */
+  outline: 2px solid transparent !important;
+  outline-offset: 2px !important;
+  box-shadow: none !important;
+  transition-property: all !important;
+  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1) !important;
+  transition-duration: 200ms !important;
+}
+
+.dark .job-seeker-form-theme input,
+.dark .job-seeker-form-theme select,
+.dark .job-seeker-form-theme textarea {
+  background-color: rgb(38 38 38 / 0.4) !important; /* bg-neutral-800/40 */
+  border-color: rgb(64 64 64 / 0.5) !important; /* border-neutral-700 */
+  color: rgb(229 229 229) !important; /* text-neutral-200 */
+}
+
+/* Focus styles */
+.job-seeker-form-theme input:focus,
+.job-seeker-form-theme select:focus,
+.job-seeker-form-theme textarea:focus {
+  background-color: #ffffff !important;
+  border-color: rgb(59 130 246) !important; /* border-blue-500 */
+  box-shadow: 0 0 0 4px rgb(59 130 246 / 0.1) !important;
+}
+
+.dark .job-seeker-form-theme input:focus,
+.dark .job-seeker-form-theme select:focus,
+.dark .job-seeker-form-theme textarea:focus {
+  background-color: rgb(23 23 23) !important; /* bg-neutral-900 */
+  border-color: rgb(59 130 246) !important;
+  box-shadow: 0 0 0 4px rgb(59 130 246 / 0.15) !important;
+}
+
+/* Placeholder color */
+.job-seeker-form-theme input::placeholder,
+.job-seeker-form-theme textarea::placeholder {
+  color: rgb(163 163 163) !important;
+}
+
+.dark .job-seeker-form-theme input::placeholder,
+.dark .job-seeker-form-theme textarea::placeholder {
+  color: rgb(82 82 82) !important;
+}
+
+/* Disabled and ReadOnly states */
+.job-seeker-form-theme[disabled] input,
+.job-seeker-form-theme[disabled] select,
+.job-seeker-form-theme[disabled] textarea,
+.job-seeker-form-theme [disabled] input,
+.job-seeker-form-theme [disabled] select,
+.job-seeker-form-theme [disabled] textarea,
+.job-seeker-form-theme fieldset[disabled] input,
+.job-seeker-form-theme fieldset[disabled] select,
+.job-seeker-form-theme fieldset[disabled] textarea {
+  background-color: rgb(243 244 246 / 0.5) !important; /* bg-neutral-100 */
+  border-color: rgb(243 244 246 / 0.8) !important;
+  color: rgb(115 115 115) !important;
+  opacity: 0.85 !important;
+  cursor: not-allowed !important;
+}
+
+.dark .job-seeker-form-theme[disabled] input,
+.dark .job-seeker-form-theme[disabled] select,
+.dark .job-seeker-form-theme[disabled] textarea,
+.dark .job-seeker-form-theme [disabled] input,
+.dark .job-seeker-form-theme [disabled] select,
+.dark .job-seeker-form-theme [disabled] textarea,
+.dark .job-seeker-form-theme fieldset[disabled] input,
+.dark .job-seeker-form-theme fieldset[disabled] select,
+.dark .job-seeker-form-theme fieldset[disabled] textarea {
+  background-color: rgb(23 23 23 / 0.4) !important;
+  border-color: rgb(38 38 38) !important;
+  color: rgb(163 163 163) !important;
+}
+
+/* DatePicker custom override within theme */
+.job-seeker-form-theme .react-datepicker-wrapper {
+  width: 100% !important;
+}
+
+/* Prevent calendar icon from overlapping datepicker text */
+.job-seeker-form-theme .relative input {
+  padding-left: 2.5rem !important;
+}
+
+/* Custom top highlight bar background */
+.job-seeker-form-theme .bg-purple-50\/50,
+.job-seeker-form-theme .bg-blue-50\/50 {
+  background-color: rgb(239 246 255 / 0.4) !important;
+  border: 1px solid rgb(219 234 254) !important;
+  border-radius: 1.25rem !important;
+}
+
+.dark .job-seeker-form-theme .bg-purple-50\/50,
+.dark .job-seeker-form-theme .bg-blue-50\/50 {
+  background-color: rgb(30 41 59 / 0.2) !important;
+  border-color: rgb(51 65 85 / 0.3) !important;
+}
+
+/* ==========================================
+   Foreigner Stay Info Premium Image-Matching Theme
+   ========================================== */
+.foreigner-stay-info-container,
+.foreigner-stay-info-container-block {
+  background-color: #FFFDF4 !important; /* Creamy warm yellow background */
+  border: 2px solid #FCE8B2 !important; /* Soft warm gold border */
+  border-radius: 1.75rem !important; /* rounded-3xl / 28px */
+  padding: 1.75rem !important; /* comfortable padding */
+  box-shadow: 0 4px 20px -2px rgba(252, 232, 178, 0.12) !important;
+}
+
+.foreigner-stay-info-container {
+  display: grid !important;
+}
+
+.dark .foreigner-stay-info-container,
+.dark .foreigner-stay-info-container-block {
+  background-color: rgb(24 24 27 / 0.7) !important;
+  border-color: rgb(63 63 70) !important;
+  box-shadow: none !important;
+}
+
+/* Bullet icon & Header Title */
+.foreigner-stay-info-title {
+  font-size: 0.9375rem !important; /* 15px */
+  font-weight: 800 !important;
+  color: #C2410C !important; /* Rich warm orange-brown */
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.5rem !important;
+  letter-spacing: -0.025em !important;
+}
+
+.dark .foreigner-stay-info-title {
+  color: #F59E0B !important; /* Amber text in dark mode */
+}
+
+.foreigner-stay-info-bullet {
+  color: #F59E0B !important; /* Bright orange bullet ● */
+  font-size: 0.875rem !important;
+  font-weight: bold !important;
+}
+
+/* Checkbox container & input */
+.foreigner-stay-info-checkbox {
+  display: flex !important;
+  align-items: center !important;
+  gap: 0.5rem !important;
+  font-size: 0.875rem !important;
+  font-weight: 700 !important;
+  color: #C2410C !important;
+  cursor: pointer !important;
+  user-select: none !important;
+}
+
+.dark .foreigner-stay-info-checkbox {
+  color: #F59E0B !important;
+}
+
+.foreigner-stay-info-checkbox input[type="checkbox"] {
+  width: 1.125rem !important;
+  height: 1.125rem !important;
+  border-radius: 0.25rem !important;
+  border-color: #D97706 !important;
+  color: #2563EB !important; /* Standard vibrant blue fill */
+  cursor: pointer !important;
+}
+
+.foreigner-stay-info-checkbox input[type="checkbox"]:focus {
+  outline: none !important;
+  box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.2) !important;
+}
+
+/* Standard Field Label */
+.foreigner-stay-info-container label:not(.foreigner-stay-info-checkbox),
+.foreigner-stay-info-container-block label:not(.foreigner-stay-info-checkbox) {
+  font-size: 0.8125rem !important; /* 13px */
+  font-weight: 800 !important;
+  color: #C2410C !important; /* Match warm label color from image */
+  margin-bottom: 0.5rem !important;
+  margin-left: 0.25rem !important;
+  display: block !important;
+  text-transform: none !important;
+  letter-spacing: -0.015em !important;
+}
+
+.dark .foreigner-stay-info-container label:not(.foreigner-stay-info-checkbox),
+.dark .foreigner-stay-info-container-block label:not(.foreigner-stay-info-checkbox) {
+  color: #F59E0B !important;
+}
+
+/* Beautiful Rounded Input / Select Field */
+.foreigner-stay-info-container input[type="text"],
+.foreigner-stay-info-container select,
+.foreigner-stay-info-container .react-datepicker-wrapper input,
+.foreigner-stay-info-container-block input[type="text"],
+.foreigner-stay-info-container-block select,
+.foreigner-stay-info-container-block .react-datepicker-wrapper input {
+  width: 100% !important;
+  height: 52px !important; /* generous height matching the image */
+  background-color: #FFFFFF !important;
+  border: 1px solid #FCE8B2 !important; /* warm yellow border */
+  border-radius: 1.25rem !important; /* rounded-2xl / 20px */
+  padding-left: 1.25rem !important;
+  padding-right: 1.25rem !important;
+  font-size: 0.875rem !important; /* 14px */
+  font-weight: 500 !important;
+  color: #1F2937 !important; /* dark neutral */
+  box-shadow: 0 2px 8px rgba(252, 232, 178, 0.15) !important; /* soft amber shadow */
+  outline: none !important;
+  transition: all 0.2s ease !important;
+}
+
+.dark .foreigner-stay-info-container input[type="text"],
+.dark .foreigner-stay-info-container select,
+.dark .foreigner-stay-info-container .react-datepicker-wrapper input,
+.dark .foreigner-stay-info-container-block input[type="text"],
+.dark .foreigner-stay-info-container-block select,
+.dark .foreigner-stay-info-container-block .react-datepicker-wrapper input {
+  background-color: rgb(24 24 27) !important;
+  border-color: rgb(63 63 70) !important;
+  color: rgb(244 244 245) !important;
+  box-shadow: none !important;
+}
+
+/* Target SearchableSelect specifically */
+.foreigner-stay-info-container [class*="SearchableSelect"] input,
+.foreigner-stay-info-container div[ref="wrapperRef"] input,
+.foreigner-stay-info-container-block [class*="SearchableSelect"] input,
+.foreigner-stay-info-container-block div[ref="wrapperRef"] input {
+  height: 52px !important;
+  background-color: #FFFFFF !important;
+  border: 1px solid #FCE8B2 !important;
+  border-radius: 1.25rem !important;
+  padding-left: 1.25rem !important;
+  padding-right: 2.5rem !important;
+  box-shadow: 0 2px 8px rgba(252, 232, 178, 0.15) !important;
+}
+
+.dark .foreigner-stay-info-container [class*="SearchableSelect"] input,
+.dark .foreigner-stay-info-container div[ref="wrapperRef"] input,
+.dark .foreigner-stay-info-container-block [class*="SearchableSelect"] input,
+.dark .foreigner-stay-info-container-block div[ref="wrapperRef"] input {
+  background-color: rgb(24 24 27) !important;
+  border-color: rgb(63 63 70) !important;
+  box-shadow: none !important;
+}
+
+/* Focus effects */
+.foreigner-stay-info-container input[type="text"]:focus,
+.foreigner-stay-info-container select:focus,
+.foreigner-stay-info-container .react-datepicker-wrapper input:focus,
+.foreigner-stay-info-container-block input[type="text"]:focus,
+.foreigner-stay-info-container-block select:focus,
+.foreigner-stay-info-container-block .react-datepicker-wrapper input:focus {
+  border-color: #D97706 !important; /* amber-600 */
+  box-shadow: 0 0 0 4px rgba(217, 119, 6, 0.12) !important;
+}
+
+/* Unit Label e.g. "만원" on right of salary input */
+.foreigner-stay-info-container .relative span,
+.foreigner-stay-info-container-block .relative span {
+  right: 1.25rem !important;
+  font-size: 0.875rem !important;
+  color: #4B5563 !important; /* neutral-600 */
+  font-weight: 500 !important;
+}
+
+.dark .foreigner-stay-info-container .relative span,
+.dark .foreigner-stay-info-container-block .relative span {
+  color: #A1A1AA !important;
+}
+
+

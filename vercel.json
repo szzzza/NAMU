@@ -24,6 +24,18 @@
       "destination": "/api/drive-status.ts"
     },
     {
+      "source": "/api/drive-changes-start-token",
+      "destination": "/api/drive-changes-start-token.ts"
+    },
+    {
+      "source": "/api/drive-changes-preview",
+      "destination": "/api/drive-changes-preview.ts"
+    },
+    {
+      "source": "/api/drive-changes-sync",
+      "destination": "/api/drive-changes-sync.ts"
+    },
+    {
       "source": "/api/ensure-jobseeker-folder",
       "destination": "/api/ensure-jobseeker-folder.ts"
     },

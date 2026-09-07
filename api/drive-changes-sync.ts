@@ -1,0 +1,718 @@
+import type { IncomingMessage, ServerResponse } from "http";
+import { google } from "googleapis";
+import { FieldValue } from "firebase-admin/firestore";
+import { getAdminDb, getAdminAuth } from "../server/firebaseAdmin.ts";
+
+const cleanEnv = (val?: string) =>
+  val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
+
+function getOAuth2Client() {
+  const adminClientId =
+    cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_ID) ||
+    cleanEnv(process.env.GOOGLE_ADMIN_CLIENT_ID);
+  const adminClientSecret =
+    cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_SECRET) ||
+    cleanEnv(process.env.GOOGLE_ADMIN_CLIENT_SECRET);
+  const adminRefreshToken =
+    cleanEnv(process.env.ADMIN_GOOGLE_REFRESH_TOKEN) ||
+    cleanEnv(process.env.GOOGLE_ADMIN_REFRESH_TOKEN);
+
+  if (!adminClientId || !adminClientSecret || !adminRefreshToken) {
+    throw new Error(
+      "Admin Google Drive credentials are not fully configured in environment variables."
+    );
+  }
+  const client = new google.auth.OAuth2(
+    adminClientId,
+    adminClientSecret,
+    cleanEnv(process.env.APP_URL) || "https://developers.google.com/oauthplayground"
+  );
+  client.setCredentials({ refresh_token: adminRefreshToken });
+  return client;
+}
+
+export interface ManagedFolderInfo {
+  fileScope: "CUSTOMER" | "JOB_SEEKER" | "TASK";
+  scopeKey: string;
+  customerId?: string | null;
+  jobSeekerId?: string | null;
+  taskId?: string | null;
+  managementNo?: string | null;
+}
+
+export interface DriveChangeItem {
+  fileId?: string | null;
+  removed?: boolean;
+  time?: string | null;
+  file?: {
+    id?: string | null;
+    name?: string | null;
+    mimeType?: string | null;
+    parents?: string[] | null;
+    trashed?: boolean | null;
+    modifiedTime?: string | null;
+    webViewLink?: string | null;
+    size?: string | null;
+  } | null;
+}
+
+function inferCategoryFromFileName(fileName: string): string {
+  const name = fileName.toLowerCase();
+  if (name.includes("여권")) return "여권";
+  if (name.includes("외국인등록증") || name.includes("등록증")) return "외국인등록증";
+  if (name.includes("사진") || name.includes("프로필")) return "프로필사진";
+  if (name.includes("신청서")) return "신청서";
+  if (name.includes("계약서")) return "계약서";
+  if (name.includes("통장")) return "통장사본";
+  return "기타";
+}
+
+export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+
+  if (req.method !== "GET" && req.method !== "POST") {
+    res.statusCode = 405;
+    res.end(JSON.stringify({ error: "Method not allowed. Use GET or POST." }));
+    return;
+  }
+
+  // CRON_SECRET Bearer verification (if CRON_SECRET environment variable is configured)
+  const configuredCronSecret = cleanEnv(process.env.CRON_SECRET);
+  if (configuredCronSecret) {
+    const authHeader = req.headers.authorization || req.headers.Authorization;
+    const authHeaderStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
+    const bearerToken = authHeaderStr?.startsWith("Bearer ")
+      ? authHeaderStr.substring(7).trim()
+      : null;
+    const headerSecret = req.headers["x-cron-secret"];
+    const headerSecretStr = Array.isArray(headerSecret) ? headerSecret[0] : (headerSecret as string | undefined);
+
+    const providedSecret = bearerToken || headerSecretStr;
+
+    let isAuthorized = false;
+    if (providedSecret && providedSecret === configuredCronSecret) {
+      isAuthorized = true;
+    } else if (providedSecret) {
+      try {
+        const authAdmin = getAdminAuth();
+        if (authAdmin) {
+          const decoded = await authAdmin.verifyIdToken(providedSecret);
+          if (decoded && decoded.uid) {
+            isAuthorized = true;
+          }
+        }
+      } catch {
+        // Not a valid Firebase ID token
+      }
+    }
+
+    if (!isAuthorized) {
+      res.statusCode = 401;
+      res.end(
+        JSON.stringify({
+          success: false,
+          error: "Unauthorized",
+          message: "유효하지 않거나 누락된 인증 토큰입니다.",
+        })
+      );
+      return;
+    }
+  }
+
+  try {
+    const db = getAdminDb();
+    if (!db) {
+      res.statusCode = 500;
+      res.end(JSON.stringify({ error: "Firebase Admin Database is not initialized." }));
+      return;
+    }
+
+    const syncDocRef = db.collection("system_settings").doc("drive_sync");
+    const syncDocSnap = await syncDocRef.get();
+
+    if (!syncDocSnap.exists || !syncDocSnap.data()?.pageToken) {
+      res.statusCode = 400;
+      res.end(
+        JSON.stringify({
+          error: "pageToken is not initialized in system_settings/drive_sync. Run /api/drive-changes-start-token first.",
+        })
+      );
+      return;
+    }
+
+    const syncData = syncDocSnap.data() || {};
+    const previousPageToken = syncData.pageToken as string;
+
+    // Concurrency lock check: prevent simultaneous executions
+    const currentSyncStatus = syncData.syncStatus;
+    const lockStartedAt = syncData.startedAt;
+    const now = Date.now();
+    const LOCK_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes timeout safety
+
+    if (currentSyncStatus === "RUNNING") {
+      const startedTime = lockStartedAt ? new Date(lockStartedAt).getTime() : 0;
+      if (now - startedTime < LOCK_TIMEOUT_MS) {
+        res.statusCode = 409;
+        res.end(
+          JSON.stringify({
+            success: false,
+            skipped: true,
+            message: "Drive sync is currently RUNNING in another process.",
+            syncStatus: "RUNNING",
+            startedAt: lockStartedAt,
+          })
+        );
+        return;
+      }
+      console.warn("[drive-changes-sync] Stale RUNNING lock found (> 5 min), overriding lock.");
+    }
+
+    const startIso = new Date().toISOString();
+    // Acquire execution lock
+    await syncDocRef.update({
+      syncStatus: "RUNNING",
+      startedAt: startIso,
+    });
+
+    // 1. Build Managed Folders Map from Firestore
+    const managedFolderMap = new Map<string, ManagedFolderInfo>();
+
+    const seekerByManagementNo = new Map<string, { id: string; customerId?: string; taskId?: string; managementNo?: string }>();
+    const seekerByTaskId = new Map<string, { id: string; customerId?: string; taskId?: string; managementNo?: string }>();
+    const seekerByCustomerId = new Map<string, Array<{ id: string; customerId?: string; taskId?: string; managementNo?: string }>>();
+
+    // Foreign Job Seekers
+    const seekerSnap = await db.collection("foreign_job_seekers").get();
+    seekerSnap.forEach((doc) => {
+      const data = doc.data();
+      const seekerInfo = {
+        id: doc.id,
+        customerId: data.customerId || undefined,
+        taskId: data.taskId || undefined,
+        managementNo: data.managementNo || undefined,
+      };
+
+      if (data.managementNo) {
+        seekerByManagementNo.set(data.managementNo, seekerInfo);
+      }
+      if (data.taskId) {
+        seekerByTaskId.set(data.taskId, seekerInfo);
+      }
+      if (data.customerId) {
+        const list = seekerByCustomerId.get(data.customerId) || [];
+        list.push(seekerInfo);
+        seekerByCustomerId.set(data.customerId, list);
+      }
+
+      if (data.driveFolderId) {
+        managedFolderMap.set(data.driveFolderId, {
+          fileScope: "JOB_SEEKER",
+          scopeKey: `JOB_SEEKER:${doc.id}`,
+          customerId: data.customerId || null,
+          jobSeekerId: doc.id,
+          taskId: data.taskId || null,
+          managementNo: data.managementNo || null,
+        });
+      }
+    });
+
+    // Customers
+    const custSnap = await db.collection("customers").get();
+    custSnap.forEach((doc) => {
+      const data = doc.data();
+      if (data.driveFolderId) {
+        managedFolderMap.set(data.driveFolderId, {
+          fileScope: "CUSTOMER",
+          scopeKey: `CUSTOMER:${doc.id}`,
+          customerId: doc.id,
+          jobSeekerId: null,
+          taskId: null,
+          managementNo: null,
+        });
+      }
+    });
+
+    // Tasks
+    const taskSnap = await db.collection("tasks").get();
+    taskSnap.forEach((doc) => {
+      const data = doc.data();
+      if (data.driveFolderId) {
+        let resolvedSeekerId = data.jobSeekerId || data.foreignJobSeekerId || null;
+        let resolvedMgmtNo = data.managementNo || null;
+
+        if (!resolvedSeekerId) {
+          const linkedByTask = seekerByTaskId.get(doc.id);
+          if (linkedByTask) {
+            resolvedSeekerId = linkedByTask.id;
+            if (!resolvedMgmtNo) resolvedMgmtNo = linkedByTask.managementNo || null;
+          } else if (resolvedMgmtNo) {
+            const linkedByMgmt = seekerByManagementNo.get(resolvedMgmtNo);
+            if (linkedByMgmt) {
+              resolvedSeekerId = linkedByMgmt.id;
+            }
+          } else if (data.customerId) {
+            const seekersForCust = seekerByCustomerId.get(data.customerId) || [];
+            if (seekersForCust.length === 1) {
+              resolvedSeekerId = seekersForCust[0].id;
+              if (!resolvedMgmtNo) resolvedMgmtNo = seekersForCust[0].managementNo || null;
+            }
+          }
+        }
+
+        managedFolderMap.set(data.driveFolderId, {
+          fileScope: "TASK",
+          scopeKey: `TASK:${doc.id}`,
+          customerId: data.customerId || null,
+          jobSeekerId: resolvedSeekerId,
+          taskId: doc.id,
+          managementNo: resolvedMgmtNo,
+        });
+      }
+    });
+
+    // 2. Build Existing task_files Map
+    const existingTaskFilesMap = new Map<
+      string,
+      {
+        docId: string;
+        name: string;
+        fileScope?: string;
+        scopeKey?: string;
+        driveFolderId?: string;
+        customerId?: string;
+        jobSeekerId?: string;
+        taskId?: string;
+        managementNo?: string;
+        syncStatus?: string;
+        isDriveMissing?: boolean;
+      }
+    >();
+
+    const taskFilesSnap = await db.collection("task_files").get();
+    taskFilesSnap.forEach((doc) => {
+      const data = doc.data();
+      const driveFileId = data.driveFileId || doc.id;
+      existingTaskFilesMap.set(driveFileId, {
+        docId: doc.id,
+        name: data.name || data.fileName || "",
+        fileScope: data.fileScope,
+        scopeKey: data.scopeKey,
+        driveFolderId: data.driveFolderId,
+        customerId: data.customerId,
+        jobSeekerId: data.jobSeekerId || data.foreignJobSeekerId,
+        taskId: data.taskId,
+        managementNo: data.managementNo,
+        syncStatus: data.syncStatus,
+        isDriveMissing: data.isDriveMissing ?? false,
+      });
+    });
+
+    // Google Drive Client
+    const client = getOAuth2Client();
+    const drive = google.drive({ version: "v3", auth: client });
+
+    // Helper: resolve folder management status (handles subfolders like 여권, 외국인등록증, etc.)
+    const resolveManagedFolder = async (folderId: string): Promise<ManagedFolderInfo | null> => {
+      if (!folderId) return null;
+      if (managedFolderMap.has(folderId)) {
+        return managedFolderMap.get(folderId)!;
+      }
+
+      try {
+        const folderRes = await drive.files.get({
+          fileId: folderId,
+          fields: "id, name, parents",
+          supportsAllDrives: true,
+        });
+        const parents = folderRes.data.parents;
+        if (parents && parents.length > 0) {
+          const parentId = parents[0];
+          const parentManaged = managedFolderMap.has(parentId)
+            ? managedFolderMap.get(parentId)!
+            : await resolveManagedFolder(parentId);
+
+          if (parentManaged) {
+            const subfolderInfo: ManagedFolderInfo = { ...parentManaged };
+            managedFolderMap.set(folderId, subfolderInfo);
+            return subfolderInfo;
+          }
+        }
+      } catch (err) {
+        // Folder deleted or inaccessible
+      }
+
+      return null;
+    };
+
+    // 3. Query Drive Changes API
+    let currentToken: string | undefined = previousPageToken;
+    let newStartPageToken: string | null = null;
+    let nextPageToken: string | null = null;
+
+    const rawChanges: DriveChangeItem[] = [];
+
+    while (currentToken) {
+      const response = await drive.changes.list({
+        pageToken: currentToken,
+        fields:
+          "nextPageToken, newStartPageToken, changes(fileId, removed, time, file(id, name, mimeType, parents, trashed, modifiedTime, webViewLink, size))",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        pageSize: 1000,
+      });
+
+      const changesList = response.data.changes || [];
+      for (const item of changesList) {
+        rawChanges.push({
+          fileId: item.fileId,
+          removed: item.removed ?? false,
+          time: item.time,
+          file: item.file
+            ? {
+                id: item.file.id,
+                name: item.file.name,
+                mimeType: item.file.mimeType,
+                parents: item.file.parents || [],
+                trashed: item.file.trashed ?? false,
+                modifiedTime: item.file.modifiedTime,
+                webViewLink: item.file.webViewLink,
+                size: item.file.size,
+              }
+            : null,
+        });
+      }
+
+      if (response.data.newStartPageToken) {
+        newStartPageToken = response.data.newStartPageToken;
+      }
+
+      if (response.data.nextPageToken) {
+        nextPageToken = response.data.nextPageToken;
+        currentToken = response.data.nextPageToken;
+      } else {
+        currentToken = undefined;
+      }
+    }
+
+    // Determine target page token for update after processing
+    const targetNextToken = newStartPageToken || nextPageToken || previousPageToken;
+
+    // 4. Process file additions, renames, deletions (MISSING), restorations, and moves (NEEDS_REVIEW)
+    const createdTaskFiles: any[] = [];
+    const renamedTaskFiles: any[] = [];
+    const missingTaskFiles: any[] = [];
+    const restoredTaskFiles: any[] = [];
+    const movedTaskFiles: any[] = [];
+    const skippedExistingTaskFiles: string[] = [];
+
+    for (const item of rawChanges) {
+      const fileId = item.fileId || item.file?.id || null;
+      const fileName = item.file?.name || null;
+      const parentFolderId = item.file?.parents?.[0] || null;
+      const removed = item.removed ?? false;
+      const trashed = item.file?.trashed ?? false;
+
+      const existingRecord = fileId ? existingTaskFilesMap.get(fileId) : null;
+
+      // Handle file deletion or move to trash in Drive
+      if (removed || trashed) {
+        if (fileId && existingRecord) {
+          const nowIso = new Date().toISOString();
+
+          await db.collection("task_files").doc(existingRecord.docId).update({
+            syncStatus: "MISSING",
+            isDriveMissing: true,
+            lastSyncAttemptAt: nowIso,
+            lastSyncError: "Google Drive에서 삭제 또는 휴지통 이동됨",
+            updatedAt: nowIso,
+          });
+
+          existingRecord.syncStatus = "MISSING";
+          existingRecord.isDriveMissing = true;
+
+          missingTaskFiles.push({
+            docId: existingRecord.docId,
+            fileName: existingRecord.name,
+            driveFileId: fileId,
+            fileScope: existingRecord.fileScope,
+            scopeKey: existingRecord.scopeKey,
+            customerId: existingRecord.customerId || null,
+            jobSeekerId: existingRecord.jobSeekerId || null,
+            taskId: existingRecord.taskId || null,
+            managementNo: existingRecord.managementNo || null,
+            removed,
+            trashed,
+          });
+        }
+        continue;
+      }
+
+      // Skip invalid or folder changes
+      if (!fileId || !fileName) {
+        continue;
+      }
+
+      // Skip folders (mimeType === 'application/vnd.google-apps.folder')
+      if (item.file?.mimeType === "application/vnd.google-apps.folder") {
+        continue;
+      }
+
+      // Resolve managed folder info if parent folder exists
+      const managedInfo = parentFolderId ? await resolveManagedFolder(parentFolderId) : null;
+
+      // Case A: Existing file in task_files
+      if (existingRecord) {
+        // Sub-case A1: Restoration from MISSING status
+        const isCurrentlyMissing = existingRecord.syncStatus === "MISSING" || existingRecord.isDriveMissing;
+
+        if (isCurrentlyMissing && !trashed && !removed) {
+          const nowIso = new Date().toISOString();
+          const updateData: any = {
+            syncStatus: "SYNCED",
+            isDriveMissing: false,
+            lastSyncError: FieldValue.delete(),
+            lastSyncAttemptAt: nowIso,
+            updatedAt: nowIso,
+          };
+
+          if (fileName && existingRecord.name !== fileName) {
+            updateData.name = fileName;
+            existingRecord.name = fileName;
+          }
+
+          await db.collection("task_files").doc(existingRecord.docId).update(updateData);
+
+          existingRecord.syncStatus = "SYNCED";
+          existingRecord.isDriveMissing = false;
+
+          restoredTaskFiles.push({
+            docId: existingRecord.docId,
+            fileName: existingRecord.name,
+            driveFileId: fileId,
+            fileScope: existingRecord.fileScope,
+            scopeKey: existingRecord.scopeKey,
+            customerId: existingRecord.customerId || null,
+            jobSeekerId: existingRecord.jobSeekerId || null,
+            taskId: existingRecord.taskId || null,
+            managementNo: existingRecord.managementNo || null,
+            trashed: false,
+            syncStatus: "SYNCED",
+            isDriveMissing: false,
+          });
+          continue;
+        }
+
+        // Sub-case A2: Folder Move Detection (3단계-D-4)
+        const isMovedFolder = Boolean(
+          parentFolderId &&
+          existingRecord.driveFolderId &&
+          parentFolderId !== existingRecord.driveFolderId
+        );
+
+        if (isMovedFolder) {
+          const nowIso = new Date().toISOString();
+          const detectedScope = managedInfo?.fileScope || "EXTERNAL";
+          const detectedScopeKey = managedInfo?.scopeKey || null;
+
+          const updateData: any = {
+            syncStatus: "NEEDS_REVIEW",
+            lastSyncAttemptAt: nowIso,
+            lastSyncError: "Google Drive에서 다른 폴더로 이동됨",
+            previousDriveFolderId: existingRecord.driveFolderId,
+            detectedDriveFolderId: parentFolderId,
+            detectedScope,
+            detectedScopeKey,
+            updatedAt: nowIso,
+          };
+
+          if (fileName && existingRecord.name !== fileName) {
+            updateData.name = fileName;
+            existingRecord.name = fileName;
+          }
+
+          await db.collection("task_files").doc(existingRecord.docId).update(updateData);
+
+          existingRecord.syncStatus = "NEEDS_REVIEW";
+
+          movedTaskFiles.push({
+            docId: existingRecord.docId,
+            fileName: existingRecord.name,
+            driveFileId: fileId,
+            previousDriveFolderId: existingRecord.driveFolderId,
+            detectedDriveFolderId: parentFolderId,
+            fileScope: existingRecord.fileScope,
+            scopeKey: existingRecord.scopeKey,
+            detectedScope,
+            detectedScopeKey,
+            customerId: existingRecord.customerId || null,
+            jobSeekerId: existingRecord.jobSeekerId || null,
+            taskId: existingRecord.taskId || null,
+            managementNo: existingRecord.managementNo || null,
+            syncStatus: "NEEDS_REVIEW",
+          });
+          continue;
+        }
+
+        // Sub-case A3: Normal existing file - Check for Name Change
+        if (managedInfo || existingRecord.fileScope) {
+          if (existingRecord.name !== fileName) {
+            const nowIso = new Date().toISOString();
+            const oldName = existingRecord.name;
+
+            await db.collection("task_files").doc(existingRecord.docId).update({
+              name: fileName,
+              updatedAt: nowIso,
+              lastSyncAttemptAt: nowIso,
+              syncStatus: "SYNCED",
+            });
+
+            // Update in-memory record
+            existingRecord.name = fileName;
+
+            renamedTaskFiles.push({
+              docId: existingRecord.docId,
+              oldName,
+              newName: fileName,
+              driveFileId: fileId,
+              fileScope: existingRecord.fileScope || managedInfo?.fileScope,
+              scopeKey: existingRecord.scopeKey || managedInfo?.scopeKey,
+              customerId: existingRecord.customerId || managedInfo?.customerId || null,
+              jobSeekerId: existingRecord.jobSeekerId || managedInfo?.jobSeekerId || null,
+              taskId: existingRecord.taskId || managedInfo?.taskId || null,
+              managementNo: existingRecord.managementNo || managedInfo?.managementNo || null,
+            });
+          } else {
+            skippedExistingTaskFiles.push(fileId);
+          }
+        }
+        continue;
+      }
+
+      // Case B: New managed file (not in task_files)
+      if (!managedInfo || !parentFolderId) {
+        continue; // Unmanaged file
+      }
+
+      // Infer category & prepare task_files document
+      const category = inferCategoryFromFileName(fileName);
+      const fileSize = item.file?.size ? parseInt(item.file.size, 10) : 0;
+      const webViewLink =
+        item.file?.webViewLink || `https://drive.google.com/file/d/${fileId}/view`;
+
+      const nowIso = new Date().toISOString();
+
+      const taskFileData = {
+        id: fileId,
+        name: fileName,
+        driveFileId: fileId,
+        driveFolderId: parentFolderId,
+        fileScope: managedInfo.fileScope,
+        scopeKey: managedInfo.scopeKey,
+        customerId: managedInfo.customerId || null,
+        jobSeekerId: managedInfo.jobSeekerId || null,
+        foreignJobSeekerId: managedInfo.jobSeekerId || null,
+        taskId: managedInfo.taskId || null,
+        managementNo: managedInfo.managementNo || null,
+        category,
+        type: item.file?.mimeType || "application/octet-stream",
+        size: fileSize,
+        webViewLink,
+        uploadedById: "system_drive_sync",
+        uploadedByName: "Google Drive Sync",
+        uploadedAt: item.file?.modifiedTime || nowIso,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+        syncStatus: "SYNCED",
+      };
+
+      // Set document with ID = fileId in task_files collection
+      await db.collection("task_files").doc(fileId).set(taskFileData);
+      existingTaskFilesMap.set(fileId, {
+        docId: fileId,
+        name: fileName,
+        fileScope: managedInfo.fileScope,
+        scopeKey: managedInfo.scopeKey,
+        driveFolderId: parentFolderId,
+        customerId: managedInfo.customerId || undefined,
+        jobSeekerId: managedInfo.jobSeekerId || undefined,
+        taskId: managedInfo.taskId || undefined,
+        managementNo: managedInfo.managementNo || undefined,
+      });
+
+      createdTaskFiles.push({
+        docId: fileId,
+        fileName,
+        fileScope: managedInfo.fileScope,
+        scopeKey: managedInfo.scopeKey,
+        customerId: managedInfo.customerId || null,
+        jobSeekerId: managedInfo.jobSeekerId || null,
+        taskId: managedInfo.taskId || null,
+        managementNo: managedInfo.managementNo || null,
+      });
+    }
+
+    // 5. Rule 8: Update pageToken and release lock ONLY IF processing succeeded
+    let pageTokenUpdated = false;
+    let newPageToken = previousPageToken;
+    const finishIso = new Date().toISOString();
+
+    if (targetNextToken && targetNextToken !== previousPageToken) {
+      await syncDocRef.update({
+        pageToken: targetNextToken,
+        lastSyncAt: finishIso,
+        syncStatus: "IDLE",
+        completedAt: finishIso,
+      });
+      pageTokenUpdated = true;
+      newPageToken = targetNextToken;
+    } else {
+      await syncDocRef.update({
+        lastSyncAt: finishIso,
+        syncStatus: "IDLE",
+        completedAt: finishIso,
+      });
+    }
+
+    res.statusCode = 200;
+    res.end(
+      JSON.stringify({
+        success: true,
+        previousPageToken,
+        newPageToken,
+        pageTokenUpdated,
+        totalChangesDetected: rawChanges.length,
+        createdTaskFilesCount: createdTaskFiles.length,
+        renamedTaskFilesCount: renamedTaskFiles.length,
+        missingTaskFilesCount: missingTaskFiles.length,
+        restoredTaskFilesCount: restoredTaskFiles.length,
+        movedTaskFilesCount: movedTaskFiles.length,
+        skippedExistingTaskFilesCount: skippedExistingTaskFiles.length,
+        createdTaskFiles,
+        renamedTaskFiles,
+        missingTaskFiles,
+        restoredTaskFiles,
+        movedTaskFiles,
+      })
+    );
+  } catch (error: any) {
+    console.error("[drive-changes-sync] Error:", error?.response?.data || error?.message || error);
+    const message = error?.response?.data?.error?.message || error?.message || "Unknown error";
+
+    // Release lock with ERROR status, DO NOT advance pageToken
+    try {
+      const db = getAdminDb();
+      if (db) {
+        await db.collection("system_settings").doc("drive_sync").update({
+          syncStatus: "ERROR",
+          lastSyncError: message,
+          errorAt: new Date().toISOString(),
+        });
+      }
+    } catch (releaseErr) {
+      console.error("[drive-changes-sync] Failed to release lock on error:", releaseErr);
+    }
+
+    res.statusCode = error?.response?.status || 500;
+    res.end(JSON.stringify({ success: false, error: message }));
+  }
+}

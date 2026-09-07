@@ -1,12 +1,17 @@
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
-import { subscribeUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference } from "../services/unifiedFileService";
+import { subscribeUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder } from "../services/unifiedFileService";
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { ResidenceCardUploadModal } from "./document-ocr/ResidenceCardUploadModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
 import { findExistingCustomer, mergeCustomerPayload } from "../utils/customerMatcher";
+import { parseBilingualName } from "../utils/checklistOcrMapper";
+import { saveOrUpdateJobSeeker } from "../services/jobSeekerRegistrationService";
+import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
+import DriveSyncStatusBadge from "./DriveSyncStatusBadge";
+import { WorkChecklistUploadOcrModal } from "./document-ocr/WorkChecklistUploadOcrModal";
 import React, { useState, useEffect, useRef } from "react";
 import {
   uploadFileToDrive,
@@ -67,6 +72,8 @@ import {
   ChevronDown,
   Eye,
   History,
+  RefreshCw,
+  Loader2,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import DaumPostcodeEmbed from "react-daum-postcode";
@@ -520,6 +527,97 @@ export default function TaskList({
 
   const [passportFile, setPassportFile] = useState<File | null>(null);
   const [checklistFile, setChecklistFile] = useState<File | null>(null);
+
+  // Simultaneous Job Seeker Registration states
+  const [seekerFormData, setSeekerFormData] = useState<any>({
+    customerId: '',
+    status: '등록',
+    fillDate: '',
+    height: '',
+    weight: '',
+    managementNo: '',
+    checklistNo: '',
+    name: '',
+    nameKor: '',
+    registrationNumber: '',
+    birthDate: '',
+    gender: 'male',
+    nationality: '',
+    contact: '',
+    maritalStatus: '',
+    residence: '',
+    detailedResidence: '',
+    visaType: '',
+    desiredVisaType: '',
+    visaExpiryDate: '',
+    jobSeekExpiryDate: '',
+    residencePeriod: '',
+    educationLevel: '',
+    schoolName: '',
+    hasDriverLicense: '',
+    certifications: '',
+    topikLevel: '',
+    kiipLevel: '',
+    koreanEvaluation: '',
+    reasonForLeaving: '',
+    experience: [],
+    manualExperience: [],
+    currentWorkplace: '',
+    currentManager: '',
+    currentWorkplaceContact: '',
+    currentJobDescription: '',
+    currentSalary: '',
+    currentWorkplaceAddress: '',
+    currentWorkplaceDetailAddress: '',
+    fourMajorInsurances: 'N',
+    mealsProvided: '',
+    dormitoryProvided: '',
+    workDaysPerWeek: '',
+    workHoursPerWeek: '',
+    shiftWork: '',
+    daysOff: '',
+    workPeriod: '',
+    totalExperienceInSameIndustry: '',
+    prevWorkplaces: [
+      {
+        id: 'prev-1',
+        companyName: '',
+        ceo: '',
+        job: '',
+        contact: '',
+        period: '',
+        salary: '',
+        address: '',
+        detailAddress: ''
+      }
+    ],
+    desiredJobNotes: '',
+    desiredLocation: '',
+    availableStartDate: '',
+    desiredSalary: '',
+    desiredBonus: '',
+    desiredWorkDaysPerWeek: '',
+    dayNightShift: '',
+    shiftWorkPossible: 'Y',
+    holidays: '',
+    consultant: '',
+    notes: '',
+    totalFee: 0,
+    downPayment: 0,
+    downPaymentDate: "",
+    balance: 0,
+    balanceDate: "",
+  });
+
+  const [isChecklistOcrModalOpen, setIsChecklistOcrModalOpen] = useState(false);
+  const [postcodeTarget, setPostcodeTarget] = useState<any>(null);
+
+  const [profilePhotoFile, setProfilePhotoFile] = useState<File | null>(null);
+  const [arcFrontFile, setArcFrontFile] = useState<File | null>(null);
+  const [arcBackFile, setArcBackFile] = useState<File | null>(null);
+  const [arcFile, setArcFile] = useState<File | null>(null);
+  const [commonFiles, setCommonFiles] = useState<File[]>([]);
+  const [additionalFiles, setAdditionalFiles] = useState<{ file: File; name: string }[]>([]);
   const [isOcrAnalyzing, setIsOcrAnalyzing] = useState(false);
   const [ocrStep, setOcrStep] = useState("");
   const [ocrProgress, setOcrProgress] = useState(0);
@@ -642,6 +740,7 @@ export default function TaskList({
     string | null
   >(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [isSyncingDrive, setIsSyncingDrive] = useState(false);
   const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState(false);
   const [fileToDelete, setFileToDelete] = useState<{
     id: string;
@@ -680,6 +779,131 @@ export default function TaskList({
   const [isSaving, setIsSaving] = useState(false);
   const [editingFileId, setEditingFileId] = useState<string | null>(null);
   const [editingFileName, setEditingFileName] = useState<string>("");
+
+  const handleDriveSync = async () => {
+    if (isSyncingDrive || !selectedTask) return;
+    setIsSyncingDrive(true);
+    let addedFiles: string[] = [];
+    let deletedFiles: string[] = [];
+    let renamedFiles: string[] = [];
+    let errorMsgs: string[] = [];
+
+    try {
+      const customerId = selectedTask.customerId || formData.customerId || "";
+      const jobSeekerId = selectedTask.jobSeekerId || (selectedTask as any).foreignJobSeekerId || formData.jobSeekerId || "";
+      const managementNo = selectedTask.managementNo || formData.managementNo || "";
+      const taskId = selectedTask.id;
+
+      const context = {
+        customerId,
+        jobSeekerId,
+        taskId,
+        managementNo
+      };
+
+      // 1. Sync Task Folder
+      if (selectedTask.driveFolderId) {
+        try {
+          const res = await reconcileDriveFolder(
+            selectedTask.driveFolderId,
+            "TASK",
+            context
+          );
+          addedFiles.push(...res.added);
+          deletedFiles.push(...res.deleted);
+          renamedFiles.push(...res.renamed);
+          errorMsgs.push(...res.errors);
+        } catch (err: any) {
+          console.error("Task drive sync error:", err);
+          errorMsgs.push(`업무 폴더 동기화 실패: ${err.message}`);
+        }
+      }
+
+      // 2. Sync Customer Common Folders (if customerId is present)
+      if (customerId) {
+        try {
+          const custFolders = await ensureCustomerFolder(customerId, selectedTask.customerName || formData.customerName || "고객");
+          if (custFolders?.subfolders) {
+            if (custFolders.subfolders.passport) {
+              const res = await reconcileDriveFolder(
+                custFolders.subfolders.passport,
+                "CUSTOMER",
+                context,
+                "여권"
+              );
+              addedFiles.push(...res.added);
+              deletedFiles.push(...res.deleted);
+              renamedFiles.push(...res.renamed);
+              errorMsgs.push(...res.errors);
+            }
+            if (custFolders.subfolders.alien_registration_card) {
+              const res = await reconcileDriveFolder(
+                custFolders.subfolders.alien_registration_card,
+                "CUSTOMER",
+                context,
+                "외국인등록증"
+              );
+              addedFiles.push(...res.added);
+              deletedFiles.push(...res.deleted);
+              renamedFiles.push(...res.renamed);
+              errorMsgs.push(...res.errors);
+            }
+            if (custFolders.subfolders.common) {
+              const res = await reconcileDriveFolder(
+                custFolders.subfolders.common,
+                "CUSTOMER",
+                context,
+                "공통서류"
+              );
+              addedFiles.push(...res.added);
+              deletedFiles.push(...res.deleted);
+              renamedFiles.push(...res.renamed);
+              errorMsgs.push(...res.errors);
+            }
+            if (custFolders.subfolders.etc) {
+              const res = await reconcileDriveFolder(
+                custFolders.subfolders.etc,
+                "CUSTOMER",
+                context,
+                "기타"
+              );
+              addedFiles.push(...res.added);
+              deletedFiles.push(...res.deleted);
+              renamedFiles.push(...res.renamed);
+              errorMsgs.push(...res.errors);
+            }
+          }
+        } catch (err: any) {
+          console.error("Customer folders drive sync error:", err);
+          errorMsgs.push(`고객 공통폴더 동기화 실패: ${err.message}`);
+        }
+      }
+
+      let summaryText = "구글 드라이브 동기화가 완료되었습니다.\n";
+      if (addedFiles.length > 0) {
+        summaryText += `\n📥 새로 감지되어 추가된 파일 (${addedFiles.length}개):\n- ${addedFiles.join("\n- ")}`;
+      }
+      if (deletedFiles.length > 0) {
+        summaryText += `\n\n⚠️ 드라이브에서 직접 삭제/이동된 파일 (${deletedFiles.length}개)을 감지하고 상태를 '삭제됨'으로 조정했습니다:\n- ${deletedFiles.join("\n- ")}`;
+      }
+      if (renamedFiles.length > 0) {
+        summaryText += `\n\n✏️ 이름이 변경된 파일 (${renamedFiles.length}개)의 파일명을 최신으로 갱신했습니다:\n- ${renamedFiles.join("\n- ")}`;
+      }
+      if (addedFiles.length === 0 && deletedFiles.length === 0 && renamedFiles.length === 0) {
+        summaryText += "\n변경사항이 없습니다. 모든 파일이 구글 드라이브와 완벽하게 일치합니다.";
+      }
+      if (errorMsgs.length > 0) {
+        summaryText += `\n\n⚠️ 일부 경고/오류가 있습니다:\n- ${errorMsgs.join("\n- ")}`;
+      }
+
+      alert(summaryText);
+    } catch (e: any) {
+      console.error("Drive Sync Handler Error:", e);
+      alert(`동기화 중 오류가 발생했습니다: ${e.message}`);
+    } finally {
+      setIsSyncingDrive(false);
+    }
+  };
 
   const [transferMessage, setTransferMessage] = useState("");
   const [selectedTransferStaffId, setSelectedTransferStaffId] = useState("");
@@ -2394,6 +2618,57 @@ export default function TaskList({
           });
         }
 
+        // Synchronize with task_files master via unifiedFileService so all other screens (Immigration, CustomerList, etc.) reflect instantly
+        const docCategory = documentType === "passport" 
+          ? "여권" 
+          : documentType === "profile_image" 
+            ? "프로필사진" 
+            : "외국인등록증";
+
+        const customerIdVal = customerId;
+        const jobSeekerIdVal = selectedTask?.jobSeekerId || (selectedTask as any)?.foreignJobSeekerId || formData.jobSeekerId || (formData as any)?.foreignJobSeekerId || "";
+        const managementNoVal = selectedTask?.managementNo || formData.managementNo || "";
+
+        const existingSameCategory = taskFiles.find(f => {
+          if (docCategory === "외국인등록증") {
+            return f.category === "외국인등록증" || f.category === "외국인등록증_앞면" || f.category === "외국인등록증_뒷면";
+          }
+          return f.category === docCategory;
+        });
+
+        const unifiedPayload = {
+          customerId: customerIdVal,
+          taskId: selectedTask?.id || "",
+          jobSeekerId: jobSeekerIdVal,
+          managementNo: managementNoVal,
+          name: uploadFileObj.name,
+          size: uploadFileObj.size,
+          type: uploadFileObj.type,
+          data: driveFile.webViewLink || "",
+          driveFileId: driveFile.id,
+          driveFolderId: targetFolderId || driveFile.folderId || "",
+          webViewLink: driveFile.webViewLink || "",
+          category: docCategory,
+          fileScope: "CUSTOMER" as const,
+          scopeKey: `CUSTOMER:${customerIdVal}`,
+        };
+
+        const updaterProfile = {
+          uid: profile.uid,
+          displayName: profile.displayName || "담당자",
+        };
+
+        if (existingSameCategory?.id) {
+          try {
+            await replaceUnifiedFile(existingSameCategory.id, unifiedPayload, updaterProfile);
+          } catch (repErr) {
+            console.warn("replaceUnifiedFile failed, fallback to addUnifiedFile:", repErr);
+            await addUnifiedFile(unifiedPayload, updaterProfile);
+          }
+        } else {
+          await addUnifiedFile(unifiedPayload, updaterProfile);
+        }
+
         updateChecklistProgressForFile(uploadFileObj.name, docName);
         await syncCustomerPhotoIfApplicable(uploadFileObj.name, driveFile.id, driveFile.webViewLink);
 
@@ -2594,6 +2869,7 @@ export default function TaskList({
             driveFolderId: driveFile.folderId,
             data: driveFile.webViewLink || "",
             webViewLink: driveFile.webViewLink || "",
+            category: docName || "기타",
             uploadedById: profile.uid,
             uploadedByName: profile.displayName,
             uploadedAt: new Date().toISOString(),
@@ -2689,6 +2965,161 @@ export default function TaskList({
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+
+    if (formData.isJobSeeker && !selectedTask) {
+      if (!saveConfirm) {
+        setSaveConfirm(true);
+        return;
+      }
+      if (isSaving) return;
+      setIsSaving(true);
+      try {
+        setToast({ message: "구직 외국인 정보 및 연동 업무 자동 등록 중...", type: "info" });
+        
+        const compiledSeekerFormData = {
+          ...seekerFormData,
+          name: seekerFormData.name || formData.customerName || "",
+          nameKor: seekerFormData.nameKor || formData.customerNameKor || "",
+          registrationNumber: seekerFormData.registrationNumber || formData.registrationNumber || "",
+          passportNumber: seekerFormData.passportNumber || formData.passportNumber || "",
+          birthDate: seekerFormData.birthDate || formData.customerBirthDate || "",
+          contact: seekerFormData.contact || formData.customerContact || "",
+          email: seekerFormData.email || formData.customerEmail || "",
+          visaType: seekerFormData.visaType || formData.visaType || "",
+          desiredVisaType: seekerFormData.desiredVisaType || formData.targetVisaType || "",
+          residence: seekerFormData.residence || formData.customerAddress || "",
+          detailedResidence: seekerFormData.detailedResidence || formData.customerAddressDetail || "",
+          gender: seekerFormData.gender || formData.customerGender || "male",
+        };
+
+        const filesPayload = {
+          profilePhotoFile,
+          passportFile,
+          arcFrontFile,
+          arcBackFile,
+          arcFile,
+          checklistFile,
+          commonFiles,
+          additionalFiles
+        };
+
+        const result = await saveOrUpdateJobSeeker(
+          compiledSeekerFormData,
+          filesPayload,
+          [], // existingFiles
+          profile.uid || "system",
+          profile.displayName || "담당자",
+          customers,
+          profile.uid || "system",
+          profile.displayName || "담당자",
+          (msg) => setToast({ message: msg, type: "info" })
+        );
+
+        setToast({
+          message: `구직 외국인이 등록되었으며, '체류자격 변경허가' & '근무처 추가·변경' 연동 업무가 자동 생성되었습니다.`,
+          type: "success",
+        });
+
+        // Reset all states
+        setIsModalOpen(false);
+        setSeekerFormData({
+          customerId: '',
+          status: '등록',
+          fillDate: '',
+          height: '',
+          weight: '',
+          managementNo: '',
+          checklistNo: '',
+          name: '',
+          nameKor: '',
+          registrationNumber: '',
+          birthDate: '',
+          gender: 'male',
+          nationality: '',
+          contact: '',
+          maritalStatus: '',
+          residence: '',
+          detailedResidence: '',
+          visaType: '',
+          desiredVisaType: '',
+          visaExpiryDate: '',
+          jobSeekExpiryDate: '',
+          residencePeriod: '',
+          educationLevel: '',
+          schoolName: '',
+          hasDriverLicense: '',
+          certifications: '',
+          topikLevel: '',
+          kiipLevel: '',
+          koreanEvaluation: '',
+          reasonForLeaving: '',
+          experience: [],
+          manualExperience: [],
+          currentWorkplace: '',
+          currentManager: '',
+          currentWorkplaceContact: '',
+          currentJobDescription: '',
+          currentSalary: '',
+          currentWorkplaceAddress: '',
+          currentWorkplaceDetailAddress: '',
+          fourMajorInsurances: 'N',
+          mealsProvided: '',
+          dormitoryProvided: '',
+          workDaysPerWeek: '',
+          workHoursPerWeek: '',
+          shiftWork: '',
+          daysOff: '',
+          workPeriod: '',
+          totalExperienceInSameIndustry: '',
+          prevWorkplaces: [
+            {
+              id: 'prev-1',
+              companyName: '',
+              ceo: '',
+              job: '',
+              contact: '',
+              period: '',
+              salary: '',
+              address: '',
+              detailAddress: ''
+            }
+          ],
+          desiredJobNotes: '',
+          desiredLocation: '',
+          availableStartDate: '',
+          desiredSalary: '',
+          desiredBonus: '',
+          desiredWorkDaysPerWeek: '',
+          dayNightShift: '',
+          shiftWorkPossible: 'Y',
+          holidays: '',
+          consultant: '',
+          notes: '',
+          totalFee: 0,
+          downPayment: 0,
+          downPaymentDate: "",
+          balance: 0,
+          balanceDate: "",
+        });
+        setProfilePhotoFile(null);
+        setArcFrontFile(null);
+        setArcBackFile(null);
+        setArcFile(null);
+        setCommonFiles([]);
+        setAdditionalFiles([]);
+        handleCancel(); // resets default form states as well
+      } catch (error: any) {
+        console.error("Failed to simultaneously register seeker & task:", error);
+        setToast({
+          message: `저장 중 오류가 발생했습니다: ${error?.message || error}`,
+          type: "error",
+        });
+      } finally {
+        setIsSaving(false);
+        setSaveConfirm(false);
+      }
+      return;
+    }
 
     // Block creating new customer while cache/loading is in progress
     if (loading && !formData.customerId) {
@@ -3233,12 +3664,272 @@ export default function TaskList({
       fullAddress += extraAddress !== "" ? ` (${extraAddress})` : "";
     }
 
-    setFormData({
-      ...formData,
-      customerPostalCode: data.zonecode,
-      customerAddress: fullAddress,
-    });
+    if (postcodeTarget) {
+      if (postcodeTarget.type === 'residence') {
+        setSeekerFormData((prev: any) => ({
+          ...prev,
+          residence: fullAddress
+        }));
+      } else if (postcodeTarget.type === 'currentWorkplace') {
+        setSeekerFormData((prev: any) => ({
+          ...prev,
+          currentWorkplaceAddress: fullAddress
+        }));
+      } else if (postcodeTarget.type === 'prevWorkplace') {
+        const idx = postcodeTarget.index;
+        setSeekerFormData((prev: any) => {
+          const updated = [...(prev.prevWorkplaces || [])];
+          if (updated[idx]) {
+            updated[idx] = { ...updated[idx], address: fullAddress };
+          }
+          return { ...prev, prevWorkplaces: updated };
+        });
+      }
+    } else {
+      setFormData({
+        ...formData,
+        customerPostalCode: data.zonecode,
+        customerAddress: fullAddress,
+      });
+    }
     setIsPostcodeOpen(false);
+    setPostcodeTarget(null);
+  };
+
+  const handleChecklistOcrApply = (data: {
+    customerUpdates: any;
+    jobSearchInfoUpdates: any;
+    rawOcrData: Record<string, string>;
+    file?: File | null;
+  }) => {
+    const { customerUpdates, jobSearchInfoUpdates, rawOcrData, file } = data;
+    if (file) {
+      setChecklistFile(file);
+    }
+
+    const regNum = customerUpdates.registrationNumber || rawOcrData.registrationNumber || '';
+    let extractedBirthDate = '';
+    if (regNum) {
+      const regClean = regNum.replace(/[^0-9]/g, '');
+      if (regClean.length >= 6) {
+        const yy = parseInt(regClean.substring(0, 2), 10);
+        const mm = regClean.substring(2, 4);
+        const dd = regClean.substring(4, 6);
+        const seventh = regClean.length >= 7 ? regClean.charAt(6) : '';
+        let fullYear = 1900 + yy;
+        if (['3', '4', '7', '8'].includes(seventh)) {
+          fullYear = 2000 + yy;
+        } else if (['1', '2', '5', '6'].includes(seventh)) {
+          fullYear = 1900 + yy;
+        } else {
+          fullYear = yy <= 40 ? 2000 + yy : 1900 + yy;
+        }
+        extractedBirthDate = `${fullYear}-${mm}-${dd}`;
+      }
+    }
+
+    let extractedVisaExpiryDate = '';
+    if (rawOcrData.visaExpiryDate) {
+      const m = rawOcrData.visaExpiryDate.match(/(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})/);
+      if (m) {
+        extractedVisaExpiryDate = `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+      }
+    }
+
+    let mStatus = '';
+    if (jobSearchInfoUpdates.maritalStatus === 'single' || jobSearchInfoUpdates.maritalStatus === 'married') {
+      mStatus = jobSearchInfoUpdates.maritalStatus;
+    }
+
+    let eduLevel = '';
+    if (jobSearchInfoUpdates.educationLevel === 'high' || jobSearchInfoUpdates.educationLevel === 'bachelor' || jobSearchInfoUpdates.educationLevel === 'master' || jobSearchInfoUpdates.educationLevel === 'doctor') {
+      eduLevel = jobSearchInfoUpdates.educationLevel;
+    }
+
+    let driverLic = '';
+    if (jobSearchInfoUpdates.hasDriverLicense === 'yes' || jobSearchInfoUpdates.hasDriverLicense === 'no') {
+      driverLic = jobSearchInfoUpdates.hasDriverLicense;
+    }
+
+    let topik = '';
+    if (jobSearchInfoUpdates.topikLevel) {
+      topik = jobSearchInfoUpdates.topikLevel.replace(/[^1-6]/g, '');
+    }
+
+    let kiip = '';
+    if (jobSearchInfoUpdates.kiipLevel) {
+      kiip = jobSearchInfoUpdates.kiipLevel.replace(/[^1-5]/g, '');
+    }
+
+    let kEval = '';
+    if (jobSearchInfoUpdates.koreanEvaluation === 'high' || jobSearchInfoUpdates.koreanEvaluation === 'mid' || jobSearchInfoUpdates.koreanEvaluation === 'low') {
+      kEval = jobSearchInfoUpdates.koreanEvaluation;
+    }
+
+    let shiftPossible = 'Y';
+    if (jobSearchInfoUpdates.desiredJobConditions?.rotationShift === 'impossible' || rawOcrData.shiftRotation?.includes('X') || rawOcrData.shiftRotation?.includes('불가')) {
+      shiftPossible = 'N';
+    }
+
+    let dNight = '';
+    if (jobSearchInfoUpdates.desiredJobConditions?.workShift === 'day' || jobSearchInfoUpdates.desiredJobConditions?.workShift === 'night' || jobSearchInfoUpdates.desiredJobConditions?.workShift === 'none') {
+      dNight = jobSearchInfoUpdates.desiredJobConditions?.workShift;
+    }
+
+    let consultDate = '';
+    if (jobSearchInfoUpdates.consultationDate) {
+      const m = jobSearchInfoUpdates.consultationDate.match(/(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})/);
+      if (m) {
+        consultDate = `${m[1]}.${m[2].padStart(2, '0')}.${m[3].padStart(2, '0')}`;
+      }
+    }
+
+    let mealsStr = '';
+    if (jobSearchInfoUpdates.desiredJobConditions?.mealsProvided === 'yes' || rawOcrData.mealsProvided === 'yes') {
+      mealsStr = 'Y';
+    } else if (rawOcrData.mealsProvided) {
+      mealsStr = rawOcrData.mealsProvided;
+    }
+
+    let dormStr = '';
+    if (jobSearchInfoUpdates.desiredJobConditions?.dormitory === 'yes' || rawOcrData.dormitory === 'yes') {
+      dormStr = 'Y';
+    } else if (rawOcrData.dormitory) {
+      dormStr = rawOcrData.dormitory;
+    }
+
+    let daysOffStr = '';
+    if (rawOcrData.holidayPreference) {
+      daysOffStr = rawOcrData.holidayPreference;
+    }
+
+    let experiences: any[] = [];
+    if (jobSearchInfoUpdates.prevWorkplace1?.companyName || rawOcrData.prevCompany1_name) {
+      experiences.push({
+        id: 'exp-current',
+        sourceType: 'current',
+        sourceLabel: '직전 근무처',
+        companyName: jobSearchInfoUpdates.prevWorkplace1?.companyName || rawOcrData.prevCompany1_name || '',
+        jobTitle: jobSearchInfoUpdates.prevWorkplace1?.jobRole || rawOcrData.prevCompany1_job || '',
+        period: jobSearchInfoUpdates.prevWorkplace1?.period || rawOcrData.prevCompany1_period || ''
+      });
+    }
+    if (jobSearchInfoUpdates.prevWorkplace2?.companyName || rawOcrData.prevCompany2_name) {
+      experiences.push({
+        id: 'exp-prev-0',
+        sourceType: 'prev',
+        sourceLabel: '이전 근무처 1',
+        sourceIndex: 0,
+        companyName: jobSearchInfoUpdates.prevWorkplace2?.companyName || rawOcrData.prevCompany2_name || '',
+        jobTitle: jobSearchInfoUpdates.prevWorkplace2?.jobRole || rawOcrData.prevCompany2_job || '',
+        period: jobSearchInfoUpdates.prevWorkplace2?.period || rawOcrData.prevCompany2_period || ''
+      });
+    }
+
+    setSeekerFormData((prev: any) => {
+      const rawName = customerUpdates.name || rawOcrData.customerName || prev.name;
+      const parsedName = parseBilingualName(rawName);
+      const finalEngName = customerUpdates.name || parsedName.nameEng || rawName;
+      const finalKorName = customerUpdates.nameKor || parsedName.nameKor || prev.nameKor || '';
+
+      return {
+        ...prev,
+        fillDate: consultDate || rawOcrData.fillDate || prev.fillDate,
+        managementNo: rawOcrData.managementNo || prev.managementNo,
+        checklistNo: rawOcrData.checklistNo || prev.checklistNo,
+        height: jobSearchInfoUpdates.height || rawOcrData.height || prev.height,
+        weight: jobSearchInfoUpdates.weight || rawOcrData.weight || prev.weight,
+        name: finalEngName,
+        nameKor: finalKorName,
+        registrationNumber: regNum || prev.registrationNumber,
+        gender: (customerUpdates.gender || (customerUpdates.customerGender === 'female' ? 'female' : 'male')) || prev.gender,
+        birthDate: extractedBirthDate || prev.birthDate,
+        contact: customerUpdates.contact || rawOcrData.customerContact || prev.contact,
+        nationality: customerUpdates.nationality || rawOcrData.nationality || prev.nationality,
+        maritalStatus: mStatus || prev.maritalStatus,
+        residence: customerUpdates.address || rawOcrData.customerAddress || prev.residence,
+        visaType: customerUpdates.visaType || rawOcrData.currentVisa || prev.visaType,
+        desiredVisaType: jobSearchInfoUpdates.desiredVisaType || rawOcrData.desiredVisa || prev.desiredVisaType,
+        visaExpiryDate: extractedVisaExpiryDate || prev.visaExpiryDate,
+        residencePeriod: jobSearchInfoUpdates.residencePeriod || rawOcrData.stayPeriod || prev.residencePeriod,
+        jobSeekExpiryDate: jobSearchInfoUpdates.jobSeekExpiryDate || rawOcrData.jobSeekingPeriod || rawOcrData.jobSeekExpiryDate || prev.jobSeekExpiryDate,
+        educationLevel: eduLevel || prev.educationLevel,
+        schoolName: jobSearchInfoUpdates.finalSchoolName || rawOcrData.finalSchoolName || prev.schoolName,
+        hasDriverLicense: driverLic || prev.hasDriverLicense,
+        certifications: jobSearchInfoUpdates.certifications || rawOcrData.certifications || prev.certifications,
+        topikLevel: topik || prev.topikLevel,
+        kiipLevel: kiip || prev.kiipLevel,
+        koreanEvaluation: kEval || prev.koreanEvaluation,
+        reasonForLeaving: rawOcrData.specialNotes || prev.reasonForLeaving,
+        experience: experiences.length > 0 ? experiences : prev.experience,
+
+        currentWorkplace: jobSearchInfoUpdates.prevWorkplace1?.companyName || rawOcrData.prevCompany1_name || prev.currentWorkplace,
+        currentManager: jobSearchInfoUpdates.prevWorkplace1?.representative || rawOcrData.prevCompany1_ceo || prev.currentManager,
+        currentWorkplaceContact: jobSearchInfoUpdates.prevWorkplace1?.contact || rawOcrData.prevCompany1_phone || prev.currentWorkplaceContact,
+        currentJobDescription: jobSearchInfoUpdates.prevWorkplace1?.jobRole || rawOcrData.prevCompany1_job || prev.currentJobDescription,
+        currentSalary: jobSearchInfoUpdates.prevWorkplace1?.salary || rawOcrData.prevCompany1_wage || prev.currentSalary,
+        currentWorkplaceAddress: jobSearchInfoUpdates.prevWorkplace1?.location || rawOcrData.prevCompany1_location || prev.currentWorkplaceAddress,
+        mealsProvided: mealsStr || prev.mealsProvided,
+        dormitoryProvided: dormStr || prev.dormitoryProvided,
+        daysOff: daysOffStr || prev.daysOff,
+        workDaysPerWeek: rawOcrData.workDays || prev.workDaysPerWeek,
+        shiftWork: rawOcrShiftWork(rawOcrData.workShift),
+        workPeriod: jobSearchInfoUpdates.prevWorkplace1?.period || rawOcrData.prevCompany1_period || prev.workPeriod,
+
+        prevWorkplaces: (() => {
+          const p2Company = jobSearchInfoUpdates.prevWorkplace2?.companyName || rawOcrData.prevCompany2_name;
+          const p2Job = jobSearchInfoUpdates.prevWorkplace2?.jobRole || rawOcrData.prevCompany2_job;
+          const p2Period = jobSearchInfoUpdates.prevWorkplace2?.period || rawOcrData.prevCompany2_period;
+          if (p2Company || p2Job || p2Period) {
+            const firstItem = {
+              id: prev.prevWorkplaces?.[0]?.id || 'prev-1',
+              companyName: p2Company || prev.prevWorkplaces?.[0]?.companyName || '',
+              ceo: jobSearchInfoUpdates.prevWorkplace2?.representative || rawOcrData.prevCompany2_ceo || prev.prevWorkplaces?.[0]?.ceo || '',
+              job: p2Job || prev.prevWorkplaces?.[0]?.job || '',
+              contact: jobSearchInfoUpdates.prevWorkplace2?.contact || rawOcrData.prevCompany2_phone || prev.prevWorkplaces?.[0]?.contact || '',
+              period: p2Period || prev.prevWorkplaces?.[0]?.period || '',
+              salary: jobSearchInfoUpdates.prevWorkplace2?.salary || rawOcrData.prevCompany2_wage || prev.prevWorkplaces?.[0]?.salary || '',
+              address: jobSearchInfoUpdates.prevWorkplace2?.location || rawOcrData.prevCompany2_location || prev.prevWorkplaces?.[0]?.address || ''
+            };
+            const rest = (prev.prevWorkplaces || []).slice(1);
+            return [firstItem, ...rest];
+          }
+          return prev.prevWorkplaces && prev.prevWorkplaces.length > 0 ? prev.prevWorkplaces : [
+            {
+              id: 'prev-1',
+              companyName: '',
+              ceo: '',
+              job: '',
+              contact: '',
+              period: '',
+              salary: '',
+              address: '',
+              detailAddress: ''
+            }
+          ];
+        })(),
+
+        desiredJob1: jobSearchInfoUpdates.desiredJobConditions?.desiredJobType || rawOcrData.desiredJob || prev.desiredJob1,
+        desiredJobNotes: rawOcrData.desiredJob || prev.desiredJobNotes,
+        desiredLocation: jobSearchInfoUpdates.desiredJobConditions?.desiredWorkArea || rawOcrData.desiredLocation || prev.desiredLocation,
+        desiredSalary: jobSearchInfoUpdates.desiredJobConditions?.desiredSalary || rawOcrData.desiredSalary || prev.desiredSalary,
+        desiredBonus: jobSearchInfoUpdates.desiredJobConditions?.desiredBonus || rawOcrData.desiredBonus || prev.desiredBonus,
+        desiredWorkDaysPerWeek: jobSearchInfoUpdates.desiredJobConditions?.workDaysPerWeek || rawOcrData.workDays || prev.desiredWorkDaysPerWeek,
+        dayNightShift: dNight || prev.dayNightShift,
+        shiftWorkPossible: shiftPossible,
+        holidays: daysOffStr || prev.holidays,
+
+        consultationDate: consultDate || prev.consultationDate,
+        notes: rawOcrData.specialNotes || prev.notes,
+      };
+    });
+  };
+
+  const rawOcrShiftWork = (shift: string | undefined): string => {
+    if (!shift) return "";
+    if (shift.includes("야")) return "night";
+    if (shift.includes("주")) return "day";
+    return "";
   };
 
   const handleDelete = async (id: string) => {
@@ -6202,16 +6893,14 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         <motion.div
                           initial={{ opacity: 0, height: 0 }}
                           animate={{ opacity: 1, height: "auto" }}
-                          className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-5 p-6 bg-amber-50/40 dark:bg-amber-900/10 rounded-3xl border border-amber-100/60 dark:border-amber-900/30"
+                          className="md:col-span-2 foreigner-stay-info-container grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5"
                         >
                           <div className="md:col-span-2 flex items-center justify-between mb-2">
-                            <div className="flex items-center gap-2">
-                              <div className="w-1.5 h-1.5 bg-amber-500 rounded-full" />
-                              <span className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-widest">
-                                외국인 체류 정보
-                              </span>
+                            <div className="foreigner-stay-info-title">
+                              <span className="foreigner-stay-info-bullet">●</span>
+                              외국인 체류 정보
                             </div>
-                            <label className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-400 cursor-pointer select-none">
+                            <label className="foreigner-stay-info-checkbox">
                               <input
                                 disabled={formData.isDeleted || isReadOnly}
                                 type="checkbox"
@@ -6222,7 +6911,6 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     isJobSeeker: e.target.checked,
                                   }))
                                 }
-                                className="w-4 h-4 rounded border-amber-300 dark:border-amber-700 text-amber-600 focus:ring-amber-500 cursor-pointer"
                               />
                               구직자 등록
                             </label>
@@ -6909,7 +7597,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           </div>
                         </motion.div>
                       )}
-                      {formData.customerType === "foreigner" && formData.isJobSeeker && (
+                      {formData.customerType === "foreigner" && formData.isJobSeeker && selectedTask && (
                         <JobSearchInfoSection
                           jobSearchInfo={formData.jobSearchInfo}
                           onChange={(info) =>
@@ -6941,6 +7629,48 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       )}
                     </div>
                   </div>
+
+                  {formData.isJobSeeker && !selectedTask && (
+                    <div className="foreigner-stay-info-container-block space-y-6 animate-fadeIn relative overflow-hidden">
+                      <div className="flex items-center justify-between border-b border-neutral-100/60 dark:border-neutral-800 pb-3">
+                        <div className="foreigner-stay-info-title">
+                          <span className="foreigner-stay-info-bullet">●</span>
+                          신규 구직 외국인 등록 정보
+                        </div>
+                      </div>
+
+                      <ForeignJobSeekerFormFields
+                        formData={seekerFormData}
+                        setFormData={setSeekerFormData}
+                        isViewMode={isReadOnly}
+                        isReadOnly={isReadOnly}
+                        isEmbedded={true}
+                        customers={customers}
+                        onCustomerSelect={() => {}}
+                        profilePhotoFile={profilePhotoFile}
+                        setProfilePhotoFile={setProfilePhotoFile}
+                        passportFile={passportFile}
+                        setPassportFile={setPassportFile}
+                        arcFile={arcFile}
+                        setArcFile={setArcFile}
+                        checklistFile={checklistFile}
+                        setChecklistFile={setChecklistFile}
+                        additionalFiles={additionalFiles}
+                        setAdditionalFiles={setAdditionalFiles}
+                        existingFiles={[]}
+                        handleDeleteSingleFile={() => {}}
+                        isDriveConnected={true}
+                        isSyncingDrive={false}
+                        handleDriveSync={() => {}}
+                        uploadStatusMsg=""
+                        onOpenPostcode={(target: any) => {
+                          setPostcodeTarget(target);
+                          setIsPostcodeOpen(true);
+                        }}
+                        onOpenChecklistOcr={() => setIsChecklistOcrModalOpen(true)}
+                      />
+                    </div>
+                  )}
 
                   <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
 
@@ -8002,6 +8732,27 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           </div>
                         </div>
                         <div className="flex items-center gap-2">
+                          <DriveSyncStatusBadge />
+                          {selectedTask && (selectedTask.driveFolderId || selectedTask.customerId) && (
+                            <button
+                              type="button"
+                              onClick={handleDriveSync}
+                              disabled={isSyncingDrive}
+                              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 transition-colors animate-pulse"
+                            >
+                              {isSyncingDrive ? (
+                                <>
+                                  <Loader2 size={13} className="animate-spin" />
+                                  <span>동기화 중...</span>
+                                </>
+                              ) : (
+                                <>
+                                  <RefreshCw size={13} />
+                                  <span>Drive 동기화</span>
+                                </>
+                              )}
+                            </button>
+                          )}
                           {!isReadOnly && (
                             <label className="cursor-pointer bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors flex items-center gap-1">
                               <Plus size={14} />
@@ -8190,12 +8941,41 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           const sortedTaskFiles = [...taskFiles].sort(
                             (a, b) => getFileSortScore(a) - getFileSortScore(b),
                           );
-                          const allFilesToRender = [
+                          const rawList = [
                             ...sortedTaskFiles,
                             ...commonCustomerFiles,
                           ];
-                          return allFilesToRender.map((file, index) => {
+                          // Deduplicate files by driveFileId
+                          const deduplicatedList: any[] = [];
+                          const seenDriveFileIds = new Set<string>();
+
+                          rawList.forEach((file) => {
+                            const dfId = file.driveFileId;
+                            if (dfId) {
+                              if (!seenDriveFileIds.has(dfId)) {
+                                seenDriveFileIds.add(dfId);
+                                deduplicatedList.push(file);
+                              }
+                            } else {
+                              deduplicatedList.push(file);
+                            }
+                          });
+
+                          return deduplicatedList.map((file, index) => {
                             const isEditing = editingFileId === file.id;
+
+                            // Resolve source origin badge
+                            let originLabel = "업무";
+                            let originColor = "bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border-blue-100 dark:border-blue-800";
+                            
+                            if (file.isCommonDoc || file.fileScope === "CUSTOMER") {
+                              originLabel = "고객 공통";
+                              originColor = "bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border-emerald-100 dark:border-emerald-800";
+                            } else if (file.fileScope === "JOB_SEEKER") {
+                              originLabel = "구직자 카드";
+                              originColor = "bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-400 border-purple-100 dark:border-purple-800";
+                            }
+
                             return (
                               <div
                                 key={file.id ? `${file.id}-${index}` : `file-${index}`}
@@ -8261,9 +9041,17 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       ({Math.round(file.size / 1024)} KB)
                                     </span>
                                   )}
-                                  {file.isCommonDoc && (
-                                    <span className="text-[10px] bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 px-1.5 py-0.5 rounded border border-emerald-100 dark:border-emerald-800 font-bold shrink-0">
-                                      공통서류 v{file.version || 1}
+                                  <span className={`text-[10px] px-1.5 py-0.5 rounded border font-bold shrink-0 ${originColor}`}>
+                                    {originLabel} {file.version ? `v${file.version}` : ""}
+                                  </span>
+                                  {(file.syncStatus === "MISSING" || file.isDriveMissing) && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded border font-bold shrink-0 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800">
+                                      Drive에서 삭제됨
+                                    </span>
+                                  )}
+                                  {file.syncStatus === "NEEDS_REVIEW" && (
+                                    <span className="text-[10px] px-1.5 py-0.5 rounded border font-bold shrink-0 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 border-orange-200 dark:border-orange-800">
+                                      Drive 위치 변경됨
                                     </span>
                                   )}
                                 </div>
@@ -8887,7 +9675,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               <div className="p-4 border-b border-neutral-100 flex items-center justify-between">
                 <h3 className="font-bold">주소 검색</h3>
                 <button
-                  onClick={() => setIsPostcodeOpen(false)}
+                  onClick={() => {
+                    setIsPostcodeOpen(false);
+                    setPostcodeTarget(null);
+                  }}
                   className="p-2 hover:bg-neutral-100 rounded-full"
                 >
                   <X size={20} />
@@ -8900,6 +9691,12 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
           </div>
         )}
       </AnimatePresence>
+
+      <WorkChecklistUploadOcrModal
+        isOpen={isChecklistOcrModalOpen}
+        onClose={() => setIsChecklistOcrModalOpen(false)}
+        onApply={handleChecklistOcrApply}
+      />
       <ConfirmModal
         isOpen={isCancelConfirmOpen}
         title="업무 등록 취소"

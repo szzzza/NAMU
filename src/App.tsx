@@ -60,6 +60,8 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import { cn, formatCurrency, formatDate } from './lib/utils';
+import { retryPendingOrphanUploads } from './services/unifiedFileService';
+import { runDriveAutoSync, getLastSuccessfulSyncAt } from './services/driveAutoSyncService';
 import { 
   UserProfile, 
   Customer, 
@@ -316,6 +318,59 @@ export default function App() {
       unsubscribe();
     };
   }, []);
+
+  // Auto-recovery self-healing mechanism for orphaned uploads
+  useEffect(() => {
+    if (user && profile) {
+      retryPendingOrphanUploads().then((count) => {
+        if (count > 0) {
+          console.log(`[Auto-Healer] Successfully synchronized ${count} offline orphan uploads to Firestore.`);
+          setToast({ message: `🔄 완료: 미처리 파일 ${count}개가 클라우드에 복구 및 저장되었습니다.`, type: 'success' });
+        }
+      }).catch((e) => {
+        console.error('[Auto-Healer] Failed to auto-retry orphan uploads:', e);
+      });
+    }
+  }, [user, profile]);
+
+  // 3단계-D-5-B (1단계 & 2단계): Google Drive 변경사항 자동 동기화 단일 진입점
+  // - 로그인/프로필 로딩 및 페이지 새로고침 완료 후 1회 자동 호출
+  // - 앱 활성 상태 동안 5분(300,000ms) 주기 자동 호출
+  // - 브라우저 탭 복귀(visibilitychange/focus) 시 마지막 정상 동기화 후 1분(60,000ms) 이상 경과 시 자동 호출
+  // - React cleanup 시 setInterval 및 이벤트 리스너 반드시 해제
+  useEffect(() => {
+    if (loading || !user || !profile) return;
+
+    // 로그인 완료 및 새로고침 후 프로필 로딩 완료 시 1회 자동 호출
+    runDriveAutoSync(user);
+
+    // 5분마다 자동 동기화
+    const intervalId = setInterval(() => {
+      runDriveAutoSync(user);
+    }, 5 * 60 * 1000);
+
+    // 탭 복귀 감지 핸들러
+    const handleTabReturn = () => {
+      if (document.visibilityState !== 'visible') return;
+
+      const lastSuccess = getLastSuccessfulSyncAt();
+      const elapsed = lastSuccess ? Date.now() - lastSuccess : Infinity;
+
+      // 마지막 정상 동기화 후 1분(60초) 이상 지났으면 실행
+      if (elapsed >= 60 * 1000) {
+        runDriveAutoSync(user);
+      }
+    };
+
+    document.addEventListener('visibilitychange', handleTabReturn);
+    window.addEventListener('focus', handleTabReturn);
+
+    return () => {
+      clearInterval(intervalId);
+      document.removeEventListener('visibilitychange', handleTabReturn);
+      window.removeEventListener('focus', handleTabReturn);
+    };
+  }, [loading, user?.uid, !!profile]);
 
   const handleUpdateProfile = (updatedFields: Partial<UserProfile>) => {
     setProfile(prev => {

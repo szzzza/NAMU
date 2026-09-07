@@ -36,7 +36,11 @@ import {
   AlertCircle,
   Camera,
   Info,
-  Folder
+  Folder,
+  FileText,
+  Upload,
+  Eye,
+  RefreshCw
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import Markdown from 'react-markdown';
@@ -49,6 +53,13 @@ import { format } from 'date-fns';
 import { ko } from 'date-fns/locale';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { uploadFileToDrive, ensureCustomerFolder } from '../services/googleApiService';
+import { 
+  subscribeUnifiedFiles, 
+  addUnifiedFile, 
+  removeUnifiedFile, 
+  replaceUnifiedFile, 
+  UnifiedFileRecord 
+} from '../services/unifiedFileService';
 
 registerLocale('ko', ko);
 import { useData } from '../contexts/DataContext';
@@ -221,6 +232,152 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     });
     return () => unsub();
   }, []);
+
+  // Unified CUSTOMER Files State & Subscription
+  const [customerFiles, setCustomerFiles] = useState<UnifiedFileRecord[]>([]);
+  const [loadingFiles, setLoadingFiles] = useState(false);
+  const [uploadingCategory, setUploadingCategory] = useState<string | null>(null);
+  const [replacingFileId, setReplacingFileId] = useState<string | null>(null);
+  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!isModalOpen || !selectedCustomer?.id) {
+      setCustomerFiles([]);
+      return;
+    }
+    setLoadingFiles(true);
+    const unsub = subscribeUnifiedFiles(
+      { customerId: selectedCustomer.id },
+      (files) => {
+        setCustomerFiles(files);
+        setLoadingFiles(false);
+      },
+      (err) => {
+        console.error('Customer files subscription error:', err);
+        setLoadingFiles(false);
+      }
+    );
+    return () => unsub();
+  }, [isModalOpen, selectedCustomer?.id]);
+
+  const handleUploadCustomerDoc = async (file: File, category: string) => {
+    if (!selectedCustomer?.id) return;
+    setUploadingCategory(category);
+    try {
+      const customerId = selectedCustomer.id;
+      const customerName = selectedCustomer.name || '고객';
+      
+      const folderResult = await ensureCustomerFolder(customerId, customerName);
+      const targetFolderId = category.includes('여권')
+        ? folderResult?.subfolders?.passport
+        : category.includes('사진')
+          ? folderResult?.subfolders?.common
+          : (folderResult?.subfolders?.alien_registration_card || folderResult?.folderId);
+
+      const driveFile = await uploadFileToDrive(
+        file,
+        '고객 공통서류',
+        customerName,
+        undefined,
+        undefined,
+        targetFolderId
+      );
+
+      await addUnifiedFile({
+        customerId,
+        name: file.name,
+        size: file.size,
+        type: file.type || 'application/octet-stream',
+        data: driveFile.webViewLink || '',
+        driveFileId: driveFile.id,
+        driveFolderId: targetFolderId || driveFile.folderId || '',
+        webViewLink: driveFile.webViewLink || '',
+        category,
+        fileScope: 'CUSTOMER',
+        scopeKey: `CUSTOMER:${customerId}`,
+      }, {
+        uid: profile.uid,
+        displayName: profile.displayName || '담당자'
+      });
+
+      setToast({ message: `${category} 파일이 등록되었습니다.`, type: 'success' });
+    } catch (err: any) {
+      console.error('Failed to upload customer document:', err);
+      setToast({ message: err.message || '파일 업로드 중 오류가 발생했습니다.', type: 'error' });
+    } finally {
+      setUploadingCategory(null);
+    }
+  };
+
+  const handleReplaceCustomerDoc = async (oldFile: UnifiedFileRecord, newFile: File) => {
+    if (!selectedCustomer?.id) return;
+    setReplacingFileId(oldFile.id);
+    try {
+      const customerId = selectedCustomer.id;
+      const customerName = selectedCustomer.name || '고객';
+      const category = oldFile.category || '공통서류';
+
+      const folderResult = await ensureCustomerFolder(customerId, customerName);
+      const targetFolderId = category.includes('여권')
+        ? folderResult?.subfolders?.passport
+        : category.includes('사진')
+          ? folderResult?.subfolders?.common
+          : (folderResult?.subfolders?.alien_registration_card || folderResult?.folderId);
+
+      const driveFile = await uploadFileToDrive(
+        newFile,
+        '고객 공통서류',
+        customerName,
+        undefined,
+        undefined,
+        targetFolderId
+      );
+
+      await replaceUnifiedFile(
+        oldFile.id,
+        {
+          customerId,
+          name: newFile.name,
+          size: newFile.size,
+          type: newFile.type || 'application/octet-stream',
+          data: driveFile.webViewLink || '',
+          driveFileId: driveFile.id,
+          driveFolderId: targetFolderId || driveFile.folderId || '',
+          webViewLink: driveFile.webViewLink || '',
+          category,
+          fileScope: 'CUSTOMER',
+          scopeKey: `CUSTOMER:${customerId}`,
+        },
+        {
+          uid: profile.uid,
+          displayName: profile.displayName || '담당자'
+        }
+      );
+
+      setToast({ message: '파일이 성공적으로 교체되었습니다 (기존 파일은 휴지통으로 이동됨).', type: 'success' });
+    } catch (err: any) {
+      console.error('Failed to replace customer document:', err);
+      setToast({ message: err.message || '파일 교체 중 오류가 발생했습니다.', type: 'error' });
+    } finally {
+      setReplacingFileId(null);
+    }
+  };
+
+  const handleDeleteCustomerDoc = async (fileRecord: UnifiedFileRecord) => {
+    if (!window.confirm(`'${fileRecord.name}' 파일을 삭제(Google Drive 휴지통으로 이동)하시겠습니까?`)) {
+      return;
+    }
+    setDeletingFileId(fileRecord.id);
+    try {
+      await removeUnifiedFile(fileRecord.id);
+      setToast({ message: '파일이 삭제되었습니다 (Google Drive 휴지통으로 이동됨).', type: 'success' });
+    } catch (err: any) {
+      console.error('Failed to delete customer document:', err);
+      setToast({ message: err.message || '파일 삭제 중 오류가 발생했습니다.', type: 'error' });
+    } finally {
+      setDeletingFileId(null);
+    }
+  };
 
   // Form State
   const [formData, setFormData] = useState<Partial<Customer>>({
@@ -510,18 +667,45 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
 
       let newPhotoUrl = "";
       try {
+        const folderResult = await ensureCustomerFolder(selectedCustomer?.id || 'temp', formData.name || profile.displayName || '고객');
+        const targetFolderId = folderResult?.subfolders?.common || folderResult?.folderId;
         const driveFile = await uploadFileToDrive(
           uploadFileObj, 
           '고객 사진', 
           profile.displayName || '', 
           undefined,
           undefined,
-          'default'
+          targetFolderId || 'default'
         );
         if (driveFile?.id) {
           newPhotoUrl = `/api/drive-image/${driveFile.id}`;
         } else if (driveFile?.webViewLink) {
           newPhotoUrl = driveFile.webViewLink;
+        }
+
+        // Sync with unifiedFileService (task_files master)
+        if (selectedCustomer?.id && driveFile?.id) {
+          const existingPhoto = customerFiles.find(f => f.category === '프로필사진');
+          const payload = {
+            customerId: selectedCustomer.id,
+            name: uploadFileObj.name,
+            size: uploadFileObj.size,
+            type: uploadFileObj.type,
+            data: newPhotoUrl,
+            driveFileId: driveFile.id,
+            driveFolderId: targetFolderId || driveFile.folderId || '',
+            webViewLink: driveFile.webViewLink || '',
+            category: '프로필사진',
+            fileScope: 'CUSTOMER' as const,
+            scopeKey: `CUSTOMER:${selectedCustomer.id}`,
+          };
+          const updater = { uid: profile.uid, displayName: profile.displayName || '담당자' };
+
+          if (existingPhoto?.id) {
+            await replaceUnifiedFile(existingPhoto.id, payload, updater);
+          } else {
+            await addUnifiedFile(payload, updater);
+          }
         }
       } catch (uploadError: any) {
         console.warn("Drive upload failed, generating optimized base64 thumbnail:", uploadError);
@@ -1050,14 +1234,14 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                       <motion.div 
                         initial={{ opacity: 0, height: 0 }}
                         animate={{ opacity: 1, height: 'auto' }}
-                        className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-5 p-6 bg-amber-50/40 dark:bg-amber-900/10 rounded-3xl border border-amber-100/60 dark:border-amber-900/30"
+                        className="md:col-span-2 foreigner-stay-info-container grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5"
                       >
                         <div className="md:col-span-2 flex items-center justify-between mb-2">
-                          <div className="flex items-center gap-2">
-                            <div className="w-1.5 h-1.5 bg-amber-500 rounded-full" />
-                            <span className="text-xs font-bold text-amber-700 dark:text-amber-400 uppercase tracking-widest">외국인 체류 정보</span>
+                          <div className="foreigner-stay-info-title">
+                            <span className="foreigner-stay-info-bullet">●</span>
+                            외국인 체류 정보
                           </div>
-                          <label className="flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-400 cursor-pointer select-none">
+                          <label className="foreigner-stay-info-checkbox">
                             <input
                               disabled={isViewMode}
                               type="checkbox"
@@ -1068,7 +1252,6 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                                   isJobSeeker: e.target.checked,
                                 }))
                               }
-                              className="w-4 h-4 rounded border-amber-300 dark:border-amber-700 text-amber-600 focus:ring-amber-500 cursor-pointer"
                             />
                             구직자 등록
                           </label>
@@ -1240,6 +1423,156 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                       />
                     )}
                   </AnimatePresence>
+
+                  {/* CUSTOMER Scope Common Documents Section */}
+                  {selectedCustomer && (
+                    <div className="md:col-span-2 mt-4 pt-6 border-t border-neutral-200 dark:border-neutral-700">
+                      <div className="flex items-center justify-between mb-3">
+                        <div className="flex items-center gap-2">
+                          <Folder className="w-5 h-5 text-blue-500" />
+                          <h4 className="text-sm font-bold text-neutral-900 dark:text-neutral-100">
+                            고객 공통 서류 (CUSTOMER Scope)
+                          </h4>
+                          <span className="text-xs px-2 py-0.5 rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 font-medium">
+                            {customerFiles.length}개
+                          </span>
+                        </div>
+                        {!isViewMode && (
+                          <div className="flex items-center gap-2">
+                            <label className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 rounded-lg cursor-pointer transition-colors">
+                              <Upload size={13} />
+                              <span>서류 등록</span>
+                              <input
+                                type="file"
+                                className="hidden"
+                                disabled={uploadingCategory !== null}
+                                onChange={(e) => {
+                                  const f = e.target.files?.[0];
+                                  if (f) {
+                                    const cat = prompt("문서 카테고리를 입력하세요 (여권, 외국인등록증, 공통서류, 프로필사진 등):", "공통서류");
+                                    if (cat) handleUploadCustomerDoc(f, cat.trim());
+                                  }
+                                  e.target.value = '';
+                                }}
+                              />
+                            </label>
+                          </div>
+                        )}
+                      </div>
+
+                      {loadingFiles ? (
+                        <div className="py-6 text-center text-xs text-neutral-400">서류 목록을 불러오는 중...</div>
+                      ) : customerFiles.length === 0 ? (
+                        <div className="py-6 px-4 text-center rounded-xl bg-neutral-50 dark:bg-neutral-800/50 border border-dashed border-neutral-200 dark:border-neutral-700">
+                          <p className="text-xs text-neutral-500 dark:text-neutral-400">등록된 고객 공통 서류가 없습니다.</p>
+                          <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-1">여권, 외국인등록증, 프로필사진 등 공통 서류를 등록하면 업무 및 구직자 카드에 자동 반영됩니다.</p>
+                        </div>
+                      ) : (
+                        <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
+                          {customerFiles.map((file) => {
+                            const isPhoto = file.category === '프로필사진' || file.name.includes('프로필사진');
+                            const isPassport = file.category?.includes('여권') || file.name.includes('여권');
+                            const isArc = file.category?.includes('외국인등록증') || file.name.includes('외국인등록증');
+
+                            const badgeColor = isPassport
+                              ? "bg-amber-50 text-amber-700 dark:bg-amber-950/40 dark:text-amber-400 border-amber-200 dark:border-amber-800"
+                              : isArc
+                                ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-400 border-emerald-200 dark:border-emerald-800"
+                                : isPhoto
+                                  ? "bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400 border-purple-200 dark:border-purple-800"
+                                  : "bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400 border-blue-200 dark:border-blue-800";
+
+                            return (
+                              <div
+                                key={file.id || file.driveFileId}
+                                className="p-3 bg-neutral-50 dark:bg-neutral-800/60 rounded-xl border border-neutral-200 dark:border-neutral-700 flex items-center justify-between gap-3"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                                  <FileText size={16} className="text-neutral-400 shrink-0" />
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-2">
+                                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${badgeColor}`}>
+                                        {file.category || '공통서류'}
+                                      </span>
+                                      {(file.syncStatus === 'MISSING' || file.isDriveMissing) && (
+                                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800">
+                                          Drive에서 삭제됨
+                                        </span>
+                                      )}
+                                      {file.syncStatus === 'NEEDS_REVIEW' && (
+                                        <span className="text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 border-orange-200 dark:border-orange-800">
+                                          Drive 위치 변경됨
+                                        </span>
+                                      )}
+                                      <span className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 truncate">
+                                        {file.name}
+                                      </span>
+                                    </div>
+                                    <p className="text-[11px] text-neutral-400 mt-0.5">
+                                      {((file.size || 0) / 1024).toFixed(1)} KB • {file.uploadedAt ? format(new Date(file.uploadedAt), 'yyyy-MM-dd HH:mm') : '등록됨'}
+                                    </p>
+                                  </div>
+                                </div>
+
+                                <div className="flex items-center gap-1 shrink-0">
+                                  {file.webViewLink && (
+                                    <a
+                                      href={file.webViewLink}
+                                      target="_blank"
+                                      rel="noreferrer"
+                                      className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors"
+                                      title="Google Drive에서 보기"
+                                    >
+                                      <Eye size={14} />
+                                    </a>
+                                  )}
+                                  {file.driveFileId && (
+                                    <a
+                                      href={`/api/drive-download/${file.driveFileId}`}
+                                      download={file.name}
+                                      className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors"
+                                      title="다운로드"
+                                    >
+                                      <Download size={14} />
+                                    </a>
+                                  )}
+                                  {!isViewMode && (
+                                    <>
+                                      <label
+                                        className="p-1.5 text-neutral-500 hover:text-emerald-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
+                                        title="새 파일로 교체(기존 파일은 휴지통)"
+                                      >
+                                        <RefreshCw size={14} className={replacingFileId === file.id ? "animate-spin text-emerald-500" : ""} />
+                                        <input
+                                          type="file"
+                                          className="hidden"
+                                          disabled={replacingFileId !== null}
+                                          onChange={(e) => {
+                                            const f = e.target.files?.[0];
+                                            if (f) handleReplaceCustomerDoc(file, f);
+                                            e.target.value = '';
+                                          }}
+                                        />
+                                      </label>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleDeleteCustomerDoc(file)}
+                                        disabled={deletingFileId === file.id}
+                                        className="p-1.5 text-neutral-500 hover:text-red-500 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors disabled:opacity-50"
+                                        title="삭제 (Google Drive 휴지통으로 이동)"
+                                      >
+                                        <Trash2 size={14} />
+                                      </button>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
                 <div className="pt-6 flex gap-3">
                   <button 

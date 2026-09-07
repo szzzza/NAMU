@@ -732,5 +732,30 @@ export const moveDriveFile = async (
   }
 };
 
+export interface DriveFileInfo {
+  id: string;
+  name: string;
+  mimeType: string;
+  size?: number | string;
+  webViewLink?: string;
+  modifiedTime?: string;
+  parents?: string[];
+}
+
+export const listDriveFolder = async (folderId: string): Promise<DriveFileInfo[]> => {
+  try {
+    const res = await fetch(`/api/drive-list-folder/${folderId}`);
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || '폴더 목록 조회에 실패했습니다.');
+    }
+    const data = await res.json();
+    return data.files || [];
+  } catch (error: any) {
+    console.error('listDriveFolder failed:', error);
+    throw new Error(error.message || '구글 드라이브 폴더 조회 중 오류가 발생했습니다.');
+  }
+};
+
 
 

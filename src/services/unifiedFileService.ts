@@ -1,6 +1,6 @@
 import { db } from '../firebase';
 import { collection, query, where, getDocs, doc, getDoc, addDoc, deleteDoc, onSnapshot, updateDoc, writeBatch, setDoc } from 'firebase/firestore';
-import { trashDriveFile } from './googleApiService';
+import { trashDriveFile, listDriveFolder, DriveFileInfo } from './googleApiService';
 
 export interface UnifiedFileRecord {
   id: string;
@@ -22,6 +22,10 @@ export interface UnifiedFileRecord {
   uploadedAt?: string;
   fileScope?: 'CUSTOMER' | 'JOB_SEEKER' | 'TASK';
   scopeKey?: string;
+  syncStatus?: 'SYNCED' | 'PENDING_DELETE' | 'ERROR' | 'MISSING' | 'NEEDS_REVIEW';
+  isDriveMissing?: boolean;
+  lastSyncError?: string;
+  lastSyncAttemptAt?: string;
   [key: string]: any;
 }
 
@@ -46,6 +50,10 @@ export interface UnifiedFilePayload {
   uploadedAt?: string;
   fileScope?: 'CUSTOMER' | 'JOB_SEEKER' | 'TASK';
   scopeKey?: string;
+  syncStatus?: 'SYNCED' | 'PENDING_DELETE' | 'ERROR' | 'MISSING' | 'NEEDS_REVIEW';
+  isDriveMissing?: boolean;
+  lastSyncError?: string;
+  lastSyncAttemptAt?: string;
   // Link hints
   customerId?: string;
   jobSeekerId?: string;
@@ -74,11 +82,28 @@ export function getUploadFileScopeAndKey(
   const isCustomerCategory = [
     '프로필사진',
     '여권',
+    '여권 사본',
+    '여권사본',
     '외국인등록증',
     '외국인등록증_앞면',
     '외국인등록증_뒷면',
-    '공통서류'
-  ].includes(cat) || name.includes('여권') || name.includes('외국인등록증') || name.includes('프로필사진');
+    '외국인등록증 (앞면)',
+    '외국인등록증 (뒷면)',
+    '외국인등록증 앞면',
+    '외국인등록증 뒷면',
+    '공통서류',
+    '표준규격사진',
+    '사진'
+  ].includes(cat) || 
+  cat.includes('여권') || 
+  cat.includes('외국인등록증') || 
+  cat.includes('프로필사진') || 
+  cat.includes('공통서류') || 
+  name.includes('여권') || 
+  name.includes('외국인등록증') || 
+  name.includes('프로필사진') ||
+  name.toLowerCase().includes('passport') ||
+  name.toLowerCase().includes('arc');
 
   if (isCustomerCategory && customerId) {
     return {
@@ -91,11 +116,23 @@ export function getUploadFileScopeAndKey(
   const isJobSeekerCategory = [
     '체크리스트',
     '구직체크리스트',
+    '구직자_체크리스트',
+    '구직체크',
     '이력서',
     '자기소개서',
     '자격증',
-    '추가첨부파일'
-  ].includes(cat) || name.includes('체크리스트') || name.includes('이력서') || name.includes('자기소개서') || name.includes('자격증');
+    '추가첨부파일',
+    '구직서류'
+  ].includes(cat) || 
+  cat.includes('체크리스트') || 
+  cat.includes('이력서') || 
+  cat.includes('자기소개서') || 
+  cat.includes('자격증') || 
+  cat.includes('구직') ||
+  name.includes('체크리스트') || 
+  name.includes('이력서') || 
+  name.includes('자기소개서') || 
+  name.includes('자격증');
 
   if (isJobSeekerCategory && jobSeekerId) {
     return {
@@ -396,6 +433,7 @@ export async function syncCustomerDocumentReference(
 
     for (const docSnap of snap.docs) {
       const data = docSnap.data();
+      if (data.status === 'deleted') continue;
       if (data.version && data.version > maxVersion) {
         maxVersion = data.version;
       }
@@ -449,6 +487,10 @@ export async function syncCustomerDocumentReference(
 
     for (const taskDoc of tasksSnap.docs) {
       const taskData = taskDoc.data();
+      if (taskData.status === 'completion') {
+        console.log(`syncCustomerDocumentReference: Skipping completed task ${taskDoc.id} to freeze linked documents history.`);
+        continue;
+      }
       const linkedDocs = taskData.linkedDocuments || {};
 
       // Only update if they already linked it or if we want to ensure any active task for this customer links to the newest
@@ -481,17 +523,6 @@ export async function addUnifiedFile(
   payload: UnifiedFilePayload,
   updaterProfile: { uid: string; displayName: string }
 ): Promise<UnifiedFileRecord> {
-  // Check if file with same driveFileId already exists in task_files (Duplication prevention)
-  if (payload.driveFileId) {
-    const qDup = query(collection(db, 'task_files'), where('driveFileId', '==', payload.driveFileId));
-    const snapDup = await getDocs(qDup);
-    if (!snapDup.empty) {
-      console.log(`addUnifiedFile: Found existing task_files record for driveFileId ${payload.driveFileId}, returning it.`);
-      const existingDoc = snapDup.docs[0];
-      return { id: existingDoc.id, ...(existingDoc.data() as any) } as UnifiedFileRecord;
-    }
-  }
-
   const resolvedLinks = await resolveFileEntityLinks({
     customerId: payload.customerId,
     jobSeekerId: payload.jobSeekerId || payload.foreignJobSeekerId,
@@ -511,46 +542,96 @@ export async function addUnifiedFile(
     }
   );
 
-  const recordPayload: any = {
-    customerId: resolvedLinks.customerId || '',
-    jobSeekerId: resolvedLinks.jobSeekerId || '',
-    taskId: resolvedLinks.taskId || '',
-    managementNo: resolvedLinks.managementNo || '',
-    name: payload.name,
-    size: payload.size || 0,
-    type: payload.type || 'application/octet-stream',
-    data: payload.data || payload.webViewLink || '',
-    driveFileId: payload.driveFileId || '',
-    driveFolderId: payload.driveFolderId || '',
-    webViewLink: payload.webViewLink || '',
-    category: payload.category || '기타',
-    uploadedById: updaterProfile.uid || payload.uploadedById || '',
-    uploadedByName: updaterProfile.displayName || payload.uploadedByName || '',
-    uploadedAt: payload.uploadedAt || new Date().toISOString(),
-    fileScope: payload.fileScope || fileScope,
-    scopeKey: payload.scopeKey || scopeKey
-  };
+  const targetFileScope = payload.fileScope || fileScope;
+  const targetScopeKey = payload.scopeKey || scopeKey;
 
-  const docRef = await addDoc(collection(db, 'task_files'), recordPayload);
-  const createdRecord = { id: docRef.id, ...recordPayload };
+  let docId = '';
+  let isExisting = false;
 
-  // If fileScope is CUSTOMER, sync it to customer_documents
-  if (createdRecord.fileScope === 'CUSTOMER' && createdRecord.customerId) {
-    await syncCustomerDocumentReference(
-      createdRecord.customerId,
-      createdRecord.category || '기타',
-      createdRecord.name,
-      createdRecord.driveFileId,
-      createdRecord.webViewLink,
-      createdRecord.size,
-      createdRecord.type,
-      updaterProfile.uid,
-      updaterProfile.displayName,
-      createdRecord.taskId
-    );
+  if (payload.driveFileId) {
+    docId = payload.driveFileId; // Deterministic ID based on driveFileId
+    const existingDocRef = doc(db, 'task_files', docId);
+    const existingSnap = await getDoc(existingDocRef);
+
+    if (existingSnap.exists()) {
+      const existingData = existingSnap.data();
+      // Conflict detection for scope and scopeKey
+      if (existingData.fileScope !== targetFileScope || existingData.scopeKey !== targetScopeKey) {
+        const errMsg = `Conflict: Same driveFileId ${payload.driveFileId} but different fileScope (${existingData.fileScope} vs ${targetFileScope}) or scopeKey (${existingData.scopeKey} vs ${targetScopeKey})`;
+        console.error(errMsg);
+        throw new Error(errMsg);
+      }
+      isExisting = true;
+    }
   }
 
-  return createdRecord;
+  // Save to local storage log to prevent orphan drive files if firestore fails
+  if (payload.driveFileId) {
+    saveOrphanUploadToLocalStorage(payload, updaterProfile);
+  }
+
+  try {
+    const recordPayload: any = {
+      customerId: resolvedLinks.customerId || '',
+      jobSeekerId: resolvedLinks.jobSeekerId || '',
+      taskId: resolvedLinks.taskId || '',
+      managementNo: resolvedLinks.managementNo || '',
+      name: payload.name,
+      size: payload.size || 0,
+      type: payload.type || 'application/octet-stream',
+      data: payload.data || payload.webViewLink || '',
+      driveFileId: payload.driveFileId || '',
+      driveFolderId: payload.driveFolderId || '',
+      webViewLink: payload.webViewLink || '',
+      category: payload.category || '기타',
+      uploadedById: updaterProfile.uid || payload.uploadedById || '',
+      uploadedByName: updaterProfile.displayName || payload.uploadedByName || '',
+      uploadedAt: payload.uploadedAt || new Date().toISOString(),
+      fileScope: targetFileScope,
+      scopeKey: targetScopeKey,
+      syncStatus: payload.syncStatus || 'SYNCED',
+      lastSyncAttemptAt: payload.lastSyncAttemptAt || new Date().toISOString()
+    };
+
+    if (payload.lastSyncError) {
+      recordPayload.lastSyncError = payload.lastSyncError;
+    }
+
+    if (docId) {
+      await setDoc(doc(db, 'task_files', docId), recordPayload, { merge: true });
+    } else {
+      const docRef = await addDoc(collection(db, 'task_files'), recordPayload);
+      docId = docRef.id;
+    }
+
+    const createdRecord = { id: docId, ...recordPayload };
+
+    // If fileScope is CUSTOMER, sync it to customer_documents
+    if (!isExisting && createdRecord.fileScope === 'CUSTOMER' && createdRecord.customerId) {
+      await syncCustomerDocumentReference(
+        createdRecord.customerId,
+        createdRecord.category || '기타',
+        createdRecord.name,
+        createdRecord.driveFileId,
+        createdRecord.webViewLink,
+        createdRecord.size,
+        createdRecord.type,
+        updaterProfile.uid,
+        updaterProfile.displayName,
+        createdRecord.taskId
+      );
+    }
+
+    // Success: remove from local storage log
+    if (payload.driveFileId) {
+      removeOrphanUploadFromLocalStorage(payload.driveFileId);
+    }
+
+    return createdRecord;
+  } catch (err) {
+    console.error('addUnifiedFile: Firestore write failed. Record is logged locally for auto-retry.', err);
+    throw err;
+  }
 }
 
 /**
@@ -573,12 +654,25 @@ export async function removeUnifiedFile(
     const fileScope = fileData.fileScope;
 
     // 1. Trash Google Drive file
+    let trashSuccess = true;
     if (driveFileId) {
       try {
         await trashDriveFile(driveFileId);
-      } catch (e) {
+      } catch (e: any) {
         console.error(`removeUnifiedFile: Failed to trash file ${driveFileId} on Google Drive`, e);
+        trashSuccess = false;
+
+        // Drive trash failed: Update Firestore status to ERROR with error details
+        await updateDoc(fileDocRef, {
+          syncStatus: 'ERROR',
+          lastSyncError: e.message || 'Drive Trash Failed',
+          lastSyncAttemptAt: new Date().toISOString()
+        });
       }
+    }
+
+    if (!trashSuccess) {
+      return false; // Return false to indicate deletion was not finalized
     }
 
     // 2. Delete the task_files record
@@ -598,16 +692,22 @@ export async function removeUnifiedFile(
         const documentType = docData.documentType;
         const isCurrent = docData.isCurrent;
 
-        // Delete the matching customer_documents record
-        await deleteDoc(docSnap.ref);
-        console.log(`removeUnifiedFile: Deleted customer_documents record ${docSnap.id}`);
+        // Soft delete instead of physical deletion
+        await updateDoc(docSnap.ref, {
+          isCurrent: false,
+          status: 'deleted',
+          deletedAt: new Date().toISOString(),
+          deletedBy: 'system'
+        });
+        console.log(`removeUnifiedFile: Soft-deleted customer_documents record ${docSnap.id}`);
 
         // If it was the current document, promote the next available version
         if (isCurrent && documentType) {
           const qOthers = query(
             collection(db, 'customer_documents'),
             where('customerId', '==', customerId),
-            where('documentType', '==', documentType)
+            where('documentType', '==', documentType),
+            where('status', '==', 'archived')
           );
           const othersSnap = await getDocs(qOthers);
 
@@ -641,6 +741,10 @@ export async function removeUnifiedFile(
 
           for (const taskDoc of tasksSnap.docs) {
             const taskData = taskDoc.data();
+            if (taskData.status === 'completion') {
+              console.log(`removeUnifiedFile: Skipping completed task ${taskDoc.id} to freeze linked documents history.`);
+              continue;
+            }
             const linkedDocs = taskData.linkedDocuments || {};
 
             if (linkedDocs[documentType] && linkedDocs[documentType].customerDocumentId === docSnap.id) {
@@ -700,6 +804,69 @@ export async function replaceUnifiedFile(
   };
 
   return await addUnifiedFile(mergedPayload, updaterProfile);
+}
+
+/**
+ * Saves successfully uploaded Google Drive file info to localStorage before adding to Firestore.
+ * This tracks "orphan" uploads in case Firestore write fails due to network/database limits.
+ */
+export function saveOrphanUploadToLocalStorage(payload: UnifiedFilePayload, updaterProfile: { uid: string; displayName: string }) {
+  try {
+    const list = JSON.parse(localStorage.getItem('pending_orphan_uploads') || '[]');
+    list.push({
+      payload,
+      updaterProfile,
+      timestamp: new Date().toISOString()
+    });
+    localStorage.setItem('pending_orphan_uploads', JSON.stringify(list));
+    console.log(`saveOrphanUploadToLocalStorage: Saved upload backup for driveFileId: ${payload.driveFileId}`);
+  } catch (e) {
+    console.error('saveOrphanUploadToLocalStorage error:', e);
+  }
+}
+
+/**
+ * Removes a successfully synced upload from the local orphan log.
+ */
+export function removeOrphanUploadFromLocalStorage(driveFileId: string) {
+  try {
+    const list = JSON.parse(localStorage.getItem('pending_orphan_uploads') || '[]');
+    const filtered = list.filter((item: any) => item.payload?.driveFileId !== driveFileId);
+    localStorage.setItem('pending_orphan_uploads', JSON.stringify(filtered));
+  } catch (e) {
+    console.error('removeOrphanUploadFromLocalStorage error:', e);
+  }
+}
+
+/**
+ * Automatically retries creating Firestore records for any successfully uploaded Google Drive files
+ * whose metadata records were not persisted due to a prior crash or network error.
+ */
+export async function retryPendingOrphanUploads(): Promise<number> {
+  try {
+    const list = JSON.parse(localStorage.getItem('pending_orphan_uploads') || '[]');
+    if (list.length === 0) return 0;
+
+    let successCount = 0;
+    const remainingList = [];
+
+    for (const item of list) {
+      try {
+        console.log(`retryPendingOrphanUploads: Retrying sync for driveFileId: ${item.payload.driveFileId}`);
+        await addUnifiedFile(item.payload, item.updaterProfile);
+        successCount++;
+      } catch (err) {
+        console.error(`retryPendingOrphanUploads: Failed to sync ${item.payload.driveFileId}, will keep in queue`, err);
+        remainingList.push(item);
+      }
+    }
+
+    localStorage.setItem('pending_orphan_uploads', JSON.stringify(remainingList));
+    return successCount;
+  } catch (e) {
+    console.error('retryPendingOrphanUploads error:', e);
+    return 0;
+  }
 }
 
 /**
@@ -955,4 +1122,195 @@ export async function dryRunBackfillTaskFiles(): Promise<BackfillDryRunResult> {
     fixCriteriaSummary,
     details
   };
+}
+
+export interface FolderSyncResult {
+  totalDriveFiles: number;
+  totalFirestoreFiles: number;
+  synced: number;
+  added: string[];
+  deleted: string[];
+  renamed: string[];
+  moved: string[];
+  errors: string[];
+}
+
+/**
+ * Syncs and reconciles files in a specific Google Drive folder with Firestore task_files.
+ */
+export async function reconcileDriveFolder(
+  folderId: string,
+  scope: 'CUSTOMER' | 'JOB_SEEKER' | 'TASK',
+  context: { customerId?: string; jobSeekerId?: string; taskId?: string; managementNo?: string },
+  defaultCategory?: string
+): Promise<FolderSyncResult> {
+  const result: FolderSyncResult = {
+    totalDriveFiles: 0,
+    totalFirestoreFiles: 0,
+    synced: 0,
+    added: [],
+    deleted: [],
+    renamed: [],
+    moved: [],
+    errors: []
+  };
+
+  try {
+    if (!folderId) {
+      throw new Error('folderId is required for drive reconciliation.');
+    }
+
+    // 1. Fetch files from Google Drive
+    const driveFiles = await listDriveFolder(folderId);
+    result.totalDriveFiles = driveFiles.length;
+
+    // 2. Fetch files from Firestore where driveFolderId == folderId
+    const q = query(collection(db, 'task_files'), where('driveFolderId', '==', folderId));
+    const firestoreSnap = await getDocs(q);
+    const firestoreFiles = firestoreSnap.docs.map(doc => ({
+      id: doc.id,
+      ...doc.data()
+    })) as UnifiedFileRecord[];
+    result.totalFirestoreFiles = firestoreFiles.length;
+
+    const driveMap = new Map<string, DriveFileInfo>();
+    for (const f of driveFiles) {
+      driveMap.set(f.id, f);
+    }
+
+    const firestoreMap = new Map<string, UnifiedFileRecord>();
+    for (const f of firestoreFiles) {
+      if (f.driveFileId) {
+        firestoreMap.set(f.driveFileId, f);
+      }
+    }
+
+    // A & C. Compare files present in Firestore
+    for (const fsFile of firestoreFiles) {
+      const driveFileId = fsFile.driveFileId;
+      if (!driveFileId) continue;
+
+      const driveFile = driveMap.get(driveFileId);
+
+      if (driveFile) {
+        // Exists in both: Check if renamed
+        if (driveFile.name !== fsFile.name) {
+          // File has been renamed in Drive!
+          await updateDoc(doc(db, 'task_files', fsFile.id), {
+            name: driveFile.name,
+            syncStatus: 'SYNCED',
+            lastSyncAttemptAt: new Date().toISOString()
+          });
+
+          // If CUSTOMER scope, also update customer_documents
+          if (fsFile.fileScope === 'CUSTOMER' && fsFile.customerId) {
+            const qDoc = query(
+              collection(db, 'customer_documents'),
+              where('customerId', '==', fsFile.customerId),
+              where('driveFileId', '==', driveFileId)
+            );
+            const docSnap = await getDocs(qDoc);
+            for (const d of docSnap.docs) {
+              await updateDoc(d.ref, {
+                name: driveFile.name,
+                fileName: driveFile.name
+              });
+            }
+          }
+
+          result.renamed.push(driveFile.name);
+        } else {
+          // Normal synced file
+          if (fsFile.syncStatus !== 'SYNCED') {
+            await updateDoc(doc(db, 'task_files', fsFile.id), {
+              syncStatus: 'SYNCED',
+              lastSyncError: '',
+              lastSyncAttemptAt: new Date().toISOString()
+            });
+          }
+          result.synced++;
+        }
+      } else {
+        // Exists in Firestore but NOT in Drive: Drive file was deleted or moved
+        // Update syncStatus to ERROR / MISSING
+        await updateDoc(doc(db, 'task_files', fsFile.id), {
+          syncStatus: 'ERROR',
+          lastSyncError: 'File deleted or moved out of folder on Google Drive',
+          lastSyncAttemptAt: new Date().toISOString()
+        });
+        result.deleted.push(fsFile.name);
+      }
+    }
+
+    // B. Check for files in Drive but NOT in Firestore (Added directly)
+    for (const driveFile of driveFiles) {
+      if (!firestoreMap.has(driveFile.id)) {
+        // Directly added file on Google Drive!
+        // Determine file category
+        let category = defaultCategory || '기타';
+        if (scope === 'JOB_SEEKER') {
+          if (driveFile.name.startsWith('이력서')) category = '이력서';
+          else if (driveFile.name.startsWith('자기소개서')) category = '자기소개서';
+          else category = '기타';
+        } else if (scope === 'TASK') {
+          category = '제출서류';
+        }
+
+        const { fileScope, scopeKey } = getUploadFileScopeAndKey(category, driveFile.name, {
+          customerId: context.customerId,
+          jobSeekerId: context.jobSeekerId,
+          taskId: context.taskId
+        });
+
+        const recordPayload: any = {
+          customerId: context.customerId || '',
+          jobSeekerId: context.jobSeekerId || '',
+          taskId: context.taskId || '',
+          managementNo: context.managementNo || '',
+          name: driveFile.name,
+          size: typeof driveFile.size === 'string' ? parseInt(driveFile.size) : driveFile.size || 0,
+          type: driveFile.mimeType || 'application/octet-stream',
+          data: driveFile.webViewLink || '',
+          driveFileId: driveFile.id,
+          driveFolderId: folderId,
+          webViewLink: driveFile.webViewLink || '',
+          category,
+          uploadedById: 'google-drive-web',
+          uploadedByName: 'Google Drive Web',
+          uploadedAt: driveFile.modifiedTime || new Date().toISOString(),
+          fileScope: scope,
+          scopeKey,
+          syncStatus: 'SYNCED',
+          lastSyncAttemptAt: new Date().toISOString()
+        };
+
+        // Write deterministic document ID based on driveFileId
+        await setDoc(doc(db, 'task_files', driveFile.id), recordPayload);
+
+        // If CUSTOMER scope, automatically create/sync to customer_documents
+        if (scope === 'CUSTOMER' && context.customerId) {
+          await syncCustomerDocumentReference(
+            context.customerId,
+            category,
+            driveFile.name,
+            driveFile.id,
+            driveFile.webViewLink || '',
+            recordPayload.size,
+            recordPayload.type,
+            'google-drive-web',
+            'Google Drive Web',
+            context.taskId
+          );
+        }
+
+        result.added.push(driveFile.name);
+      }
+    }
+
+  } catch (err: any) {
+    console.error('reconcileDriveFolder error:', err);
+    result.errors.push(err.message || 'Unknown reconciliation error');
+  }
+
+  return result;
 }

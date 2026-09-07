@@ -1,0 +1,2063 @@
+import React from 'react';
+import {
+  Calendar,
+  User,
+  Trash2,
+  Building2,
+  ChevronDown,
+  Sparkles,
+  FileText,
+  Folder,
+  Upload,
+  Image,
+  FileCheck,
+  Paperclip,
+  Eye,
+  BookOpen,
+  Coins,
+  Link,
+  RefreshCw,
+  X,
+  Plus,
+  Briefcase,
+  CheckCircle2,
+  ExternalLink,
+  Loader2
+} from 'lucide-react';
+import DatePicker from 'react-datepicker';
+import { format } from 'date-fns';
+import { cn, parseDate, formatPhoneNumber, numberToKorean } from '../lib/utils';
+import SearchableSelect from './SearchableSelect';
+import DriveSyncStatusBadge from './DriveSyncStatusBadge';
+import { useData } from '../contexts/DataContext';
+
+export interface ExperienceEntry {
+  id?: string;
+  sourceType?: 'current' | 'prev' | 'manual';
+  sourceLabel?: string;
+  sourceIndex?: number;
+  period?: string;
+  startDate?: string;
+  endDate?: string;
+  jobTitle: string;
+  companyName: string;
+}
+
+export interface PrevWorkplaceItem {
+  id: string;
+  companyName: string;
+  ceo: string;
+  job: string;
+  contact: string;
+  period: string;
+  salary: string;
+  address: string;
+  detailAddress?: string;
+  reasonForLeaving?: string;
+}
+
+interface ForeignJobSeekerFormFieldsProps {
+  formData: any;
+  setFormData: React.Dispatch<React.SetStateAction<any>>;
+  isViewMode?: boolean;
+  isReadOnly?: boolean;
+  isEmbedded?: boolean;
+  customers?: any[];
+  onCustomerSelect?: (customerId: string) => void;
+
+  // File States & Setters
+  profilePhotoFile: File | null;
+  setProfilePhotoFile: (file: File | null) => void;
+  passportFile: File | null;
+  setPassportFile: (file: File | null) => void;
+  arcFile: File | null;
+  setArcFile: (file: File | null) => void;
+  checklistFile: File | null;
+  setChecklistFile: (file: File | null) => void;
+  additionalFiles: { file: File; name: string }[];
+  setAdditionalFiles: React.Dispatch<React.SetStateAction<{ file: File; name: string }[]>>;
+
+  // Existing Files (Edit Mode)
+  existingFiles: any[];
+  handleDeleteSingleFile: (fileRecord: any) => void;
+
+  // Drive/Sync States
+  isDriveConnected?: boolean;
+  isSyncingDrive?: boolean;
+  handleDriveSync?: () => void;
+  uploadStatusMsg?: string;
+
+  // Postcode/OCR Triggers
+  onOpenPostcode: (target: { type: 'residence' | 'currentWorkplace' | 'prevWorkplace'; index?: number }) => void;
+  onOpenChecklistOcr: () => void;
+}
+
+export default function ForeignJobSeekerFormFields({
+  formData,
+  setFormData,
+  isViewMode = false,
+  isReadOnly = false,
+  isEmbedded = false,
+  customers = [],
+  onCustomerSelect,
+
+  profilePhotoFile,
+  setProfilePhotoFile,
+  passportFile,
+  setPassportFile,
+  arcFile,
+  setArcFile,
+  checklistFile,
+  setChecklistFile,
+  additionalFiles,
+  setAdditionalFiles,
+
+  existingFiles,
+  handleDeleteSingleFile,
+
+  isDriveConnected = false,
+  isSyncingDrive = false,
+  handleDriveSync,
+  uploadStatusMsg,
+
+  onOpenPostcode,
+  onOpenChecklistOcr
+}: ForeignJobSeekerFormFieldsProps) {
+  const { nationalities = [], visaTypes = [], tasks = [] } = useData();
+
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
+    const { name, value } = e.target;
+    setFormData((prev: any) => ({ ...prev, [name]: value }));
+  };
+
+  const handleAddPrevWorkplace = () => {
+    setFormData((prev: any) => {
+      const nextIndex = (prev.prevWorkplaces?.length || 0) + 1;
+      const newItem: PrevWorkplaceItem = {
+        id: `prev-${Date.now()}-${nextIndex}`,
+        companyName: '',
+        ceo: '',
+        job: '',
+        contact: '',
+        period: '',
+        salary: '',
+        address: '',
+        detailAddress: '',
+        reasonForLeaving: ''
+      };
+      return {
+        ...prev,
+        prevWorkplaces: [...(prev.prevWorkplaces || []), newItem]
+      };
+    });
+  };
+
+  const handleRemovePrevWorkplace = (index: number) => {
+    setFormData((prev: any) => {
+      const updated = (prev.prevWorkplaces || []).filter((_: any, i: number) => i !== index);
+      const fallbackList: PrevWorkplaceItem[] = updated.length > 0 ? updated : [{
+        id: `prev-1`,
+        companyName: '',
+        ceo: '',
+        job: '',
+        contact: '',
+        period: '',
+        salary: '',
+        address: '',
+        detailAddress: '',
+        reasonForLeaving: ''
+      }];
+      return {
+        ...prev,
+        prevWorkplaces: fallbackList,
+        ...(index === 0 ? {
+          prevWorkplace2Company: fallbackList[0]?.companyName || '',
+          prevWorkplace2Ceo: fallbackList[0]?.ceo || '',
+          prevWorkplace2Job: fallbackList[0]?.job || '',
+          prevWorkplace2Contact: fallbackList[0]?.contact || '',
+          prevWorkplace2Period: fallbackList[0]?.period || '',
+          prevWorkplace2Salary: fallbackList[0]?.salary || '',
+          prevWorkplace2Address: fallbackList[0]?.address || '',
+          prevWorkplace2DetailAddress: fallbackList[0]?.detailAddress || '',
+          prevWorkplace2ReasonForLeaving: fallbackList[0]?.reasonForLeaving || '',
+        } : {})
+      };
+    });
+  };
+
+  const handlePrevWorkplaceChange = (index: number, field: keyof PrevWorkplaceItem, value: string) => {
+    const formattedValue = field === 'contact' ? formatPhoneNumber(value) : value;
+    setFormData((prev: any) => {
+      const updated = [...(prev.prevWorkplaces || [])];
+      if (updated[index]) {
+        updated[index] = { ...updated[index], [field]: formattedValue };
+      }
+      return {
+        ...prev,
+        prevWorkplaces: updated,
+        ...(index === 0 ? {
+          prevWorkplace2Company: field === 'companyName' ? formattedValue : prev.prevWorkplace2Company,
+          prevWorkplace2Ceo: field === 'ceo' ? formattedValue : prev.prevWorkplace2Ceo,
+          prevWorkplace2Job: field === 'job' ? formattedValue : prev.prevWorkplace2Job,
+          prevWorkplace2Contact: field === 'contact' ? formattedValue : prev.prevWorkplace2Contact,
+          prevWorkplace2Period: field === 'period' ? formattedValue : prev.prevWorkplace2Period,
+          prevWorkplace2Salary: field === 'salary' ? formattedValue : prev.prevWorkplace2Salary,
+          prevWorkplace2Address: field === 'address' ? formattedValue : prev.prevWorkplace2Address,
+          prevWorkplace2DetailAddress: field === 'detailAddress' ? formattedValue : prev.prevWorkplace2DetailAddress,
+          prevWorkplace2ReasonForLeaving: field === 'reasonForLeaving' ? formattedValue : prev.prevWorkplace2ReasonForLeaving,
+        } : {})
+      };
+    });
+  };
+
+  const handleAddManualExperience = () => {
+    setFormData((prev: any) => ({
+      ...prev,
+      manualExperience: [
+        ...(prev.manualExperience || []),
+        { id: `manual-${Date.now()}`, period: '', jobTitle: '', companyName: '', startDate: '', endDate: '' }
+      ]
+    }));
+  };
+
+  const handleRemoveManualExperience = (idx: number) => {
+    setFormData((prev: any) => ({
+      ...prev,
+      manualExperience: (prev.manualExperience || []).filter((_: any, i: number) => i !== idx)
+    }));
+  };
+
+  const handleManualExperienceChange = (idx: number, field: 'period' | 'companyName' | 'jobTitle', value: string) => {
+    setFormData((prev: any) => {
+      const updated = [...(prev.manualExperience || [])];
+      if (updated[idx]) {
+        updated[idx] = { ...updated[idx], [field]: value };
+      }
+      return { ...prev, manualExperience: updated };
+    });
+  };
+
+  const formatWithCommas = (num: number | undefined | null) => {
+    if (num === undefined || num === null) return "";
+    return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
+  };
+
+  const parseCommas = (str: string) => {
+    return Number(str.replace(/,/g, ""));
+  };
+
+  const addItemizedFee = () => {
+    setFormData((prev: any) => ({
+      ...prev,
+      itemizedFees: [
+        ...(prev.itemizedFees || []),
+        {
+          id: `fee-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+          label: "",
+          amount: 0,
+          date: "",
+        },
+      ],
+    }));
+  };
+
+  const updateItemizedFeeItem = (
+    id: string,
+    updates: Partial<{ label: string; amount: number; isPaid?: boolean; date?: string }>
+  ) => {
+    setFormData((prev: any) => {
+      const updatedList = (prev.itemizedFees || []).map((item: any) =>
+        item.id === id ? { ...item, ...updates } : item
+      );
+      const totalItemized = updatedList.reduce(
+        (sum: number, item: any) => sum + (item.amount || 0),
+        0
+      );
+      const total = prev.totalFee || 0;
+      const down = prev.downPayment || 0;
+      return {
+        ...prev,
+        itemizedFees: updatedList,
+        balance: Math.max(0, total - down - totalItemized),
+      };
+    });
+  };
+
+  const removeItemizedFee = (id: string) => {
+    setFormData((prev: any) => {
+      const updatedList = (prev.itemizedFees || []).filter((item: any) => item.id !== id);
+      const totalItemized = updatedList.reduce(
+        (sum: number, item: any) => sum + (item.amount || 0),
+        0
+      );
+      const total = prev.totalFee || 0;
+      const down = prev.downPayment || 0;
+      return {
+        ...prev,
+        itemizedFees: updatedList,
+        balance: Math.max(0, total - down - totalItemized),
+      };
+    });
+  };
+
+  const canEditFee = !isViewMode;
+
+  return (
+    <fieldset disabled={isReadOnly} className={cn("job-seeker-form-theme space-y-8", isViewMode && "[&_input]:bg-neutral-100 dark:[&_input]:bg-neutral-800/50 [&_select]:bg-neutral-100 dark:[&_select]:bg-neutral-800/50 [&_textarea]:bg-neutral-100 dark:[&_textarea]:bg-neutral-800/50 [&_input]:opacity-70 [&_select]:opacity-70 [&_textarea]:opacity-70 [&_button]:opacity-70 [&_button]:pointer-events-none [&_input]:text-neutral-500 dark:[&_input]:text-neutral-400 [&_select]:text-neutral-500 dark:[&_select]:text-neutral-400 [&_textarea]:text-neutral-500 dark:[&_textarea]:text-neutral-400 [&_*]:cursor-default")}>
+      
+      {/* 1. 고객 불러오기 - Embedded 상태가 아닐 때만 렌더링 */}
+      {!isEmbedded && onCustomerSelect && (
+        <div className="mb-6 bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-xl border border-blue-100 dark:border-blue-800/30">
+          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">고객 불러오기 (선택)</label>
+          <SearchableSelect disabled={isViewMode}
+            options={[{ value: '', label: '직접 입력하기' }, ...customers.map(c => ({
+              value: c.id,
+              label: c.name,
+              description: c.contact
+            }))]}
+            value={formData.customerId}
+            onChange={onCustomerSelect}
+            placeholder="고객 검색..."
+            inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
+          />
+        </div>
+      )}
+
+      {/* 상단 관리 및 신체조건 */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 p-4 bg-purple-50/50 dark:bg-purple-950/20 border border-purple-100 dark:border-purple-800/30 rounded-xl">
+        <div>
+          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">작성일자</label>
+          <input type="text" name="fillDate" placeholder="2026.09.04" value={formData.fillDate || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
+        </div>
+        <div>
+          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">관리번호</label>
+          <input type="text" name="managementNo" placeholder="예: 260904_101" value={formData.managementNo || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono font-medium" />
+        </div>
+        <div>
+          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">신장 (cm)</label>
+          <input type="text" name="height" placeholder="예: 165" value={formData.height || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
+        </div>
+        <div>
+          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">체중 (kg)</label>
+          <input type="text" name="weight" placeholder="예: 55" value={formData.weight || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
+        </div>
+      </div>
+
+      {/* 인적사항 */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-2">
+          <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
+            <User className="text-blue-500" size={20} /> 인적사항
+          </h4>
+          {!isViewMode && (
+            <button
+              type="button"
+              id="btn-checklist-ocr-trigger"
+              onClick={onOpenChecklistOcr}
+              className={cn(
+                "flex items-center gap-1 text-xs font-medium transition-colors cursor-pointer",
+                checklistFile
+                  ? "text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300"
+                  : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
+              )}
+              title={checklistFile ? "체크리스트 연결됨" : "체크리스트 업로드 및 AI OCR 자동 판독"}
+            >
+              <Plus size={13} /> {checklistFile ? "체크리스트 연결됨" : "체크리스트"}
+            </button>
+          )}
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-12 gap-x-5 gap-y-4">
+          {/* 1행: 성명(영문), 성명(한글), 성별, 생년월일 */}
+          <div className="md:col-span-3">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">성명(영문)</label>
+            <input 
+              type="text" 
+              name="name" 
+              required 
+              placeholder="예: KHATRI PREM BAHADUR"
+              value={formData.name || ''} 
+              onChange={handleInputChange} 
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" 
+            />
+          </div>
+
+          <div className="md:col-span-3">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">성명(한글)</label>
+            <input 
+              type="text" 
+              name="nameKor" 
+              placeholder="예: 프램"
+              value={formData.nameKor || ''} 
+              onChange={handleInputChange} 
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" 
+            />
+          </div>
+          
+          <div className="md:col-span-3">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">성별</label>
+            <div className={cn("flex gap-1 p-1 bg-neutral-100 dark:bg-neutral-800 border rounded-lg h-[42px]", isViewMode ? "border-transparent opacity-70" : "border-neutral-200 dark:border-neutral-700")}>
+              <button
+                type="button"
+                disabled={isViewMode}
+                onClick={() => setFormData({ ...formData, gender: 'male' })}
+                className={cn(
+                  "flex-1 text-[13px] rounded-md transition-all flex items-center justify-center",
+                  formData.gender === 'male' 
+                    ? "font-bold bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                    : "font-medium text-neutral-500 dark:text-neutral-400" + (!isViewMode ? " hover:text-neutral-700 dark:hover:text-neutral-200" : "")
+                )}
+              >
+                남성
+              </button>
+              <button
+                type="button"
+                disabled={isViewMode}
+                onClick={() => setFormData({ ...formData, gender: 'female' })}
+                className={cn(
+                  "flex-1 text-[13px] rounded-md transition-all flex items-center justify-center",
+                  formData.gender === 'female' 
+                    ? "font-bold bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                    : "font-medium text-neutral-500 dark:text-neutral-400" + (!isViewMode ? " hover:text-neutral-700 dark:hover:text-neutral-200" : "")
+                )}
+              >
+                여성
+              </button>
+            </div>
+          </div>
+
+          <div className="md:col-span-3">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">생년월일</label>
+            <div className="relative">
+              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
+              <DatePicker disabled={isViewMode}
+                selected={parseDate(formData.birthDate)}
+                onChange={(date) => setFormData({ ...formData, birthDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                dateFormat="yyyy-MM-dd"
+                locale="ko"
+                placeholderText="YYYY-MM-DD"
+                showYearDropdown
+                showMonthDropdown
+                dropdownMode="select"
+                yearDropdownItemNumber={100}
+                scrollableYearDropdown
+                className="w-full pl-9 pr-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none text-sm"
+              />
+            </div>
+          </div>
+
+          {/* 2행: 외국인등록번호, 연락처, 국적 */}
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">외국인등록번호</label>
+            <input type="text" name="registrationNumber" placeholder="000000-0000000" value={formData.registrationNumber || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">연락처(휴대폰)</label>
+            <input type="text" name="contact" value={formData.contact || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국적</label>
+            <div className={cn("grid gap-2", (!nationalities.some(n => n.name === (formData.nationality || '')) && formData.nationality !== '') ? "grid-cols-2" : "grid-cols-1")}>
+              <SearchableSelect disabled={isViewMode}
+                options={[
+                  ...nationalities.map(n => ({ value: n.name, label: n.englishName ? `${n.name}(${n.englishName})` : n.name })),
+                  { value: '기타', label: '기타' }
+                ]}
+                value={(nationalities.some(n => n.name === (formData.nationality || ''))) ? (formData.nationality || '') : (formData.nationality ? '기타' : '')}
+                onChange={(val) => {
+                  setFormData({ ...formData, nationality: val === '기타' ? '기타' : val });
+                }}
+                placeholder="국적 검색 또는 선택"
+                inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
+              />
+              {(!nationalities.some(n => n.name === (formData.nationality || '')) && formData.nationality !== '') && (
+                <input 
+                  type="text"
+                  name="nationality"
+                  value={formData.nationality === '기타' ? '' : formData.nationality}
+                  onChange={(e) => setFormData({ ...formData, nationality: e.target.value })}
+                  placeholder="국적 직접 입력"
+                  className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm"
+                />
+              )}
+            </div>
+          </div>
+
+          {checklistFile && (
+            <div className="md:col-span-12 flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-emerald-200 dark:border-emerald-800/60 rounded-xl shadow-sm">
+              <div className="flex items-center gap-2 overflow-hidden">
+                <FileText size={14} className="text-emerald-500 shrink-0" />
+                <span className="text-xs text-neutral-700 dark:text-neutral-200 truncate font-medium">
+                  선택된 체크리스트: <strong>{checklistFile.name}</strong>
+                </span>
+              </div>
+              <div className="flex items-center gap-1.5 shrink-0">
+                <button
+                  type="button"
+                  onClick={onOpenChecklistOcr}
+                  className="px-2 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/40 border border-amber-200 dark:border-amber-800/40 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
+                >
+                  <Sparkles size={11} /> AI OCR 판독창 열기
+                </button>
+                {!isViewMode && (
+                  <button
+                    type="button"
+                    onClick={() => setChecklistFile(null)}
+                    className="p-1 text-neutral-400 hover:text-red-500 rounded transition-colors"
+                    title="선택 해제"
+                  >
+                    <Trash2 size={14} />
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {/* 3행: 결혼여부, 현재 체류자격, 희망 체류자격 */}
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">결혼여부</label>
+            <select name="maritalStatus" value={formData.maritalStatus || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm">
+              <option value="">선택</option>
+              <option value="single">미혼</option>
+              <option value="married">결혼 (부인/자녀 등)</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">현재 체류자격</label>
+            <SearchableSelect
+              disabled={isViewMode}
+              options={[
+                ...visaTypes.map(v => ({
+                  value: v.code,
+                  label: v.name.includes(v.code) ? v.name : `${v.code} (${v.name})`,
+                  description: v.description
+                }))
+              ]}
+              value={formData.visaType || ''}
+              onChange={(val) => setFormData((prev: any) => ({ ...prev, visaType: val }))}
+              placeholder="체류자격 검색 또는 선택"
+              inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
+            />
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 체류자격</label>
+            <SearchableSelect
+              disabled={isViewMode}
+              options={[
+                ...visaTypes.map(v => ({
+                  value: v.code,
+                  label: v.name.includes(v.code) ? v.name : `${v.code} (${v.name})`,
+                  description: v.description
+                }))
+              ]}
+              value={formData.desiredVisaType || ''}
+              onChange={(val) => setFormData((prev: any) => ({ ...prev, desiredVisaType: val }))}
+              placeholder="체류자격 검색 또는 선택"
+              inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
+            />
+          </div>
+
+          {/* 4행: 최종학력, 최종학교명 */}
+          <div className="md:col-span-6">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">최종학력</label>
+            <select name="educationLevel" value={formData.educationLevel || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm">
+              <option value="">선택</option>
+              <option value="high">고졸</option>
+              <option value="bachelor">학사</option>
+              <option value="master">석사</option>
+              <option value="doctor">박사</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-6">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">최종학교명</label>
+            <input type="text" name="schoolName" placeholder="예: ISLAMIA GOVERNMENT COLLEGE" value={formData.schoolName || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+          </div>
+
+          {/* 5행: 국내 체류기간, 체류기간 만료일, 구직기간 만료일 */}
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국내 체류기간</label>
+            <input type="text" name="residencePeriod" placeholder="예: 2023.02.13 ~ 2027.09.23" value={formData.residencePeriod || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">체류기간 만료일</label>
+            <div className="relative">
+              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
+              <DatePicker disabled={isViewMode}
+                selected={parseDate(formData.visaExpiryDate)}
+                onChange={(date) => setFormData({ ...formData, visaExpiryDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                dateFormat="yyyy-MM-dd"
+                locale="ko"
+                placeholderText="만료일 선택"
+                showYearDropdown
+                showMonthDropdown
+                dropdownMode="select"
+                yearDropdownItemNumber={10}
+                scrollableYearDropdown
+                className="w-full pl-9 pr-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none text-sm"
+              />
+            </div>
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">구직기간 만료일</label>
+            <div className="relative">
+              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
+              <DatePicker disabled={isViewMode}
+                selected={parseDate(formData.jobSeekExpiryDate)}
+                onChange={(date) => setFormData({ ...formData, jobSeekExpiryDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                dateFormat="yyyy-MM-dd"
+                locale="ko"
+                placeholderText="구직 만료일 선택"
+                showYearDropdown
+                showMonthDropdown
+                dropdownMode="select"
+                yearDropdownItemNumber={10}
+                scrollableYearDropdown
+                className="w-full pl-9 pr-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none text-sm"
+              />
+            </div>
+          </div>
+
+          {/* 6행: 국내 운전면허, 자격증 */}
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국내 운전면허</label>
+            <select name="hasDriverLicense" value={formData.hasDriverLicense || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm">
+              <option value="">선택</option>
+              <option value="yes">유 (있음)</option>
+              <option value="no">무 (없음)</option>
+            </select>
+          </div>
+
+          <div className="md:col-span-8">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">자격증</label>
+            <input type="text" name="certifications" placeholder="예: 지게차, 호이스트 등" value={formData.certifications || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+          </div>
+
+          {/* 7행: 한국어능력 (TOPIK, KIIP, 종합평가) */}
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">TOPIK</label>
+            <div className="relative">
+              <select 
+                name="topikLevel" 
+                value={formData.topikLevel || ''} 
+                onChange={handleInputChange} 
+                className="w-full pl-3 pr-8 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm appearance-none"
+              >
+                <option value="">선택</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="5">5</option>
+                <option value="6">6</option>
+              </select>
+              <span className="absolute right-8 top-1/2 -translate-y-1/2 text-neutral-500 font-medium text-[13px] pointer-events-none">급</span>
+              <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" size={16} />
+            </div>
+          </div>
+          
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">사회통합프로그램(KIIP)</label>
+            <div className="relative">
+              <select 
+                name="kiipLevel" 
+                value={formData.kiipLevel || ''} 
+                onChange={handleInputChange} 
+                className="w-full pl-3 pr-10 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm appearance-none"
+              >
+                <option value="">선택</option>
+                <option value="1">1</option>
+                <option value="2">2</option>
+                <option value="3">3</option>
+                <option value="4">4</option>
+                <option value="5">5</option>
+              </select>
+              <span className="absolute right-8 top-1/2 -translate-y-1/2 text-neutral-500 font-medium text-[13px] pointer-events-none">단계</span>
+              <ChevronDown className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-400 pointer-events-none" size={16} />
+            </div>
+          </div>
+
+          <div className="md:col-span-4">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">한국어 종합평가</label>
+            <select name="koreanEvaluation" value={formData.koreanEvaluation || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm">
+              <option value="">선택</option>
+              <option value="high">상 (능숙)</option>
+              <option value="mid">중 (보통)</option>
+              <option value="low">하 (기초)</option>
+            </select>
+          </div>
+
+          {/* 8행: 거주지 주소 */}
+          <div className="md:col-span-12 border border-neutral-200 dark:border-neutral-700 rounded-xl p-4 space-y-4 bg-neutral-50/50 dark:bg-neutral-800/30">
+            <div>
+              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">거주지 주소</label>
+              <div className="flex gap-2">
+                <input type="text" name="residence" value={formData.residence || ''} onChange={handleInputChange} className="flex-1 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+                <button
+                  type="button"
+                  onClick={() => onOpenPostcode({ type: 'residence' })}
+                  className="shrink-0 px-4 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors font-medium text-sm whitespace-nowrap h-[42px]"
+                >
+                  주소 검색
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">상세주소</label>
+              <input type="text" name="detailedResidence" value={formData.detailedResidence || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* 직전 근무처 정보 */}
+      <section className="space-y-4">
+        <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
+          <Building2 className="text-emerald-500" size={20} /> 직전 근무처 정보
+        </h4>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 bg-emerald-50/30 dark:bg-emerald-950/10 p-4 border border-emerald-100 dark:border-emerald-800/30 rounded-xl">
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">업체명 (상호)</label>
+            <input type="text" disabled={isViewMode} name="currentWorkplace" value={formData.currentWorkplace || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+          </div>
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">대표자</label>
+            <input type="text" disabled={isViewMode} name="currentManager" value={formData.currentManager || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+          </div>
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">직무 (담당업무)</label>
+            <input type="text" disabled={isViewMode} name="currentJobDescription" value={formData.currentJobDescription || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+          </div>
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">연락처</label>
+            <input
+              type="text"
+              disabled={isViewMode}
+              name="currentWorkplaceContact"
+              value={formData.currentWorkplaceContact || ''}
+              onChange={(e) => setFormData((prev: any) => ({ ...prev, currentWorkplaceContact: formatPhoneNumber(e.target.value) }))}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">재직기간</label>
+            <input type="text" disabled={isViewMode} name="workPeriod" value={formData.workPeriod || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+          </div>
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">급여 (만원)</label>
+            <input type="text" disabled={isViewMode} name="currentSalary" value={formData.currentSalary || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">소재지 (주소)</label>
+            <div className="flex gap-2">
+              <input
+                type="text"
+                disabled={isViewMode}
+                name="currentWorkplaceAddress"
+                value={formData.currentWorkplaceAddress || ''}
+                onChange={handleInputChange}
+                className="flex-1 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+              />
+              {!isViewMode && (
+                <button
+                  type="button"
+                  onClick={() => onOpenPostcode({ type: 'currentWorkplace' })}
+                  className="shrink-0 px-3.5 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors font-medium text-xs whitespace-nowrap"
+                >
+                  주소 검색
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="md:col-span-1">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">상세주소</label>
+            <input
+              type="text"
+              disabled={isViewMode}
+              name="currentWorkplaceDetailAddress"
+              value={formData.currentWorkplaceDetailAddress || ''}
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+            />
+          </div>
+          <div className="md:col-span-3">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">이직사유</label>
+            <input
+              type="text"
+              disabled={isViewMode}
+              name="reasonForLeaving"
+              value={formData.reasonForLeaving || ''}
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+              placeholder="예: 임금 체불, 계약 만료, 권고사직 등"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* 이전 근무처 정보 */}
+      <section className="space-y-4">
+        <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-2">
+          <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
+            <Building2 className="text-teal-500" size={20} /> 이전 근무처 정보
+          </h4>
+          {!isViewMode && (
+            <button
+              type="button"
+              onClick={handleAddPrevWorkplace}
+              className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-50 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400 hover:bg-teal-100 dark:hover:bg-teal-900/50 rounded-lg text-xs font-semibold border border-teal-200 dark:border-teal-800 transition-colors cursor-pointer"
+              title="이전 근무처 추가"
+            >
+              <Plus size={15} />
+              <span>이전 근무처 추가</span>
+            </button>
+          )}
+        </div>
+
+        <div className="space-y-4">
+          {(formData.prevWorkplaces || []).map((pw: any, idx: number) => (
+            <div key={pw.id ? `${pw.id}-${idx}` : `pw-${idx}`} className="bg-teal-50/30 dark:bg-teal-950/10 p-4 border border-teal-100 dark:border-teal-800/30 rounded-xl space-y-3">
+              <div className="flex items-center justify-between pb-2 border-b border-teal-100 dark:border-teal-800/40">
+                <span className="text-sm font-bold text-teal-800 dark:text-teal-300 flex items-center gap-1.5">
+                  <Building2 size={16} className="text-teal-600 dark:text-teal-400" />
+                  이전 근무처 {idx + 1}
+                </span>
+                {(formData.prevWorkplaces || []).length > 1 && !isViewMode && (
+                  <button
+                    type="button"
+                    onClick={() => handleRemovePrevWorkplace(idx)}
+                    className="flex items-center gap-1 text-xs text-neutral-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 px-2 py-1 rounded transition-colors"
+                    title="근무처 삭제"
+                  >
+                    <Trash2 size={14} />
+                    <span>삭제</span>
+                  </button>
+                )}
+              </div>
+              
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                <div>
+                  <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">업체명 (상호)</label>
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    value={pw.companyName || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'companyName', e.target.value)}
+                    className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">대표자</label>
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    value={pw.ceo || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'ceo', e.target.value)}
+                    className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">직무 (담당업무)</label>
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    value={pw.job || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'job', e.target.value)}
+                    className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">연락처</label>
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    value={pw.contact || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'contact', e.target.value)}
+                    className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">재직기간</label>
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    value={pw.period || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'period', e.target.value)}
+                    className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">급여 (만원)</label>
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    value={pw.salary || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'salary', e.target.value)}
+                    className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                  />
+                </div>
+                <div className="md:col-span-2">
+                  <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">소재지 (주소)</label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      disabled={isViewMode}
+                      value={pw.address || ''}
+                      onChange={(e) => handlePrevWorkplaceChange(idx, 'address', e.target.value)}
+                      className="flex-1 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                    />
+                    {!isViewMode && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenPostcode({ type: 'prevWorkplace', index: idx })}
+                        className="shrink-0 px-3.5 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors font-medium text-xs whitespace-nowrap"
+                      >
+                        주소 검색
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <div className="md:col-span-1">
+                  <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">상세주소</label>
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    value={pw.detailAddress || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'detailAddress', e.target.value)}
+                    className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                  />
+                </div>
+                <div className="md:col-span-3">
+                  <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">이직사유</label>
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    value={pw.reasonForLeaving || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'reasonForLeaving', e.target.value)}
+                    className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                    placeholder="예: 임금 체불, 계약 만료, 권고사직 등"
+                  />
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      </section>
+
+      {/* 근무처 희망조건 */}
+      <section className="space-y-4">
+        <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
+          <Briefcase className="text-amber-500" size={20} /> 근무처 희망조건
+        </h4>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+          <div className="md:col-span-3">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 직무/조건 특이사항</label>
+            <input type="text" name="desiredJobNotes" placeholder="예: 화학, 용접, 무거운일 X, 깨끗한 회사 등" value={formData.desiredJobNotes || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+          </div>
+
+          <div className="md:col-span-2">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 근무지역</label>
+            <input type="text" name="desiredLocation" placeholder="예: 서울 / 경기 / 충남..." value={formData.desiredLocation || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+          </div>
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">근무시작 가능일</label>
+            <div className="relative">
+              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
+              <DatePicker disabled={isViewMode}
+                selected={parseDate(formData.availableStartDate)}
+                onChange={(date) => setFormData({ ...formData, availableStartDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                dateFormat="yyyy-MM-dd"
+                locale="ko"
+                placeholderText="날짜 선택"
+                showYearDropdown
+                showMonthDropdown
+                dropdownMode="select"
+                className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 급여 (단위: 만원)</label>
+            <input type="text" name="desiredSalary" placeholder="예: 300" value={formData.desiredSalary || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+          </div>
+
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">상여금</label>
+            <input type="text" name="desiredBonus" placeholder="예: 200%" value={formData.desiredBonus || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+          </div>
+
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">근무일수 (주)</label>
+            <input type="text" name="desiredWorkDaysPerWeek" placeholder="예: 주 5~6일" value={formData.desiredWorkDaysPerWeek || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+          </div>
+
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">주/야 구분</label>
+            <select name="dayNightShift" value={formData.dayNightShift || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white">
+              <option value="">선택</option>
+              <option value="day">주간</option>
+              <option value="night">야간</option>
+              <option value="none">관계없음</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">교대근무 가능여부</label>
+            <select name="shiftWorkPossible" value={formData.shiftWorkPossible || 'Y'} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white">
+              <option value="Y">가능 (Y)</option>
+              <option value="N">불가 (N)</option>
+            </select>
+          </div>
+
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">식사 제공 희망</label>
+            <input type="text" name="mealsProvided" placeholder="예: 조식/중식/석식" value={formData.mealsProvided || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+          </div>
+
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">기숙사 희망</label>
+            <input type="text" name="dormitoryProvided" placeholder="예: O (희망) / X (불필요)" value={formData.dormitoryProvided || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+          </div>
+
+          <div className="md:col-span-2">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">휴일 희망</label>
+            <input type="text" name="holidays" placeholder="예: 일요일, 공휴일(유급), 격주 토요일" value={formData.holidays || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+          </div>
+        </div>
+      </section>
+
+      {/* 특이사항 및 상담 */}
+      <section className="space-y-4">
+        <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
+          <Briefcase className="text-blue-500" size={20} /> 경력사항 및 특이사항 / 상담
+        </h4>
+        
+        {/* 경력사항 한 줄 리스트 */}
+        <div className="border border-neutral-200 dark:border-neutral-700 rounded-xl p-4 space-y-3 bg-neutral-50/40 dark:bg-neutral-800/20">
+          <div className="flex items-center justify-between pb-1">
+            <div>
+              <label className="block text-sm font-bold text-neutral-800 dark:text-neutral-200">경력사항</label>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                직전 근무처와 이전 근무처 정보가 자동으로 추가되며, 추가 경력이 있다면 등록할 수 있습니다.
+              </p>
+            </div>
+            {!isViewMode && (
+              <button
+                type="button"
+                onClick={handleAddManualExperience}
+                className="flex items-center gap-1 text-xs bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 px-3 py-1.5 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors font-medium border border-blue-200 dark:border-blue-800/50 cursor-pointer"
+              >
+                <Plus size={14} /> 추가 경력
+              </button>
+            )}
+          </div>
+
+          {/* 헤더: 구분 | 재직기간 | 회사명 | 직무 */}
+          <div className="hidden sm:grid grid-cols-12 gap-3 px-4 py-2 bg-neutral-100 dark:bg-neutral-800 text-[12px] font-bold text-neutral-600 dark:text-neutral-300 rounded-lg select-none">
+            <div className="col-span-2">구분</div>
+            <div className="col-span-4">재직기간</div>
+            <div className="col-span-3">회사명</div>
+            <div className="col-span-3">직무</div>
+          </div>
+
+          <div className="space-y-2.5">
+            {/* 1. 직전 근무처 (자동 추가) */}
+            <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/70 dark:border-emerald-800/40 rounded-xl">
+              <div className="sm:col-span-2 flex items-center gap-1.5">
+                <span className="inline-flex items-center text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100 dark:bg-emerald-900/60 px-2.5 py-1 rounded-md">
+                  직전 근무처
+                </span>
+              </div>
+              <div className="sm:col-span-4">
+                <input
+                  type="text"
+                  disabled={isViewMode}
+                  placeholder="재직기간 (예: 2023.06.12 ~ )"
+                  value={formData.workPeriod || ''}
+                  onChange={(e) => setFormData((prev: any) => ({ ...prev, workPeriod: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-emerald-500 dark:text-white"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <input
+                  type="text"
+                  disabled={isViewMode}
+                  placeholder="회사명"
+                  value={formData.currentWorkplace || ''}
+                  onChange={(e) => setFormData((prev: any) => ({ ...prev, currentWorkplace: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-emerald-500 dark:text-white"
+                />
+              </div>
+              <div className="sm:col-span-3">
+                <input
+                  type="text"
+                  disabled={isViewMode}
+                  placeholder="직무"
+                  value={formData.currentJobDescription || ''}
+                  onChange={(e) => setFormData((prev: any) => ({ ...prev, currentJobDescription: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-emerald-500 dark:text-white"
+                />
+              </div>
+            </div>
+
+            {/* 2. 이전 근무처 1, 2, 3... (자동 추가) */}
+            {(formData.prevWorkplaces || []).map((pw: any, idx: number) => (
+              <div key={pw.id ? `${pw.id}-${idx}` : `pw-row-${idx}`} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 bg-teal-50/50 dark:bg-teal-950/20 border border-teal-200/70 dark:border-teal-800/40 rounded-xl">
+                <div className="sm:col-span-2 flex items-center gap-1.5">
+                  <span className="inline-flex items-center text-[11px] font-bold text-teal-700 dark:text-teal-300 bg-teal-100 dark:bg-teal-900/60 px-2.5 py-1 rounded-md">
+                    이전 근무처 {idx + 1}
+                  </span>
+                </div>
+                <div className="sm:col-span-4">
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    placeholder="재직기간 (예: 2022.01.10 ~ 2023.05.30)"
+                    value={pw.period || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'period', e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-teal-500 dark:text-white"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    placeholder="회사명"
+                    value={pw.companyName || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'companyName', e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-teal-500 dark:text-white"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    placeholder="직무"
+                    value={pw.job || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'job', e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-teal-500 dark:text-white"
+                  />
+                </div>
+              </div>
+            ))}
+
+            {/* 3. 추가 수동 경력 */}
+            {(formData.manualExperience || []).map((exp: any, idx: number) => (
+              <div key={exp.id ? `${exp.id}-${idx}` : `exp-${idx}`} className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-center p-3 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl">
+                <div className="sm:col-span-2 flex items-center justify-between">
+                  <span className="inline-flex items-center text-[11px] font-bold text-neutral-600 dark:text-neutral-300 bg-neutral-100 dark:bg-neutral-800 px-2.5 py-1 rounded-md">
+                    추가 경력 {idx + 1}
+                  </span>
+                  {!isViewMode && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveManualExperience(idx)}
+                      className="sm:hidden p-1 text-neutral-400 hover:text-red-500 transition-colors"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  )}
+                </div>
+                <div className="sm:col-span-4">
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    placeholder="재직기간 (예: 2020.03 ~ 2021.12)"
+                    value={exp.period || (exp.startDate ? `${exp.startDate} ~ ${exp.endDate || ''}` : '')}
+                    onChange={(e) => handleManualExperienceChange(idx, 'period', e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white"
+                  />
+                </div>
+                <div className="sm:col-span-3">
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    placeholder="회사명"
+                    value={exp.companyName || ''}
+                    onChange={(e) => handleManualExperienceChange(idx, 'companyName', e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white"
+                  />
+                </div>
+                <div className="sm:col-span-3 flex items-center gap-2">
+                  <input
+                    type="text"
+                    disabled={isViewMode}
+                    placeholder="직무"
+                    value={exp.jobTitle || ''}
+                    onChange={(e) => handleManualExperienceChange(idx, 'jobTitle', e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white"
+                  />
+                  {!isViewMode && (
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveManualExperience(idx)}
+                      className="hidden sm:inline-flex p-1.5 text-neutral-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-md transition-colors shrink-0"
+                      title="삭제"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">상담일자</label>
+            <div className="relative">
+              <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
+              <DatePicker disabled={isViewMode}
+                selected={parseDate(formData.consultationDate)}
+                onChange={(date) => setFormData({ ...formData, consultationDate: date ? format(date, 'yyyy.MM.dd') : '' })}
+                dateFormat="yyyy.MM.dd"
+                locale="ko"
+                placeholderText="YYYY.MM.DD"
+                showYearDropdown
+                showMonthDropdown
+                dropdownMode="select"
+                className="w-full pl-10 pr-4 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white outline-none"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">상담자</label>
+            <input type="text" name="consultant" value={formData.consultant || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+          </div>
+          <div className="md:col-span-2">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">특이사항 (비고)</label>
+            <textarea name="notes" rows={4} value={formData.notes || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+          </div>
+        </div>
+      </section>
+
+      {/* 서류 및 첨부파일 (Google Drive 자동 연동) */}
+      <section className="space-y-4 pt-2">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
+          <div className="flex items-center gap-2 flex-wrap">
+            <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
+              <Folder className={isDriveConnected ? "text-emerald-500" : "text-red-500"} size={20} /> 서류 및 첨부파일
+            </h4>
+          </div>
+          <div className="flex items-center gap-3">
+            {formData.driveFolderWebViewLink && (
+              <a
+                href={formData.driveFolderWebViewLink}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
+              >
+                <Folder size={14} className={isDriveConnected ? "text-emerald-500" : "text-red-500"} />
+                <span>구직자 드라이브 전용 폴더 열기</span>
+                <ExternalLink size={12} className="inline ml-0.5" />
+              </a>
+            )}
+            <DriveSyncStatusBadge />
+            {(formData.driveFolderId || formData.customerId) && handleDriveSync && (
+              <button
+                type="button"
+                onClick={handleDriveSync}
+                disabled={isSyncingDrive}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 text-xs font-semibold text-emerald-700 bg-emerald-50 dark:text-emerald-300 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-900 rounded-md hover:bg-emerald-100 dark:hover:bg-emerald-900/60 disabled:opacity-50 transition-colors"
+              >
+                {isSyncingDrive ? (
+                  <>
+                    <Loader2 size={13} className="animate-spin" />
+                    <span>동기화 중...</span>
+                  </>
+                ) : (
+                  <>
+                    <RefreshCw size={13} />
+                    <span>Drive 동기화</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+
+        <div className="p-3 bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200/70 dark:border-blue-900/40 rounded-xl text-xs text-blue-800 dark:text-blue-300 flex items-start gap-2">
+          <CheckCircle2 size={16} className="shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
+          <div>
+            <div>
+              <span className="font-bold">저장 규칙 안내:</span> 프로필 사진, 여권 및 외국인등록증은 고객의 <strong>공통서류</strong> 폴더에 안전하게 공유 저장되며, 그 외 모든 파일(체크리스트, 추가 첨부파일)은 구직자 전용 폴더 <strong>{formData.managementNo ? `${formData.managementNo}_${formData.name || '고객'}` : '{관리번호}_{고객이름}'}</strong>에 자동 저장됩니다. (파일 교체 시 기존 Drive 파일은 안전하게 휴지통으로 이동)
+            </div>
+          </div>
+        </div>
+
+        {uploadStatusMsg && (
+          <div className="p-2.5 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded-lg text-xs text-blue-700 dark:text-blue-300 flex items-center gap-2">
+            <Loader2 size={14} className="animate-spin text-blue-600" />
+            <span>{uploadStatusMsg}</span>
+          </div>
+        )}
+
+        {/* 1. 기본 서류 & 2. 추가 첨부파일 (배치: 프로필 | 체크리스트, 외국인등록증 | 여권, 추가 첨부파일 전체 너비) */}
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+          {/* [1행-좌] 프로필 사진 */}
+          {(() => {
+            const existing = existingFiles.find(f => f.category === '프로필사진');
+            return (
+              <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5">
+                    <Image size={14} className="text-emerald-500" /> 프로필 사진
+                  </span>
+                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-600 dark:text-emerald-400 border border-emerald-200 dark:border-emerald-800 font-medium">
+                    공통서류
+                  </span>
+                </div>
+
+                {existing && !profilePhotoFile && (
+                  <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
+                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {existing.webViewLink && (
+                        <a
+                          href={existing.webViewLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                          title="보기"
+                        >
+                          <Eye size={14} />
+                        </a>
+                      )}
+                      {!isViewMode && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSingleFile(existing)}
+                          className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                          title="삭제(휴지통)"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {profilePhotoFile && (
+                  <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {profilePhotoFile.name}</p>
+                      <p className="text-[10px] text-blue-500">{(profilePhotoFile.size / 1024).toFixed(1)} KB (저장 시 교체 업로드)</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setProfilePhotoFile(null)}
+                      className="p-1 text-blue-400 hover:text-red-500"
+                      title="취소"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+
+                {!isViewMode && (
+                  <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                    <Upload size={13} className="text-neutral-400" />
+                    <span>파일 선택</span>
+                    <input
+                      type="file"
+                      accept="image/*"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files[0]) {
+                          setProfilePhotoFile(e.target.files[0]);
+                        }
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* [1행-우] 체크리스트 */}
+          {(() => {
+            const existing = existingFiles.find(f => f.category === '체크리스트');
+            return (
+              <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5">
+                    <FileText size={14} className="text-indigo-500" /> 체크리스트
+                  </span>
+                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800 font-medium">
+                    관리번호
+                  </span>
+                </div>
+
+                {existing && !checklistFile && (
+                  <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
+                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {existing.webViewLink && (
+                        <a
+                          href={existing.webViewLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                          title="보기"
+                        >
+                          <Eye size={14} />
+                        </a>
+                      )}
+                      {!isViewMode && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSingleFile(existing)}
+                          className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                          title="삭제(휴지통)"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {checklistFile && (
+                  <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {checklistFile.name}</p>
+                      <p className="text-[10px] text-blue-500">{(checklistFile.size / 1024).toFixed(1)} KB (저장 시 업로드)</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setChecklistFile(null)}
+                      className="p-1 text-blue-400 hover:text-red-500"
+                      title="취소"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+
+                {!isViewMode && (
+                  <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                    <Upload size={13} className="text-neutral-400" />
+                    <span>파일 선택</span>
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files[0]) {
+                          setChecklistFile(e.target.files[0]);
+                        }
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* [2행-좌] 외국인등록증 */}
+          {(() => {
+            const existing = existingFiles.find(f => ['외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면'].includes(f.category));
+            return (
+              <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5">
+                    <FileCheck size={14} className="text-emerald-500" /> 외국인등록증
+                  </span>
+                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-medium">
+                    공통서류
+                  </span>
+                </div>
+
+                {existing && !arcFile && (
+                  <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
+                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {existing.webViewLink && (
+                        <a
+                          href={existing.webViewLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                          title="보기"
+                        >
+                          <Eye size={14} />
+                        </a>
+                      )}
+                      {!isViewMode && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSingleFile(existing)}
+                          className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                          title="삭제(휴지통)"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {arcFile && (
+                  <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {arcFile.name}</p>
+                      <p className="text-[10px] text-blue-500">{(arcFile.size / 1024).toFixed(1)} KB (저장 시 교체 업로드)</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setArcFile(null)}
+                      className="p-1 text-blue-400 hover:text-red-500"
+                      title="취소"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+
+                {!isViewMode && (
+                  <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                    <Upload size={13} className="text-neutral-400" />
+                    <span>파일 선택</span>
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files[0]) {
+                          setArcFile(e.target.files[0]);
+                        }
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* [2행-우] 여권 */}
+          {(() => {
+            const existing = existingFiles.find(f => f.category === '여권' || f.name.includes('여권') || f.name.toLowerCase().includes('passport'));
+            return (
+              <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5">
+                    <BookOpen size={14} className="text-blue-500" /> 여권
+                  </span>
+                  <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 font-medium">
+                    공통서류
+                  </span>
+                </div>
+
+                {existing && !passportFile && (
+                  <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
+                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {existing.webViewLink && (
+                        <a
+                          href={existing.webViewLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                          title="보기"
+                        >
+                          <Eye size={14} />
+                        </a>
+                      )}
+                      {!isViewMode && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSingleFile(existing)}
+                          className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                          title="삭제(휴지통)"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {passportFile && (
+                  <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
+                    <div className="min-w-0 flex-1">
+                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {passportFile.name}</p>
+                      <p className="text-[10px] text-blue-500">{(passportFile.size / 1024).toFixed(1)} KB (저장 시 교체 업로드)</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setPassportFile(null)}
+                      className="p-1 text-blue-400 hover:text-red-500"
+                      title="취소"
+                    >
+                      <X size={14} />
+                    </button>
+                  </div>
+                )}
+
+                {!isViewMode && (
+                  <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                    <Upload size={13} className="text-neutral-400" />
+                    <span>파일 선택</span>
+                    <input
+                      type="file"
+                      accept="image/*,application/pdf"
+                      className="hidden"
+                      onChange={(e) => {
+                        if (e.target.files && e.target.files[0]) {
+                          setPassportFile(e.target.files[0]);
+                        }
+                      }}
+                    />
+                  </label>
+                )}
+              </div>
+            );
+          })()}
+
+          {/* [3행] 추가 첨부파일 */}
+          <div className="col-span-1 md:col-span-2 p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+            <div className="flex items-center justify-between">
+              <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
+                <Paperclip size={14} className="text-blue-500" /> 추가 첨부파일
+                <span className="text-[11px] font-normal text-neutral-500 dark:text-neutral-400">
+                  (자격증, 경력증명서 등)
+                </span>
+              </span>
+              <span className="text-[11px] px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800 font-medium">
+                관리번호
+              </span>
+            </div>
+
+            {/* 기존 추가 첨부파일 목록 */}
+            {existingFiles.filter(f => !['프로필사진', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '여권', '체크리스트', '공통서류'].includes(f.category)).length > 0 && (
+              <div className="space-y-1.5">
+                {existingFiles.filter(f => !['프로필사진', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '여권', '체크리스트', '공통서류'].includes(f.category)).map((fileItem, fIdx) => (
+                  <div key={`${fileItem.id || fileItem.driveFileId || 'file'}-${fIdx}`} className="p-2 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 text-xs border border-neutral-200 dark:border-neutral-700">
+                    <div className="flex items-center gap-1.5 truncate">
+                      <span className="truncate font-medium text-neutral-700 dark:text-neutral-300">{fileItem.name}</span>
+                      {(fileItem.syncStatus === 'MISSING' || fileItem.isDriveMissing) && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 font-bold shrink-0">
+                          Drive에서 삭제됨
+                        </span>
+                      )}
+                      {fileItem.syncStatus === 'NEEDS_REVIEW' && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-orange-50 dark:bg-orange-950/40 text-orange-600 dark:text-orange-400 border border-orange-200 dark:border-orange-800 font-bold shrink-0">
+                          Drive 위치 변경됨
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex items-center gap-1 shrink-0">
+                      {fileItem.webViewLink && (
+                        <a
+                          href={fileItem.webViewLink}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
+                          title="보기"
+                        >
+                          <Eye size={13} />
+                        </a>
+                      )}
+                      {!isViewMode && (
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteSingleFile(fileItem)}
+                          className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                          title="삭제(휴지통)"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {/* 신규 선택된 추가 첨부파일 목록 */}
+            {additionalFiles.length > 0 && (
+              <div className="space-y-2">
+                {additionalFiles.map((af, idx) => (
+                  <div key={idx} className="p-2 bg-blue-50/60 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 text-xs border border-blue-200 dark:border-blue-800">
+                    <div className="flex-1 min-w-0 flex items-center gap-2">
+                      <span className="shrink-0 text-blue-700 dark:text-blue-300 font-semibold">파일명:</span>
+                      <input
+                        type="text"
+                        value={af.name}
+                        onChange={(e) => {
+                          const newName = e.target.value;
+                          setAdditionalFiles(prev => prev.map((item, i) => i === idx ? { ...item, name: newName } : item));
+                        }}
+                        className="w-full px-2 py-1 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 rounded text-xs text-neutral-800 dark:text-neutral-100 outline-none focus:ring-1 focus:ring-blue-500"
+                        placeholder="저장할 파일명 입력"
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setAdditionalFiles(prev => prev.filter((_, i) => i !== idx))}
+                      className="p-1 text-blue-500 hover:text-red-500 shrink-0"
+                      title="삭제"
+                    >
+                      <X size={13} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {!isViewMode && (
+              <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                <Plus size={13} />
+                <span>파일 선택</span>
+                <input
+                  type="file"
+                  multiple
+                  className="hidden"
+                  onChange={(e) => {
+                    if (e.target.files) {
+                      const newFiles = Array.from(e.target.files).map(f => ({ file: f, name: f.name }));
+                      setAdditionalFiles(prev => [...prev, ...newFiles]);
+                    }
+                  }}
+                />
+              </label>
+            )}
+          </div>
+        </div>
+      </section>
+
+      {/* 6. 수임료 정보 */}
+      {!isEmbedded && (() => {
+        const linkedTask = (tasks || []).find((t: any) => 
+          ((formData as any).taskId && t.id === (formData as any).taskId) ||
+          (formData.managementNo && t.managementNo === formData.managementNo) ||
+          ((formData as any).id && (t.foreignJobSeekerId === (formData as any).id || t.jobSeekerId === (formData as any).id)) ||
+          (formData.customerId && t.customerId === formData.customerId) ||
+          (formData.name && t.customerName && t.customerName.trim() === formData.name.trim())
+        );
+        const serial = linkedTask?.serialNumber || (formData as any).taskSerialNumber;
+
+        return (
+          <section className="space-y-4 pt-4 border-t border-neutral-100 dark:border-neutral-800">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
+              <div className="flex items-center gap-3">
+                <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
+                  <Coins className="text-blue-500" size={20} /> 수임료 정보
+                </h4>
+                {serial && (
+                  <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 flex items-center gap-1.5">
+                    <Link size={13} /> 연동 업무: {serial} {linkedTask?.taskContent ? `(${linkedTask.taskContent})` : ''}
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={addItemizedFee}
+                  className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-xs cursor-pointer"
+                >
+                  <Plus size={14} /> 항목 추가
+                </button>
+              </div>
+            </div>
+
+            <div className="space-y-4 p-5 rounded-2xl bg-neutral-50/50 dark:bg-neutral-800/50 border border-neutral-100 dark:border-neutral-700/50">
+              {/* Row: 총 수임료 */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 first:pt-0">
+                <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                  <div className="h-2 w-2 rounded-full bg-blue-500" />
+                  <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">총 수임료</span>
+                </div>
+                
+                <div className="flex-1 max-w-md">
+                  <div className="relative">
+                    <input
+                      type="text"
+                      disabled={!canEditFee}
+                      className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                      value={formatWithCommas(formData.totalFee)}
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => {
+                        const val = parseCommas(e.target.value);
+                        if (isNaN(val)) return;
+                        const currentItemized = formData.itemizedFees || [];
+                        const sumItemized = currentItemized.reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
+                        setFormData({
+                          ...formData,
+                          totalFee: val,
+                          balance: Math.max(0, val - (formData.downPayment || 0) - sumItemized),
+                        });
+                      }}
+                      placeholder="0"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                      원
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-1 pl-1">
+                    {numberToKorean(formData.totalFee || 0)}
+                  </p>
+                </div>
+
+                {/* Divider */}
+                <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                {/* Right slot */}
+                <div className="flex-1 max-w-xs text-xs text-neutral-400 dark:text-neutral-500 pl-1 self-center">
+                  전체 계약 보수 총액
+                </div>
+              </div>
+
+              <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
+
+              {/* Row: 계약금 */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2">
+                <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                  <div className="h-2 w-2 rounded-full bg-emerald-500" />
+                  <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">계약금</span>
+                </div>
+
+                <div className="flex-1 max-w-md">
+                  <div className="relative">
+                    <input
+                      type="text"
+                      disabled={!canEditFee}
+                      className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                      value={formatWithCommas(formData.downPayment)}
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => {
+                        const val = parseCommas(e.target.value);
+                        if (isNaN(val)) return;
+                        const cappedVal = Math.min(val, formData.totalFee || 0);
+                        const currentItemized = formData.itemizedFees || [];
+                        const sumItemized = currentItemized.reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
+                        setFormData({
+                          ...formData,
+                          downPayment: cappedVal,
+                          balance: Math.max(0, (formData.totalFee || 0) - cappedVal - sumItemized),
+                        });
+                      }}
+                      placeholder="0"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                      원
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold mt-1 pl-1">
+                    {numberToKorean(formData.downPayment || 0)}
+                  </p>
+                </div>
+
+                {/* Divider */}
+                <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                {/* Right slot - DatePicker */}
+                <div className="flex-1 max-w-xs">
+                  <div className="relative">
+                    <DatePicker
+                      selected={parseDate(formData.downPaymentDate)}
+                      onChange={(date) => {
+                        const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                        setFormData({
+                          ...formData,
+                          downPaymentDate: dateStr,
+                          isDownPaymentPaid: !!dateStr,
+                        });
+                      }}
+                      dateFormat="yyyy-MM-dd"
+                      locale="ko"
+                      disabled={!canEditFee}
+                      className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                      placeholderText="입금일자 선택"
+                    />
+                    {formData.downPaymentDate && (
+                      <CheckCircle2
+                        size={14}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Row: 항목별 금액 (itemizedFees) */}
+              {(formData.itemizedFees || []).map((item: any, feeIdx: number) => (
+                <div key={item.id ? `${item.id}-${feeIdx}` : `fee-${feeIdx}`} className="space-y-4">
+                  <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
+                  <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 relative group">
+                    <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                      <div className="h-2 w-2 rounded-full bg-amber-500" />
+                      <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                        <input
+                          type="text"
+                          disabled={!canEditFee}
+                          placeholder="항목명 (예: 중도금, 인지대)"
+                          className="text-sm font-bold text-amber-700 dark:text-amber-400 bg-transparent border-b border-neutral-200 dark:border-neutral-700 focus:border-blue-500 outline-none pb-0.5 w-full placeholder:text-neutral-400 dark:placeholder:text-neutral-600 disabled:opacity-70"
+                          value={item.label || ""}
+                          onChange={(e) =>
+                            updateItemizedFeeItem(item.id, {
+                              label: e.target.value,
+                            })
+                          }
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex-1 max-w-md">
+                      <div className="relative">
+                        <input
+                          type="text"
+                          disabled={!canEditFee}
+                          className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                          value={formatWithCommas(item.amount)}
+                          onFocus={(e) => e.target.select()}
+                          onChange={(e) => {
+                            const val = parseCommas(e.target.value);
+                            if (isNaN(val)) return;
+                            updateItemizedFeeItem(item.id, { amount: val });
+                          }}
+                          placeholder="0"
+                        />
+                        <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                          원
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-amber-600 dark:text-amber-400 font-bold mt-1 pl-1">
+                        {numberToKorean(item.amount || 0)}
+                      </p>
+                    </div>
+
+                    {/* Divider */}
+                    <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                    {/* Right slot */}
+                    <div className="flex-1 max-w-xs flex items-center gap-2">
+                      <div className="relative flex-1">
+                        <DatePicker
+                          selected={parseDate(item.date)}
+                          onChange={(date) => {
+                            const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                            updateItemizedFeeItem(item.id, {
+                              date: dateStr,
+                            });
+                          }}
+                          dateFormat="yyyy-MM-dd"
+                          locale="ko"
+                          disabled={!canEditFee}
+                          className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                          placeholderText="입금일자 선택"
+                        />
+                        {item.date && (
+                          <CheckCircle2
+                            size={14}
+                            className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                          />
+                        )}
+                      </div>
+                      {canEditFee && (
+                        <button
+                          type="button"
+                          onClick={() => removeItemizedFee(item.id)}
+                          className="text-neutral-400 hover:text-red-500 p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all shrink-0"
+                          title="항목 삭제"
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+
+              <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
+
+              {/* Row: 잔금 */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 last:pb-0">
+                <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                  <div className="h-2 w-2 rounded-full bg-blue-600" />
+                  <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">잔금</span>
+                </div>
+
+                <div className="flex-1 max-w-md">
+                  <div className="relative">
+                    <input
+                      type="text"
+                      disabled={!canEditFee}
+                      className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                      value={formatWithCommas(formData.balance)}
+                      onFocus={(e) => e.target.select()}
+                      onChange={(e) => {
+                        const val = parseCommas(e.target.value);
+                        if (isNaN(val)) return;
+                        setFormData({ ...formData, balance: val });
+                      }}
+                      placeholder="0"
+                    />
+                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                      원
+                    </span>
+                  </div>
+                  <p className="text-[10px] text-blue-600 dark:text-blue-400 font-bold mt-1 pl-1">
+                    {numberToKorean(formData.balance || 0)}
+                  </p>
+                </div>
+
+                {/* Divider */}
+                <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                {/* Right slot - DatePicker */}
+                <div className="flex-1 max-w-xs">
+                  <div className="relative">
+                    <DatePicker
+                      selected={parseDate(formData.balanceDate)}
+                      onChange={(date) => {
+                        const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                        setFormData({
+                          ...formData,
+                          balanceDate: dateStr,
+                          isBalancePaid: !!dateStr,
+                        });
+                      }}
+                      dateFormat="yyyy-MM-dd"
+                      locale="ko"
+                      disabled={!canEditFee}
+                      className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                      placeholderText="입금일자 선택"
+                    />
+                    {formData.balanceDate && (
+                      <CheckCircle2
+                        size={14}
+                        className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                      />
+                    )}
+                  </div>
+                </div>
+              </div>
+            </div>
+          </section>
+        );
+      })()}
+
+    </fieldset>
+  );
+}

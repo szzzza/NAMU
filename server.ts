@@ -22,6 +22,9 @@ import {
   processMultiEngineOcr,
   OcrEngineMode,
 } from "./server/services/multiEngineOcrService.ts";
+import driveChangesStartTokenHandler from "./api/drive-changes-start-token.ts";
+import driveChangesPreviewHandler from "./api/drive-changes-preview.ts";
+import driveChangesSyncHandler from "./api/drive-changes-sync.ts";
 
 const getDirname = () => {
   try {
@@ -1261,6 +1264,18 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
     }
   });
 
+  app.all("/api/drive-changes-start-token", async (req, res) => {
+    await driveChangesStartTokenHandler(req, res);
+  });
+
+  app.all("/api/drive-changes-preview", async (req, res) => {
+    await driveChangesPreviewHandler(req, res);
+  });
+
+  app.all("/api/drive-changes-sync", async (req, res) => {
+    await driveChangesSyncHandler(req, res);
+  });
+
   app.post("/api/ensure-folder", async (req, res) => {
     console.log("POST /api/ensure-folder requested");
     try {
@@ -2167,6 +2182,26 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         return;
       }
       console.error("Error moving file to trash in drive:", error);
+      res.status(500).json({ error: error.message });
+    }
+  });
+
+  app.get("/api/drive-list-folder/:folderId", async (req, res) => {
+    try {
+      const { folderId } = req.params;
+      const client = getOAuth2Client();
+      const drive = google.drive({ version: "v3", auth: client });
+      const response = await drive.files.list({
+        q: `'${folderId}' in parents and trashed = false`,
+        fields: "files(id, name, mimeType, size, webViewLink, modifiedTime, parents)",
+        pageSize: 1000,
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        corpora: "allDrives",
+      });
+      res.json({ files: response.data.files || [] });
+    } catch (error: any) {
+      console.error("Error listing files in drive folder:", error);
       res.status(500).json({ error: error.message });
     }
   });
