@@ -308,11 +308,8 @@ service cloud.firestore {
     }
 
     // Foreign Job Seekers
-    match /foreign_job_seekers {
-      allow list, read: if isAuthenticated();
-      match /{seekerId} {
-        allow read, write: if isAuthenticated();
-      }
+    match /foreign_job_seekers/{seekerId} {
+      allow read, write, delete: if isAuthenticated();
     }
 
     // Job Listings (Work24 Legacy / General)

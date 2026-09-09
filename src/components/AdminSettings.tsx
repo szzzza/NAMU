@@ -80,7 +80,7 @@ import { format } from "date-fns";
 import "react-datepicker/dist/react-datepicker.css";
 import MarkdownInput from "./MarkdownInput";
 import { ko } from "date-fns/locale";
-import { db, handleFirestoreError, OperationType } from "../firebase";
+import { db, auth, handleFirestoreError, OperationType } from "../firebase";
 import {
   DndContext,
   closestCenter,
@@ -4459,6 +4459,27 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     setIsClearingData(true);
     setIsClearDataConfirmOpen(false);
     try {
+      // 1. Authoritative backend server wipe using Firebase Admin SDK
+      try {
+        const token = await auth.currentUser?.getIdToken();
+        if (token) {
+          const res = await fetch("/api/admin/clear-test-data", {
+            method: "POST",
+            headers: {
+              "Content-Type": "application/json",
+              Authorization: `Bearer ${token}`,
+            },
+          });
+          if (res.ok) {
+            const data = await res.json();
+            console.log("[Clear Data] Server wipe successful:", data);
+          }
+        }
+      } catch (srvErr) {
+        console.warn("[Clear Data] Server wipe call encountered error, proceeding with client verification:", srvErr);
+      }
+
+      // 2. Client-side sweep (secondary verification to ensure local caches and listeners clear)
       const collectionsToClear = [
         "tasks",
         "customers",
@@ -4473,6 +4494,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         "task_transfer_requests",
         "task_files",
         "counters",
+        "deletion_operations",
       ];
 
       // Explicitly excluding 'settings', 'visa_types', 'visa_task_contents', 'task_checklists', 'document_templates'

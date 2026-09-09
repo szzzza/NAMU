@@ -2861,6 +2861,69 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
     }
   });
 
+  // Admin Complete Data Reset Endpoint (Authoritative Server-Side Cleanup)
+  app.post("/api/admin/clear-test-data", async (req, res) => {
+    try {
+      const adminUser = await verifyAdminUser(req, res);
+      if (!adminUser) return;
+
+      const db = getAdminDb();
+      const collectionsToClear = [
+        "tasks",
+        "customers",
+        "foreign_job_seekers",
+        "customer_documents",
+        "notifications",
+        "sns_posts",
+        "announcements",
+        "consultation_logs",
+        "task_processing_logs",
+        "guide_posts",
+        "task_transfer_requests",
+        "task_files",
+        "counters",
+        "deletion_operations",
+      ];
+
+      const deletedCounts: Record<string, number> = {};
+
+      for (const colName of collectionsToClear) {
+        try {
+          const colRef = db.collection(colName);
+          const snap = await colRef.get();
+          let count = 0;
+          if (snap.size > 0) {
+            const docs = snap.docs;
+            for (let i = 0; i < docs.length; i += 400) {
+              const batch = db.batch();
+              const chunk = docs.slice(i, i + 400);
+              for (const doc of chunk) {
+                batch.delete(doc.ref);
+              }
+              await batch.commit();
+              count += chunk.length;
+            }
+          }
+          deletedCounts[colName] = count;
+        } catch (colErr: any) {
+          console.error(`[Clear Data] Error clearing collection ${colName}:`, colErr);
+          deletedCounts[colName] = -1;
+        }
+      }
+
+      console.log(`[Clear Data] Successfully wiped collections by admin (${adminUser.email}):`, deletedCounts);
+
+      res.json({
+        success: true,
+        message: "모든 테스트 데이터가 안전하게 초기화되었습니다.",
+        deletedCounts
+      });
+    } catch (error: any) {
+      console.error("[Clear Data] Server error:", error);
+      res.status(500).json({ error: error.message || "데이터 초기화 실패" });
+    }
+  });
+
   // Document OCR via Google Drive API
   app.post("/api/document-ocr", upload.single("file"), async (req, res) => {
     let uploadedTempPath: string | null = null;
