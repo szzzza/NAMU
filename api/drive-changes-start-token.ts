@@ -1,11 +1,10 @@
 import type { IncomingMessage, ServerResponse } from "http";
-import { google } from "googleapis";
 import { getAdminDb } from "../server/firebaseAdmin.ts";
 
 const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
 
-function getOAuth2Client() {
+function getOAuth2Client(googleObj: any) {
   const adminClientId =
     cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_ID) ||
     cleanEnv(process.env.GOOGLE_ADMIN_CLIENT_ID);
@@ -21,7 +20,7 @@ function getOAuth2Client() {
       "Admin Google Drive credentials are not fully configured in environment variables."
     );
   }
-  const client = new google.auth.OAuth2(
+  const client = new googleObj.auth.OAuth2(
     adminClientId,
     adminClientSecret,
     cleanEnv(process.env.APP_URL) || "https://developers.google.com/oauthplayground"
@@ -69,7 +68,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // No existing pageToken stored -> Fetch new startPageToken from Google Drive API
-    const client = getOAuth2Client();
+    const { google } = await import("googleapis");
+    const client = getOAuth2Client(google);
     const drive = google.drive({ version: "v3", auth: client });
 
     const response = await drive.changes.getStartPageToken({
