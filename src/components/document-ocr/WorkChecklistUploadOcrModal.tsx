@@ -43,17 +43,17 @@ export const OCR_ENGINES = [
   {
     id: "ai_lite" as OcrEngineMode,
     label: "초고속 AI (기본)",
-    badge: "Gemini 2.5 Flash",
+    badge: "Gemini Flash-Lite",
     icon: Zap,
-    description: "Gemini 2.5 Flash 기반 초고속 AI 판독 (추천, 가장 빠름)",
+    description: "Gemini Flash-Lite 기반 초고속 AI 판독 (단일 통합 모델)",
     color: "bg-amber-600 text-white shadow-amber-500/20",
   },
   {
     id: "ai_precise" as OcrEngineMode,
     label: "AI 정밀",
-    badge: "Gemini 3.7 Flash",
+    badge: "Gemini Flash-Lite",
     icon: Eye,
-    description: "Gemini 3.7 Flash 멀티모달 모델 기반 실시간 정밀 이미지 분석",
+    description: "Gemini Flash-Lite 멀티모달 모델 기반 실시간 정밀 이미지 분석",
     color: "bg-emerald-600 text-white shadow-emerald-500/20",
   },
   {
@@ -576,7 +576,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
 
         const totalElapsed = Math.round(performance.now() - overallStart);
         setLastExecutionTimeMs(totalElapsed);
-        setLastEngineName("Gemini 3.7 Flash");
+        setLastEngineName("Gemini Flash-Lite");
         setLastApiCalls({ vision: 0, gemini: 1, drive: 0 });
 
         setOcrStage("complete");

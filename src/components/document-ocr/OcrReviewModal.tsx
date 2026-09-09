@@ -187,7 +187,7 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                 {docTypeName} OCR 인식 결과 검토
               </h3>
               <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                {documentType === "passport" ? "보안 규격 로컬 엔진 (ICAO MRZ)" : "초고속 AI 엔진 (Gemini 3.7 Flash)"}
+                {documentType === "passport" ? "보안 규격 로컬 엔진 (ICAO MRZ)" : "초고속 AI 엔진 (Gemini Flash-Lite)"}
               </span>
             </div>
             <button

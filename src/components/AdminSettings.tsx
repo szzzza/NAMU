@@ -1,6 +1,7 @@
 import { parseDate } from "../lib/utils";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { AdminPointsCalculatorSettings } from "./AdminPointsCalculatorSettings";
+import AdminJobSeekerStatusMappingSettings from "./AdminJobSeekerStatusMappingSettings";
 import { DocumentRecognitionSettings } from "./document-ocr/DocumentRecognitionSettings";
 import { PassportOcrRegionSettings } from "./document-ocr/PassportOcrRegionSettings";
 import { ResidenceCardOcrRegionSettings } from "./document-ocr/ResidenceCardOcrRegionSettings";
@@ -2277,6 +2278,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     templates: false,
     dashboardSettingsCard: true,
     hikoreaShortcutsCard: true,
+    jobSeekerStatusMapping: true,
   });
 
   const toggleSection = (section: string) => {
@@ -8011,6 +8013,52 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                       t.type === "warning"
                                         ? "error"
                                         : t.type || "info",
+                                  })
+                                }
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 업무 상태 - 구직외국인 상태 매칭 설정 */}
+                        <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden">
+                          <button
+                            onClick={() => toggleSection("jobSeekerStatusMapping")}
+                            className="w-full flex items-center justify-between p-4 bg-neutral-50 dark:bg-neutral-800/30 hover:bg-neutral-100 dark:hover:bg-neutral-800/50 transition-colors"
+                          >
+                            <div className="flex items-center gap-3">
+                              <div>
+                                <h3 className="text-lg font-bold dark:text-white text-left">
+                                  업무 상태 - 구직외국인 상태 매칭 설정
+                                </h3>
+                                <p className="text-sm text-neutral-500 dark:text-neutral-400 text-left">
+                                  업무등록 상태와 구직외국인 등록 상태 간의 매칭 관계를 관리합니다.
+                                </p>
+                              </div>
+                            </div>
+                            {expandedSections["jobSeekerStatusMapping"] ? (
+                              <ChevronUp
+                                size={20}
+                                className="text-neutral-400"
+                              />
+                            ) : (
+                              <ChevronDown
+                                size={20}
+                                className="text-neutral-400"
+                              />
+                            )}
+                          </button>
+
+                          {expandedSections["jobSeekerStatusMapping"] && (
+                            <div className="p-6 bg-white dark:bg-neutral-900 border-t border-neutral-200 dark:border-neutral-800">
+                              <AdminJobSeekerStatusMappingSettings
+                                onToast={(message, type) =>
+                                  setToast({
+                                    message,
+                                    type:
+                                      type === "warning"
+                                        ? "error"
+                                        : type || "info",
                                   })
                                 }
                               />

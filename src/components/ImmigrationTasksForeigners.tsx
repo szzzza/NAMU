@@ -19,6 +19,7 @@ import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMat
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { prepareImageForOcr } from '../utils/ocrImageResizer';
 import { saveOrUpdateJobSeeker, generateJobSeekerManagementNo } from '../services/jobSeekerRegistrationService';
+import { getJobSeekerTypes, JobSeekerTypeItem } from '../services/jobSeekerStatusMappingService';
 import ForeignJobSeekerFormFields from './ForeignJobSeekerFormFields';
 
 registerLocale('ko', ko);
@@ -214,7 +215,11 @@ export const getSeekerStatus = (s?: Partial<JobSeeker> | null): string => {
   return st;
 };
 
-export const getSeekerStatusBadgeStyle = (status: string) => {
+export const getSeekerStatusBadgeStyle = (status: string, customTypes?: JobSeekerTypeItem[]) => {
+  if (customTypes && customTypes.length > 0) {
+    const found = customTypes.find(t => t.name === status);
+    if (found?.color) return found.color;
+  }
   switch (status) {
     case '진행':
     case '진행 중':
@@ -242,6 +247,18 @@ export default function ImmigrationTasksForeigners() {
   const [loading, setLoading] = useState(true);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeStatusTab, setActiveStatusTab] = useState<string>("전체");
+  const [seekerTypeItems, setSeekerTypeItems] = useState<JobSeekerTypeItem[]>([]);
+
+  const currentStatusOptions = React.useMemo(() => {
+    if (seekerTypeItems.length > 0) {
+      return seekerTypeItems.map(t => t.name);
+    }
+    return JOB_SEEKER_STATUS_OPTIONS as readonly string[];
+  }, [seekerTypeItems]);
+
+  const currentStatusTabs = React.useMemo(() => {
+    return ['전체', ...currentStatusOptions];
+  }, [currentStatusOptions]);
   const [isModalOpen, setIsModalOpen] = useState(false);
 
   const generateSerialNumber = async (type: string = "출입국(VISA)") => {
@@ -1137,6 +1154,7 @@ export default function ImmigrationTasksForeigners() {
     });
 
     fetchCustomers();
+    getJobSeekerTypes().then(types => setSeekerTypeItems(types));
 
     return () => unsubscribe();
   }, []);
@@ -2152,24 +2170,20 @@ export default function ImmigrationTasksForeigners() {
   const statusCounts = React.useMemo(() => {
     const counts: Record<string, number> = {
       "전체": seekers.length,
-      "등록": 0,
-      "진행": 0,
-      "면접": 0,
-      "서류": 0,
-      "완료(자사)": 0,
-      "완료(타사)": 0,
-      "보류": 0
     };
-    seekers.forEach(s => {
+    currentStatusOptions.forEach((opt) => {
+      counts[opt] = 0;
+    });
+    seekers.forEach((s) => {
       const st = getSeekerStatus(s);
       if (counts[st] !== undefined) {
         counts[st] += 1;
       } else {
-        counts["등록"] += 1;
+        counts[st] = (counts[st] || 0) + 1;
       }
     });
     return counts;
-  }, [seekers]);
+  }, [seekers, currentStatusOptions]);
 
   const filteredSeekers = seekers.filter(s => {
     const st = getSeekerStatus(s);
@@ -2243,7 +2257,7 @@ export default function ImmigrationTasksForeigners() {
 
       {/* 2. 탭별 (구직자 목록 탭) */}
       <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-xs no-scrollbar">
-        {STATUS_TABS.map((tab) => {
+        {currentStatusTabs.map((tab) => {
           const isActive = activeStatusTab === tab;
           const count = statusCounts[tab] || 0;
           return (
@@ -2392,7 +2406,7 @@ export default function ImmigrationTasksForeigners() {
                     <span
                       className={cn(
                         "text-[11px] font-bold px-2 py-0.5 rounded-md border",
-                        getSeekerStatusBadgeStyle(getSeekerStatus(seeker))
+                        getSeekerStatusBadgeStyle(getSeekerStatus(seeker), seekerTypeItems)
                       )}
                     >
                       {getSeekerStatus(seeker)}
@@ -2535,10 +2549,10 @@ export default function ImmigrationTasksForeigners() {
                     }}
                     className={cn(
                       "text-xs font-bold px-3 py-2 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
-                      getSeekerStatusBadgeStyle(getSeekerStatus(formData as any))
+                      getSeekerStatusBadgeStyle(getSeekerStatus(formData as any), seekerTypeItems)
                     )}
                   >
-                    {JOB_SEEKER_STATUS_OPTIONS.map(opt => (
+                    {currentStatusOptions.map(opt => (
                       <option key={opt} value={opt} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
                         {opt}
                       </option>

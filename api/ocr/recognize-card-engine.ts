@@ -1,3 +1,5 @@
+import { GEMINI_OCR_MODEL } from "./ocrConfig.ts";
+
 export default async function handler(req: any, res: any) {
   const startTime = Date.now();
 
@@ -116,62 +118,94 @@ export default async function handler(req: any, res: any) {
     }
     parts.push({ text: prompt });
 
-    const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
-    const candidateModels = [ocrModel];
-
+    const modelUsed = GEMINI_OCR_MODEL;
     let rawJson = "";
-    let modelUsed = candidateModels[0];
     let callSucceeded = false;
     let lastErr: any = null;
 
     const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+    const RETRY_DELAYS = [2000, 5000, 10000]; // 1차 실패 -> 2초, 2차 실패 -> 5초, 3차 실패 -> 10초
+    const MAX_ADDITIONAL_RETRIES = 3;
 
-    for (const modelName of candidateModels) {
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          if (attempt > 0) {
-            await delay(400 + Math.random() * 300);
-          }
+    function extractHttpStatus(err: any): number {
+      if (typeof err?.status === "number") return err.status;
+      if (typeof err?.statusCode === "number") return err.statusCode;
+      if (typeof err?.code === "number") return err.code;
+      if (typeof err?.error?.code === "number") return err.error.code;
 
-          const response = await ai.models.generateContent({
-            model: modelName,
-            contents: [
-              {
-                role: "user",
-                parts,
-              },
-            ],
-            config: {
-              responseMimeType: "application/json",
+      const msg = String(err?.message || err || "");
+      try {
+        const jsonMatch = msg.match(/\{[\s\S]*\}/);
+        if (jsonMatch) {
+          const parsed = JSON.parse(jsonMatch[0]);
+          if (typeof parsed?.error?.code === "number") return parsed.error.code;
+          if (parsed?.error?.status === "UNAVAILABLE") return 503;
+          if (parsed?.error?.status === "RESOURCE_EXHAUSTED") return 429;
+        }
+      } catch {}
+
+      if (msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand") || msg.includes("overloaded")) {
+        return 503;
+      }
+      if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota") || msg.includes("rate limit") || msg.includes("Too Many Requests")) {
+        return 429;
+      }
+      const match = msg.match(/\b([45]\d{2})\b/);
+      if (match) {
+        return parseInt(match[1], 10);
+      }
+      return 500;
+    }
+
+    console.log(`[Card OCR] Processing with model: ${modelUsed}`);
+
+    let attempt = 0;
+    while (attempt <= MAX_ADDITIONAL_RETRIES) {
+      attempt++;
+      try {
+        const response = await ai.models.generateContent({
+          model: modelUsed,
+          contents: [
+            {
+              role: "user",
+              parts,
             },
-          });
+          ],
+          config: {
+            responseMimeType: "application/json",
+          },
+        });
 
-          rawJson = (response.text || "").trim();
-          if (rawJson) {
-            modelUsed = modelName;
-            callSucceeded = true;
-            break;
-          }
-        } catch (err: any) {
-          lastErr = err;
-          const errMsg = String(err?.message || err);
-          console.warn(`[Card OCR] Model ${modelName} (attempt ${attempt + 1}) failed:`, errMsg);
-          const is503OrRateLimit =
-            errMsg.includes("503") ||
-            errMsg.includes("UNAVAILABLE") ||
-            errMsg.includes("high demand") ||
-            errMsg.includes("429") ||
-            errMsg.includes("RESOURCE_EXHAUSTED");
-
-          if (is503OrRateLimit && attempt === 0) {
-            await delay(500);
-            continue;
-          }
+        rawJson = (response.text || "").trim();
+        if (rawJson) {
+          callSucceeded = true;
+          console.log(`[Card OCR] Success with model: ${modelUsed} (attempt ${attempt})`);
           break;
         }
-      }
+      } catch (err: any) {
+        lastErr = err;
+        const status = extractHttpStatus(err);
+        console.warn(`attempt: ${attempt}, status: ${status}, model: ${modelUsed}`);
 
-      if (callSucceeded) break;
+        // 4xx 일반 오류는 재시도하지 말 것 (429 제외)
+        if (status >= 400 && status < 500 && status !== 429) {
+          break;
+        }
+
+        // 503 UNAVAILABLE 또는 429 RESOURCE_EXHAUSTED 발생 시에만 자동 재시도
+        const isRetryable = status === 503 || status === 429;
+        if (!isRetryable) {
+          break;
+        }
+
+        // 최대 3회 추가 시도 (1차 실패 -> 2초, 2차 실패 -> 5초, 3차 실패 -> 10초)
+        if (attempt <= MAX_ADDITIONAL_RETRIES) {
+          const waitMs = RETRY_DELAYS[attempt - 1] ?? 10000;
+          await delay(waitMs);
+          continue;
+        }
+        break;
+      }
     }
 
     if (!callSucceeded) {

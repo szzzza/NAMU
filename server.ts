@@ -22,6 +22,7 @@ import {
   processMultiEngineOcr,
   OcrEngineMode,
 } from "./server/services/multiEngineOcrService.ts";
+import { GEMINI_OCR_MODEL } from "./api/ocr/ocrConfig.ts";
 import driveChangesStartTokenHandler from "./api/drive-changes-start-token.ts";
 import driveChangesPreviewHandler from "./api/drive-changes-preview.ts";
 import driveChangesSyncHandler from "./api/drive-changes-sync.ts";
@@ -509,7 +510,37 @@ app.use(express.urlencoded({ limit: "500mb", extended: true }));
     }
   });
 
-  // --- AI Vision OCR (Gemini 3.7 Flash) for Field Recognition & Handwriting ---
+  function extractHttpStatus(err: any): number {
+    if (typeof err?.status === "number") return err.status;
+    if (typeof err?.statusCode === "number") return err.statusCode;
+    if (typeof err?.code === "number") return err.code;
+    if (typeof err?.error?.code === "number") return err.error.code;
+
+    const msg = String(err?.message || err || "");
+    try {
+      const jsonMatch = msg.match(/\{[\s\S]*\}/);
+      if (jsonMatch) {
+        const parsed = JSON.parse(jsonMatch[0]);
+        if (typeof parsed?.error?.code === "number") return parsed.error.code;
+        if (parsed?.error?.status === "UNAVAILABLE") return 503;
+        if (parsed?.error?.status === "RESOURCE_EXHAUSTED") return 429;
+      }
+    } catch {}
+
+    if (msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand") || msg.includes("overloaded")) {
+      return 503;
+    }
+    if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota") || msg.includes("rate limit") || msg.includes("Too Many Requests")) {
+      return 429;
+    }
+    const match = msg.match(/\b([45]\d{2})\b/);
+    if (match) {
+      return parseInt(match[1], 10);
+    }
+    return 500;
+  }
+
+  // --- AI Vision OCR (Gemini Flash-Lite) for Field Recognition & Handwriting ---
   app.post("/api/ocr/recognize-region", async (req, res) => {
     try {
       const { imageBase64, fieldKey, fieldLabel, fieldType, recognitionMode, choiceOptions } = req.body;
@@ -560,61 +591,60 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 - 마크다운 따옴표(\`\`\`), 주석, 접두사 없이 인식된 값만 출력하세요.`;
       }
 
-      const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
-      const candidateModels = [ocrModel];
+      const modelName = GEMINI_OCR_MODEL;
       let extractedText = "";
-      let usedModel = candidateModels[0];
+      let usedModel = modelName;
       let lastErr: any = null;
       let callSucceeded = false;
+      const RETRY_DELAYS = [2000, 5000, 10000];
+      const MAX_ADDITIONAL_RETRIES = 3;
 
-      for (const modelName of candidateModels) {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const response = await ai.models.generateContent({
-              model: modelName,
-              contents: [
-                {
-                  role: "user",
-                  parts: [
-                    {
-                      inlineData: {
-                        mimeType: "image/png",
-                        data: cleanBase64,
-                      },
+      let attempt = 0;
+      while (attempt <= MAX_ADDITIONAL_RETRIES) {
+        attempt++;
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: "image/png",
+                      data: cleanBase64,
                     },
-                    {
-                      text: prompt,
-                    },
-                  ],
-                },
-              ],
-            });
-            extractedText = (response.text || "").trim().replace(/^["'`]|["'`]$/g, "");
-            usedModel = modelName;
-            callSucceeded = true;
+                  },
+                  {
+                    text: prompt,
+                  },
+                ],
+              },
+            ],
+          });
+          extractedText = (response.text || "").trim().replace(/^["'`]|["'`]$/g, "");
+          usedModel = modelName;
+          callSucceeded = true;
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          const status = extractHttpStatus(err);
+          console.warn(`attempt: ${attempt}, status: ${status}, model: ${modelName}`);
+
+          if (status >= 400 && status < 500 && status !== 429) {
             break;
-          } catch (err: any) {
-            lastErr = err;
-            const errMsg = err?.message || JSON.stringify(err);
-            console.warn(`[Gemini OCR] Model ${modelName} (attempt ${attempt + 1}) failed:`, errMsg);
-            const isQuotaOrUnavailable =
-              errMsg.includes("429") ||
-              errMsg.includes("RESOURCE_EXHAUSTED") ||
-              errMsg.includes("Quota exceeded") ||
-              errMsg.includes("503") ||
-              errMsg.includes("UNAVAILABLE") ||
-              errMsg.includes("NOT_FOUND") ||
-              errMsg.includes("404");
-
-            if (isQuotaOrUnavailable) {
-              // Immediately try next candidate model
-              break;
-            } else if (attempt === 0) {
-              await new Promise((resolve) => setTimeout(resolve, 300));
-            }
           }
+          const isRetryable = status === 503 || status === 429;
+          if (!isRetryable) {
+            break;
+          }
+          if (attempt <= MAX_ADDITIONAL_RETRIES) {
+            const waitMs = RETRY_DELAYS[attempt - 1] ?? 10000;
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+            continue;
+          }
+          break;
         }
-        if (callSucceeded) break;
       }
 
       if (!callSucceeded && lastErr) {
@@ -710,70 +740,64 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   "specialNotes": "특이사항 (비고)"
 }`;
 
-      const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
-      const candidateModels = [ocrModel];
-
+      const modelName = GEMINI_OCR_MODEL;
       let rawResponseText = "";
-      let usedModel = candidateModels[0];
+      let usedModel = modelName;
       let callSucceeded = false;
       let lastErr: any = null;
+      const RETRY_DELAYS = [2000, 5000, 10000];
+      const MAX_ADDITIONAL_RETRIES = 3;
 
-      for (const modelName of candidateModels) {
-        for (let attempt = 0; attempt < 2; attempt++) {
-          try {
-            const response = await ai.models.generateContent({
-              model: modelName,
-              contents: [
-                {
-                  role: "user",
-                  parts: [
-                    {
-                      inlineData: {
-                        mimeType: "image/jpeg",
-                        data: cleanBase64,
-                      },
+      let attempt = 0;
+      while (attempt <= MAX_ADDITIONAL_RETRIES) {
+        attempt++;
+        try {
+          const response = await ai.models.generateContent({
+            model: modelName,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: "image/jpeg",
+                      data: cleanBase64,
                     },
-                    {
-                      text: prompt,
-                    },
-                  ],
-                },
-              ],
-              config: {
-                responseMimeType: "application/json",
+                  },
+                  {
+                    text: prompt,
+                  },
+                ],
               },
-            });
+            ],
+            config: {
+              responseMimeType: "application/json",
+            },
+          });
 
-            rawResponseText = (response.text || "").trim();
-            usedModel = modelName;
-            callSucceeded = true;
+          rawResponseText = (response.text || "").trim();
+          usedModel = modelName;
+          callSucceeded = true;
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          const status = extractHttpStatus(err);
+          console.warn(`attempt: ${attempt}, status: ${status}, model: ${modelName}`);
+
+          if (status >= 400 && status < 500 && status !== 429) {
             break;
-          } catch (err: any) {
-            lastErr = err;
-            const errMsg = err?.message || JSON.stringify(err);
-            console.warn(`[Full Checklist OCR] Model ${modelName} (attempt ${attempt + 1}) failed:`, errMsg);
-
-            const isQuotaOrUnavailable =
-              errMsg.includes("503") ||
-              errMsg.includes("UNAVAILABLE") ||
-              errMsg.includes("429") ||
-              errMsg.includes("RESOURCE_EXHAUSTED") ||
-              errMsg.includes("Quota exceeded") ||
-              errMsg.includes("NOT_FOUND") ||
-              errMsg.includes("404");
-
-            if (attempt === 0 && (errMsg.includes("503") || errMsg.includes("UNAVAILABLE"))) {
-              // Wait 600ms before retrying same model once
-              await new Promise((resolve) => setTimeout(resolve, 600));
-            } else if (isQuotaOrUnavailable) {
-              // Switch to next candidate model
-              break;
-            } else if (attempt === 0) {
-              await new Promise((resolve) => setTimeout(resolve, 300));
-            }
           }
+          const isRetryable = status === 503 || status === 429;
+          if (!isRetryable) {
+            break;
+          }
+          if (attempt <= MAX_ADDITIONAL_RETRIES) {
+            const waitMs = RETRY_DELAYS[attempt - 1] ?? 10000;
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+            continue;
+          }
+          break;
         }
-        if (callSucceeded) break;
       }
 
       if (!callSucceeded) {
@@ -895,52 +919,48 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   "specialNotes": "특이사항 (비고)"
 }`;
 
-      const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
-      const candidateModels = [ocrModel];
-
+      const modelName = GEMINI_OCR_MODEL;
       let streamStarted = false;
 
-      for (const modelName of candidateModels) {
-        try {
-          const responseStream = await ai.models.generateContentStream({
-            model: modelName,
-            contents: [
-              {
-                role: "user",
-                parts: [
-                  {
-                    inlineData: {
-                      mimeType: "image/jpeg",
-                      data: cleanBase64,
-                    },
+      try {
+        const responseStream = await ai.models.generateContentStream({
+          model: modelName,
+          contents: [
+            {
+              role: "user",
+              parts: [
+                {
+                  inlineData: {
+                    mimeType: "image/jpeg",
+                    data: cleanBase64,
                   },
-                  { text: prompt },
-                ],
-              },
-            ],
-            config: {
-              responseMimeType: "application/json",
+                },
+                { text: prompt },
+              ],
             },
-          });
+          ],
+          config: {
+            responseMimeType: "application/json",
+          },
+        });
 
-          streamStarted = true;
-          res.write(`data: ${JSON.stringify({ event: "start", model: modelName })}\n\n`);
+        streamStarted = true;
+        res.write(`data: ${JSON.stringify({ event: "start", model: modelName })}\n\n`);
 
-          for await (const chunk of responseStream) {
-            if (chunk.text) {
-              res.write(`data: ${JSON.stringify({ event: "chunk", text: chunk.text })}\n\n`);
-            }
+        for await (const chunk of responseStream) {
+          if (chunk.text) {
+            res.write(`data: ${JSON.stringify({ event: "chunk", text: chunk.text })}\n\n`);
           }
-
-          res.write(`data: ${JSON.stringify({ event: "done" })}\n\n`);
-          return res.end();
-        } catch (err: any) {
-          console.warn(`[Stream Checklist OCR] Model ${modelName} failed:`, err?.message || err);
         }
+
+        res.write(`data: ${JSON.stringify({ event: "done" })}\n\n`);
+        return res.end();
+      } catch (err: any) {
+        console.warn(`[Stream Checklist OCR] Model ${modelName} failed:`, err?.message || err);
       }
 
       if (!streamStarted) {
-        res.write(`data: ${JSON.stringify({ error: "All Gemini models failed to stream checklist" })}\n\n`);
+        res.write(`data: ${JSON.stringify({ error: `Gemini model ${modelName} failed to stream checklist` })}\n\n`);
         return res.end();
       }
     } catch (err: any) {
@@ -1117,18 +1137,21 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       }
       parts.push({ text: prompt });
 
-      const ocrModel = process.env.GEMINI_OCR_MODEL?.trim() || "gemini-3.6-flash";
-      const candidateModels = [ocrModel];
-
+      const modelUsed = GEMINI_OCR_MODEL;
       let rawJson = "";
-      let modelUsed = candidateModels[0];
       let callSucceeded = false;
       let lastErr: any = null;
+      const RETRY_DELAYS = [2000, 5000, 10000];
+      const MAX_ADDITIONAL_RETRIES = 3;
 
-      for (const modelName of candidateModels) {
+      console.log(`[Card OCR] Processing with model: ${modelUsed}`);
+
+      let attempt = 0;
+      while (attempt <= MAX_ADDITIONAL_RETRIES) {
+        attempt++;
         try {
           const response = await ai.models.generateContent({
-            model: modelName,
+            model: modelUsed,
             contents: [
               {
                 role: "user",
@@ -1139,12 +1162,27 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
           });
 
           rawJson = (response.text || "").trim();
-          modelUsed = modelName;
           callSucceeded = true;
+          console.log(`[Card OCR] Success with model: ${modelUsed} (attempt ${attempt})`);
           break;
         } catch (err: any) {
           lastErr = err;
-          console.warn(`[Card OCR] Model ${modelName} failed:`, err?.message || err);
+          const status = extractHttpStatus(err);
+          console.warn(`attempt: ${attempt}, status: ${status}, model: ${modelUsed}`);
+
+          if (status >= 400 && status < 500 && status !== 429) {
+            break;
+          }
+          const isRetryable = status === 503 || status === 429;
+          if (!isRetryable) {
+            break;
+          }
+          if (attempt <= MAX_ADDITIONAL_RETRIES) {
+            const waitMs = RETRY_DELAYS[attempt - 1] ?? 10000;
+            await new Promise((resolve) => setTimeout(resolve, waitMs));
+            continue;
+          }
+          break;
         }
       }
 

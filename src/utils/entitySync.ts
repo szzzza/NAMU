@@ -1,5 +1,6 @@
 import { db } from '../firebase';
 import { collection, query, where, getDocs, doc, updateDoc, writeBatch, serverTimestamp, getDoc, addDoc } from 'firebase/firestore';
+import { getJobSeekerStatusMappings } from '../services/jobSeekerStatusMappingService';
 
 /**
  * Sync data when a Foreign Job Seeker is registered or updated
@@ -242,6 +243,7 @@ export async function syncFromTask(taskData: {
   managementNo?: string;
   serialNumber?: string;
   isJobSeeker?: boolean;
+  status?: string;
   totalFee?: number;
   downPayment?: number;
   downPaymentDate?: string;
@@ -312,6 +314,15 @@ export async function syncFromTask(taskData: {
     let firstMatchedManagementNo = '';
 
     if (seekersToUpdate.size > 0) {
+      let statusMappings: any[] = [];
+      if (taskData.status !== undefined) {
+        try {
+          statusMappings = await getJobSeekerStatusMappings();
+        } catch {
+          // ignore
+        }
+      }
+
       const batch = writeBatch(db);
       for (const [sId, existingSeekerData] of seekersToUpdate.entries()) {
         if (!firstMatchedSeekerId) firstMatchedSeekerId = sId;
@@ -321,6 +332,21 @@ export async function syncFromTask(taskData: {
         const updates: any = {
           updatedAt: serverTimestamp(),
         };
+
+        if (taskData.status !== undefined && statusMappings.length > 0) {
+          const normTaskStatus = (taskData.status || '').trim().toLowerCase();
+          const matchedRule = statusMappings.find((m: any) =>
+            (m.taskStatus || '').toLowerCase() === normTaskStatus ||
+            m.taskStatusLabel === taskData.status
+          );
+          if (matchedRule && Array.isArray(matchedRule.seekerStatuses) && matchedRule.seekerStatuses.length > 0) {
+            const currentSeekerStatus = existingSeekerData?.status || '등록';
+            // 이미 매칭된 상태군에 속해 있지 않으면 매칭 규칙의 첫 번째 상태로 갱신
+            if (!matchedRule.seekerStatuses.includes(currentSeekerStatus)) {
+              updates.status = matchedRule.seekerStatuses[0];
+            }
+          }
+        }
 
         if (customerName) updates.name = customerName;
         if (taskData.customerNameKor !== undefined) updates.nameKor = taskData.customerNameKor;
