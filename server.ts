@@ -22,7 +22,7 @@ import {
   processMultiEngineOcr,
   OcrEngineMode,
 } from "./server/services/multiEngineOcrService.ts";
-import { GEMINI_OCR_MODEL } from "./api/ocr/ocrConfig.ts";
+import { GEMINI_OCR_MODEL } from "./server/ocrConfig.ts";
 import driveChangesStartTokenHandler from "./api/drive-changes-start-token.ts";
 import driveChangesPreviewHandler from "./api/drive-changes-preview.ts";
 import driveChangesSyncHandler from "./api/drive-changes-sync.ts";

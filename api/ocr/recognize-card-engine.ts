@@ -1,4 +1,4 @@
-import { GEMINI_OCR_MODEL } from "./ocrConfig.ts";
+import { GEMINI_OCR_MODEL } from "../../server/ocrConfig.ts";
 
 export default async function handler(req: any, res: any) {
   const startTime = Date.now();

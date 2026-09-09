@@ -1,4 +1,4 @@
-import { GEMINI_OCR_MODEL } from "./ocrConfig.ts";
+import { GEMINI_OCR_MODEL } from "../../server/ocrConfig.ts";
 
 // Top-level: Zero heavy imports to prevent any Vercel Serverless Function cold-start/init crash.
 // All required dependencies (like @google/genai) are loaded dynamically inside the handler.

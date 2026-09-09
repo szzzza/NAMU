@@ -1,6 +1,6 @@
 import axios from "axios";
 import { GoogleGenAI } from "@google/genai";
-import { GEMINI_OCR_MODEL } from "../../api/ocr/ocrConfig.ts";
+import { GEMINI_OCR_MODEL } from "../ocrConfig.ts";
 
 export type OcrEngineMode =
   | "fast_vision"
