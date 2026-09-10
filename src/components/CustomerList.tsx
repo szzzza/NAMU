@@ -443,27 +443,67 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     setIsPostcodeOpen(false);
   };
 
+  const openDriveWindow = (url: string): boolean => {
+    try {
+      const win = window.open(url, '_blank', 'noopener,noreferrer');
+      if (!win || win.closed || typeof win.closed === 'undefined') {
+        setToast({ 
+          message: '팝업이 차단되었습니다. 브라우저 설정에서 팝업 차단을 해제하거나 허용해주세요.', 
+          type: 'error' 
+        });
+        return false;
+      }
+      return true;
+    } catch (openErr) {
+      console.warn('window.open blocked or failed:', openErr);
+      setToast({ 
+        message: '팝업이 차단되었습니다. 브라우저 설정에서 팝업 차단을 해제하거나 허용해주세요.', 
+        type: 'error' 
+      });
+      return false;
+    }
+  };
+
   const handleOpenDriveFolder = async (customer: Customer, e?: React.MouseEvent) => {
-    if (e) e.stopPropagation();
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+
+    // 1. 이미 driveFolderId가 등록되어 있는 경우
     if (customer.driveFolderId) {
-      window.open(`https://drive.google.com/drive/folders/${customer.driveFolderId}`, '_blank', 'noopener,noreferrer');
+      openDriveWindow(`https://drive.google.com/drive/folders/${customer.driveFolderId}`);
       return;
     }
+
+    // 2. driveFolderId가 없는 경우: ensureCustomerFolder로 생성/조회 후 반환된 ID로 열기
+    let targetFolderId: string | null = null;
     try {
       setToast({ message: 'Google Drive 폴더를 확인하고 있습니다...', type: 'info' });
       const displayName = getCustomerDisplayName(customer) || customer.name;
       const res = await ensureCustomerFolder(customer.id, displayName);
-      if (res?.folderId) {
+      const folderId = res?.folderId || (res as any)?.driveFolderId;
+      if (folderId) {
+        targetFolderId = folderId;
         await updateDoc(doc(db, 'customers', customer.id), {
-          driveFolderId: res.folderId
+          driveFolderId: folderId
+        }).catch((dbErr) => {
+          console.warn('Failed to update customer driveFolderId in Firestore:', dbErr);
         });
-        window.open(`https://drive.google.com/drive/folders/${res.folderId}`, '_blank', 'noopener,noreferrer');
       } else {
         setToast({ message: 'Google Drive 폴더를 생성할 수 없습니다.', type: 'error' });
+        return;
       }
-    } catch (err) {
-      console.error('Failed to open/create drive folder:', err);
-      setToast({ message: 'Google Drive 연동 중 오류가 발생했습니다.', type: 'error' });
+    } catch (apiErr: any) {
+      console.error('Failed to ensure drive folder via API:', apiErr);
+      const errorMsg = apiErr?.message || 'Google Drive 연동 중 오류가 발생했습니다.';
+      setToast({ message: errorMsg, type: 'error' });
+      return;
+    }
+
+    // 3. 폴더 생성 성공 후 브라우저 팝업 열기 (API 오류와 팝업 차단 분리)
+    if (targetFolderId) {
+      openDriveWindow(`https://drive.google.com/drive/folders/${targetFolderId}`);
     }
   };
 
@@ -881,7 +921,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
               <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                 <button
                   type="button"
-                  onClick={(e) => handleOpenDriveFolder(customer, e)}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    handleOpenDriveFolder(customer, e);
+                  }}
                   className="p-2 hover:bg-amber-50 dark:hover:bg-amber-900/20 rounded-lg text-amber-600 dark:text-amber-400 transition-colors"
                   title="Google Drive 전용 폴더 열기"
                 >
@@ -968,7 +1012,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                   {selectedCustomer && (
                     <button
                       type="button"
-                      onClick={() => handleOpenDriveFolder(selectedCustomer)}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        handleOpenDriveFolder(selectedCustomer, e);
+                      }}
                       className="px-3 py-1.5 text-sm font-bold bg-amber-50 text-amber-600 dark:bg-amber-900/30 dark:text-amber-400 rounded-lg hover:bg-amber-100 transition-colors flex items-center gap-1.5"
                       title="Google Drive 전용 폴더 열기"
                     >
