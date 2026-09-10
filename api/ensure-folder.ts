@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { getAdminDb } from "../server/firebaseAdmin.ts";
-import { buildCustomerFolderName } from "../server/driveFolderNameUtils.ts";
+import { buildCustomerFolderName, buildJobSeekerFolderName } from "../server/driveFolderNameUtils.ts";
 
 const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
@@ -68,7 +68,7 @@ async function getFolderId(
         },
       });
     } catch (err) {
-      // Non-critical permission sharing warning
+      // Non-critical permission sharing
     }
   }
 
@@ -106,7 +106,27 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   try {
     const body = await parseBody(req);
-    const { customerId, userEmail } = body;
+    const { customerId, userEmail, managementNo, category, userName, taskFolder } = body;
+
+    // Optional legacy fallback for category/userName/taskFolder
+    if (category && !customerId) {
+      const { google } = await import("googleapis");
+      const client = getOAuth2Client(google);
+      const drive = google.drive({ version: "v3", auth: client });
+      const rootFolder = await getFolderId(drive, null, "NAMU_Uploads", userEmail);
+      const catFolder = await getFolderId(drive, rootFolder, category || "Others", userEmail);
+      const userFolder = await getFolderId(drive, catFolder, userName || "Unknown", userEmail);
+      let targetFolder = userFolder;
+      if (taskFolder) {
+        targetFolder = await getFolderId(drive, userFolder, taskFolder, userEmail);
+      }
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ folderId: targetFolder }));
+      return;
+    }
+
+    const folderType = body.type || (body.managementNo ? "JOB_SEEKER" : "CUSTOMER");
 
     if (!customerId) {
       res.statusCode = 400;
@@ -119,21 +139,20 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const client = getOAuth2Client(google);
     const drive = google.drive({ version: "v3", auth: client });
 
-    // 1. Ensure "고객문서" under root folder "NAMU_Uploads"
-    const rootFolder = await getFolderId(drive, null, "NAMU_Uploads", userEmail);
-    const customerDocsFolder = await getFolderId(drive, rootFolder, "고객문서", userEmail);
-
-    // Check Firestore to see if customer already has a driveFolderId or name
     let db: any = null;
     try {
       db = getAdminDb();
     } catch (e) {
-      console.warn("[ensure-customer-folder] Firebase Admin not initialized:", e);
+      console.warn("[ensure-folder] Firebase Admin not initialized:", e);
     }
 
-    let existingDriveFolderId = null;
-    let cData: any = {};
+    // 1. Ensure root and "고객문서" folders
+    const rootFolder = await getFolderId(drive, null, "NAMU_Uploads", userEmail);
+    const customerDocsFolder = await getFolderId(drive, rootFolder, "고객문서", userEmail);
 
+    // 2. Fetch customer from Firestore if exists
+    let existingDriveFolderId: string | null = null;
+    let cData: any = {};
     if (db) {
       try {
         const docRef = db.collection("customers").doc(customerId);
@@ -143,7 +162,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           existingDriveFolderId = cData.driveFolderId || null;
         }
       } catch (dbErr) {
-        console.error("Failed to fetch customer from Firestore:", dbErr);
+        console.error("[ensure-folder] Failed to fetch customer from Firestore:", dbErr);
       }
     }
 
@@ -165,7 +184,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       });
 
       if (searchRes.data.files && searchRes.data.files.length > 0) {
-        customerFolder = searchRes.data.files[0].id;
+        customerFolder = searchRes.data.files[0].id!;
       } else {
         const folder = await drive.files.create({
           requestBody: {
@@ -185,12 +204,79 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             { merge: true }
           );
         } catch (dbErr) {
-          console.error("Failed to save driveFolderId to Firestore:", dbErr);
+          console.error("[ensure-folder] Failed to save customer driveFolderId:", dbErr);
         }
       }
     }
 
-    // 3. Ensure subfolders
+    // Branch A: JOB_SEEKER
+    if (folderType === "JOB_SEEKER") {
+      if (!managementNo) {
+        res.statusCode = 400;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ error: "Missing managementNo for JOB_SEEKER folder" }));
+        return;
+      }
+
+      const jobseekerFolderName = buildJobSeekerFolderName(managementNo, mergedData);
+      let jobseekerFolderId: string | null = null;
+      let jobseekerWebViewLink: string | null = null;
+
+      const searchJobseekerRes = await drive.files.list({
+        q: `mimeType='application/vnd.google-apps.folder' and name='${jobseekerFolderName.replace(/'/g, "\\'")}' and '${customerFolder}' in parents and trashed=false`,
+        fields: "files(id, name, webViewLink)",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        corpora: "allDrives",
+      });
+
+      if (searchJobseekerRes.data.files && searchJobseekerRes.data.files.length > 0) {
+        jobseekerFolderId = searchJobseekerRes.data.files[0].id!;
+        jobseekerWebViewLink =
+          searchJobseekerRes.data.files[0].webViewLink ||
+          `https://drive.google.com/drive/folders/${jobseekerFolderId}`;
+      } else {
+        const createdFolder = await drive.files.create({
+          requestBody: {
+            name: jobseekerFolderName,
+            mimeType: "application/vnd.google-apps.folder",
+            parents: [customerFolder],
+          },
+          fields: "id, name, webViewLink",
+        });
+        jobseekerFolderId = createdFolder.data.id!;
+        jobseekerWebViewLink =
+          createdFolder.data.webViewLink ||
+          `https://drive.google.com/drive/folders/${jobseekerFolderId}`;
+
+        if (userEmail && jobseekerFolderId) {
+          try {
+            await drive.permissions.create({
+              fileId: jobseekerFolderId,
+              requestBody: { role: "writer", type: "user", emailAddress: userEmail },
+            });
+          } catch (e) {}
+        }
+      }
+
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(
+        JSON.stringify({
+          success: true,
+          managementNo,
+          customerId,
+          driveFolderId: jobseekerFolderId,
+          driveFolderName: jobseekerFolderName,
+          driveFolderWebViewLink:
+            jobseekerWebViewLink ||
+            `https://drive.google.com/drive/folders/${jobseekerFolderId}`,
+        })
+      );
+      return;
+    }
+
+    // Branch B: CUSTOMER
     const passportFolder = await getFolderId(drive, customerFolder, "여권", userEmail);
     const arcFolder = await getFolderId(drive, customerFolder, "외국인등록증", userEmail);
     const commonFolder = await getFolderId(drive, customerFolder, "공통서류", userEmail);
@@ -200,7 +286,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.end(
       JSON.stringify({
+        success: true,
+        customerId,
         folderId: customerFolder,
+        driveFolderId: customerFolder,
+        driveFolderName: customerFolderName,
         subfolders: {
           passport: passportFolder,
           alien_registration_card: arcFolder,
@@ -210,7 +300,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       })
     );
   } catch (error: any) {
-    console.error("[ensure-customer-folder] Error:", error?.response?.data || error?.message || error);
+    console.error("[ensure-folder] Error:", error?.response?.data || error?.message || error);
     const message = error?.response?.data?.error?.message || error?.message || "Unknown Drive error";
     res.statusCode = error?.response?.status || 500;
     res.setHeader("Content-Type", "application/json; charset=utf-8");

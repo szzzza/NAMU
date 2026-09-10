@@ -26,6 +26,8 @@ import { GEMINI_OCR_MODEL } from "./server/ocrConfig.ts";
 import driveChangesStartTokenHandler from "./api/drive-changes-start-token.ts";
 import driveChangesPreviewHandler from "./api/drive-changes-preview.ts";
 import driveChangesSyncHandler from "./api/drive-changes-sync.ts";
+import driveActionHandler from "./api/drive-action.ts";
+import ensureFolderHandler from "./api/ensure-folder.ts";
 
 const getDirname = () => {
   try {
@@ -1314,8 +1316,15 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
     await driveChangesSyncHandler(req, res);
   });
 
+  app.all("/api/drive-action", async (req, res) => {
+    await driveActionHandler(req, res);
+  });
+
   app.post("/api/ensure-folder", async (req, res) => {
     console.log("POST /api/ensure-folder requested");
+    if (req.body?.type === "CUSTOMER" || req.body?.type === "JOB_SEEKER" || (req.body?.customerId && !req.body?.category)) {
+      return ensureFolderHandler(req, res);
+    }
     try {
       const { category, userName, taskFolder, userEmail } = req.body;
       console.log("Ensure-folder request body:", {

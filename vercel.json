@@ -19,8 +19,28 @@
       "destination": "/api/drive-upload-session.ts"
     },
     {
+      "source": "/api/drive-action",
+      "destination": "/api/drive-action.ts"
+    },
+    {
       "source": "/api/drive-status",
-      "destination": "/api/drive-status.ts"
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/drive-list-folder/(.*)",
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/drive-list-folder",
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/drive-trash/(.*)",
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/drive-trash",
+      "destination": "/api/drive-action.ts"
     },
     {
       "source": "/api/drive-changes-start-token",
@@ -35,20 +55,16 @@
       "destination": "/api/drive-changes-sync.ts"
     },
     {
+      "source": "/api/ensure-folder",
+      "destination": "/api/ensure-folder.ts"
+    },
+    {
       "source": "/api/ensure-jobseeker-folder",
-      "destination": "/api/ensure-jobseeker-folder.ts"
+      "destination": "/api/ensure-folder.ts"
     },
     {
       "source": "/api/ensure-customer-folder",
-      "destination": "/api/ensure-customer-folder.ts"
-    },
-    {
-      "source": "/api/drive-trash/(.*)",
-      "destination": "/api/drive-trash.ts"
-    },
-    {
-      "source": "/api/drive-trash",
-      "destination": "/api/drive-trash.ts"
+      "destination": "/api/ensure-folder.ts"
     },
     {
       "source": "/api/ocr/recognize-checklist-engine",

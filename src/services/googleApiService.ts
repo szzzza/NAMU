@@ -17,7 +17,7 @@ export const getGoogleAccessToken = () => {
 
 export const checkDriveStatus = async (): Promise<boolean> => {
   try {
-    const res = await fetch('/api/drive-status');
+    const res = await fetch('/api/drive-action?action=STATUS');
     if (res.ok) {
       const data = await res.json();
       if (typeof data?.connected === 'boolean') {
@@ -602,10 +602,10 @@ export const ensureCustomerFolder = async (
       Object.assign(payload, customerData);
     }
 
-    const res = await fetch('/api/ensure-customer-folder', {
+    const res = await fetch('/api/ensure-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ ...payload, type: 'CUSTOMER' }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -637,6 +637,7 @@ export const ensureJobSeekerFolder = async (
       customerId,
       managementNo,
       userEmail: auth.currentUser?.email,
+      type: 'JOB_SEEKER',
     };
 
     if (typeof customerData === 'string') {
@@ -645,7 +646,7 @@ export const ensureJobSeekerFolder = async (
       Object.assign(payload, customerData);
     }
 
-    const res = await fetch('/api/ensure-jobseeker-folder', {
+    const res = await fetch('/api/ensure-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -663,8 +664,10 @@ export const ensureJobSeekerFolder = async (
 
 export const trashDriveFile = async (fileId: string): Promise<boolean> => {
   try {
-    const res = await fetch(`/api/drive-trash/${fileId}`, {
+    const res = await fetch('/api/drive-action', {
       method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'TRASH', fileId }),
     });
     return res.ok;
   } catch (error) {
@@ -744,7 +747,7 @@ export interface DriveFileInfo {
 
 export const listDriveFolder = async (folderId: string): Promise<DriveFileInfo[]> => {
   try {
-    const res = await fetch(`/api/drive-list-folder/${folderId}`);
+    const res = await fetch(`/api/drive-action?action=LIST_FOLDER&folderId=${encodeURIComponent(folderId)}`);
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || '폴더 목록 조회에 실패했습니다.');
