@@ -2358,7 +2358,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     setIsRefreshingTemplates(true);
     try {
       const data = await fetchTemplatesFromDrive();
-      setDriveTemplates(data);
+      setDriveTemplates(Array.isArray(data) ? data : []);
     } catch (error) {
       console.error("Error fetching drive templates:", error);
       setToast({

@@ -587,10 +587,11 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         // Multi-Engine Server API Endpoint
         let response: Response;
         try {
-          response = await fetch("/api/ocr/recognize-checklist-engine", {
+          response = await fetch("/api/ocr", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
+              action: "CHECKLIST",
               imageBase64: preparedImage.base64,
               engineMode,
             }),

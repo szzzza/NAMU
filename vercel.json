@@ -16,10 +16,14 @@
     },
     {
       "source": "/api/drive-upload-session",
-      "destination": "/api/drive-upload-session.ts"
+      "destination": "/api/drive-action.ts"
     },
     {
       "source": "/api/drive-action",
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/templates",
       "destination": "/api/drive-action.ts"
     },
     {
@@ -43,12 +47,16 @@
       "destination": "/api/drive-action.ts"
     },
     {
+      "source": "/api/drive-changes-tools",
+      "destination": "/api/drive-changes-tools.ts"
+    },
+    {
       "source": "/api/drive-changes-start-token",
-      "destination": "/api/drive-changes-start-token.ts"
+      "destination": "/api/drive-changes-tools.ts"
     },
     {
       "source": "/api/drive-changes-preview",
-      "destination": "/api/drive-changes-preview.ts"
+      "destination": "/api/drive-changes-tools.ts"
     },
     {
       "source": "/api/drive-changes-sync",
@@ -67,12 +75,16 @@
       "destination": "/api/ensure-folder.ts"
     },
     {
+      "source": "/api/ocr",
+      "destination": "/api/ocr.ts"
+    },
+    {
       "source": "/api/ocr/recognize-checklist-engine",
-      "destination": "/api/ocr/recognize-checklist-engine.ts"
+      "destination": "/api/ocr.ts"
     },
     {
       "source": "/api/ocr/recognize-card-engine",
-      "destination": "/api/ocr/recognize-card-engine.ts"
+      "destination": "/api/ocr.ts"
     },
     {
       "source": "/api/hikorea-notices",

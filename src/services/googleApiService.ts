@@ -206,10 +206,11 @@ export const uploadFileToDrive = async (
     if (onProgress) onProgress(30);
 
     // 2. Get a resumable upload session URL from the server
-    const sessionRes = await fetch('/api/drive-upload-session', {
+    const sessionRes = await fetch('/api/drive-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        action: 'UPLOAD_SESSION',
         folderId,
         filename: file.name,
         contentType: file.type,
@@ -424,12 +425,13 @@ export const renameDriveFile = async (fileId: string, newName: string) => {
 };
 
 export const fetchTemplatesFromDrive = async () => {
-  const res = await fetch('/api/templates');
+  const res = await fetch('/api/drive-action?action=GET_TEMPLATES');
   if (!res.ok) {
-    const errData = await res.json();
+    const errData = await res.json().catch(() => ({}));
     throw new Error(errData.error || 'Failed to fetch templates from Drive');
   }
-  return await res.json();
+  const data = await res.json().catch(() => []);
+  return Array.isArray(data) ? data : [];
 };
 
 export const uploadMarkdownImageToDrive = async (
@@ -456,10 +458,11 @@ export const uploadMarkdownImageToDrive = async (
     const baseName = title ? `${title}_${Date.now()}` : `markdown_${Date.now()}`;
     const filename = `${baseName}_${file.name}`;
 
-    const sessionRes = await fetch('/api/drive-upload-session', {
+    const sessionRes = await fetch('/api/drive-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
+        action: 'UPLOAD_SESSION',
         folderId,
         filename,
         contentType: file.type,

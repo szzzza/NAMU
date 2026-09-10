@@ -4003,10 +4003,11 @@ export function ResidenceCardUploadModal({
 
       let res: Response;
       try {
-        res = await fetch("/api/ocr/recognize-card-engine", {
+        res = await fetch("/api/ocr", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
+            action: "CARD",
             frontDataUrl,
             frontDataUrlRotated,
             backDataUrl,

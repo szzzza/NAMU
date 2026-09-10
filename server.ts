@@ -23,11 +23,11 @@ import {
   OcrEngineMode,
 } from "./server/services/multiEngineOcrService.ts";
 import { GEMINI_OCR_MODEL } from "./server/ocrConfig.ts";
-import driveChangesStartTokenHandler from "./api/drive-changes-start-token.ts";
-import driveChangesPreviewHandler from "./api/drive-changes-preview.ts";
+import driveChangesToolsHandler from "./api/drive-changes-tools.ts";
 import driveChangesSyncHandler from "./api/drive-changes-sync.ts";
 import driveActionHandler from "./api/drive-action.ts";
 import ensureFolderHandler from "./api/ensure-folder.ts";
+import ocrHandler from "./api/ocr.ts";
 
 const getDirname = () => {
   try {
@@ -1304,12 +1304,16 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
     }
   });
 
+  app.all("/api/drive-changes-tools", async (req, res) => {
+    await driveChangesToolsHandler(req, res);
+  });
+
   app.all("/api/drive-changes-start-token", async (req, res) => {
-    await driveChangesStartTokenHandler(req, res);
+    await driveChangesToolsHandler(req, res);
   });
 
   app.all("/api/drive-changes-preview", async (req, res) => {
-    await driveChangesPreviewHandler(req, res);
+    await driveChangesToolsHandler(req, res);
   });
 
   app.all("/api/drive-changes-sync", async (req, res) => {
@@ -1318,6 +1322,10 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
   app.all("/api/drive-action", async (req, res) => {
     await driveActionHandler(req, res);
+  });
+
+  app.post("/api/ocr", async (req, res) => {
+    await ocrHandler(req, res);
   });
 
   app.post("/api/ensure-folder", async (req, res) => {

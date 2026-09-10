@@ -71,6 +71,32 @@ export interface ProcessedChangeResult {
   recordedFolderId?: string | null;
 }
 
+async function parseJsonBody(req: IncomingMessage): Promise<any> {
+  const customReq = req as any;
+  if (customReq.body && typeof customReq.body === "object") return customReq.body;
+  if (typeof customReq.body === "string" && customReq.body.trim()) {
+    try {
+      return JSON.parse(customReq.body);
+    } catch {
+      return {};
+    }
+  }
+  return new Promise((resolve) => {
+    let raw = "";
+    req.on("data", (chunk) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      try {
+        resolve(raw ? JSON.parse(raw) : {});
+      } catch {
+        resolve({});
+      }
+    });
+    req.on("error", () => resolve({}));
+  });
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
 
@@ -81,6 +107,27 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   }
 
   try {
+    const urlObj = new URL(req.url || "/", "http://localhost");
+    const queryAction = urlObj.searchParams.get("action");
+    const body = req.method === "POST" ? await parseJsonBody(req) : {};
+
+    const action = (
+      body.action ||
+      queryAction ||
+      (req.url?.includes("start-token") ? "START_TOKEN" : "") ||
+      (req.url?.includes("preview") ? "PREVIEW" : "")
+    ).toUpperCase();
+
+    if (action !== "START_TOKEN" && action !== "PREVIEW") {
+      res.statusCode = 400;
+      res.end(
+        JSON.stringify({
+          error: "Invalid action. Supported actions: 'START_TOKEN', 'PREVIEW'.",
+        })
+      );
+      return;
+    }
+
     const db = getAdminDb();
     if (!db) {
       res.statusCode = 500;
@@ -88,6 +135,72 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
+    // --- Action: START_TOKEN ---
+    if (action === "START_TOKEN") {
+      const docRef = db.collection("system_settings").doc("drive_sync");
+      const docSnap = await docRef.get();
+
+      if (docSnap.exists) {
+        const existingData = docSnap.data() || {};
+        if (existingData.pageToken) {
+          res.statusCode = 200;
+          res.end(
+            JSON.stringify({
+              success: true,
+              reused: true,
+              pageToken: existingData.pageToken,
+              initializedAt: existingData.initializedAt,
+              lastSyncAt: existingData.lastSyncAt,
+              syncStatus: existingData.syncStatus || "READY",
+            })
+          );
+          return;
+        }
+      }
+
+      // No existing pageToken stored -> Fetch new startPageToken from Google Drive API
+      const { google } = await import("googleapis");
+      const client = getOAuth2Client(google);
+      const drive = google.drive({ version: "v3", auth: client });
+
+      const response = await drive.changes.getStartPageToken({
+        supportsAllDrives: true,
+      });
+
+      const pageToken = response.data.startPageToken;
+      if (!pageToken) {
+        res.statusCode = 500;
+        res.end(
+          JSON.stringify({ error: "Failed to retrieve startPageToken from Google Drive API." })
+        );
+        return;
+      }
+
+      const now = new Date().toISOString();
+      const syncData = {
+        pageToken,
+        initializedAt: now,
+        lastSyncAt: now,
+        syncStatus: "READY",
+      };
+
+      await docRef.set(syncData, { merge: true });
+
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          success: true,
+          reused: false,
+          pageToken,
+          initializedAt: now,
+          lastSyncAt: now,
+          syncStatus: "READY",
+        })
+      );
+      return;
+    }
+
+    // --- Action: PREVIEW ---
     const docRef = db.collection("system_settings").doc("drive_sync");
     const docSnap = await docRef.get();
 
@@ -95,7 +208,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.statusCode = 400;
       res.end(
         JSON.stringify({
-          error: "pageToken is not initialized in system_settings/drive_sync. Run /api/drive-changes-start-token first.",
+          error:
+            "pageToken is not initialized in system_settings/drive_sync. Run START_TOKEN first.",
         })
       );
       return;
@@ -106,10 +220,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     // 1. Build Managed Folders Map from Firestore
     const managedFolderMap = new Map<string, ManagedFolderInfo>();
 
-    // Auxiliary lookup maps for linking job seekers
-    const seekerByManagementNo = new Map<string, { id: string; customerId?: string; taskId?: string; managementNo?: string }>();
-    const seekerByTaskId = new Map<string, { id: string; customerId?: string; taskId?: string; managementNo?: string }>();
-    const seekerByCustomerId = new Map<string, Array<{ id: string; customerId?: string; taskId?: string; managementNo?: string }>>();
+    const seekerByManagementNo = new Map<
+      string,
+      { id: string; customerId?: string; taskId?: string; managementNo?: string }
+    >();
+    const seekerByTaskId = new Map<
+      string,
+      { id: string; customerId?: string; taskId?: string; managementNo?: string }
+    >();
+    const seekerByCustomerId = new Map<
+      string,
+      Array<{ id: string; customerId?: string; taskId?: string; managementNo?: string }>
+    >();
 
     // Foreign Job Seekers
     const seekerSnap = await db.collection("foreign_job_seekers").get();
@@ -230,19 +352,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     });
 
-    // Google Drive Client (Loaded dynamically to reduce Vercel trace & cold-start overhead)
+    // Google Drive Client
     const { google } = await import("googleapis");
     const client = getOAuth2Client(google);
     const drive = google.drive({ version: "v3", auth: client });
 
-    // Helper: resolve folder management status (handles subfolders like 여권, 외국인등록증, etc.)
+    // Helper: resolve folder management status
     const resolveManagedFolder = async (folderId: string): Promise<ManagedFolderInfo | null> => {
       if (!folderId) return null;
       if (managedFolderMap.has(folderId)) {
         return managedFolderMap.get(folderId)!;
       }
 
-      // Query Drive for the folder's parent
       try {
         const folderRes = await drive.files.get({
           fileId: folderId,
@@ -252,13 +373,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         const parents = folderRes.data.parents;
         if (parents && parents.length > 0) {
           const parentId = parents[0];
-          // Check if parent is a managed folder (e.g. customer folder)
           const parentManaged = managedFolderMap.has(parentId)
             ? managedFolderMap.get(parentId)!
             : await resolveManagedFolder(parentId);
 
           if (parentManaged) {
-            // Inheritance: subfolder inherits scope and keys
             const subfolderInfo: ManagedFolderInfo = { ...parentManaged };
             managedFolderMap.set(folderId, subfolderInfo);
             return subfolderInfo;
@@ -339,7 +458,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const existingRecord = fileId ? existingFilesMap.get(fileId) : undefined;
       const recordedFolderId = existingRecord?.driveFolderId || null;
 
-      // ACTUAL MOVE condition: File already existed in DB AND its recorded folderId != current parentFolderId
       const isActualMoveCandidate =
         !removed &&
         !trashed &&
@@ -423,7 +541,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       })
     );
   } catch (error: any) {
-    console.error("[drive-changes-preview] Error:", error?.response?.data || error?.message || error);
+    console.error(
+      "[drive-changes-tools] Error:",
+      error?.response?.data || error?.message || error
+    );
     const message = error?.response?.data?.error?.message || error?.message || "Unknown error";
     res.statusCode = error?.response?.status || 500;
     res.end(JSON.stringify({ error: message }));

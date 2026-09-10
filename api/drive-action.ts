@@ -150,6 +150,162 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
+    // 4. UPLOAD_SESSION
+    if (
+      action === "UPLOAD_SESSION" ||
+      req.url?.includes("drive-upload-session") ||
+      (body.filename && body.folderId)
+    ) {
+      const { folderId, filename, contentType, fileSize, origin } = body;
+
+      if (!folderId || !filename) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Missing folderId or filename" }));
+        return;
+      }
+
+      const tokenRes = await client.getAccessToken();
+      if (!tokenRes || !tokenRes.token) {
+        throw new Error("Failed to acquire access token from refresh token");
+      }
+
+      const axios = (await import("axios")).default;
+      const sessionRes = await axios.post(
+        `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable`,
+        {
+          name: filename,
+          parents: [folderId],
+        },
+        {
+          headers: {
+            Authorization: `Bearer ${tokenRes.token}`,
+            "X-Upload-Content-Type": contentType || "application/octet-stream",
+            "X-Upload-Content-Length": (fileSize || 0).toString(),
+            "Content-Type": "application/json; charset=UTF-8",
+            Origin: origin || "",
+          },
+        }
+      );
+
+      const uploadUrl = sessionRes.headers.location;
+      if (!uploadUrl) {
+        throw new Error("Google did not return an upload URL");
+      }
+
+      res.statusCode = 200;
+      res.end(JSON.stringify({ uploadUrl }));
+      return;
+    }
+
+    // 5. GET_TEMPLATES
+    if (action === "GET_TEMPLATES" || req.url?.includes("templates")) {
+      if (!client) {
+        res.statusCode = 200;
+        res.end(JSON.stringify([]));
+        return;
+      }
+
+      const drive = google.drive({ version: "v3", auth: client });
+
+      // 1. Get root template folder
+      const rootRes = await drive.files.list({
+        q: "name = 'NAMU_Uploads' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+        fields: "files(id)",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        corpora: "allDrives",
+      });
+      const rootId = rootRes.data.files?.[0]?.id;
+      if (!rootId) {
+        res.statusCode = 200;
+        res.end(JSON.stringify([]));
+        return;
+      }
+
+      const templatesRootRes = await drive.files.list({
+        q: `name = '서식관리' and '${rootId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+        fields: "files(id)",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        corpora: "allDrives",
+      });
+      const templatesRootId = templatesRootRes.data.files?.[0]?.id;
+      if (!templatesRootId) {
+        res.statusCode = 200;
+        res.end(JSON.stringify([]));
+        return;
+      }
+
+      // 2. List categories (folders)
+      const categoriesRes = await drive.files.list({
+        q: `'${templatesRootId}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+        fields: "files(id, name)",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        corpora: "allDrives",
+      });
+
+      const categories = categoriesRes.data.files || [];
+      const allTemplates: any[] = [];
+
+      // 3. List files in each category
+      for (const cat of categories) {
+        if (!cat.id) continue;
+        const directFilesRes = await drive.files.list({
+          q: `'${cat.id}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`,
+          fields: "files(id, name, mimeType, webViewLink, size, createdTime)",
+          includeItemsFromAllDrives: true,
+          supportsAllDrives: true,
+          corpora: "allDrives",
+        });
+        const directFiles = directFilesRes.data.files || [];
+
+        const subfoldersRes = await drive.files.list({
+          q: `'${cat.id}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+          fields: "files(id, name)",
+          includeItemsFromAllDrives: true,
+          supportsAllDrives: true,
+          corpora: "allDrives",
+        });
+        const subfolders = subfoldersRes.data.files || [];
+
+        let allCategoryFiles = [...directFiles];
+
+        for (const folder of subfolders) {
+          if (!folder.id) continue;
+          const subFilesRes = await drive.files.list({
+            q: `'${folder.id}' in parents and mimeType != 'application/vnd.google-apps.folder' and trashed = false`,
+            fields: "files(id, name, mimeType, webViewLink, size, createdTime)",
+            includeItemsFromAllDrives: true,
+            supportsAllDrives: true,
+            corpora: "allDrives",
+          });
+          if (subFilesRes.data.files) {
+            allCategoryFiles = [...allCategoryFiles, ...subFilesRes.data.files];
+          }
+        }
+
+        allCategoryFiles.forEach((f) => {
+          allTemplates.push({
+            id: f.id,
+            name: f.name,
+            fileName: f.name,
+            category: cat.name,
+            webViewLink: f.webViewLink,
+            fileData: f.webViewLink,
+            size: f.size,
+            createdAt: f.createdTime,
+            driveFileId: f.id,
+            driveFolderId: cat.id,
+          });
+        });
+      }
+
+      res.statusCode = 200;
+      res.end(JSON.stringify(allTemplates));
+      return;
+    }
+
     res.statusCode = 400;
     res.end(JSON.stringify({ error: `Unknown or missing action: ${action}` }));
   } catch (error: any) {
