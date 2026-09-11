@@ -4,18 +4,31 @@ import { getAuth } from "firebase-admin/auth";
 import { getStorage } from "firebase-admin/storage";
 import path from "path";
 import fs from "fs";
+import appletConfig from "../firebase-applet-config.json";
 
 let adminDb: any = null;
 let adminStorage: any = null;
 let adminAuth: any = null;
 
+function getLoadedConfig() {
+  const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+  if (fs.existsSync(configPath)) {
+    try {
+      return JSON.parse(fs.readFileSync(configPath, "utf8"));
+    } catch {
+      return appletConfig;
+    }
+  }
+  return appletConfig;
+}
+
 export function getAdminApp() {
   if (!getApps().length) {
-    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+    const config = getLoadedConfig();
     const saKeyEnv = process.env.FIREBASE_SERVICE_ACCOUNT_KEY || process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
     const saPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
     const localSaPath = path.join(process.cwd(), "service-account.json");
-    const backendProjectId = process.env.FIREBASE_PROJECT_ID;
+    const backendProjectId = process.env.FIREBASE_PROJECT_ID || config?.projectId;
 
     if (saKeyEnv) {
       console.log("[Firebase Admin] Initializing with Service Account JSON from Environment Variable.");
@@ -39,16 +52,10 @@ export function getAdminApp() {
         projectId: backendProjectId || serviceAccount.project_id
       });
     } else if (backendProjectId) {
-      console.log(`[Firebase Admin] Initializing with Environment Project ID: ${backendProjectId}`);
+      console.log(`[Firebase Admin] Initializing with Project ID: ${backendProjectId}`);
       return initializeApp({
         projectId: backendProjectId,
-      });
-    } else if (fs.existsSync(configPath)) {
-      const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      console.log(`[Firebase Admin] Initializing with Application Default Credentials (ADC) for project: ${config.projectId}`);
-      return initializeApp({
-        projectId: config.projectId,
-        storageBucket: config.storageBucket
+        storageBucket: config?.storageBucket
       });
     } else {
       console.log("[Firebase Admin] Initializing with default Application Default Credentials (ADC).");
@@ -62,14 +69,11 @@ export function getAdminDb() {
   if (!adminDb) {
     try {
       const app = getAdminApp();
-      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-      const backendDbId = process.env.FIREBASE_DATABASE_ID;
+      const config = getLoadedConfig();
+      const backendDbId = process.env.FIREBASE_DATABASE_ID || config?.firestoreDatabaseId;
       if (backendDbId) {
-        console.log(`[Firebase Admin] Initializing Firestore with custom Database ID: ${backendDbId}`);
+        console.log(`[Firebase Admin] Initializing Firestore with Database ID: ${backendDbId}`);
         adminDb = getFirestore(app, backendDbId);
-      } else if (fs.existsSync(configPath)) {
-        const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-        adminDb = getFirestore(app, config.firestoreDatabaseId || "(default)");
       } else {
         adminDb = getFirestore(app);
       }
@@ -85,12 +89,8 @@ export function getAdminStorage() {
   if (!adminStorage) {
     try {
       const app = getAdminApp();
-      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-      let bucketName = process.env.FIREBASE_STORAGE_BUCKET;
-      if (!bucketName && fs.existsSync(configPath)) {
-        const config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-        bucketName = config.storageBucket;
-      }
+      const config = getLoadedConfig();
+      const bucketName = process.env.FIREBASE_STORAGE_BUCKET || config?.storageBucket;
       adminStorage = bucketName ? getStorage(app).bucket(bucketName) : getStorage(app).bucket();
       console.log("[Firebase Admin] Admin Storage bucket initialized successfully.");
     } catch (e) {
