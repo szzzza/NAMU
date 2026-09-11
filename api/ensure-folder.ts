@@ -76,6 +76,9 @@ async function getFolderId(
 }
 
 async function parseBody(req: IncomingMessage): Promise<any> {
+  if ((req as any).body && typeof (req as any).body === 'object') {
+    return (req as any).body;
+  }
   return new Promise((resolve, reject) => {
     let body = "";
     req.on("data", (chunk) => {
