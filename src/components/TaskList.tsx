@@ -3428,7 +3428,7 @@ export default function TaskList({
                 f.category === "공통서류")
           );
           if (photoFile && photoFile.driveFileId) {
-            currentPhotoUrl = `/api/drive-image/${photoFile.driveFileId}`;
+            currentPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${photoFile.driveFileId}`;
           } else if (photoFile && photoFile.webViewLink) {
             currentPhotoUrl = photoFile.webViewLink;
           }

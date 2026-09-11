@@ -35,7 +35,7 @@ export async function resolveProductionPdfSource(templateKey: string): Promise<R
         const writePdfName = writePdfFile.fileName || "uploaded_write.pdf";
         let primaryUrl = "";
         if (writePdfFile.driveFileId) {
-          primaryUrl = `/api/drive-image/${writePdfFile.driveFileId}`;
+          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${writePdfFile.driveFileId}`;
         } else if (writePdfFile.fileData) {
           primaryUrl = writePdfFile.fileData;
         }

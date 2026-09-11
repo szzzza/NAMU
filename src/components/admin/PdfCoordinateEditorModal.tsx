@@ -246,7 +246,7 @@ export default function PdfCoordinateEditorModal({
 
       if (writePdfFile) {
         if (writePdfFile.driveFileId) {
-          primaryUrl = `/api/drive-image/${writePdfFile.driveFileId}`;
+          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${writePdfFile.driveFileId}`;
         } else if (writePdfFile.fileData) {
           primaryUrl = writePdfFile.fileData;
         }
@@ -1044,7 +1044,7 @@ ${warningText}`;
       const writePdfFile = entry.files?.find((f: any) => f.fileCategory === "write_pdf");
       if (writePdfFile) {
         if (writePdfFile.driveFileId) {
-          primaryUrl = `/api/drive-image/${writePdfFile.driveFileId}`;
+          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${writePdfFile.driveFileId}`;
         } else if (writePdfFile.fileData) {
           primaryUrl = writePdfFile.fileData;
         }

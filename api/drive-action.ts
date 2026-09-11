@@ -21,6 +21,9 @@ function getOAuth2Client(googleObj: any) {
 }
 
 async function parseBody(req: IncomingMessage): Promise<any> {
+  if ((req as any).body && typeof (req as any).body === "object") {
+    return (req as any).body;
+  }
   return new Promise((resolve, reject) => {
     let body = "";
     req.on("data", (chunk) => {
@@ -51,10 +54,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       body = await parseBody(req);
     }
 
+    const isImageReq =
+      req.url?.includes("drive-image") ||
+      urlObj.searchParams.get("action")?.toUpperCase() === "GET_IMAGE" ||
+      body.action?.toUpperCase() === "GET_IMAGE";
+
     const action = (
       body.action ||
       urlObj.searchParams.get("action") ||
-      (req.method === "GET" && !urlObj.searchParams.get("folderId") ? "STATUS" : "")
+      (isImageReq
+        ? "GET_IMAGE"
+        : req.method === "GET" && !urlObj.searchParams.get("folderId")
+        ? "STATUS"
+        : "")
     ).toUpperCase();
 
     const { google } = await import("googleapis");
@@ -90,6 +102,186 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const drive = google.drive({ version: "v3", auth: client });
+
+    // 0. GET_IMAGE (Stream Proxy)
+    if (action === "GET_IMAGE" || req.url?.includes("drive-image")) {
+      const fileId =
+        body.fileId ||
+        urlObj.searchParams.get("fileId") ||
+        (req.url?.match(/\/api\/drive-image\/([^?]+)/)?.[1] ?? "");
+
+      if (!fileId) {
+        res.statusCode = 400;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ error: "Missing fileId" }));
+        return;
+      }
+
+      try {
+        const meta = await drive.files.get({
+          fileId,
+          fields: "name, mimeType",
+        });
+        const fileName = meta.data.name || "file";
+        const mimeType = meta.data.mimeType || "application/octet-stream";
+
+        const response = await drive.files.get(
+          { fileId, alt: "media" },
+          { responseType: "stream" }
+        );
+
+        res.statusCode = 200;
+        res.setHeader("Content-Type", mimeType);
+        res.setHeader(
+          "Cache-Control",
+          "public, max-age=86400, stale-while-revalidate=604800"
+        );
+
+        const encodedFileName = encodeURIComponent(fileName);
+        if (mimeType.startsWith("image/") || mimeType === "application/pdf") {
+          res.setHeader(
+            "Content-Disposition",
+            `inline; filename*=UTF-8''${encodedFileName}`
+          );
+        } else {
+          res.setHeader(
+            "Content-Disposition",
+            `attachment; filename*=UTF-8''${encodedFileName}`
+          );
+        }
+
+        response.data
+          .on("end", () => {})
+          .on("error", (err: any) => {
+            console.error("Error streaming drive file:", err);
+            if (!res.headersSent) {
+              res.statusCode = 500;
+              res.end("Error streaming file");
+            }
+          })
+          .pipe(res);
+        return;
+      } catch (error: any) {
+        const status = error.response?.status || error.status || 500;
+        if (status === 404) {
+          res.statusCode = 404;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.end(JSON.stringify({ error: "File not found", fileId }));
+        } else {
+          console.error(`Error fetching drive file (${status}):`, error.message || error);
+          res.statusCode = status;
+          res.setHeader("Content-Type", "application/json; charset=utf-8");
+          res.end(JSON.stringify({ error: error.message || "Error fetching file" }));
+        }
+        return;
+      }
+    }
+
+    // MOVE_FILE
+    if (action === "MOVE_FILE" || req.url?.includes("move-drive-file")) {
+      const fileId = body.fileId || urlObj.searchParams.get("fileId");
+      const addParents = body.addParents || urlObj.searchParams.get("addParents");
+      const removeParents = body.removeParents || urlObj.searchParams.get("removeParents");
+
+      if (!fileId || !addParents) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Missing fileId or addParents" }));
+        return;
+      }
+
+      const updateParams: any = {
+        fileId,
+        addParents,
+        fields: "id, parents",
+      };
+      if (removeParents) {
+        updateParams.removeParents = removeParents;
+      }
+
+      const response = await drive.files.update(updateParams);
+      res.statusCode = 200;
+      res.end(JSON.stringify({ success: true, file: response.data }));
+      return;
+    }
+
+    // DELETE_FILE
+    if (
+      action === "DELETE_FILE" ||
+      (req.method === "DELETE" && (req.url?.includes("/api/drive-file/") || body.fileId))
+    ) {
+      const fileId =
+        body.fileId ||
+        urlObj.searchParams.get("fileId") ||
+        (req.url?.match(/\/api\/drive-file\/([^?]+)/)?.[1] ?? "");
+
+      if (!fileId) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Missing fileId" }));
+        return;
+      }
+
+      try {
+        await drive.files.delete({ fileId });
+        res.statusCode = 200;
+        res.end(JSON.stringify({ success: true }));
+      } catch (delErr: any) {
+        if (delErr.response?.status === 404 || delErr.status === 404) {
+          res.statusCode = 200;
+          res.end(JSON.stringify({ success: true, message: "File already deleted" }));
+          return;
+        }
+        throw delErr;
+      }
+      return;
+    }
+
+    // DELETE_FOLDER
+    if (
+      action === "DELETE_FOLDER" ||
+      (req.method === "DELETE" && (req.url?.includes("/api/drive-folder/") || body.folderId))
+    ) {
+      const folderId =
+        body.folderId ||
+        urlObj.searchParams.get("folderId") ||
+        (req.url?.match(/\/api\/drive-folder\/([^?]+)/)?.[1] ?? "");
+
+      if (!folderId) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Missing folderId" }));
+        return;
+      }
+
+      const filesRes = await drive.files.list({
+        q: `'${folderId}' in parents and trashed = false`,
+        fields: "files(id)",
+      });
+
+      if (filesRes.data.files && filesRes.data.files.length === 0) {
+        try {
+          await drive.files.delete({ fileId: folderId });
+          res.statusCode = 200;
+          res.end(JSON.stringify({ success: true, deleted: true }));
+          return;
+        } catch (delErr: any) {
+          if (delErr.response?.status === 404 || delErr.status === 404) {
+            res.statusCode = 200;
+            res.end(
+              JSON.stringify({
+                success: true,
+                deleted: true,
+                message: "Folder already deleted",
+              })
+            );
+            return;
+          }
+          throw delErr;
+        }
+      } else {
+        res.statusCode = 200;
+        res.end(JSON.stringify({ success: true, deleted: false, reason: "not_empty" }));
+        return;
+      }
+    }
 
     // 2. LIST_FOLDER
     if (action === "LIST_FOLDER" || urlObj.searchParams.get("folderId") || body.folderId) {

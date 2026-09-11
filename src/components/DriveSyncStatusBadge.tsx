@@ -22,9 +22,11 @@ export function formatSyncRelativeTime(timestamp: number | null): string {
 
 interface DriveSyncStatusBadgeProps {
   className?: string;
+  hasError?: boolean;
+  errorMessage?: string | null;
 }
 
-export default function DriveSyncStatusBadge({ className }: DriveSyncStatusBadgeProps) {
+export default function DriveSyncStatusBadge({ className, hasError, errorMessage }: DriveSyncStatusBadgeProps) {
   const { lastSyncAt, lastSyncStatus, lastSyncError } = useDriveSyncState();
   const [, setTick] = useState(0);
 
@@ -36,10 +38,13 @@ export default function DriveSyncStatusBadge({ className }: DriveSyncStatusBadge
     return () => clearInterval(timer);
   }, []);
 
-  if (lastSyncStatus === 'ERROR') {
+  const isError = typeof hasError === 'boolean' ? hasError : (lastSyncStatus === 'ERROR' || !!lastSyncError);
+  const errorTitle = errorMessage || lastSyncError || 'Drive 동기화 오류';
+
+  if (isError) {
     return (
       <span
-        title={lastSyncError || 'Drive 동기화 오류'}
+        title={errorTitle}
         className={cn(
           "inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-medium text-rose-600 bg-rose-50 dark:text-rose-400 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 select-none",
           className

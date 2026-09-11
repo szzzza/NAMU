@@ -30,6 +30,8 @@ import { cn, parseDate, formatPhoneNumber, numberToKorean } from '../lib/utils';
 import SearchableSelect from './SearchableSelect';
 import DriveSyncStatusBadge from './DriveSyncStatusBadge';
 import { useData } from '../contexts/DataContext';
+import { useDriveSyncState } from '../services/driveAutoSyncService';
+import { checkDriveStatus } from '../services/googleApiService';
 
 export interface ExperienceEntry {
   id?: string;
@@ -115,7 +117,7 @@ export default function ForeignJobSeekerFormFields({
   existingFiles,
   handleDeleteSingleFile,
 
-  isDriveConnected = false,
+  isDriveConnected,
   isSyncingDrive = false,
   handleDriveSync,
   uploadStatusMsg,
@@ -124,6 +126,91 @@ export default function ForeignJobSeekerFormFields({
   onOpenChecklistOcr
 }: ForeignJobSeekerFormFieldsProps) {
   const { nationalities = [], visaTypes = [], tasks = [] } = useData();
+  const driveSyncState = useDriveSyncState();
+  const [driveCheckConnected, setDriveCheckConnected] = React.useState<boolean | null>(null);
+
+  React.useEffect(() => {
+    let isMounted = true;
+    checkDriveStatus()
+      .then((connected) => {
+        if (isMounted) setDriveCheckConnected(connected);
+      })
+      .catch(() => {
+        if (isMounted) setDriveCheckConnected(false);
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
+
+  // Drive 연결 상태 판정 (props와 실제 API 확인 결과 결합)
+  const effectiveDriveConnected =
+    typeof isDriveConnected === 'boolean'
+      ? (isDriveConnected && driveCheckConnected !== false)
+      : (driveCheckConnected === true);
+
+  // 1. Drive 연결 실패 여부
+  // - Drive 연결이 실패했거나 (props 또는 checkDriveStatus 결과 false)
+  // - lastSyncError에 인증/토큰/권한/연결 관련 에러가 있는 경우
+  const isConnectionFailed =
+    !effectiveDriveConnected ||
+    Boolean(
+      driveSyncState.lastSyncError &&
+      /auth|token|인증|연결|unauthenticated|permission/i.test(driveSyncState.lastSyncError)
+    );
+
+  // 2. 폴더 생성/조회 실패 여부
+  const hasFolderError = Boolean(
+    (formData as any)?.driveFolderError ||
+    (formData as any)?.folderError ||
+    formData?.driveFolderId === 'ERROR' ||
+    (uploadStatusMsg && /폴더.*(실패|오류|error)|folder.*(fail|error)/i.test(uploadStatusMsg))
+  );
+
+  // 3. Drive 동기화 실패 여부
+  const hasSyncError =
+    driveSyncState.lastSyncStatus === 'ERROR' ||
+    Boolean(driveSyncState.lastSyncError);
+
+  // 4. syncStatus가 ERROR / MISSING / NEEDS_REVIEW 또는 isDriveMissing === true 여부
+  const hasFileStatusError =
+    Boolean(
+      (existingFiles || []).some((f: any) => {
+        const status = f?.syncStatus;
+        const isMissing = Boolean(f?.isDriveMissing);
+        return status === 'ERROR' || status === 'MISSING' || status === 'NEEDS_REVIEW' || isMissing;
+      })
+    ) ||
+    Boolean(
+      Array.isArray(formData?.files) &&
+      formData.files.some((f: any) => {
+        const status = f?.syncStatus;
+        const isMissing = Boolean(f?.isDriveMissing);
+        return status === 'ERROR' || status === 'MISSING' || status === 'NEEDS_REVIEW' || isMissing;
+      })
+    );
+
+  // 5. 최근 Drive 작업에서 오류 발생 여부
+  const hasRecentOperationError = Boolean(
+    uploadStatusMsg && (/실패|오류|error|failed/i).test(uploadStatusMsg)
+  );
+
+  // 종합 hasDriveError (오류 배지 및 폴더 아이콘 색상 공통 기준)
+  const hasDriveError = Boolean(
+    isConnectionFailed ||
+    hasFolderError ||
+    hasSyncError ||
+    hasFileStatusError ||
+    hasRecentOperationError
+  );
+
+  const driveErrorMessage =
+    (hasFolderError && ((formData as any)?.driveFolderError || (formData as any)?.folderError)) ||
+    (hasRecentOperationError && uploadStatusMsg) ||
+    driveSyncState.lastSyncError ||
+    (hasFileStatusError ? '일부 서류 파일의 Drive 상태(오류/누락/확인필요)가 감지되었습니다.' : undefined) ||
+    (isConnectionFailed ? 'Google Drive가 연결되지 않았거나 인증에 실패했습니다.' : undefined) ||
+    'Drive 동기화 오류';
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
@@ -1244,7 +1331,7 @@ export default function ForeignJobSeekerFormFields({
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
           <div className="flex items-center gap-2 flex-wrap">
             <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
-              <Folder className={isDriveConnected ? "text-emerald-500" : "text-red-500"} size={20} /> 서류 및 첨부파일
+              <Folder className={hasDriveError ? "text-red-500" : "text-emerald-500"} size={20} /> 서류 및 첨부파일
             </h4>
           </div>
           <div className="flex items-center gap-3">
@@ -1255,12 +1342,12 @@ export default function ForeignJobSeekerFormFields({
                 rel="noreferrer"
                 className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 hover:underline font-medium"
               >
-                <Folder size={14} className={isDriveConnected ? "text-emerald-500" : "text-red-500"} />
+                <Folder size={14} className={hasDriveError ? "text-red-500" : "text-emerald-500"} />
                 <span>구직자 드라이브 전용 폴더 열기</span>
                 <ExternalLink size={12} className="inline ml-0.5" />
               </a>
             )}
-            <DriveSyncStatusBadge />
+            <DriveSyncStatusBadge hasError={hasDriveError} errorMessage={driveErrorMessage} />
             {(formData.driveFolderId || formData.customerId) && handleDriveSync && (
               <button
                 type="button"

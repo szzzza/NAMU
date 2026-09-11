@@ -1330,7 +1330,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
   app.post("/api/ensure-folder", async (req, res) => {
     console.log("POST /api/ensure-folder requested");
-    if (req.body?.type === "CUSTOMER" || req.body?.type === "JOB_SEEKER" || (req.body?.customerId && !req.body?.category)) {
+    if (req.body?.type === "CUSTOMER" || req.body?.type === "JOB_SEEKER" || req.body?.type === "TASK" || (req.body?.customerId && !req.body?.category)) {
       return ensureFolderHandler(req, res);
     }
     try {
@@ -2175,6 +2175,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       // Set the correct Content-Type from metadata
       res.setHeader('Content-Type', mimeType);
+      res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
 
       // Use encodeURIComponent to support non-ASCII characters in filename
       const encodedFileName = encodeURIComponent(fileName);
@@ -3913,6 +3914,15 @@ app.get("/api/auth/google/callback", async (req, res) => {
     console.error("Failed to exchange code for token:", err);
     res.status(500).send(`토큰 교환 실패: ${err.message || err}`);
   }
+});
+
+// Fallback for unknown /api/* endpoints
+app.all("/api/*all", (req, res) => {
+  res.status(404).json({
+    success: false,
+    error: "API_NOT_FOUND",
+    path: req.originalUrl || req.url,
+  });
 });
 
 // Global Error Handling Middleware to guarantee JSON response format for all server errors

@@ -347,11 +347,14 @@ const uploadThroughServerProxy = async (
 
 export const deleteFileFromDrive = async (fileId: string) => {
   try {
-    const res = await fetch(`/api/drive-file/${fileId}`, {
-      method: 'DELETE',
+    const res = await fetch('/api/drive-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'DELETE_FILE', fileId }),
     });
     if (!res.ok) {
-      throw new Error('Failed to delete file from Drive');
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Failed to delete file from Drive');
     }
     return await res.json();
   } catch (error) {
@@ -362,11 +365,14 @@ export const deleteFileFromDrive = async (fileId: string) => {
 
 export const deleteFolderFromDrive = async (folderId: string) => {
   try {
-    const res = await fetch(`/api/drive-folder/${folderId}`, {
-      method: 'DELETE',
+    const res = await fetch('/api/drive-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ action: 'DELETE_FOLDER', folderId }),
     });
     if (!res.ok) {
-      throw new Error('Failed to delete folder from Drive');
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || 'Failed to delete folder from Drive');
     }
     return await res.json();
   } catch (error) {
@@ -490,7 +496,7 @@ export const uploadMarkdownImageToDrive = async (
       // Make it public manually after upload using another endpoint, or just return proxy URL.
       if (result.id && result.id !== 'done') {
         // We can just rely on the proxy since makePublic was only useful directly.
-        return `/api/drive-image/${result.id}`;
+        return `/api/drive-action?action=GET_IMAGE&fileId=${result.id}`;
       }
       
       return result.webViewLink;
@@ -514,7 +520,7 @@ export const uploadMarkdownImageToDrive = async (
 
 export const extractDriveImageIds = (markdown: string): string[] => {
   if (!markdown) return [];
-  const regex = /\/api\/drive-image\/([a-zA-Z0-9_-]+)/g;
+  const regex = /\/api\/(?:drive-image\/|drive-action\?action=GET_IMAGE&fileId=)([a-zA-Z0-9_-]+)/g;
   const matches = [...markdown.matchAll(regex)];
   return matches.map(m => m[1]);
 };
@@ -697,11 +703,12 @@ export const ensureTaskFolderInDrive = async (params: {
   customerName?: string;
 }): Promise<EnsureTaskFolderResult> => {
   try {
-    const res = await fetch('/api/ensure-task-folder', {
+    const res = await fetch('/api/ensure-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         ...params,
+        type: 'TASK',
         userEmail: auth.currentUser?.email,
       }),
     });
@@ -722,10 +729,15 @@ export const moveDriveFile = async (
   removeParents?: string
 ): Promise<{ success: boolean; file: any }> => {
   try {
-    const res = await fetch('/api/move-drive-file', {
+    const res = await fetch('/api/drive-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ fileId, addParents, removeParents }),
+      body: JSON.stringify({
+        action: 'MOVE_FILE',
+        fileId,
+        addParents,
+        removeParents,
+      }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));

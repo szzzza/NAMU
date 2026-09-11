@@ -222,7 +222,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       const map: Record<string, string> = {};
       snap.docs.forEach((docSnap) => {
         const d = docSnap.data();
-        const photo = d.webViewLink || (d.driveFileId ? `/api/drive-image/${d.driveFileId}` : '') || d.data;
+        const photo = d.webViewLink || (d.driveFileId ? `/api/drive-action?action=GET_IMAGE&fileId=${d.driveFileId}` : '') || d.data;
         if (photo) {
           if (d.customerId) map[d.customerId] = photo;
           if (d.jobSeekerId) map[d.jobSeekerId] = photo;
@@ -718,7 +718,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           targetFolderId || 'default'
         );
         if (driveFile?.id) {
-          newPhotoUrl = `/api/drive-image/${driveFile.id}`;
+          newPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}`;
         } else if (driveFile?.webViewLink) {
           newPhotoUrl = driveFile.webViewLink;
         }
@@ -912,9 +912,10 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                         }}
                         onError={(e) => {
                           const target = e.currentTarget as HTMLImageElement;
-                          if (target.src.includes("/api/drive-image/")) {
-                            const fileId = target.src.split("/api/drive-image/")[1]?.split("?")[0];
-                            if (fileId && !target.dataset.triedFallback) {
+                          const fileIdMatch = target.src.match(/fileId=([^&]+)/) || target.src.match(/\/api\/drive-image\/([^?]+)/);
+                          if (fileIdMatch && fileIdMatch[1]) {
+                            const fileId = fileIdMatch[1];
+                            if (!target.dataset.triedFallback) {
                               target.dataset.triedFallback = "true";
                               target.src = `https://lh3.googleusercontent.com/d/${fileId}`;
                               return;
@@ -1064,9 +1065,10 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                         onClick={(e) => { e.stopPropagation(); setZoomedPhotoUrl(getSafeImageUrl(formData.photoUrl!)); }} 
                         onError={(e) => {
                           const target = e.currentTarget as HTMLImageElement;
-                          if (target.src.includes('/api/drive-image/')) {
-                            const fileId = target.src.split('/api/drive-image/')[1]?.split('?')[0];
-                            if (fileId && !target.dataset.triedFallback) {
+                          const fileIdMatch = target.src.match(/fileId=([^&]+)/) || target.src.match(/\/api\/drive-image\/([^?]+)/);
+                          if (fileIdMatch && fileIdMatch[1]) {
+                            const fileId = fileIdMatch[1];
+                            if (!target.dataset.triedFallback) {
                               target.dataset.triedFallback = 'true';
                               target.src = `https://lh3.googleusercontent.com/d/${fileId}`;
                               return;

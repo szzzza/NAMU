@@ -48,6 +48,34 @@
       "destination": "/api/drive-action.ts"
     },
     {
+      "source": "/api/move-drive-file",
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/drive-file/(.*)",
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/drive-file",
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/drive-folder/(.*)",
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/drive-folder",
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/drive-image/(.*)",
+      "destination": "/api/drive-action.ts"
+    },
+    {
+      "source": "/api/drive-image",
+      "destination": "/api/drive-action.ts"
+    },
+    {
       "source": "/api/drive-changes-tools",
       "destination": "/api/drive-changes-tools.ts"
     },
@@ -73,6 +101,10 @@
     },
     {
       "source": "/api/ensure-customer-folder",
+      "destination": "/api/ensure-folder.ts"
+    },
+    {
+      "source": "/api/ensure-task-folder",
       "destination": "/api/ensure-folder.ts"
     },
     {

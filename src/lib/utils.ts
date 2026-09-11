@@ -26,7 +26,11 @@ export function getSafeImageUrl(url?: string | null): string {
   // Convert old format or any embedded drive URL to use our proxy
   const match = url.match(/[\?&]id=([^&]+)/) || url.match(/\/d\/([^/]+)/);
   if (url.includes('drive.google.com') && match) {
-    return `/api/drive-image/${match[1]}`;
+    return `/api/drive-action?action=GET_IMAGE&fileId=${match[1]}`;
+  }
+  if (url.startsWith('/api/drive-image/')) {
+    const fileId = url.replace('/api/drive-image/', '').split('?')[0];
+    return `/api/drive-action?action=GET_IMAGE&fileId=${fileId}`;
   }
   return url;
 }

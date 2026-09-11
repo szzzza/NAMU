@@ -129,7 +129,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const folderType = body.type || (body.managementNo ? "JOB_SEEKER" : "CUSTOMER");
+    const folderType =
+      body.type ||
+      (body.taskId || (body.serialNumber && !body.managementNo) || req.url?.includes("ensure-task-folder")
+        ? "TASK"
+        : body.managementNo
+        ? "JOB_SEEKER"
+        : "CUSTOMER");
 
     if (!customerId) {
       res.statusCode = 400;
@@ -274,6 +280,105 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           driveFolderWebViewLink:
             jobseekerWebViewLink ||
             `https://drive.google.com/drive/folders/${jobseekerFolderId}`,
+        })
+      );
+      return;
+    }
+
+    // Branch C: TASK
+    if (folderType === "TASK") {
+      const serialNumber = body.serialNumber || body.taskId || "";
+      const taskId = body.taskId || null;
+      const taskContent = body.taskContent || body.taskTitle || body.content || "";
+
+      if (!customerId || !serialNumber) {
+        res.statusCode = 400;
+        res.setHeader("Content-Type", "application/json; charset=utf-8");
+        res.end(JSON.stringify({ error: "Missing customerId or serialNumber" }));
+        return;
+      }
+
+      const rawFolderName = taskContent ? `${serialNumber}_${taskContent}` : serialNumber;
+      const cleanFolderName = rawFolderName
+        .replace(/[\/\\?*:<>|]/g, "_")
+        .replace(/\s+/g, " ")
+        .trim();
+
+      let taskFolderId: string | null = null;
+      let taskFolderWebViewLink: string | null = null;
+
+      const searchTaskFolderRes = await drive.files.list({
+        q: `mimeType='application/vnd.google-apps.folder' and name='${cleanFolderName.replace(/'/g, "\\'")}' and '${customerFolder}' in parents and trashed=false`,
+        fields: "files(id, name, webViewLink)",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        corpora: "allDrives",
+      });
+
+      if (searchTaskFolderRes.data.files && searchTaskFolderRes.data.files.length > 0) {
+        taskFolderId = searchTaskFolderRes.data.files[0].id!;
+        taskFolderWebViewLink =
+          searchTaskFolderRes.data.files[0].webViewLink ||
+          `https://drive.google.com/drive/folders/${taskFolderId}`;
+      } else {
+        const createdFolder = await drive.files.create({
+          requestBody: {
+            name: cleanFolderName,
+            mimeType: "application/vnd.google-apps.folder",
+            parents: [customerFolder],
+          },
+          fields: "id, name, webViewLink",
+        });
+        taskFolderId = createdFolder.data.id!;
+        taskFolderWebViewLink =
+          createdFolder.data.webViewLink ||
+          `https://drive.google.com/drive/folders/${taskFolderId}`;
+
+        if (userEmail && taskFolderId) {
+          try {
+            await drive.permissions.create({
+              fileId: taskFolderId,
+              requestBody: { role: "writer", type: "user", emailAddress: userEmail },
+            });
+          } catch (e) {}
+        }
+      }
+
+      if (db && taskId && taskFolderId) {
+        try {
+          await db.collection("tasks").doc(taskId).set(
+            {
+              driveFolderId: taskFolderId,
+              driveFolderWebViewLink:
+                taskFolderWebViewLink ||
+                `https://drive.google.com/drive/folders/${taskFolderId}`,
+              driveFolderName: cleanFolderName,
+            },
+            { merge: true }
+          );
+        } catch (dbErr) {
+          console.error("[ensure-folder] Failed to update tasks collection driveFolderId:", dbErr);
+        }
+      }
+
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(
+        JSON.stringify({
+          success: true,
+          serialNumber,
+          customerId,
+          taskId,
+          folderId: taskFolderId,
+          driveFolderId: taskFolderId,
+          folderName: cleanFolderName,
+          driveFolderName: cleanFolderName,
+          webViewLink:
+            taskFolderWebViewLink ||
+            `https://drive.google.com/drive/folders/${taskFolderId}`,
+          driveFolderWebViewLink:
+            taskFolderWebViewLink ||
+            `https://drive.google.com/drive/folders/${taskFolderId}`,
         })
       );
       return;
