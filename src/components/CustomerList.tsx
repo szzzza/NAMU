@@ -783,27 +783,38 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   };
 
   const filteredCustomers = customers.filter(c => {
+    if (!c) return false;
     // Check permission
-    const viewMode = profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const viewMode = profile?.permissions?.customersViewMode || (profile?.role === 'admin' ? 'all' : 'own');
     if (viewMode === 'own') {
-      const ownCustomerKeys = tasks
-        .filter(t => t.assignedStaffId === profile.uid)
-        .map(t => `${t.customerName}_${t.customerContact}`);
-      if (!ownCustomerKeys.includes(`${c.name}_${c.contact}`)) {
+      const ownCustomerKeys = (tasks || [])
+        .filter(t => t.assignedStaffId === profile?.uid)
+        .map(t => `${t.customerName || ''}_${t.customerContact || ''}`);
+      if (!ownCustomerKeys.includes(`${c.name || ''}_${c.contact || ''}`)) {
         return false;
       }
     }
 
-    return c.name.toLowerCase().includes(searchTerm.toLowerCase()) || 
-      c.contact.includes(searchTerm);
+    const term = (searchTerm || '').toLowerCase().trim();
+    if (!term) return true;
+
+    const name = (c.name || '').toLowerCase();
+    const nameKor = (c.nameKor || '').toLowerCase();
+    const contact = (c.contact || '');
+    const regNo = (c.registrationNumber || '');
+
+    return name.includes(term) || 
+      nameKor.includes(term) ||
+      contact.includes(term) ||
+      regNo.includes(term);
   });
 
   const exportToExcel = () => {
     const dataToExport = filteredCustomers.map(c => ({
-      '고객명': c.name,
+      '고객명': c.name || c.nameKor || '',
       '고객 유형': c.type === 'domestic' ? '내국인' : '외국인',
       '주민/외국인 등록번호': c.registrationNumber || '',
-      '연락처': c.contact,
+      '연락처': c.contact || '',
       '이메일': c.email || '',
       '주소': c.address || '',
       '체류자격': c.visaType || '',
