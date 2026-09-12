@@ -2,6 +2,7 @@ import { db } from '../firebase';
 import { collection, query, where, getDocs, doc, updateDoc, writeBatch, serverTimestamp, getDoc, addDoc } from 'firebase/firestore';
 import { getJobSeekerStatusMappings } from '../services/jobSeekerStatusMappingService';
 import { isTaskCompleted, applyIfValid, updateLinkedActiveTasks, getSharedJobSeekerTaskFields } from '../services/jobSeekerTaskSyncService';
+import { syncJobSeekerFeesToIncome, syncTaskFeesToIncome } from '../services/incomeSyncService';
 
 /**
  * Sync data when a Foreign Job Seeker is registered or updated
@@ -216,6 +217,19 @@ export async function syncFromJobSeeker(seekerData: {
       } catch (custErr) {
         console.warn('Failed to update customer from job seeker:', custErr);
       }
+    }
+
+    // 3. Auto-sync fee information to Finance Income module
+    try {
+      await syncJobSeekerFeesToIncome({
+        ...seekerData,
+        id: seekerId,
+        customerId,
+        managementNo,
+        taskId: taskId || firstMatchedTaskId
+      });
+    } catch (incomeErr) {
+      console.warn('Failed to sync job seeker fee to income:', incomeErr);
     }
   } catch (err) {
     console.error('Error syncing from job seeker to tasks/customers:', err);
@@ -485,6 +499,22 @@ export async function syncFromTask(taskData: {
         await updateDoc(custRef, custUpdates);
       } catch (cErr) {
         console.warn('Failed to update customer from task:', cErr);
+      }
+    }
+
+    // Auto-sync fee information to Finance Income module
+    if (taskId) {
+      try {
+        await syncTaskFeesToIncome({
+          ...taskData,
+          id: taskId,
+          customerId,
+          managementNo: managementNo || firstMatchedManagementNo,
+          customerName: customerName || taskData.customerName,
+          taskContent: taskData.taskContent || ''
+        });
+      } catch (incomeErr) {
+        console.warn('Failed to sync task fee to income:', incomeErr);
       }
     }
   } catch (err) {

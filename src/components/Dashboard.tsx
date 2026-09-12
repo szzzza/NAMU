@@ -55,6 +55,14 @@ import { Megaphone, Plus, X, Save, Trash2, Edit2, Share2, RefreshCw, User } from
 import Markdown from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
+import {
+  getTaskStatuses,
+  TaskStatusItem,
+  isTaskActive,
+  isTaskCompleted,
+  isTaskConsultation,
+  DEFAULT_TASK_STATUSES,
+} from '../services/jobSeekerStatusMappingService';
 
 interface DashboardProps {
   profile: UserProfile;
@@ -91,6 +99,21 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   const [upcomingSubmissionDeadlines, setUpcomingSubmissionDeadlines] = useState<Task[]>([]);
   const [upcomingSNS, setUpcomingSNS] = useState<SNSPost[]>([]);
   const [taskStatusData, setTaskStatusData] = useState<any[]>([]);
+  const [taskStatuses, setTaskStatuses] = useState<TaskStatusItem[]>([]);
+
+  useEffect(() => {
+    const loadTaskStatuses = async () => {
+      try {
+        const statuses = await getTaskStatuses();
+        if (Array.isArray(statuses) && statuses.length > 0) {
+          setTaskStatuses(statuses);
+        }
+      } catch (e) {
+        console.error('Failed to load task statuses in Dashboard:', e);
+      }
+    };
+    loadTaskStatuses();
+  }, []);
   
   const [dashboardSettings, setDashboardSettings] = useState<DashboardSettings>(() => {
     let cachedName: string | undefined;
@@ -384,16 +407,17 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   useEffect(() => {
     const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
     const viewableTasks = tasksViewMode === 'all' ? allTasks : allTasks.filter(t => t.assignedStaffId === profile.uid);
+    const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
 
-    const active = viewableTasks.filter(t => t.status !== 'consultation' && t.status !== 'completion').length;
+    const active = viewableTasks.filter(t => !t.isDeleted && isTaskActive(t.status, currentStatuses)).length;
     
     // Calculate monthly stats based on selectedMonth
-    const monthlyTasks = Math.random() < 2 ? viewableTasks.filter(t => t.contractDate && t.contractDate.startsWith(selectedMonth)) : [];
-    const completed = monthlyTasks.filter(t => t.status === 'completion').length;
+    const monthlyTasks = viewableTasks.filter(t => !t.isDeleted && t.contractDate && t.contractDate.startsWith(selectedMonth));
+    const completed = monthlyTasks.filter(t => isTaskCompleted(t.status, currentStatuses)).length;
     
     // Admin revenue calculation always uses all tasks, while others only see zero or don't see the card anyway. Wait, the card is adminOnly.
     const revenueTasks = profile.role === 'admin' ? allTasks : viewableTasks;
-    const monthlyRevenueTasks = revenueTasks.filter(t => t.contractDate && t.contractDate.startsWith(selectedMonth));
+    const monthlyRevenueTasks = revenueTasks.filter(t => !t.isDeleted && t.contractDate && t.contractDate.startsWith(selectedMonth));
     const revenue = monthlyRevenueTasks.reduce((acc, t) => {
       const dp = t.isDownPaymentPaid ? (t.downPayment || 0) : 0;
       const bal = t.isBalancePaid ? (t.balance || 0) : 0;
@@ -413,10 +437,10 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     }
     const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
 
-    const lastMonthTasks = viewableTasks.filter(t => t.contractDate && t.contractDate.startsWith(lastMonthStr));
-    const lastMonthCompleted = lastMonthTasks.filter(t => t.status === 'completion').length;
+    const lastMonthTasks = viewableTasks.filter(t => !t.isDeleted && t.contractDate && t.contractDate.startsWith(lastMonthStr));
+    const lastMonthCompleted = lastMonthTasks.filter(t => isTaskCompleted(t.status, currentStatuses)).length;
 
-    const lastMonthRevenueTasks = revenueTasks.filter(t => t.contractDate && t.contractDate.startsWith(lastMonthStr));
+    const lastMonthRevenueTasks = revenueTasks.filter(t => !t.isDeleted && t.contractDate && t.contractDate.startsWith(lastMonthStr));
     const lastMonthRevenue = lastMonthRevenueTasks.reduce((acc, t) => {
       const dp = t.isDownPaymentPaid ? (t.downPayment || 0) : 0;
       const bal = t.isBalancePaid ? (t.balance || 0) : 0;
@@ -482,24 +506,34 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     const filteredTasks = sortedTasks; // viewableTasks already filters by roles
     setRecentTasks(filteredTasks.slice(0, 5));
 
-    // Status distribution for chart
-    const statusCounts: any = {};
+    // Status distribution for chart - grouped & ordered by taskStatuses sortOrder
+    const statusCounts: Record<string, number> = {};
     viewableTasks.forEach(t => {
-      statusCounts[t.status] = (statusCounts[t.status] || 0) + 1;
+      if (t.isDeleted) return;
+      const key = (t.status || '').trim();
+      statusCounts[key] = (statusCounts[key] || 0) + 1;
     });
-    const statusLabels: Record<string, string> = {
-      consultation: '상담',
-      contract: '계약',
-      preparation: '서류준비',
-      submission: '접수',
-      supplement: '보완',
-      completion: '완료'
-    };
-    setTaskStatusData(Object.entries(statusCounts).map(([key, value]) => ({
-      name: statusLabels[key] || key,
+
+    const statusMap = new Map<string, number>();
+    currentStatuses.forEach(ts => {
+      statusMap.set(ts.label, 0);
+    });
+
+    Object.entries(statusCounts).forEach(([rawStatus, count]) => {
+      const matched = currentStatuses.find(ts => 
+        ts.key.toLowerCase() === rawStatus.toLowerCase() || 
+        ts.label.toLowerCase() === rawStatus.toLowerCase() ||
+        ts.id.toLowerCase() === rawStatus.toLowerCase()
+      );
+      const label = matched ? matched.label : rawStatus;
+      statusMap.set(label, (statusMap.get(label) || 0) + count);
+    });
+
+    setTaskStatusData(Array.from(statusMap.entries()).map(([name, value]) => ({
+      name,
       value
     })));
-  }, [allTasks, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays]);
+  }, [allTasks, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays, taskStatuses]);
 
   useEffect(() => {
     // Upcoming SNS
@@ -1314,7 +1348,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
               >
                 <div className={cn(
                   "mt-1 w-2 h-2 rounded-full shrink-0",
-                  task.status === 'completion' ? "bg-emerald-500" : "bg-blue-500"
+                  isTaskCompleted(task.status, taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES) ? "bg-emerald-500" : "bg-blue-500"
                 )} />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-bold truncate dark:text-white">{task.type}</p>
@@ -1324,14 +1358,19 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                   <p className="text-xs font-medium text-neutral-400 dark:text-neutral-500">{formatDate(task.contractDate)}</p>
                   <p className={cn(
                     "text-[10px] font-bold px-2 py-0.5 rounded-full inline-block mt-1",
-                    task.status === 'completion' ? "bg-emerald-50 dark:bg-emerald-900/20 text-emerald-500 dark:text-emerald-400" : "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
+                    isTaskCompleted(task.status, taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES)
+                      ? "bg-emerald-50 dark:bg-emerald-900/20 text-emerald-500 dark:text-emerald-400" 
+                      : "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
                   )}>
-                    {task.status === 'consultation' ? '상담' :
-                     task.status === 'contract' ? '계약' :
-                     task.status === 'preparation' ? '서류준비' :
-                     task.status === 'submission' ? '접수' :
-                     task.status === 'supplement' ? '보완' :
-                     task.status === 'completion' ? '완료' : task.status}
+                    {(() => {
+                      const curStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
+                      const matched = curStatuses.find(ts => 
+                        ts.key.toLowerCase() === (task.status || '').toLowerCase() || 
+                        ts.label.toLowerCase() === (task.status || '').toLowerCase() ||
+                        ts.id.toLowerCase() === (task.status || '').toLowerCase()
+                      );
+                      return matched ? matched.label : (task.status || '상담');
+                    })()}
                   </p>
                 </div>
               </div>

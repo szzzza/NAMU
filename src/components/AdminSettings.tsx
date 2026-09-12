@@ -8556,6 +8556,16 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                         subItems: [{ id: "sns", label: "SNS 콘텐츠" }],
                       },
                       {
+                        id: "finance",
+                        label: "재무관리",
+                        subItems: [
+                          { id: "finance-income", label: "수입관리" },
+                          { id: "finance-expense", label: "지출관리" },
+                          { id: "finance-receivable", label: "미수금관리" },
+                          { id: "finance-settlement", label: "정산현황" },
+                        ],
+                      },
+                      {
                         id: "settings",
                         label: "설정",
                         subItems: [

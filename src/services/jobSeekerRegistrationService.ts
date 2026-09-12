@@ -311,122 +311,136 @@ export const saveOrUpdateJobSeeker = async (
   const createdTasks: { id: string; content: string; serialNumber: string }[] = [];
 
   if (hasCurrentVisa && hasDesiredVisa) {
-    // We should auto create:
-    // 1) 체류자격 변경허가 (Change of Status of Residence)
-    // 2) 근무처 추가·변경 (Change or Addition of Workplace)
-    const taskTypes = [
-      { content: '체류자격 변경허가', keyword: '체류자격 변경' },
-      { content: '근무처 추가·변경', keyword: '근무처' }
-    ];
+    // 주업무: 체류자격 변경허가 (Change of Status of Residence)
+    // 추가업무: 근무처 추가·변경 (Change or Addition of Workplace)
+    const mainContent = '체류자격 변경허가';
+    const subContent = '근무처 추가·변경';
+    const isDup = await isTaskDuplicate(finalCustomerId, savedSeekerId, '체류자격 변경');
 
-    for (const tType of taskTypes) {
-      const isDup = await isTaskDuplicate(finalCustomerId, savedSeekerId, tType.keyword);
-      if (!isDup) {
-        if (onProgress) onProgress(`신규 업무 자동 등록 중 (${tType.content})...`);
-        const createdTaskSerial = await generateSerialNumber('출입국(VISA)');
-        
-        const todayStr = format(new Date(), 'yyyy-MM-dd');
-        const descLines = [
-          `- 구직 등록 연동 신규 등록 (${todayStr})`,
-          `- 성명: ${formData.name}`,
-          `- 연락처: ${formData.contact || '없음'}`,
-          `- 현재 체류자격: ${formData.visaType}`,
-          `- 희망 체류자격: ${formData.desiredVisaType}`,
-          `- 담당 직원: ${staffName}`
-        ];
+    if (!isDup) {
+      if (onProgress) onProgress(`신규 업무 자동 등록 중 (${mainContent} / 추가: ${subContent})...`);
+      const createdTaskSerial = await generateSerialNumber('출입국(VISA)');
+      
+      const todayStr = format(new Date(), 'yyyy-MM-dd');
+      const descLines = [
+        `- 구직 등록 연동 신규 등록 (${todayStr})`,
+        `- 성명: ${formData.name}`,
+        `- 연락처: ${formData.contact || '없음'}`,
+        `- 현재 체류자격: ${formData.visaType}`,
+        `- 희망 체류자격: ${formData.desiredVisaType}`,
+        `- 주업무: ${mainContent}`,
+        `- 추가업무: ${subContent}`,
+        `- 담당 직원: ${staffName}`
+      ];
 
-        const sharedFields1 = getSharedJobSeekerTaskFields({
-          ...dataToSave,
-          id: savedSeekerId,
-          jobSeekerId: savedSeekerId,
-          managementNo: finalManagementNo,
-          customerId: finalCustomerId,
-          passportNumber: formData.passportNumber || '',
-          photoUrl: initialPhotoUrl,
-        });
+      const sharedFields1 = getSharedJobSeekerTaskFields({
+        ...dataToSave,
+        id: savedSeekerId,
+        jobSeekerId: savedSeekerId,
+        managementNo: finalManagementNo,
+        customerId: finalCustomerId,
+        passportNumber: formData.passportNumber || '',
+        photoUrl: initialPhotoUrl,
+      });
 
-        const newTaskData = {
-          ...sharedFields1,
-          serialNumber: createdTaskSerial,
-          customerId: finalCustomerId,
-          customerType: 'foreigner' as const,
-          isJobSeeker: true,
-          jobSeekerId: savedSeekerId,
-          foreignJobSeekerId: savedSeekerId,
-          managementNo: finalManagementNo,
+      const additionalTasks = [
+        {
+          id: `add_${Date.now()}`,
+          type: '출입국(VISA)',
+          taskContent: subContent,
           targetVisaType: formData.desiredVisaType || '',
-
-          type: '출입국(VISA)' as const,
-          taskContent: tType.content,
-          status: '접수' as const,
-          contractDate: formData.consultationDate || todayStr,
-          receptionDate: formData.consultationDate || todayStr,
-          totalFee: formData.totalFee || 0,
-          downPayment: formData.downPayment || 0,
-          downPaymentDate: formData.downPaymentDate || '',
-          isDownPaymentPaid: !!formData.downPaymentDate,
-          itemizedFees: formData.itemizedFees || [],
-          balance: formData.balance || 0,
-          balanceDate: formData.balanceDate || '',
-          isBalancePaid: !!formData.balanceDate,
-          assignedStaffId: staffId,
-          assignedStaffName: staffName,
-          schedules: [],
-          description: descLines,
-          createdAt: new Date().toISOString(),
-          updatedAt: new Date().toISOString(),
-          isDeleted: false
-        };
-
-        const docRef = await addDoc(collection(db, 'tasks'), newTaskData);
-        const createdTaskId = docRef.id;
-
-        // Auto create folder for task in Google Drive
-        let taskDriveFolderId = '';
-        let taskDriveFolderWebViewLink = '';
-        let taskDriveFolderName = '';
-
-        try {
-          const taskFolderRes = await ensureTaskFolderInDrive({
-            customerId: finalCustomerId,
-            taskId: createdTaskId,
-            serialNumber: createdTaskSerial,
-            taskContent: tType.content,
-            customerName: formData.name,
-          });
-          taskDriveFolderId = taskFolderRes.driveFolderId;
-          taskDriveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
-          taskDriveFolderName = taskFolderRes.driveFolderName;
-
-          await updateDoc(doc(db, "tasks", createdTaskId), {
-            driveFolderId: taskDriveFolderId,
-            driveFolderWebViewLink: taskDriveFolderWebViewLink,
-            driveFolderName: taskDriveFolderName,
-          });
-        } catch (folderErr) {
-          console.error(`Failed to create drive folder for auto-task ${tType.content}:`, folderErr);
+          requirements: [],
+          requiredDocuments: [],
+          checklistProgress: {
+            requirements: [],
+            requiredDocuments: []
+          },
+          description: `구직 등록 연동 추가 업무 (${subContent})`
         }
+      ];
 
-        createdTasks.push({
-          id: createdTaskId,
-          content: tType.content,
-          serialNumber: createdTaskSerial
+      const newTaskData = {
+        ...sharedFields1,
+        serialNumber: createdTaskSerial,
+        customerId: finalCustomerId,
+        customerType: 'foreigner' as const,
+        isJobSeeker: true,
+        jobSeekerId: savedSeekerId,
+        foreignJobSeekerId: savedSeekerId,
+        managementNo: finalManagementNo,
+        targetVisaType: formData.desiredVisaType || '',
+
+        type: '출입국(VISA)' as const,
+        taskContent: mainContent,
+        additionalTasks: additionalTasks,
+        status: '접수' as const,
+        contractDate: formData.consultationDate || todayStr,
+        receptionDate: formData.consultationDate || todayStr,
+        totalFee: formData.totalFee || 0,
+        downPayment: formData.downPayment || 0,
+        downPaymentDate: formData.downPaymentDate || '',
+        isDownPaymentPaid: !!formData.downPaymentDate,
+        itemizedFees: formData.itemizedFees || [],
+        balance: formData.balance || 0,
+        balanceDate: formData.balanceDate || '',
+        isBalancePaid: !!formData.balanceDate,
+        assignedStaffId: staffId,
+        assignedStaffName: staffName,
+        schedules: [],
+        description: descLines,
+        createdAt: new Date().toISOString(),
+        updatedAt: new Date().toISOString(),
+        isDeleted: false
+      };
+
+      const docRef = await addDoc(collection(db, 'tasks'), newTaskData);
+      const createdTaskId = docRef.id;
+
+      // Auto create folder for task in Google Drive
+      let taskDriveFolderId = '';
+      let taskDriveFolderWebViewLink = '';
+      let taskDriveFolderName = '';
+
+      try {
+        const taskFolderRes = await ensureTaskFolderInDrive({
+          customerId: finalCustomerId,
+          taskId: createdTaskId,
+          serialNumber: createdTaskSerial,
+          taskContent: mainContent,
+          customerName: formData.name,
         });
+        taskDriveFolderId = taskFolderRes.driveFolderId;
+        taskDriveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
+        taskDriveFolderName = taskFolderRes.driveFolderName;
 
-        // Add auto notification
-        try {
-          await addDoc(collection(db, "notifications"), {
-            userId: staffId,
-            taskId: createdTaskId,
-            title: '신규 업무 자동 등록 (구직 외국인 연동)',
-            message: `[${formData.name}] 외국인 구직 등록에 따라 '${tType.content}' 신규 업무가 생성되었습니다.`,
-            type: 'success',
-            isRead: false,
-            createdAt: new Date().toISOString(),
-          });
-        } catch (notifErr) {
-          console.error('Notification creation error:', notifErr);
-        }
+        await updateDoc(doc(db, "tasks", createdTaskId), {
+          driveFolderId: taskDriveFolderId,
+          driveFolderWebViewLink: taskDriveFolderWebViewLink,
+          driveFolderName: taskDriveFolderName,
+        });
+      } catch (folderErr) {
+        console.error(`Failed to create drive folder for auto-task ${mainContent}:`, folderErr);
+      }
+
+      createdTasks.push({
+        id: createdTaskId,
+        content: mainContent,
+        serialNumber: createdTaskSerial
+      });
+
+      // Add auto notification
+      try {
+        await addDoc(collection(db, "notifications"), {
+          userId: staffId,
+          taskId: createdTaskId,
+          title: '신규 업무 자동 등록 (구직 외국인 연동)',
+          message: `[${formData.name}] 외국인 구직 등록에 따라 주업무 '${mainContent}' (추가업무 '${subContent}') 신규 업무가 생성되었습니다.`,
+          type: 'success',
+          isRead: false,
+          createdAt: new Date().toISOString(),
+        });
+      } catch (notifErr) {
+        console.error('Notification creation error:', notifErr);
       }
     }
   } else if (hasCurrentVisa) {

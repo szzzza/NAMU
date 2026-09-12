@@ -466,7 +466,7 @@ export interface Task {
   downPaymentDate?: string;
   isBalancePaid: boolean;
   balanceDate?: string;
-  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; }[];
+  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE' | string; paymentMethod?: string; memo?: string; }[];
   submissionDeadline?: string;
   assignedStaffId: string;
   assignedStaffName?: string;

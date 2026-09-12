@@ -55,7 +55,10 @@ import {
   Coins,
   Globe,
   Calculator,
-  Sparkles
+  Sparkles,
+  ArrowUpRight,
+  ArrowDownRight,
+  DollarSign
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
@@ -93,9 +96,10 @@ import TaskTransferList from './components/TaskTransferList';
 import ConfirmModal from './components/ConfirmModal';
 import Toast from './components/Toast';
 import NotificationSettings from './components/NotificationSettings';
+import FinanceManagement, { FinanceTab } from './components/FinanceManagement';
 import { playNamuNotificationSound, playNamuMessageSound } from './utils/sound';
 
-type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'messenger' | 'settings' | 'admin-settings' | 'admin-settings-ocr' | 'notification-settings';
+type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'messenger' | 'settings' | 'admin-settings' | 'admin-settings-ocr' | 'notification-settings';
 
 const isItemActive = (item: any, currentNav: string): boolean => {
   if (item.id === currentNav) return true;
@@ -134,6 +138,7 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [activeNav, setActiveNav] = useState<NavItem>('dashboard');
   const [isPromotionOpen, setIsPromotionOpen] = useState(false);
+  const [isFinanceOpen, setIsFinanceOpen] = useState(false);
   const [isTasksOpen, setIsTasksOpen] = useState(false);
   const [isTaskGuideOpen, setIsTaskGuideOpen] = useState(false);
   const [isImmigrationTasksOpen, setIsImmigrationTasksOpen] = useState(false);
@@ -141,6 +146,26 @@ export default function App() {
   const [isCustomersOpen, setIsCustomersOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
+  const [isSidebarScrolling, setIsSidebarScrolling] = useState(false);
+  const sidebarScrollTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+
+  const handleSidebarScroll = () => {
+    setIsSidebarScrolling(true);
+    if (sidebarScrollTimeoutRef.current) {
+      clearTimeout(sidebarScrollTimeoutRef.current);
+    }
+    sidebarScrollTimeoutRef.current = setTimeout(() => {
+      setIsSidebarScrolling(false);
+    }, 1000);
+  };
+
+  useEffect(() => {
+    return () => {
+      if (sidebarScrollTimeoutRef.current) {
+        clearTimeout(sidebarScrollTimeoutRef.current);
+      }
+    };
+  }, []);
   const [isProfileSettingsOpen, setIsProfileSettingsOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [logoutConfirm, setLogoutConfirm] = useState(false);
@@ -733,6 +758,11 @@ export default function App() {
     'consultation-log': true,
     'promotion': true,
     'sns': true,
+    'finance': true,
+    'finance-income': true,
+    'finance-expense': true,
+    'finance-receivable': true,
+    'finance-settlement': true,
     'settings': true,
     'adminSettings': profile?.role === 'admin',
     'notification-settings': true,
@@ -792,6 +822,17 @@ export default function App() {
         ...(hasMenu('sns') ? [{ id: 'sns', label: 'SNS 콘텐츠', icon: Calendar }] : [])
       ]
     }] : []),
+    ...(hasMenu('finance') ? [{
+      id: 'finance',
+      label: '재무관리',
+      icon: Coins,
+      subItems: [
+        ...(hasMenu('finance-income') ? [{ id: 'finance-income', label: '수입관리', icon: ArrowUpRight }] : []),
+        ...(hasMenu('finance-expense') ? [{ id: 'finance-expense', label: '지출관리', icon: ArrowDownRight }] : []),
+        ...(hasMenu('finance-receivable') ? [{ id: 'finance-receivable', label: '미수금관리', icon: AlertCircle }] : []),
+        ...(hasMenu('finance-settlement') ? [{ id: 'finance-settlement', label: '정산현황', icon: TrendingUp }] : [])
+      ]
+    }] : []),
     ...(hasMenu('settings') ? [{ 
       id: 'settings', 
       label: '설정', 
@@ -815,7 +856,8 @@ export default function App() {
         animate={{ width: isSidebarOpen ? 280 : 80 }}
         className="bg-white dark:bg-neutral-900 border-r border-neutral-200 dark:border-neutral-800 flex flex-col z-50 h-full"
       >
-        <div className={cn("p-6 flex items-center justify-between shrink-0 transition-all duration-300", !isSidebarOpen && "px-0 justify-center h-20")}>
+        {/* Sidebar Header (Fixed) */}
+        <div className={cn("p-6 flex items-center justify-between shrink-0 transition-all duration-300 border-b border-transparent", !isSidebarOpen && "px-0 justify-center h-20")}>
           {isSidebarOpen && (
             <motion.div 
               initial={{ opacity: 0 }}
@@ -839,20 +881,29 @@ export default function App() {
           </button>
         </div>
 
-        <nav className="flex-1 px-4 space-y-2 overflow-y-visible flex flex-col">
-          <div className="flex-1 space-y-2">
+        {/* Sidebar Scrollable Menu Area (Scrolls only when overflowing) */}
+        <div 
+          onScroll={handleSidebarScroll}
+          className={cn(
+            "flex-1 min-h-0 px-4 py-2 space-y-2 sidebar-scroll-container",
+            isSidebarScrolling && "is-scrolling"
+          )}
+        >
+          <nav className="space-y-2">
             {navItems.map((item) => {
               const Icon = item.icon;
               const hasSubItems = !!item.subItems;
               const isActive = isItemActive(item, activeNav);
               
               const isOpen = item.id === 'promotion' ? isPromotionOpen : 
+                             item.id === 'finance' ? isFinanceOpen :
                              item.id === 'tasks' ? isTasksOpen : 
                              item.id === 'customers' ? isCustomersOpen :
                              item.id === 'settings' ? isSettingsOpen : false;
 
               const toggleOpen = () => {
                 if (item.id === 'promotion') setIsPromotionOpen(!isPromotionOpen);
+                if (item.id === 'finance') setIsFinanceOpen(!isFinanceOpen);
                 if (item.id === 'tasks') setIsTasksOpen(!isTasksOpen);
                 if (item.id === 'customers') setIsCustomersOpen(!isCustomersOpen);
                 if (item.id === 'settings') setIsSettingsOpen(!isSettingsOpen);
@@ -1060,38 +1111,39 @@ export default function App() {
                 </button>
               );
             })}
-          </div>
+          </nav>
+        </div>
 
-          <div className="mt-8 pt-4 border-t border-neutral-100 dark:border-neutral-800 pb-4">
-            <button 
-              onClick={() => setIsProfileSettingsOpen(true)}
-              className={cn("w-full flex items-center gap-3 p-2 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-xl transition-all cursor-pointer", !isSidebarOpen && "justify-center")}
-            >
-              <div className="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center text-blue-600 dark:text-blue-400 font-bold shrink-0 overflow-hidden">
-                {profile?.photoURL ? (
-                  <img src={profile.photoURL || undefined} alt={profile.displayName} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
-                ) : (
-                  profile?.displayName?.[0] || 'U'
-                )}
+        {/* Sidebar Footer (Fixed) */}
+        <div className="p-4 border-t border-neutral-100 dark:border-neutral-800 shrink-0 bg-white dark:bg-neutral-900">
+          <button 
+            onClick={() => setIsProfileSettingsOpen(true)}
+            className={cn("w-full flex items-center gap-3 p-2 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-xl transition-all cursor-pointer", !isSidebarOpen && "justify-center")}
+          >
+            <div className="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center text-blue-600 dark:text-blue-400 font-bold shrink-0 overflow-hidden">
+              {profile?.photoURL ? (
+                <img src={profile.photoURL || undefined} alt={profile.displayName} className="w-full h-full object-cover" referrerPolicy="no-referrer" />
+              ) : (
+                profile?.displayName?.[0] || 'U'
+              )}
+            </div>
+            {isSidebarOpen && (
+              <div className="flex-1 min-w-0 text-left">
+                <p className="text-sm font-bold truncate dark:text-white">{profile?.displayName}</p>
               </div>
-              {isSidebarOpen && (
-                <div className="flex-1 min-w-0 text-left">
-                  <p className="text-sm font-bold truncate dark:text-white">{profile?.displayName}</p>
-                </div>
-              )}
-            </button>
-            <button 
-              onClick={() => setLogoutConfirm(true)}
-              className={cn(
-                "w-full mt-2 flex items-center gap-4 p-3 text-neutral-500 dark:text-neutral-400 hover:bg-red-50 dark:hover:bg-red-900/10 hover:text-red-600 dark:hover:text-red-400 rounded-xl transition-all cursor-pointer",
-                !isSidebarOpen && "justify-center"
-              )}
-            >
-              <LogOut size={20} />
-              {isSidebarOpen && <span className="text-sm">로그아웃</span>}
-            </button>
-          </div>
-        </nav>
+            )}
+          </button>
+          <button 
+            onClick={() => setLogoutConfirm(true)}
+            className={cn(
+              "w-full mt-2 flex items-center gap-4 p-3 text-neutral-500 dark:text-neutral-400 hover:bg-red-50 dark:hover:bg-red-900/10 hover:text-red-600 dark:hover:text-red-400 rounded-xl transition-all cursor-pointer",
+              !isSidebarOpen && "justify-center"
+            )}
+          >
+            <LogOut size={20} />
+            {isSidebarOpen && <span className="text-sm">로그아웃</span>}
+          </button>
+        </div>
       </motion.aside>
 
       <ConfirmModal
@@ -1331,6 +1383,29 @@ export default function App() {
               )}
               {activeNav === 'task-guide' && <TaskGuide profile={profile!} />}
               {activeNav === 'sns' && <SNSCalendar profile={profile!} />}
+              {(activeNav === 'finance' || activeNav === 'finance-income' || activeNav === 'finance-expense' || activeNav === 'finance-receivable' || activeNav === 'finance-settlement') && (
+                <FinanceManagement 
+                  profile={profile!} 
+                  activeSubTab={
+                    activeNav === 'finance-expense' ? 'expense' :
+                    activeNav === 'finance-receivable' ? 'receivables' :
+                    activeNav === 'finance-settlement' ? 'settlement' : 'income'
+                  }
+                  onNavigateSubTab={(tab) => {
+                    const navMap: Record<FinanceTab, NavItem> = {
+                      income: 'finance-income',
+                      expense: 'finance-expense',
+                      receivables: 'finance-receivable',
+                      settlement: 'finance-settlement'
+                    };
+                    setActiveNav(navMap[tab]);
+                  }}
+                  onNavigateToTask={(taskId) => {
+                    setTaskToOpen(taskId);
+                    setActiveNav('task-list');
+                  }}
+                />
+              )}
               {activeNav === 'admin-settings' && profile && (profile.role === 'admin' ? <AdminSettings profile={profile} /> : <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>)}
               {activeNav === 'admin-settings-ocr' && profile && (profile.role === 'admin' ? <AdminSettings profile={profile} initialTab="ocr" /> : <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>)}
               {activeNav === 'notification-settings' && profile && (

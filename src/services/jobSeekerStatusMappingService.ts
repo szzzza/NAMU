@@ -2,11 +2,15 @@ import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { TaskStatus } from '../types';
 
+export type TaskStageType = 'CONSULTATION' | 'ACTIVE' | 'COMPLETED';
+
 export interface StatusMappingItem {
   id: string;
+  statusId: string; // 고유 업무상태 ID (TaskStatusItem.id) 기준 매칭
   taskStatus: TaskStatus | string;
   taskStatusLabel: string;
   seekerStatuses: string[];
+  jobSeekerTypeIds?: string[];
 }
 
 export interface TaskStatusItem {
@@ -16,6 +20,8 @@ export interface TaskStatusItem {
   color: string;
   description?: string;
   isDefault?: boolean;
+  sortOrder: number;
+  stageType: TaskStageType;
 }
 
 export interface JobSeekerTypeItem {
@@ -24,6 +30,7 @@ export interface JobSeekerTypeItem {
   color: string;
   description?: string;
   isDefault?: boolean;
+  sortOrder: number;
 }
 
 export const COLOR_PRESETS = [
@@ -40,60 +47,72 @@ export const COLOR_PRESETS = [
 ];
 
 export const DEFAULT_TASK_STATUSES: TaskStatusItem[] = [
-  { id: 'ts_consultation', key: 'consultation', label: '상담', color: COLOR_PRESETS[0].value, description: '초기 문의 및 상담 단계', isDefault: true },
-  { id: 'ts_contract', key: 'contract', label: '계약', color: COLOR_PRESETS[1].value, description: '위임계약 체결 단계', isDefault: true },
-  { id: 'ts_preparation', key: 'preparation', label: '서류준비', color: COLOR_PRESETS[2].value, description: '신청에 필요한 구비서류 작성 및 준비', isDefault: true },
-  { id: 'ts_submission', key: 'submission', label: '접수', color: COLOR_PRESETS[3].value, description: '출입국관서 또는 기관에 서류 공식 접수', isDefault: true },
-  { id: 'ts_supplement', key: 'supplement', label: '보완', color: COLOR_PRESETS[4].value, description: '보완 요구사항 대응 및 서류 추가 제출', isDefault: true },
-  { id: 'ts_completion', key: 'completion', label: '완료', color: COLOR_PRESETS[5].value, description: '업무 승인 및 최종 처리 종결', isDefault: true },
+  { id: 'ts_consultation', key: 'consultation', label: '상담', color: COLOR_PRESETS[0].value, description: '초기 문의 및 상담 단계', isDefault: true, sortOrder: 0, stageType: 'CONSULTATION' },
+  { id: 'ts_contract', key: 'contract', label: '계약', color: COLOR_PRESETS[1].value, description: '위임계약 체결 단계', isDefault: true, sortOrder: 1, stageType: 'ACTIVE' },
+  { id: 'ts_preparation', key: 'preparation', label: '서류준비', color: COLOR_PRESETS[2].value, description: '신청에 필요한 구비서류 작성 및 준비', isDefault: true, sortOrder: 2, stageType: 'ACTIVE' },
+  { id: 'ts_submission', key: 'submission', label: '접수', color: COLOR_PRESETS[3].value, description: '출입국관서 또는 기관에 서류 공식 접수', isDefault: true, sortOrder: 3, stageType: 'ACTIVE' },
+  { id: 'ts_supplement', key: 'supplement', label: '보완', color: COLOR_PRESETS[4].value, description: '보완 요구사항 대응 및 서류 추가 제출', isDefault: true, sortOrder: 4, stageType: 'ACTIVE' },
+  { id: 'ts_completion', key: 'completion', label: '완료', color: COLOR_PRESETS[5].value, description: '업무 승인 및 최종 처리 종결', isDefault: true, sortOrder: 5, stageType: 'COMPLETED' },
 ];
 
 export const DEFAULT_SEEKER_TYPES: JobSeekerTypeItem[] = [
-  { id: 'st_reg', name: '등록', color: COLOR_PRESETS[0].value, description: '신규 구직자 등록', isDefault: true },
-  { id: 'st_prog', name: '진행', color: COLOR_PRESETS[1].value, description: '구직 알선 및 취업 진행 중', isDefault: true },
-  { id: 'st_interview', name: '면접', color: COLOR_PRESETS[3].value, description: '고용업체와 면접 일정 진행', isDefault: true },
-  { id: 'st_doc', name: '서류', color: COLOR_PRESETS[2].value, description: '비자 및 고용 관련 서류 준비/제출', isDefault: true },
-  { id: 'st_done_internal', name: '완료(자사)', color: COLOR_PRESETS[5].value, description: '자사를 통한 매칭 및 채용 완료', isDefault: true },
-  { id: 'st_done_external', name: '완료(타사)', color: COLOR_PRESETS[6].value, description: '타사를 통한 채용 또는 개인 취업 완료', isDefault: true },
-  { id: 'st_hold', name: '보류', color: COLOR_PRESETS[9].value, description: '구직 일시 보류 또는 대기', isDefault: true },
+  { id: 'st_reg', name: '등록', color: COLOR_PRESETS[0].value, description: '신규 구직자 등록', isDefault: true, sortOrder: 0 },
+  { id: 'st_prog', name: '진행', color: COLOR_PRESETS[1].value, description: '구직 알선 및 취업 진행 중', isDefault: true, sortOrder: 1 },
+  { id: 'st_interview', name: '면접', color: COLOR_PRESETS[3].value, description: '고용업체와 면접 일정 진행', isDefault: true, sortOrder: 2 },
+  { id: 'st_doc', name: '서류', color: COLOR_PRESETS[2].value, description: '비자 및 고용 관련 서류 준비/제출', isDefault: true, sortOrder: 3 },
+  { id: 'st_done_internal', name: '완료(자사)', color: COLOR_PRESETS[5].value, description: '자사를 통한 매칭 및 채용 완료', isDefault: true, sortOrder: 4 },
+  { id: 'st_done_external', name: '완료(타사)', color: COLOR_PRESETS[6].value, description: '타사를 통한 채용 또는 개인 취업 완료', isDefault: true, sortOrder: 5 },
+  { id: 'st_hold', name: '보류', color: COLOR_PRESETS[9].value, description: '구직 일시 보류 또는 대기', isDefault: true, sortOrder: 6 },
 ];
 
 export const DEFAULT_STATUS_MAPPINGS: StatusMappingItem[] = [
   {
-    id: 'mapping_consultation',
+    id: 'mapping_ts_consultation',
+    statusId: 'ts_consultation',
     taskStatus: 'consultation',
     taskStatusLabel: '상담',
     seekerStatuses: ['등록'],
+    jobSeekerTypeIds: ['st_reg'],
   },
   {
-    id: 'mapping_contract',
+    id: 'mapping_ts_contract',
+    statusId: 'ts_contract',
     taskStatus: 'contract',
     taskStatusLabel: '계약',
     seekerStatuses: ['진행', '면접'],
+    jobSeekerTypeIds: ['st_prog', 'st_interview'],
   },
   {
-    id: 'mapping_preparation',
+    id: 'mapping_ts_preparation',
+    statusId: 'ts_preparation',
     taskStatus: 'preparation',
     taskStatusLabel: '서류준비',
     seekerStatuses: ['서류'],
+    jobSeekerTypeIds: ['st_doc'],
   },
   {
-    id: 'mapping_submission',
+    id: 'mapping_ts_submission',
+    statusId: 'ts_submission',
     taskStatus: 'submission',
     taskStatusLabel: '접수',
     seekerStatuses: ['서류'],
+    jobSeekerTypeIds: ['st_doc'],
   },
   {
-    id: 'mapping_supplement',
+    id: 'mapping_ts_supplement',
+    statusId: 'ts_supplement',
     taskStatus: 'supplement',
     taskStatusLabel: '보완',
     seekerStatuses: ['서류'],
+    jobSeekerTypeIds: ['st_doc'],
   },
   {
-    id: 'mapping_completion',
+    id: 'mapping_ts_completion',
+    statusId: 'ts_completion',
     taskStatus: 'completion',
     taskStatusLabel: '완료',
     seekerStatuses: ['완료(자사)', '완료(타사)', '보류'],
+    jobSeekerTypeIds: ['st_done_internal', 'st_done_external', 'st_hold'],
   },
 ];
 
@@ -105,6 +124,128 @@ export interface FullStatusConfig {
   mappings: StatusMappingItem[];
   taskStatuses: TaskStatusItem[];
   seekerTypes: JobSeekerTypeItem[];
+}
+
+/**
+ * 정규화 및 statusId 기준 매핑 보정 유틸리티
+ */
+export function normalizeStatusConfig(
+  rawMappings?: any[],
+  rawTaskStatuses?: any[],
+  rawSeekerTypes?: any[]
+): FullStatusConfig {
+  // 1. Task Statuses normalization & sorting by sortOrder ASC
+  let taskStatuses: TaskStatusItem[] = Array.isArray(rawTaskStatuses) && rawTaskStatuses.length > 0
+    ? rawTaskStatuses
+    : DEFAULT_TASK_STATUSES;
+
+  taskStatuses = taskStatuses.map((ts, idx) => {
+    let stageType: TaskStageType = ts.stageType || 'ACTIVE';
+    if (!ts.stageType) {
+      if (ts.key === 'consultation' || ts.label === '상담') {
+        stageType = 'CONSULTATION';
+      } else if (ts.key === 'completion' || ts.label === '완료') {
+        stageType = 'COMPLETED';
+      } else {
+        stageType = 'ACTIVE';
+      }
+    }
+    return {
+      ...ts,
+      id: ts.id || `ts_${ts.key || idx}`,
+      key: ts.key || `status_${idx}`,
+      label: ts.label || '상태',
+      color: ts.color || COLOR_PRESETS[0].value,
+      sortOrder: typeof ts.sortOrder === 'number' ? ts.sortOrder : idx,
+      stageType,
+    };
+  }).sort((a, b) => a.sortOrder - b.sortOrder);
+
+  // 2. Seeker Types normalization & sorting by sortOrder ASC
+  let seekerTypes: JobSeekerTypeItem[] = Array.isArray(rawSeekerTypes) && rawSeekerTypes.length > 0
+    ? rawSeekerTypes
+    : DEFAULT_SEEKER_TYPES;
+
+  seekerTypes = seekerTypes.map((st, idx) => ({
+    ...st,
+    id: st.id || `st_${idx}`,
+    name: st.name || '유형',
+    color: st.color || COLOR_PRESETS[0].value,
+    sortOrder: typeof st.sortOrder === 'number' ? st.sortOrder : idx,
+  })).sort((a, b) => a.sortOrder - b.sortOrder);
+
+  // 3. Mappings normalization strictly based on statusId
+  const rawMaps: any[] = Array.isArray(rawMappings) && rawMappings.length > 0
+    ? rawMappings
+    : DEFAULT_STATUS_MAPPINGS;
+
+  const statusIdMap = new Map<string, StatusMappingItem>();
+
+  rawMaps.forEach((m) => {
+    // If statusId is missing, resolve it by matching taskStatus id, key, or label
+    let resolvedStatusId = m.statusId;
+    if (!resolvedStatusId) {
+      const matchedTs = taskStatuses.find(
+        (ts) => ts.id === m.id || ts.key === m.taskStatus || ts.label === m.taskStatusLabel
+      );
+      if (matchedTs) {
+        resolvedStatusId = matchedTs.id;
+      }
+    }
+
+    if (resolvedStatusId) {
+      const existing = statusIdMap.get(resolvedStatusId);
+      const seekerStatuses = Array.isArray(m.seekerStatuses) ? m.seekerStatuses : [];
+      const jobSeekerTypeIds = Array.isArray(m.jobSeekerTypeIds) ? m.jobSeekerTypeIds : [];
+
+      if (!existing) {
+        statusIdMap.set(resolvedStatusId, {
+          id: m.id || `mapping_${resolvedStatusId}`,
+          statusId: resolvedStatusId,
+          taskStatus: m.taskStatus || '',
+          taskStatusLabel: m.taskStatusLabel || '',
+          seekerStatuses,
+          jobSeekerTypeIds,
+        });
+      } else {
+        // Merge without duplicates
+        const mergedStatuses = Array.from(new Set([...existing.seekerStatuses, ...seekerStatuses]));
+        const mergedIds = Array.from(new Set([...(existing.jobSeekerTypeIds || []), ...jobSeekerTypeIds]));
+        statusIdMap.set(resolvedStatusId, {
+          ...existing,
+          seekerStatuses: mergedStatuses,
+          jobSeekerTypeIds: mergedIds,
+        });
+      }
+    }
+  });
+
+  // Ensure every taskStatus has a corresponding mapping entry in statusIdMap
+  taskStatuses.forEach((ts) => {
+    if (!statusIdMap.has(ts.id)) {
+      statusIdMap.set(ts.id, {
+        id: `mapping_${ts.id}`,
+        statusId: ts.id,
+        taskStatus: ts.key,
+        taskStatusLabel: ts.label,
+        seekerStatuses: [],
+        jobSeekerTypeIds: [],
+      });
+    } else {
+      const existing = statusIdMap.get(ts.id)!;
+      existing.taskStatus = ts.key;
+      existing.taskStatusLabel = ts.label;
+    }
+  });
+
+  // Return mappings in the exact order of taskStatuses
+  const normalizedMappings: StatusMappingItem[] = taskStatuses.map((ts) => statusIdMap.get(ts.id)!);
+
+  return {
+    mappings: normalizedMappings,
+    taskStatuses,
+    seekerTypes,
+  };
 }
 
 /**
@@ -121,26 +262,7 @@ export async function getFullStatusConfig(): Promise<FullStatusConfig> {
 
     if (snap.exists()) {
       const data = snap.data();
-      if (Array.isArray(data?.items) && data.items.length > 0) {
-        mappings = data.items;
-      }
-      if (Array.isArray(data?.taskStatuses) && data.taskStatuses.length > 0) {
-        taskStatuses = data.taskStatuses;
-      }
-      if (Array.isArray(data?.seekerTypes) && data.seekerTypes.length > 0) {
-        seekerTypes = data.seekerTypes;
-      }
-
-      // localStorage 캐시 업데이트
-      try {
-        localStorage.setItem(LOCAL_STORAGE_MAPPINGS_KEY, JSON.stringify(mappings));
-        localStorage.setItem(LOCAL_STORAGE_TASK_STATUSES_KEY, JSON.stringify(taskStatuses));
-        localStorage.setItem(LOCAL_STORAGE_SEEKER_TYPES_KEY, JSON.stringify(seekerTypes));
-      } catch {
-        // ignore
-      }
-
-      return { mappings, taskStatuses, seekerTypes };
+      return normalizeStatusConfig(data?.items, data?.taskStatuses, data?.seekerTypes);
     }
   } catch (error) {
     console.warn('[StatusMapping] Firestore 조회 실패, 로컬 캐시 조회 시도:', error);
@@ -149,29 +271,23 @@ export async function getFullStatusConfig(): Promise<FullStatusConfig> {
   // Local fallback
   try {
     const savedMappings = localStorage.getItem(LOCAL_STORAGE_MAPPINGS_KEY);
-    if (savedMappings) {
-      const parsed = JSON.parse(savedMappings);
-      if (Array.isArray(parsed) && parsed.length > 0) mappings = parsed;
-    }
     const savedTaskStatuses = localStorage.getItem(LOCAL_STORAGE_TASK_STATUSES_KEY);
-    if (savedTaskStatuses) {
-      const parsed = JSON.parse(savedTaskStatuses);
-      if (Array.isArray(parsed) && parsed.length > 0) taskStatuses = parsed;
-    }
     const savedSeekerTypes = localStorage.getItem(LOCAL_STORAGE_SEEKER_TYPES_KEY);
-    if (savedSeekerTypes) {
-      const parsed = JSON.parse(savedSeekerTypes);
-      if (Array.isArray(parsed) && parsed.length > 0) seekerTypes = parsed;
-    }
+    
+    return normalizeStatusConfig(
+      savedMappings ? JSON.parse(savedMappings) : undefined,
+      savedTaskStatuses ? JSON.parse(savedTaskStatuses) : undefined,
+      savedSeekerTypes ? JSON.parse(savedSeekerTypes) : undefined
+    );
   } catch {
     // ignore
   }
 
-  return { mappings, taskStatuses, seekerTypes };
+  return normalizeStatusConfig(mappings, taskStatuses, seekerTypes);
 }
 
 /**
- * 하위 호환용 매칭 목록 조회 함수
+ * 하위 호환용 매칭 목록 조회 함수 (sortOrder ASC)
  */
 export async function getJobSeekerStatusMappings(): Promise<StatusMappingItem[]> {
   const config = await getFullStatusConfig();
@@ -179,7 +295,7 @@ export async function getJobSeekerStatusMappings(): Promise<StatusMappingItem[]>
 }
 
 /**
- * 구직외국인 유형 목록 조회 함수
+ * 구직외국인 유형 목록 조회 함수 (sortOrder ASC)
  */
 export async function getJobSeekerTypes(): Promise<JobSeekerTypeItem[]> {
   const config = await getFullStatusConfig();
@@ -187,14 +303,24 @@ export async function getJobSeekerTypes(): Promise<JobSeekerTypeItem[]> {
 }
 
 /**
+ * 업무상태 목록 조회 함수 (sortOrder ASC)
+ */
+export async function getTaskStatuses(): Promise<TaskStatusItem[]> {
+  const config = await getFullStatusConfig();
+  return config.taskStatuses;
+}
+
+/**
  * 전체 매칭 및 상태/유형 설정 저장하기
  */
 export async function saveFullStatusConfig(config: FullStatusConfig): Promise<void> {
+  const normalized = normalizeStatusConfig(config.mappings, config.taskStatuses, config.seekerTypes);
+
   // 1. localStorage 캐시
   try {
-    localStorage.setItem(LOCAL_STORAGE_MAPPINGS_KEY, JSON.stringify(config.mappings));
-    localStorage.setItem(LOCAL_STORAGE_TASK_STATUSES_KEY, JSON.stringify(config.taskStatuses));
-    localStorage.setItem(LOCAL_STORAGE_SEEKER_TYPES_KEY, JSON.stringify(config.seekerTypes));
+    localStorage.setItem(LOCAL_STORAGE_MAPPINGS_KEY, JSON.stringify(normalized.mappings));
+    localStorage.setItem(LOCAL_STORAGE_TASK_STATUSES_KEY, JSON.stringify(normalized.taskStatuses));
+    localStorage.setItem(LOCAL_STORAGE_SEEKER_TYPES_KEY, JSON.stringify(normalized.seekerTypes));
   } catch {
     // ignore
   }
@@ -204,9 +330,9 @@ export async function saveFullStatusConfig(config: FullStatusConfig): Promise<vo
   await setDoc(
     docRef,
     {
-      items: config.mappings,
-      taskStatuses: config.taskStatuses,
-      seekerTypes: config.seekerTypes,
+      items: normalized.mappings,
+      taskStatuses: normalized.taskStatuses,
+      seekerTypes: normalized.seekerTypes,
       updatedAt: serverTimestamp(),
     },
     { merge: true }
@@ -225,17 +351,68 @@ export async function saveJobSeekerStatusMappings(items: StatusMappingItem[]): P
 }
 
 /**
+ * 특정 업무 상태의 stageType 반환 (CONSULTATION | ACTIVE | COMPLETED)
+ */
+export function getStageType(
+  statusKeyOrLabel: string,
+  taskStatuses: TaskStatusItem[] = DEFAULT_TASK_STATUSES
+): TaskStageType {
+  const norm = (statusKeyOrLabel || '').trim().toLowerCase();
+  const matched = taskStatuses.find(
+    (ts) => ts.key.toLowerCase() === norm || ts.label.toLowerCase() === norm || ts.id.toLowerCase() === norm
+  );
+  if (matched?.stageType) {
+    return matched.stageType;
+  }
+  // 기본 폴백 매핑
+  if (norm === 'consultation' || norm === '상담') return 'CONSULTATION';
+  if (norm === 'completion' || norm === '완료') return 'COMPLETED';
+  return 'ACTIVE';
+}
+
+/**
+ * 진행 중(Active) 업무인지 여부 확인 (계약, 서류준비, 접수, 보완 등)
+ */
+export function isTaskActive(
+  statusKeyOrLabel: string,
+  taskStatuses: TaskStatusItem[] = DEFAULT_TASK_STATUSES
+): boolean {
+  return getStageType(statusKeyOrLabel, taskStatuses) === 'ACTIVE';
+}
+
+/**
+ * 완료(Completed) 업무인지 여부 확인
+ */
+export function isTaskCompleted(
+  statusKeyOrLabel: string,
+  taskStatuses: TaskStatusItem[] = DEFAULT_TASK_STATUSES
+): boolean {
+  return getStageType(statusKeyOrLabel, taskStatuses) === 'COMPLETED';
+}
+
+/**
+ * 상담(Consultation) 업무인지 여부 확인
+ */
+export function isTaskConsultation(
+  statusKeyOrLabel: string,
+  taskStatuses: TaskStatusItem[] = DEFAULT_TASK_STATUSES
+): boolean {
+  return getStageType(statusKeyOrLabel, taskStatuses) === 'CONSULTATION';
+}
+
+/**
  * 특정 업무 상태에 매칭되는 기본 구직자 상태 반환 (첫 번째 매칭 상태)
  */
 export function getMatchedSeekerStatus(
   taskStatusOrLabel: string,
   mappings: StatusMappingItem[] = DEFAULT_STATUS_MAPPINGS
 ): string | null {
-  const norm = (taskStatusOrLabel || '').trim();
+  const norm = (taskStatusOrLabel || '').trim().toLowerCase();
   const matched = mappings.find(
     (m) =>
-      m.taskStatus.toLowerCase() === norm.toLowerCase() ||
-      m.taskStatusLabel === norm
+      (m.statusId && m.statusId.toLowerCase() === norm) ||
+      (m.taskStatus && m.taskStatus.toLowerCase() === norm) ||
+      (m.taskStatusLabel && m.taskStatusLabel.toLowerCase() === norm)
   );
 
   if (matched && matched.seekerStatuses && matched.seekerStatuses.length > 0) {
@@ -244,3 +421,4 @@ export function getMatchedSeekerStatus(
 
   return null;
 }
+

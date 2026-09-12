@@ -1,0 +1,1511 @@
+import React, { useState, useEffect, useMemo } from 'react';
+import { 
+  Plus, 
+  Search, 
+  Filter, 
+  Download, 
+  Trash2, 
+  Edit2, 
+  Calendar, 
+  CreditCard, 
+  FileText, 
+  TrendingUp, 
+  TrendingDown, 
+  AlertCircle, 
+  CheckCircle2, 
+  Briefcase, 
+  Users, 
+  ArrowUpRight, 
+  ArrowDownRight, 
+  ChevronDown, 
+  ChevronUp, 
+  PieChart as PieChartIcon, 
+  DollarSign, 
+  X, 
+  Save, 
+  RefreshCw,
+  Wallet,
+  Receipt,
+  Building,
+  Check,
+  Coins
+} from 'lucide-react';
+import { motion, AnimatePresence } from 'motion/react';
+import { 
+  collection, 
+  onSnapshot, 
+  addDoc, 
+  updateDoc, 
+  doc, 
+  deleteDoc, 
+  query, 
+  where, 
+  orderBy,
+  getDocs
+} from 'firebase/firestore';
+import { db, handleFirestoreError, OperationType } from '../firebase';
+import { UserProfile, Task, Customer } from '../types';
+import { FinancialTransaction } from '../types/finance';
+import { cn, formatCurrency, formatDate } from '../lib/utils';
+import * as XLSX from 'xlsx';
+
+export type FinanceTab = 'income' | 'expense' | 'receivables' | 'settlement';
+
+interface FinanceManagementProps {
+  profile: UserProfile;
+  activeSubTab?: FinanceTab;
+  onNavigateSubTab?: (tab: FinanceTab) => void;
+  onNavigateToTask?: (taskId: string) => void;
+}
+
+const DEFAULT_INCOME_CATEGORIES = [
+  '업무 수임료 (착수금)',
+  '업무 수임료 (잔금)',
+  '업무 수임료 (완납)',
+  '서류 작성 대행료',
+  '출입국 자문료',
+  '번역/공증 수수료',
+  '기타 수입'
+];
+
+const DEFAULT_EXPENSE_CATEGORIES = [
+  '인지대 / 증지대 (출입국)',
+  '번역 및 공증비',
+  '공과금 및 세금',
+  '사무실 임대료 / 관리비',
+  '인건비 / 급여',
+  '여비교통비 (출장/외근)',
+  '식대 및 복리후생',
+  '통신비 및 인터넷',
+  '사무용품 및 비품비',
+  '마케팅 / 광고홍보비',
+  '소프트웨어 / 시스템 이용료',
+  '기타 경비'
+];
+
+export default function FinanceManagement({
+  profile,
+  activeSubTab = 'income',
+  onNavigateSubTab,
+  onNavigateToTask
+}: FinanceManagementProps) {
+  // State
+  const [currentTab, setCurrentTab] = useState<FinanceTab>(activeSubTab);
+  const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [customers, setCustomers] = useState<Customer[]>([]);
+  const [loading, setLoading] = useState(true);
+
+  // Filter States
+  const [searchTerm, setSearchTerm] = useState('');
+  const [startDate, setStartDate] = useState(() => {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().split('T')[0];
+  });
+  const [endDate, setEndDate] = useState(() => {
+    const d = new Date();
+    return new Date(d.getFullYear(), d.getMonth() + 1, 0).toISOString().split('T')[0];
+  });
+  const [selectedCategory, setSelectedCategory] = useState<string>('all');
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('all');
+
+  // Modal State
+  const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editingTransaction, setEditingTransaction] = useState<FinancialTransaction | null>(null);
+  const [modalType, setModalType] = useState<'income' | 'expense'>('income');
+  const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
+  const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
+
+  // Form State
+  const [formData, setFormData] = useState({
+    type: 'income' as 'income' | 'expense',
+    category: '',
+    amount: 0,
+    date: new Date().toISOString().split('T')[0],
+    paymentMethod: 'bank_transfer' as 'cash' | 'bank_transfer' | 'card' | 'other',
+    bankAccount: '',
+    memo: '',
+    taskId: '',
+    taskSerialNumber: '',
+    taskContent: '',
+    customerId: '',
+    customerName: '',
+    status: 'completed' as 'completed' | 'pending' | 'cancelled' | 'CANCELLED'
+  });
+
+  // Keep parent subTab in sync
+  useEffect(() => {
+    if (activeSubTab && activeSubTab !== currentTab) {
+      setCurrentTab(activeSubTab);
+    }
+  }, [activeSubTab]);
+
+  const handleTabChange = (tab: FinanceTab) => {
+    setCurrentTab(tab);
+    if (onNavigateSubTab) {
+      onNavigateSubTab(tab);
+    }
+  };
+
+  // Firestore Subscriptions
+  useEffect(() => {
+    // 1. Transactions subscription
+    const qTx = query(
+      collection(db, 'financial_transactions'),
+      orderBy('date', 'desc')
+    );
+    const unsubTx = onSnapshot(qTx, (snap) => {
+      const items = snap.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as FinancialTransaction))
+        .filter(item => !item.isDeleted);
+      setTransactions(items);
+      setLoading(false);
+    }, (err) => {
+      console.error('Error fetching transactions:', err);
+      handleFirestoreError(err, OperationType.LIST, 'financial_transactions');
+      setLoading(false);
+    });
+
+    // 2. Tasks subscription (for linking and receivables)
+    const qTasks = query(
+      collection(db, 'tasks'),
+      orderBy('createdAt', 'desc')
+    );
+    const unsubTasks = onSnapshot(qTasks, (snap) => {
+      const items = snap.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as Task))
+        .filter(t => !t.isDeleted);
+      setTasks(items);
+    }, (err) => {
+      console.error('Error fetching tasks:', err);
+    });
+
+    // 3. Customers subscription
+    const qCust = query(collection(db, 'customers'), orderBy('name', 'asc'));
+    const unsubCust = onSnapshot(qCust, (snap) => {
+      const items = snap.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as any))
+        .filter(c => !c.isDeleted) as Customer[];
+      setCustomers(items);
+    });
+
+    return () => {
+      unsubTx();
+      unsubTasks();
+      unsubCust();
+    };
+  }, []);
+
+  // Quick Date Range Filter Presets
+  const setDatePreset = (preset: 'thisMonth' | 'lastMonth' | 'thisQuarter' | 'thisYear' | 'all') => {
+    const now = new Date();
+    if (preset === 'thisMonth') {
+      setStartDate(new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0]);
+      setEndDate(new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0]);
+    } else if (preset === 'lastMonth') {
+      setStartDate(new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0]);
+      setEndDate(new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0]);
+    } else if (preset === 'thisQuarter') {
+      const qMonth = Math.floor(now.getMonth() / 3) * 3;
+      setStartDate(new Date(now.getFullYear(), qMonth, 1).toISOString().split('T')[0]);
+      setEndDate(new Date(now.getFullYear(), qMonth + 3, 0).toISOString().split('T')[0]);
+    } else if (preset === 'thisYear') {
+      setStartDate(new Date(now.getFullYear(), 0, 1).toISOString().split('T')[0]);
+      setEndDate(new Date(now.getFullYear(), 11, 31).toISOString().split('T')[0]);
+    } else if (preset === 'all') {
+      setStartDate('2020-01-01');
+      setEndDate('2099-12-31');
+    }
+  };
+
+  // Open modal for Create/Edit
+  const handleOpenModal = (type: 'income' | 'expense', tx?: FinancialTransaction) => {
+    setModalType(type);
+    if (tx) {
+      setEditingTransaction(tx);
+      setFormData({
+        type: tx.type,
+        category: tx.category || (type === 'income' ? DEFAULT_INCOME_CATEGORIES[0] : DEFAULT_EXPENSE_CATEGORIES[0]),
+        amount: tx.amount || 0,
+        date: tx.date || new Date().toISOString().split('T')[0],
+        paymentMethod: tx.paymentMethod || 'bank_transfer',
+        bankAccount: tx.bankAccount || '',
+        memo: tx.memo || '',
+        taskId: tx.taskId || '',
+        taskSerialNumber: tx.taskSerialNumber || '',
+        taskContent: tx.taskContent || '',
+        customerId: tx.customerId || '',
+        customerName: tx.customerName || '',
+        status: tx.status || 'completed'
+      });
+    } else {
+      setEditingTransaction(null);
+      setFormData({
+        type,
+        category: type === 'income' ? DEFAULT_INCOME_CATEGORIES[0] : DEFAULT_EXPENSE_CATEGORIES[0],
+        amount: 0,
+        date: new Date().toISOString().split('T')[0],
+        paymentMethod: 'bank_transfer',
+        bankAccount: '',
+        memo: '',
+        taskId: '',
+        taskSerialNumber: '',
+        taskContent: '',
+        customerId: '',
+        customerName: '',
+        status: 'completed'
+      });
+    }
+    setIsModalOpen(true);
+  };
+
+  // Handle Save
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!formData.amount || formData.amount <= 0) {
+      alert('금액을 올바르게 입력해주세요.');
+      return;
+    }
+
+    try {
+      const payload: any = {
+        type: formData.type,
+        category: formData.category,
+        amount: Number(formData.amount),
+        date: formData.date,
+        paymentMethod: formData.paymentMethod,
+        bankAccount: formData.bankAccount,
+        memo: formData.memo,
+        status: formData.status,
+        taskId: formData.taskId || null,
+        taskSerialNumber: formData.taskSerialNumber || null,
+        taskContent: formData.taskContent || null,
+        customerId: formData.customerId || null,
+        customerName: formData.customerName || null,
+        updatedAt: new Date().toISOString()
+      };
+
+      if (editingTransaction) {
+        await updateDoc(doc(db, 'financial_transactions', editingTransaction.id), payload);
+      } else {
+        payload.createdById = profile.uid;
+        payload.createdByName = profile.displayName || '관리자';
+        payload.createdAt = new Date().toISOString();
+        payload.isDeleted = false;
+        await addDoc(collection(db, 'financial_transactions'), payload);
+      }
+
+      setIsModalOpen(false);
+    } catch (err) {
+      console.error('Save transaction error:', err);
+      alert('저장 중 오류가 발생했습니다.');
+    }
+  };
+
+  // Handle Delete
+  const handleDelete = async () => {
+    if (!deleteTargetId) return;
+    try {
+      await updateDoc(doc(db, 'financial_transactions', deleteTargetId), {
+        isDeleted: true,
+        updatedAt: new Date().toISOString()
+      });
+      setIsDeleteConfirmOpen(false);
+      setDeleteTargetId(null);
+    } catch (err) {
+      console.error('Delete transaction error:', err);
+      alert('삭제 중 오류가 발생했습니다.');
+    }
+  };
+
+  // When a task is selected in modal, auto-fill customer info
+  const handleSelectTask = (taskId: string) => {
+    if (!taskId) {
+      setFormData(prev => ({
+        ...prev,
+        taskId: '',
+        taskSerialNumber: '',
+        taskContent: '',
+        customerId: '',
+        customerName: ''
+      }));
+      return;
+    }
+    const found = tasks.find(t => t.id === taskId);
+    if (found) {
+      setFormData(prev => ({
+        ...prev,
+        taskId: found.id,
+        taskSerialNumber: found.serialNumber || '',
+        taskContent: found.taskContent || '',
+        customerId: found.customerId || '',
+        customerName: found.customerName || '',
+        amount: prev.amount === 0 ? (found.balance || found.totalFee || 0) : prev.amount
+      }));
+    }
+  };
+
+  // Filtered Transactions
+  const filteredTransactions = useMemo(() => {
+    return transactions.filter(t => {
+      // Tab matching
+      if (currentTab === 'income' && t.type !== 'income') return false;
+      if (currentTab === 'expense' && t.type !== 'expense') return false;
+      
+      // Date range
+      if (startDate && t.date < startDate) return false;
+      if (endDate && t.date > endDate) return false;
+
+      // Category filter
+      if (selectedCategory !== 'all' && t.category !== selectedCategory) return false;
+
+      // Payment method
+      if (selectedPaymentMethod !== 'all' && t.paymentMethod !== selectedPaymentMethod) return false;
+
+      // Search term
+      if (searchTerm.trim()) {
+        const query = searchTerm.toLowerCase().trim();
+        const matchName = (t.customerName || '').toLowerCase().includes(query);
+        const matchContent = (t.taskContent || '').toLowerCase().includes(query);
+        const matchMemo = (t.memo || '').toLowerCase().includes(query);
+        const matchCat = (t.category || '').toLowerCase().includes(query);
+        const matchSerial = (t.taskSerialNumber || '').toLowerCase().includes(query);
+        if (!matchName && !matchContent && !matchMemo && !matchCat && !matchSerial) {
+          return false;
+        }
+      }
+
+      return true;
+    });
+  }, [transactions, currentTab, startDate, endDate, selectedCategory, selectedPaymentMethod, searchTerm]);
+
+  // Receivables (미수금 목록) Calculation from Tasks
+  const receivablesData = useMemo(() => {
+    return tasks
+      .filter(t => {
+        const total = t.totalFee || 0;
+        const downPaid = (t.isDownPaymentPaid || t.downPaymentDate) ? (t.downPayment || 0) : 0;
+        const balPaid = (t.isBalancePaid || t.balanceDate) ? (t.balance || 0) : 0;
+        const itemizedPaid = Array.isArray(t.itemizedFees)
+          ? t.itemizedFees.reduce((sum: number, it: any) => sum + ((it.isPaid || it.date) ? (it.amount || 0) : 0), 0)
+          : 0;
+        const paid = downPaid + balPaid + itemizedPaid;
+        const unpaid = Math.max(0, total - paid);
+        return unpaid > 0;
+      })
+      .map(t => {
+        const total = t.totalFee || 0;
+        const downPaid = (t.isDownPaymentPaid || t.downPaymentDate) ? (t.downPayment || 0) : 0;
+        const balPaid = (t.isBalancePaid || t.balanceDate) ? (t.balance || 0) : 0;
+        const itemizedPaid = Array.isArray(t.itemizedFees)
+          ? t.itemizedFees.reduce((sum: number, it: any) => sum + ((it.isPaid || it.date) ? (it.amount || 0) : 0), 0)
+          : 0;
+        const paid = downPaid + balPaid + itemizedPaid;
+        const unpaid = Math.max(0, total - paid);
+
+        let unpaidStatus = '전액미납';
+        if (paid > 0 && paid < total) {
+          unpaidStatus = '일부미납';
+        } else if (downPaid > 0 && balPaid === 0) {
+          unpaidStatus = '잔금미납';
+        } else if (downPaid === 0 && balPaid > 0) {
+          unpaidStatus = '착수금미납';
+        }
+
+        return {
+          task: t,
+          total,
+          paid,
+          unpaid,
+          unpaidStatus,
+          contractDate: t.contractDate || t.receptionDate || '',
+          staffName: t.assignedStaffName || '미지정'
+        };
+      })
+      .filter(item => {
+        if (searchTerm.trim()) {
+          const q = searchTerm.toLowerCase().trim();
+          const matchName = (item.task.customerName || '').toLowerCase().includes(q);
+          const matchContent = (item.task.taskContent || '').toLowerCase().includes(q);
+          const matchSerial = (item.task.serialNumber || '').toLowerCase().includes(q);
+          const matchStaff = (item.staffName || '').toLowerCase().includes(q);
+          if (!matchName && !matchContent && !matchSerial && !matchStaff) return false;
+        }
+        return true;
+      });
+  }, [tasks, searchTerm]);
+
+  // Settlement (정산현황) Calculation
+  const settlementStats = useMemo(() => {
+    // Total Income in range
+    const inRangeIncome = transactions
+      .filter(t => t.type === 'income' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate))
+      .reduce((acc, cur) => acc + (cur.amount || 0), 0);
+
+    // Total Expense in range
+    const inRangeExpense = transactions
+      .filter(t => t.type === 'expense' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate))
+      .reduce((acc, cur) => acc + (cur.amount || 0), 0);
+
+    // Net Profit
+    const netProfit = inRangeIncome - inRangeExpense;
+    const profitMargin = inRangeIncome > 0 ? ((netProfit / inRangeIncome) * 100).toFixed(1) : '0';
+
+    // Total Uncollected Receivables overall
+    const totalReceivables = tasks.reduce((acc, t) => {
+      const total = t.totalFee || 0;
+      const downPaid = (t.isDownPaymentPaid || t.downPaymentDate) ? (t.downPayment || 0) : 0;
+      const balPaid = (t.isBalancePaid || t.balanceDate) ? (t.balance || 0) : 0;
+      const itemizedPaid = Array.isArray(t.itemizedFees)
+        ? t.itemizedFees.reduce((sum: number, it: any) => sum + ((it.isPaid || it.date) ? (it.amount || 0) : 0), 0)
+        : 0;
+      const paid = downPaid + balPaid + itemizedPaid;
+      return acc + Math.max(0, total - paid);
+    }, 0);
+
+    // Monthly breakdown (Last 6 months)
+    const monthlyData: { month: string; income: number; expense: number; net: number }[] = [];
+    const now = new Date();
+    for (let i = 5; i >= 0; i--) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      const yyyy = d.getFullYear();
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const monthPrefix = `${yyyy}-${mm}`;
+      
+      const mIncome = transactions
+        .filter(t => t.type === 'income' && t.date.startsWith(monthPrefix))
+        .reduce((acc, cur) => acc + (cur.amount || 0), 0);
+        
+      const mExpense = transactions
+        .filter(t => t.type === 'expense' && t.date.startsWith(monthPrefix))
+        .reduce((acc, cur) => acc + (cur.amount || 0), 0);
+
+      monthlyData.push({
+        month: `${yyyy}.${mm}`,
+        income: mIncome,
+        expense: mExpense,
+        net: mIncome - mExpense
+      });
+    }
+
+    // Category breakdown
+    const incomeByCategory: Record<string, number> = {};
+    const expenseByCategory: Record<string, number> = {};
+
+    transactions.forEach(t => {
+      if ((!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)) {
+        if (t.type === 'income') {
+          incomeByCategory[t.category] = (incomeByCategory[t.category] || 0) + t.amount;
+        } else {
+          expenseByCategory[t.category] = (expenseByCategory[t.category] || 0) + t.amount;
+        }
+      }
+    });
+
+    return {
+      inRangeIncome,
+      inRangeExpense,
+      netProfit,
+      profitMargin,
+      totalReceivables,
+      monthlyData,
+      incomeByCategory,
+      expenseByCategory
+    };
+  }, [transactions, tasks, startDate, endDate]);
+
+  // Export to Excel
+  const handleExportExcel = () => {
+    let sheetData: any[] = [];
+    let fileName = `재무관리_${currentTab}_${new Date().toISOString().split('T')[0]}.xlsx`;
+
+    if (currentTab === 'income' || currentTab === 'expense') {
+      sheetData = filteredTransactions.map(t => ({
+        '구분': t.type === 'income' ? '수입' : '지출',
+        '거래일자': t.date,
+        '카테고리': t.category,
+        '금액(원)': t.amount,
+        '결제수단': t.paymentMethod === 'bank_transfer' ? '계좌이체' : t.paymentMethod === 'card' ? '카드' : t.paymentMethod === 'cash' ? '현금' : '기타',
+        '고객/거래처명': t.customerName || '',
+        '업무내용': t.taskContent || '',
+        '업무번호': t.taskSerialNumber || '',
+        '비고/메모': t.memo || '',
+        '등록자': t.createdByName || ''
+      }));
+    } else if (currentTab === 'receivables') {
+      sheetData = receivablesData.map(r => ({
+        '일련번호': r.task.serialNumber || '',
+        '고객명': r.task.customerName || '',
+        '업무내용': r.task.taskContent || '',
+        '총수임료(원)': r.total,
+        '기납부액(원)': r.paid,
+        '미수금액(원)': r.unpaid,
+        '미수구분': r.unpaidStatus,
+        '계약/접수일': r.contractDate,
+        '담당자': r.staffName
+      }));
+    } else if (currentTab === 'settlement') {
+      sheetData = settlementStats.monthlyData.map(m => ({
+        '년월': m.month,
+        '총수입(원)': m.income,
+        '총지출(원)': m.expense,
+        '순이익(원)': m.net
+      }));
+    }
+
+    const ws = XLSX.utils.json_to_sheet(sheetData);
+    const wb = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(wb, ws, currentTab);
+    XLSX.writeFile(wb, fileName);
+  };
+
+  // Quick mark receivable as collected (create income transaction & update task)
+  const handleCollectReceivable = async (item: typeof receivablesData[0]) => {
+    const confirmCollect = window.confirm(`[${item.task.customerName}] 고객의 미수금 ${formatCurrency(item.unpaid)}원을 수납 처리하시겠습니까?\n수입 내역에 자동으로 등록되고 업무의 결제 상태가 업데이트됩니다.`);
+    if (!confirmCollect) return;
+
+    try {
+      const today = new Date().toISOString().split('T')[0];
+      
+      // 1. Add Income Transaction
+      await addDoc(collection(db, 'financial_transactions'), {
+        type: 'income',
+        category: item.unpaidStatus === '착수금미납' ? '업무 수임료 (착수금)' : '업무 수임료 (잔금)',
+        amount: item.unpaid,
+        date: today,
+        paymentMethod: 'bank_transfer',
+        taskId: item.task.id,
+        taskSerialNumber: item.task.serialNumber || '',
+        taskContent: item.task.taskContent || '',
+        customerId: item.task.customerId || '',
+        customerName: item.task.customerName || '',
+        memo: `미수금관리 화면에서 빠른 수납 처리 (${item.unpaidStatus} 완납)`,
+        status: 'completed',
+        createdById: profile.uid,
+        createdByName: profile.displayName || '관리자',
+        createdAt: new Date().toISOString(),
+        isDeleted: false
+      });
+
+      // 2. Update Task Payment Status
+      await updateDoc(doc(db, 'tasks', item.task.id), {
+        isDownPaymentPaid: true,
+        downPaymentDate: item.task.downPaymentDate || today,
+        isBalancePaid: true,
+        balanceDate: item.task.balanceDate || today,
+        updatedAt: new Date().toISOString()
+      });
+
+      alert('수납 처리가 완료되었습니다.');
+    } catch (err) {
+      console.error('Error collecting receivable:', err);
+      alert('수납 처리 중 오류가 발생했습니다.');
+    }
+  };
+
+  return (
+    <div className="space-y-6">
+      {/* Top Header Card */}
+      <div className="bg-white dark:bg-neutral-900 p-6 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+          <div className="flex items-center gap-4">
+            <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shadow-sm">
+              <Coins size={26} />
+            </div>
+            <div>
+              <h1 className="text-2xl font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+                재무관리
+                <span className="text-xs px-2.5 py-1 bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 rounded-full font-bold">
+                  NAMU Finance
+                </span>
+              </h1>
+              <p className="text-xs sm:text-sm text-neutral-500 dark:text-neutral-400 mt-0.5">
+                수입, 지출, 미수금 현황을 통합 관리하고 실시간 정산 지표를 확인합니다.
+              </p>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              onClick={handleExportExcel}
+              className="flex items-center gap-2 px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors text-xs font-bold"
+              title="엑셀 다운로드"
+            >
+              <Download size={16} />
+              <span>엑셀 다운로드</span>
+            </button>
+            <button
+              onClick={() => handleOpenModal('income')}
+              className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl shadow-sm transition-all text-xs font-bold cursor-pointer"
+            >
+              <Plus size={16} />
+              <span>수입 등록</span>
+            </button>
+            <button
+              onClick={() => handleOpenModal('expense')}
+              className="flex items-center gap-2 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-sm transition-all text-xs font-bold cursor-pointer"
+            >
+              <Plus size={16} />
+              <span>지출 등록</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Sub Navigation Tabs */}
+        <div className="flex border-b border-neutral-100 dark:border-neutral-800 mt-6 overflow-x-auto gap-2">
+          {[
+            { id: 'income', label: '수입관리', icon: ArrowUpRight, count: transactions.filter(t => t.type === 'income').length, color: 'text-blue-600' },
+            { id: 'expense', label: '지출관리', icon: ArrowDownRight, count: transactions.filter(t => t.type === 'expense').length, color: 'text-rose-600' },
+            { id: 'receivables', label: '미수금관리', icon: AlertCircle, count: receivablesData.length, color: 'text-amber-600' },
+            { id: 'settlement', label: '정산현황', icon: TrendingUp, count: null, color: 'text-emerald-600' },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const isActive = currentTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                onClick={() => handleTabChange(tab.id as FinanceTab)}
+                className={cn(
+                  "flex items-center gap-2 py-3 px-4 text-sm font-bold border-b-2 transition-all shrink-0 cursor-pointer",
+                  isActive 
+                    ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-900/10 rounded-t-xl" 
+                    : "border-transparent text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-200"
+                )}
+              >
+                <Icon size={16} className={isActive ? tab.color : ""} />
+                <span>{tab.label}</span>
+                {tab.count !== null && (
+                  <span className={cn(
+                    "text-[10px] px-2 py-0.5 rounded-full font-bold",
+                    isActive ? "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300" : "bg-neutral-100 dark:bg-neutral-800 text-neutral-500"
+                  )}>
+                    {tab.count}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Summary KPI Cards */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        <div className="bg-white dark:bg-neutral-900 p-5 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-neutral-400 uppercase tracking-wider">조회기간 총 수입</p>
+            <p className="text-xl font-extrabold text-blue-600 dark:text-blue-400 mt-1">
+              {formatCurrency(settlementStats.inRangeIncome)}
+            </p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-blue-50 dark:bg-blue-900/30 text-blue-600 flex items-center justify-center">
+            <TrendingUp size={20} />
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-neutral-900 p-5 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-neutral-400 uppercase tracking-wider">조회기간 총 지출</p>
+            <p className="text-xl font-extrabold text-rose-600 dark:text-rose-400 mt-1">
+              {formatCurrency(settlementStats.inRangeExpense)}
+            </p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-rose-50 dark:bg-rose-900/30 text-rose-600 flex items-center justify-center">
+            <TrendingDown size={20} />
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-neutral-900 p-5 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-neutral-400 uppercase tracking-wider">당기 순이익</p>
+            <p className={cn(
+              "text-xl font-extrabold mt-1",
+              settlementStats.netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+            )}>
+              {formatCurrency(settlementStats.netProfit)}
+            </p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 flex items-center justify-center">
+            <DollarSign size={20} />
+          </div>
+        </div>
+
+        <div className="bg-white dark:bg-neutral-900 p-5 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex items-center justify-between">
+          <div>
+            <p className="text-xs font-bold text-neutral-400 uppercase tracking-wider">총 미수금 잔액</p>
+            <p className="text-xl font-extrabold text-amber-600 dark:text-amber-400 mt-1">
+              {formatCurrency(settlementStats.totalReceivables)}
+            </p>
+          </div>
+          <div className="w-10 h-10 rounded-xl bg-amber-50 dark:bg-amber-900/30 text-amber-600 flex items-center justify-center">
+            <AlertCircle size={20} />
+          </div>
+        </div>
+      </div>
+
+      {/* Filter Bar (Only for Income, Expense, Settlement) */}
+      <div className="bg-white dark:bg-neutral-900 p-4 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex flex-col md:flex-row items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-2 w-full md:w-auto">
+          <div className="flex items-center gap-1.5 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl text-xs font-bold">
+            <button
+              onClick={() => setDatePreset('thisMonth')}
+              className="px-2.5 py-1.5 rounded-lg hover:bg-white dark:hover:bg-neutral-700 transition-colors"
+            >
+              이번달
+            </button>
+            <button
+              onClick={() => setDatePreset('lastMonth')}
+              className="px-2.5 py-1.5 rounded-lg hover:bg-white dark:hover:bg-neutral-700 transition-colors"
+            >
+              지난달
+            </button>
+            <button
+              onClick={() => setDatePreset('thisQuarter')}
+              className="px-2.5 py-1.5 rounded-lg hover:bg-white dark:hover:bg-neutral-700 transition-colors"
+            >
+              분기
+            </button>
+            <button
+              onClick={() => setDatePreset('thisYear')}
+              className="px-2.5 py-1.5 rounded-lg hover:bg-white dark:hover:bg-neutral-700 transition-colors"
+            >
+              올해
+            </button>
+            <button
+              onClick={() => setDatePreset('all')}
+              className="px-2.5 py-1.5 rounded-lg hover:bg-white dark:hover:bg-neutral-700 transition-colors"
+            >
+              전체
+            </button>
+          </div>
+
+          <div className="flex items-center gap-1 text-xs">
+            <input
+              type="date"
+              value={startDate}
+              onChange={(e) => setStartDate(e.target.value)}
+              className="p-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
+            />
+            <span className="text-neutral-400">~</span>
+            <input
+              type="date"
+              value={endDate}
+              onChange={(e) => setEndDate(e.target.value)}
+              className="p-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
+            />
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2 w-full md:w-auto">
+          {(currentTab === 'income' || currentTab === 'expense') && (
+            <select
+              value={selectedCategory}
+              onChange={(e) => setSelectedCategory(e.target.value)}
+              className="p-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white font-medium"
+            >
+              <option value="all">전체 카테고리</option>
+              {(currentTab === 'income' ? DEFAULT_INCOME_CATEGORIES : DEFAULT_EXPENSE_CATEGORIES).map(cat => (
+                <option key={cat} value={cat}>{cat}</option>
+              ))}
+            </select>
+          )}
+
+          <div className="relative flex-1 md:w-64">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" size={16} />
+            <input
+              type="text"
+              placeholder="고객명, 업무명, 메모 검색..."
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              className="w-full pl-9 pr-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+            />
+            {searchTerm && (
+              <button 
+                onClick={() => setSearchTerm('')} 
+                className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600"
+              >
+                <X size={14} />
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* Tab 1: 수입관리 (Income) */}
+      {currentTab === 'income' && (
+        <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden">
+          <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+            <div>
+              <h3 className="text-lg font-bold dark:text-white">수입 내역</h3>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">총 {filteredTransactions.length}건의 수입이 조회되었습니다.</p>
+            </div>
+            <button
+              onClick={() => handleOpenModal('income')}
+              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
+            >
+              <Plus size={16} />
+              수입 추가
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
+                  <th className="py-3 px-4">거래일자</th>
+                  <th className="py-3 px-4">카테고리</th>
+                  <th className="py-3 px-4">고객 / 의뢰인</th>
+                  <th className="py-3 px-4">연동 업무</th>
+                  <th className="py-3 px-4">결제수단</th>
+                  <th className="py-3 px-4 text-right">금액</th>
+                  <th className="py-3 px-4">메모</th>
+                  <th className="py-3 px-4 text-center">관리</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                {filteredTransactions.map((tx) => (
+                  <tr key={tx.id} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                    <td className="py-3.5 px-4 font-mono font-medium text-neutral-700 dark:text-neutral-300">
+                      {tx.date}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <span className="px-2.5 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-lg font-bold text-[11px]">
+                        {tx.category}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white">
+                      {tx.customerName || '-'}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      {tx.taskId ? (
+                        <button
+                          onClick={() => onNavigateToTask && onNavigateToTask(tx.taskId!)}
+                          className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 font-medium"
+                        >
+                          <Briefcase size={13} />
+                          <span className="truncate max-w-[180px]">{tx.taskContent || '업무 바로가기'}</span>
+                        </button>
+                      ) : (
+                        <span className="text-neutral-400">-</span>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 text-neutral-600 dark:text-neutral-400">
+                      {tx.paymentMethod === 'bank_transfer' ? '계좌이체' : tx.paymentMethod === 'card' ? '신용카드' : tx.paymentMethod === 'cash' ? '현금' : '기타'}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-extrabold text-blue-600 dark:text-blue-400 font-mono text-sm">
+                      +{formatCurrency(tx.amount)}
+                    </td>
+                    <td className="py-3.5 px-4 text-neutral-500 dark:text-neutral-400 max-w-[200px] truncate">
+                      {tx.memo || '-'}
+                    </td>
+                    <td className="py-3.5 px-4 text-center">
+                      <div className="flex items-center justify-center gap-1">
+                        <button
+                          onClick={() => handleOpenModal('income', tx)}
+                          className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-400 hover:text-blue-600 transition-colors"
+                          title="수정"
+                        >
+                          <Edit2 size={14} />
+                        </button>
+                        <button
+                          onClick={() => {
+                            setDeleteTargetId(tx.id);
+                            setIsDeleteConfirmOpen(true);
+                          }}
+                          className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-neutral-400 hover:text-red-600 transition-colors"
+                          title="삭제"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {filteredTransactions.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-neutral-400">
+                      조회된 수입 내역이 없습니다.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 2: 지출관리 (Expense) */}
+      {currentTab === 'expense' && (
+        <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden">
+          <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+            <div>
+              <h3 className="text-lg font-bold dark:text-white">지출 내역</h3>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">총 {filteredTransactions.length}건의 지출이 조회되었습니다.</p>
+            </div>
+            <button
+              onClick={() => handleOpenModal('expense')}
+              className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
+            >
+              <Plus size={16} />
+              지출 추가
+            </button>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
+                  <th className="py-3 px-4">거래일자</th>
+                  <th className="py-3 px-4">카테고리</th>
+                  <th className="py-3 px-4">거래처 / 용도</th>
+                  <th className="py-3 px-4">연동 업무</th>
+                  <th className="py-3 px-4">결제수단</th>
+                  <th className="py-3 px-4 text-right">금액</th>
+                  <th className="py-3 px-4">메모</th>
+                  <th className="py-3 px-4 text-center">관리</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                {filteredTransactions.map((tx) => (
+                  <tr key={tx.id} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                    <td className="py-3.5 px-4 font-mono font-medium text-neutral-700 dark:text-neutral-300">
+                      {tx.date}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <span className="px-2.5 py-1 bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 rounded-lg font-bold text-[11px]">
+                        {tx.category}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white">
+                      {tx.customerName || '-'}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      {tx.taskId ? (
+                        <button
+                          onClick={() => onNavigateToTask && onNavigateToTask(tx.taskId!)}
+                          className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 font-medium"
+                        >
+                          <Briefcase size={13} />
+                          <span className="truncate max-w-[180px]">{tx.taskContent || '업무 바로가기'}</span>
+                        </button>
+                      ) : (
+                        <span className="text-neutral-400">-</span>
+                      )}
+                    </td>
+                    <td className="py-3.5 px-4 text-neutral-600 dark:text-neutral-400">
+                      {tx.paymentMethod === 'bank_transfer' ? '계좌이체' : tx.paymentMethod === 'card' ? '신용카드' : tx.paymentMethod === 'cash' ? '현금' : '기타'}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-extrabold text-rose-600 dark:text-rose-400 font-mono text-sm">
+                      -{formatCurrency(tx.amount)}
+                    </td>
+                    <td className="py-3.5 px-4 text-neutral-500 dark:text-neutral-400 max-w-[200px] truncate">
+                      {tx.memo || '-'}
+                    </td>
+                    <td className="py-3.5 px-4 text-center">
+                      <div className="flex items-center justify-center gap-1">
+                        <button
+                          onClick={() => handleOpenModal('expense', tx)}
+                          className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-400 hover:text-blue-600 transition-colors"
+                          title="수정"
+                        >
+                          <Edit2 size={14} />
+                        </button>
+                        <button
+                          onClick={() => {
+                            setDeleteTargetId(tx.id);
+                            setIsDeleteConfirmOpen(true);
+                          }}
+                          className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-neutral-400 hover:text-red-600 transition-colors"
+                          title="삭제"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+                {filteredTransactions.length === 0 && (
+                  <tr>
+                    <td colSpan={8} className="py-12 text-center text-neutral-400">
+                      조회된 지출 내역이 없습니다.
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 3: 미수금관리 (Receivables) */}
+      {currentTab === 'receivables' && (
+        <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden">
+          <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+            <div>
+              <h3 className="text-lg font-bold dark:text-white">미수금 현황</h3>
+              <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                수임료 미납 및 잔금 미결제 업무 {receivablesData.length}건
+              </p>
+            </div>
+            <div className="text-right">
+              <span className="text-xs text-neutral-400 block">총 미수금액</span>
+              <span className="text-lg font-extrabold text-amber-600 dark:text-amber-400">
+                {formatCurrency(receivablesData.reduce((acc, cur) => acc + cur.unpaid, 0))}
+              </span>
+            </div>
+          </div>
+
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
+                  <th className="py-3 px-4">일련번호</th>
+                  <th className="py-3 px-4">고객명</th>
+                  <th className="py-3 px-4">업무 내용</th>
+                  <th className="py-3 px-4 text-right">총 수임료</th>
+                  <th className="py-3 px-4 text-right">기납부액</th>
+                  <th className="py-3 px-4 text-right">미수금액</th>
+                  <th className="py-3 px-4 text-center">상태</th>
+                  <th className="py-3 px-4">담당 직원</th>
+                  <th className="py-3 px-4 text-center">수납처리</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                {receivablesData.map((item) => (
+                  <tr key={item.task.id} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                    <td className="py-3.5 px-4 font-mono font-medium text-neutral-500">
+                      {item.task.serialNumber || '-'}
+                    </td>
+                    <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white">
+                      {item.task.customerName || '-'}
+                    </td>
+                    <td className="py-3.5 px-4">
+                      <button
+                        onClick={() => onNavigateToTask && onNavigateToTask(item.task.id)}
+                        className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 font-medium"
+                      >
+                        <Briefcase size={13} />
+                        <span className="truncate max-w-[200px]">{item.task.taskContent || '업무 바로가기'}</span>
+                      </button>
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono font-bold text-neutral-700 dark:text-neutral-300">
+                      {formatCurrency(item.total)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono text-emerald-600 dark:text-emerald-400">
+                      {formatCurrency(item.paid)}
+                    </td>
+                    <td className="py-3.5 px-4 text-right font-mono font-extrabold text-amber-600 dark:text-amber-400 text-sm">
+                      {formatCurrency(item.unpaid)}
+                    </td>
+                    <td className="py-3.5 px-4 text-center">
+                      <span className={cn(
+                        "px-2 py-0.5 rounded-full font-bold text-[10px]",
+                        item.unpaidStatus === '전액미납' ? "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400" :
+                        "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                      )}>
+                        {item.unpaidStatus}
+                      </span>
+                    </td>
+                    <td className="py-3.5 px-4 text-neutral-500">
+                      {item.staffName}
+                    </td>
+                    <td className="py-3.5 px-4 text-center">
+                      <button
+                        onClick={() => handleCollectReceivable(item)}
+                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors shadow-sm cursor-pointer"
+                      >
+                        완납 수납
+                      </button>
+                    </td>
+                  </tr>
+                ))}
+                {receivablesData.length === 0 && (
+                  <tr>
+                    <td colSpan={9} className="py-12 text-center text-neutral-400">
+                      현재 미수금 내역이 없습니다. (모든 수임료가 완납되었습니다)
+                    </td>
+                  </tr>
+                )}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {/* Tab 4: 정산현황 (Settlement) */}
+      {currentTab === 'settlement' && (
+        <div className="space-y-6">
+          {/* Monthly Trend Table */}
+          <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden p-6">
+            <h3 className="text-lg font-bold dark:text-white mb-2">최근 6개월 수입/지출/순익 추이</h3>
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-6">월별 수지 분석 및 결산 데이터</p>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
+                    <th className="py-3 px-4">년월</th>
+                    <th className="py-3 px-4 text-right">총 수입</th>
+                    <th className="py-3 px-4 text-right">총 지출</th>
+                    <th className="py-3 px-4 text-right">순이익</th>
+                    <th className="py-3 px-4 text-right">수익률</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                  {settlementStats.monthlyData.map((m) => {
+                    const margin = m.income > 0 ? ((m.net / m.income) * 100).toFixed(1) : '0';
+                    return (
+                      <tr key={m.month} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                        <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white font-mono">
+                          {m.month}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold text-blue-600 dark:text-blue-400">
+                          {formatCurrency(m.income)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold text-rose-600 dark:text-rose-400">
+                          {formatCurrency(m.expense)}
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-extrabold text-sm">
+                          <span className={m.net >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}>
+                            {formatCurrency(m.net)}
+                          </span>
+                        </td>
+                        <td className="py-3.5 px-4 text-right font-mono font-bold text-neutral-500">
+                          {margin}%
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Category Breakdown Grid */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            {/* Income by Category */}
+            <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm p-6">
+              <h4 className="font-bold text-neutral-900 dark:text-white mb-4 flex items-center gap-2">
+                <div className="w-2.5 h-2.5 rounded-full bg-blue-600" />
+                카테고리별 수입 비중
+              </h4>
+              <div className="space-y-3">
+                {Object.entries(settlementStats.incomeByCategory).map(([cat, amt]) => {
+                  const pct = settlementStats.inRangeIncome > 0 ? ((amt / settlementStats.inRangeIncome) * 100).toFixed(1) : '0';
+                  return (
+                    <div key={cat} className="space-y-1">
+                      <div className="flex justify-between text-xs font-bold">
+                        <span className="text-neutral-700 dark:text-neutral-300">{cat}</span>
+                        <span className="text-blue-600 dark:text-blue-400">{formatCurrency(amt)} ({pct}%)</span>
+                      </div>
+                      <div className="w-full h-2 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
+                        <div className="h-full bg-blue-600 rounded-full" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+                {Object.keys(settlementStats.incomeByCategory).length === 0 && (
+                  <p className="text-center py-8 text-neutral-400 text-xs">수입 데이터가 없습니다.</p>
+                )}
+              </div>
+            </div>
+
+            {/* Expense by Category */}
+            <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm p-6">
+              <h4 className="font-bold text-neutral-900 dark:text-white mb-4 flex items-center gap-2">
+                <div className="w-2.5 h-2.5 rounded-full bg-rose-600" />
+                카테고리별 지출 비중
+              </h4>
+              <div className="space-y-3">
+                {Object.entries(settlementStats.expenseByCategory).map(([cat, amt]) => {
+                  const pct = settlementStats.inRangeExpense > 0 ? ((amt / settlementStats.inRangeExpense) * 100).toFixed(1) : '0';
+                  return (
+                    <div key={cat} className="space-y-1">
+                      <div className="flex justify-between text-xs font-bold">
+                        <span className="text-neutral-700 dark:text-neutral-300">{cat}</span>
+                        <span className="text-rose-600 dark:text-rose-400">{formatCurrency(amt)} ({pct}%)</span>
+                      </div>
+                      <div className="w-full h-2 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
+                        <div className="h-full bg-rose-600 rounded-full" style={{ width: `${pct}%` }} />
+                      </div>
+                    </div>
+                  );
+                })}
+                {Object.keys(settlementStats.expenseByCategory).length === 0 && (
+                  <p className="text-center py-8 text-neutral-400 text-xs">지출 데이터가 없습니다.</p>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Transaction Create / Edit Modal */}
+      <AnimatePresence>
+        {isModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800"
+            >
+              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div className={cn(
+                    "w-10 h-10 rounded-xl flex items-center justify-center font-bold text-white",
+                    formData.type === 'income' ? "bg-blue-600" : "bg-rose-600"
+                  )}>
+                    {formData.type === 'income' ? <ArrowUpRight size={20} /> : <ArrowDownRight size={20} />}
+                  </div>
+                  <div>
+                    <h3 className="text-lg font-bold dark:text-white">
+                      {editingTransaction ? `${formData.type === 'income' ? '수입' : '지출'} 수정` : `신규 ${formData.type === 'income' ? '수입' : '지출'} 등록`}
+                    </h3>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">금액 및 거래처 정보를 입력하세요.</p>
+                  </div>
+                </div>
+                <button
+                  onClick={() => setIsModalOpen(false)}
+                  className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400 cursor-pointer"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              <form onSubmit={handleSave} className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
+                {/* Type Selection */}
+                <div className="flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormData(prev => ({
+                        ...prev,
+                        type: 'income',
+                        category: DEFAULT_INCOME_CATEGORIES[0]
+                      }));
+                    }}
+                    className={cn(
+                      "flex-1 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer",
+                      formData.type === 'income' ? "bg-blue-600 text-white shadow-sm" : "text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+                    )}
+                  >
+                    수입 (Income)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFormData(prev => ({
+                        ...prev,
+                        type: 'expense',
+                        category: DEFAULT_EXPENSE_CATEGORIES[0]
+                      }));
+                    }}
+                    className={cn(
+                      "flex-1 py-2 rounded-lg text-xs font-bold transition-all cursor-pointer",
+                      formData.type === 'expense' ? "bg-rose-600 text-white shadow-sm" : "text-neutral-500 hover:text-neutral-900 dark:hover:text-white"
+                    )}
+                  >
+                    지출 (Expense)
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-2 gap-4">
+                  {/* Date */}
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-500 mb-1">거래일자 *</label>
+                    <input
+                      type="date"
+                      required
+                      value={formData.date}
+                      onChange={(e) => setFormData({ ...formData, date: e.target.value })}
+                      className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
+                    />
+                  </div>
+
+                  {/* Category */}
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-500 mb-1">카테고리 *</label>
+                    <select
+                      value={formData.category}
+                      onChange={(e) => setFormData({ ...formData, category: e.target.value })}
+                      className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white font-medium"
+                    >
+                      {(formData.type === 'income' ? DEFAULT_INCOME_CATEGORIES : DEFAULT_EXPENSE_CATEGORIES).map(cat => (
+                        <option key={cat} value={cat}>{cat}</option>
+                      ))}
+                    </select>
+                  </div>
+                </div>
+
+                {/* Amount */}
+                <div>
+                  <label className="block text-xs font-bold text-neutral-500 mb-1">금액 (원) *</label>
+                  <div className="relative">
+                    <input
+                      type="number"
+                      required
+                      min={1}
+                      step={1000}
+                      value={formData.amount || ''}
+                      onChange={(e) => setFormData({ ...formData, amount: Number(e.target.value) })}
+                      placeholder="0"
+                      className="w-full p-3 pl-8 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm font-extrabold text-neutral-900 dark:text-white"
+                    />
+                    <span className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 font-bold">₩</span>
+                  </div>
+                  {formData.amount > 0 && (
+                    <p className="text-[11px] text-blue-600 dark:text-blue-400 font-bold mt-1 text-right">
+                      {formatCurrency(formData.amount)}
+                    </p>
+                  )}
+                </div>
+
+                {/* Optional Task Linking */}
+                <div className="p-4 bg-neutral-50 dark:bg-neutral-800/40 rounded-2xl border border-neutral-100 dark:border-neutral-800 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
+                      <Briefcase size={14} className="text-blue-600" />
+                      업무 연동 (선택사항)
+                    </label>
+                    {formData.taskId && (
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTask('')}
+                        className="text-[10px] text-red-500 hover:underline"
+                      >
+                        연동 해제
+                      </button>
+                    )}
+                  </div>
+
+                  <select
+                    value={formData.taskId}
+                    onChange={(e) => handleSelectTask(e.target.value)}
+                    className="w-full p-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
+                  >
+                    <option value="">연동할 업무를 선택하세요</option>
+                    {tasks.map(t => (
+                      <option key={t.id} value={t.id}>
+                        [{t.serialNumber || '번호없음'}] {t.customerName} - {t.taskContent || '업무'} (총 {formatCurrency(t.totalFee || 0)})
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Customer / Payee Name */}
+                <div>
+                  <label className="block text-xs font-bold text-neutral-500 mb-1">
+                    {formData.type === 'income' ? '고객 / 입금자명' : '거래처 / 사용처'}
+                  </label>
+                  <input
+                    type="text"
+                    value={formData.customerName}
+                    onChange={(e) => setFormData({ ...formData, customerName: e.target.value })}
+                    placeholder={formData.type === 'income' ? '예: 홍길동, (주)나무' : '예: 다이소, 출입국관리사무소, 교보문고'}
+                    className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
+                  />
+                </div>
+
+                {/* Payment Method & Bank Account */}
+                <div className="grid grid-cols-2 gap-4">
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-500 mb-1">결제수단</label>
+                    <select
+                      value={formData.paymentMethod}
+                      onChange={(e) => setFormData({ ...formData, paymentMethod: e.target.value as any })}
+                      className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
+                    >
+                      <option value="bank_transfer">계좌이체</option>
+                      <option value="card">신용/체크카드</option>
+                      <option value="cash">현금</option>
+                      <option value="other">기타</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-500 mb-1">계좌 / 카드정보</label>
+                    <input
+                      type="text"
+                      value={formData.bankAccount}
+                      onChange={(e) => setFormData({ ...formData, bankAccount: e.target.value })}
+                      placeholder="예: 신한은행, 법인카드"
+                      className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
+                    />
+                  </div>
+                </div>
+
+                {/* Memo */}
+                <div>
+                  <label className="block text-xs font-bold text-neutral-500 mb-1">메모 / 비고</label>
+                  <textarea
+                    rows={2}
+                    value={formData.memo}
+                    onChange={(e) => setFormData({ ...formData, memo: e.target.value })}
+                    placeholder="상세 내역이나 특이사항을 적어주세요."
+                    className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
+                  />
+                </div>
+
+                {/* Actions */}
+                <div className="pt-4 flex gap-3">
+                  <button
+                    type="button"
+                    onClick={() => setIsModalOpen(false)}
+                    className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-3.5 rounded-xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors text-xs"
+                  >
+                    취소
+                  </button>
+                  <button
+                    type="submit"
+                    className={cn(
+                      "flex-1 text-white font-bold py-3.5 rounded-xl transition-all shadow-md flex items-center justify-center gap-2 text-xs",
+                      formData.type === 'income' ? "bg-blue-600 hover:bg-blue-700 shadow-blue-200 dark:shadow-none" : "bg-rose-600 hover:bg-rose-700 shadow-rose-200 dark:shadow-none"
+                    )}
+                  >
+                    <Save size={16} />
+                    저장하기
+                  </button>
+                </div>
+              </form>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Delete Confirmation Modal */}
+      <AnimatePresence>
+        {isDeleteConfirmOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-sm rounded-3xl p-6 shadow-2xl border border-neutral-200 dark:border-neutral-800 text-center space-y-4"
+            >
+              <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-900/30 text-red-600 flex items-center justify-center mx-auto">
+                <Trash2 size={24} />
+              </div>
+              <div>
+                <h4 className="font-bold text-lg dark:text-white">거래 내역 삭제</h4>
+                <p className="text-xs text-neutral-500 mt-1">이 거래 내역을 삭제하시겠습니까? 삭제된 내역은 정산에서 제외됩니다.</p>
+              </div>
+              <div className="flex gap-2 pt-2">
+                <button
+                  onClick={() => setIsDeleteConfirmOpen(false)}
+                  className="flex-1 py-2.5 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold rounded-xl text-xs"
+                >
+                  취소
+                </button>
+                <button
+                  onClick={handleDelete}
+                  className="flex-1 py-2.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-xl text-xs shadow-md"
+                >
+                  삭제하기
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
+}

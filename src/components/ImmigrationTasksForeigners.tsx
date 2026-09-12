@@ -182,7 +182,7 @@ interface JobSeeker {
   balance?: number;
   balanceDate?: string;
   isBalancePaid?: boolean;
-  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; }[];
+  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE'; paymentMethod?: string; memo?: string; }[];
 
   createdAt: any;
 }
@@ -408,7 +408,7 @@ export default function ImmigrationTasksForeigners() {
     balance: 0,
     balanceDate: '',
     isBalancePaid: false,
-    itemizedFees: [] as { id: string; label: string; amount: number; isPaid?: boolean; date?: string; }[],
+    itemizedFees: [] as { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE'; paymentMethod?: string; memo?: string; }[],
   };
 
   type PostcodeTarget =
@@ -1479,7 +1479,7 @@ export default function ImmigrationTasksForeigners() {
         alert('구직 외국인 정보 및 파일이 성공적으로 저장/업데이트되었습니다.');
       } else {
         if (hasCurrentVisa && hasDesiredVisa) {
-          alert(`구직 외국인이 등록되었습니다.\n고객카드, 전용 Drive 폴더, 첨부파일 및 '체류자격 변경허가' & '근무처 추가·변경' 업무가 자동 연동되었습니다.`);
+          alert(`구직 외국인이 등록되었습니다.\n고객카드, 전용 Drive 폴더, 첨부파일 및 주업무 '체류자격 변경허가' (추가업무 '근무처 추가·변경') 업무가 자동 연동되었습니다.`);
         } else if (hasCurrentVisa) {
           alert(`구직 외국인이 등록되었습니다.\n고객카드, 전용 Drive 폴더, 첨부파일 및 '근무처 추가·변경' 업무가 자동 연동되었습니다.`);
         } else {

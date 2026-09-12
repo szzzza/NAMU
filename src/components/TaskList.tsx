@@ -4121,6 +4121,26 @@ export default function TaskList({
     }
   };
 
+  const addReceivableFee = () => {
+    const newItem = {
+      id: crypto.randomUUID(),
+      label: "미수금",
+      amount: 0,
+      isPaid: false,
+      date: "",
+      feeType: "RECEIVABLE" as const,
+    };
+    const currentItemized = [...(formData.itemizedFees || []), newItem];
+    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+    const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
+
+    setFormData({
+      ...formData,
+      itemizedFees: currentItemized,
+      balance: balanceVal,
+    });
+  };
+
   const addItemizedFee = () => {
     const newItem = {
       id: crypto.randomUUID(),
@@ -4128,6 +4148,7 @@ export default function TaskList({
       amount: 0,
       isPaid: false,
       date: "",
+      feeType: "INCOME" as const,
     };
     const currentItemized = [...(formData.itemizedFees || []), newItem];
     const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
@@ -4152,7 +4173,7 @@ export default function TaskList({
     });
   };
 
-  const updateItemizedFeeItem = (id: string, updates: Partial<{ label: string; amount: number; isPaid: boolean; date: string }>) => {
+  const updateItemizedFeeItem = (id: string, updates: Partial<{ label: string; amount: number; isPaid: boolean; date: string; feeType?: string }>) => {
     const currentItemized = (formData.itemizedFees || []).map((item) => {
       if (item.id === id) {
         const updated = { ...item, ...updates };
@@ -9210,6 +9231,13 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   <>
                                     <button
                                       type="button"
+                                      onClick={addReceivableFee}
+                                      className="text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-red-200 dark:border-red-900/40 transition-all shadow-sm"
+                                    >
+                                      <Plus size={14} /> 미수금
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={addItemizedFee}
                                       className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
                                     >
@@ -9225,13 +9253,22 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   </>
                                 )
                               ) : (
-                                <button
-                                  type="button"
-                                  onClick={addItemizedFee}
-                                  className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
-                                >
-                                  <Plus size={14} /> 항목 추가
-                                </button>
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={addReceivableFee}
+                                    className="text-xs font-bold text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-red-200 dark:border-red-900/40 transition-all shadow-sm"
+                                  >
+                                    <Plus size={14} /> 미수금
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={addItemizedFee}
+                                    className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
+                                  >
+                                    <Plus size={14} /> 항목 추가
+                                  </button>
+                                </>
                               )}
                             </div>
                           )}
@@ -9357,93 +9394,102 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           </div>
 
                           {/* Row: 항목별 금액 (itemizedFees) */}
-                          {formData.itemizedFees?.map((item, feeIdx) => (
-                            <div key={item.id ? `${item.id}-${feeIdx}` : `fee-${feeIdx}`} className="space-y-4">
-                              <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
-                              <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 relative group">
-                                <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
-                                  <div className="h-2 w-2 rounded-full bg-amber-500" />
-                                  <div className="flex-1 flex items-center gap-1.5 min-w-0">
-                                    <input
-                                      type="text"
-                                      disabled={!canEditFee}
-                                      placeholder="항목명 (예: 중도금, 인지대)"
-                                      className="text-sm font-bold text-amber-700 dark:text-amber-400 bg-transparent border-b border-neutral-200 dark:border-neutral-700 focus:border-blue-500 outline-none pb-0.5 w-full placeholder:text-neutral-400 dark:placeholder:text-neutral-600"
-                                      value={item.label || ""}
-                                      onChange={(e) =>
-                                        updateItemizedFeeItem(item.id, {
-                                          label: e.target.value,
-                                        })
-                                      }
-                                    />
-                                  </div>
-                                </div>
-
-                                <div className="flex-1 max-w-md">
-                                  <div className="relative">
-                                    <input
-                                      type="text"
-                                      disabled={!canEditFee}
-                                      className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70"
-                                      value={formatWithCommas(item.amount)}
-                                      onFocus={(e) => e.target.select()}
-                                      onChange={(e) => {
-                                        const val = parseCommas(e.target.value);
-                                        if (isNaN(val)) return;
-                                        updateItemizedFeeItem(item.id, { amount: val });
-                                      }}
-                                      placeholder="0"
-                                    />
-                                    <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
-                                      원
-                                    </span>
-                                  </div>
-                                  <p className="text-[10px] text-amber-600 dark:text-amber-400 font-bold mt-1 pl-1">
-                                    {numberToKorean(item.amount || 0)}
-                                  </p>
-                                </div>
-
-                                {/* Divider */}
-                                <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
-
-                                {/* Right slot - DatePicker & Delete button */}
-                                <div className="flex-1 max-w-xs flex items-center gap-2">
-                                  <div className="relative flex-1">
-                                    <DatePicker
-                                      selected={parseDate(item.date)}
-                                      onChange={(date) => {
-                                        const dateStr = date ? format(date, "yyyy-MM-dd") : "";
-                                        updateItemizedFeeItem(item.id, {
-                                          date: dateStr,
-                                        });
-                                      }}
-                                      dateFormat="yyyy-MM-dd"
-                                      locale="ko"
-                                      disabled={!canEditFee}
-                                      className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white"
-                                      placeholderText="입금일자 선택"
-                                    />
-                                    {item.date && (
-                                      <CheckCircle2
-                                        size={14}
-                                        className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                          {formData.itemizedFees?.map((item, feeIdx) => {
+                            const isReceivable = item.feeType === 'RECEIVABLE';
+                            return (
+                              <div key={item.id ? `${item.id}-${feeIdx}` : `fee-${feeIdx}`} className="space-y-4">
+                                <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
+                                <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 relative group">
+                                  <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
+                                    <div className={`h-2 w-2 rounded-full ${isReceivable ? 'bg-red-500' : 'bg-amber-500'}`} />
+                                    <div className="flex-1 flex items-center gap-1.5 min-w-0">
+                                      <input
+                                        type="text"
+                                        disabled={!canEditFee}
+                                        placeholder={isReceivable ? "미수금 항목명" : "항목명 (예: 중도금, 인지대)"}
+                                        className={`text-sm font-bold bg-transparent border-b border-neutral-200 dark:border-neutral-700 outline-none pb-0.5 w-full placeholder:text-neutral-400 dark:placeholder:text-neutral-600 ${
+                                          isReceivable
+                                            ? 'text-red-700 dark:text-red-400 focus:border-red-500'
+                                            : 'text-amber-700 dark:text-amber-400 focus:border-blue-500'
+                                        }`}
+                                        value={item.label || ""}
+                                        onChange={(e) =>
+                                          updateItemizedFeeItem(item.id, {
+                                            label: e.target.value,
+                                          })
+                                        }
                                       />
+                                    </div>
+                                  </div>
+
+                                  <div className="flex-1 max-w-md">
+                                    <div className="relative">
+                                      <input
+                                        type="text"
+                                        disabled={!canEditFee}
+                                        className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70"
+                                        value={formatWithCommas(item.amount)}
+                                        onFocus={(e) => e.target.select()}
+                                        onChange={(e) => {
+                                          const val = parseCommas(e.target.value);
+                                          if (isNaN(val)) return;
+                                          updateItemizedFeeItem(item.id, { amount: val });
+                                        }}
+                                        placeholder="0"
+                                      />
+                                      <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 text-sm font-bold">
+                                        원
+                                      </span>
+                                    </div>
+                                    <p className={`text-[10px] font-bold mt-1 pl-1 ${
+                                      isReceivable ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'
+                                    }`}>
+                                      {numberToKorean(item.amount || 0)}
+                                    </p>
+                                  </div>
+
+                                  {/* Divider */}
+                                  <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
+
+                                  {/* Right slot - DatePicker & Delete button */}
+                                  <div className="flex-1 max-w-xs flex items-center gap-2">
+                                    <div className="relative flex-1">
+                                      <DatePicker
+                                        selected={parseDate(item.date)}
+                                        onChange={(date) => {
+                                          const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                                          updateItemizedFeeItem(item.id, {
+                                            date: dateStr,
+                                          });
+                                        }}
+                                        dateFormat="yyyy-MM-dd"
+                                        locale="ko"
+                                        disabled={!canEditFee}
+                                        className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white"
+                                        placeholderText="입금일자 선택"
+                                      />
+                                      {item.date && (
+                                        <CheckCircle2
+                                          size={14}
+                                          className="absolute right-3 top-1/2 -translate-y-1/2 text-green-500"
+                                        />
+                                      )}
+                                    </div>
+                                    {canEditFee && (
+                                      <button
+                                        type="button"
+                                        onClick={() => removeItemizedFee(item.id)}
+                                        className="text-neutral-400 hover:text-red-500 p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all shrink-0"
+                                        title="항목 삭제"
+                                      >
+                                        <Trash2 size={16} />
+                                      </button>
                                     )}
                                   </div>
-                                  {canEditFee && (
-                                    <button
-                                      type="button"
-                                      onClick={() => removeItemizedFee(item.id)}
-                                      className="text-neutral-400 hover:text-red-500 p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all shrink-0"
-                                      title="항목 삭제"
-                                    >
-                                      <Trash2 size={16} />
-                                    </button>
-                                  )}
                                 </div>
                               </div>
-                            </div>
-                          ))}
+                            );
+                          })}
 
                           <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
 
