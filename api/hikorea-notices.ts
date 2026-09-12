@@ -1,7 +1,85 @@
 import type { IncomingMessage, ServerResponse } from "http";
+import path from "path";
+import fs from "fs";
 import axios from "axios";
 import * as cheerio from "cheerio";
-import { getAdminDb } from "../server/firebaseAdmin.ts";
+
+let cachedAdminDb: any = null;
+
+async function getLocalAdminDb() {
+  if (cachedAdminDb) return cachedAdminDb;
+  try {
+    const adminApp = await import("firebase-admin/app");
+    const adminFirestore = await import("firebase-admin/firestore");
+
+    let app: any = null;
+    if (adminApp.getApps().length) {
+      app = adminApp.getApps()[0];
+    } else {
+      let config: any = {};
+      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+      if (fs.existsSync(configPath)) {
+        try {
+          config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+        } catch {}
+      }
+
+      const saKeyEnv =
+        process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
+        process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
+      const saPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      const localSaPath = path.join(process.cwd(), "service-account.json");
+      const backendProjectId = process.env.FIREBASE_PROJECT_ID || config?.projectId;
+
+      if (saKeyEnv) {
+        const serviceAccount = JSON.parse(saKeyEnv.trim());
+        app = adminApp.initializeApp({
+          credential: adminApp.cert(serviceAccount),
+          projectId: backendProjectId || serviceAccount.project_id,
+        });
+      } else if (saPath && fs.existsSync(saPath)) {
+        const serviceAccount = JSON.parse(fs.readFileSync(saPath, "utf8"));
+        app = adminApp.initializeApp({
+          credential: adminApp.cert(serviceAccount),
+          projectId: backendProjectId || serviceAccount.project_id,
+        });
+      } else if (fs.existsSync(localSaPath)) {
+        const serviceAccount = JSON.parse(fs.readFileSync(localSaPath, "utf8"));
+        app = adminApp.initializeApp({
+          credential: adminApp.cert(serviceAccount),
+          projectId: backendProjectId || serviceAccount.project_id,
+        });
+      } else if (backendProjectId) {
+        app = adminApp.initializeApp({
+          projectId: backendProjectId,
+          storageBucket: config?.storageBucket,
+        });
+      } else {
+        app = adminApp.initializeApp();
+      }
+    }
+
+    if (!app) return null;
+
+    let config: any = {};
+    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+    if (fs.existsSync(configPath)) {
+      try {
+        config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      } catch {}
+    }
+    const backendDbId = process.env.FIREBASE_DATABASE_ID || config?.firestoreDatabaseId;
+    if (backendDbId) {
+      cachedAdminDb = adminFirestore.getFirestore(app, backendDbId);
+    } else {
+      cachedAdminDb = adminFirestore.getFirestore(app);
+    }
+    return cachedAdminDb;
+  } catch (err) {
+    console.warn("[HiKorea API] Firebase Admin DB init warning:", err);
+    return null;
+  }
+}
 
 interface HiKoreaNotice {
   isNotice: boolean;
@@ -57,7 +135,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   let adminDb: any = null;
   try {
-    adminDb = getAdminDb();
+    adminDb = await getLocalAdminDb();
   } catch (err: any) {
     console.warn("[HiKorea API] Firebase Admin DB not available, proceeding with direct fetch:", err.message);
   }
