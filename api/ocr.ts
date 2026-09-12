@@ -1,4 +1,4 @@
-import { GEMINI_OCR_MODEL } from "../server/ocrConfig.ts";
+const GEMINI_OCR_MODEL = "gemini-3.5-flash-lite";
 
 const CHECKLIST_PROMPT_KEYS = `{
   "fillDate": "작성일자 (예: 2026.08.12)",
