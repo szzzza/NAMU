@@ -1,6 +1,231 @@
 import type { IncomingMessage, ServerResponse } from "http";
-import { getAdminDb } from "../server/firebaseAdmin.ts";
-import { buildCustomerFolderName, buildJobSeekerFolderName } from "../server/driveFolderNameUtils.ts";
+import path from "path";
+import fs from "fs";
+
+export interface CustomerFolderInputData {
+  name?: string;
+  customerName?: string;
+  nameKor?: string;
+  koreanName?: string;
+  nameKo?: string;
+  nameEng?: string;
+  englishName?: string;
+  nameEn?: string;
+  passportName?: string;
+  contact?: string;
+  phone?: string;
+  phoneNumber?: string;
+  tel?: string;
+  mobile?: string;
+  [key: string]: any;
+}
+
+export function normalizeContactNumber(contact?: string): string {
+  if (!contact) return "";
+  let cleaned = contact.trim();
+  cleaned = cleaned.replace(/^\+?82[- ]?/, "0");
+  cleaned = cleaned.replace(/\D/g, "");
+  if (cleaned.startsWith("10") && cleaned.length === 10) {
+    cleaned = "0" + cleaned;
+  }
+  return cleaned;
+}
+
+export function parseCustomerNameAndContact(data: CustomerFolderInputData) {
+  let eng = (
+    data.nameEng ||
+    data.englishName ||
+    data.nameEn ||
+    data.passportName ||
+    ""
+  ).trim();
+
+  let kor = (
+    data.nameKor ||
+    data.koreanName ||
+    data.nameKo ||
+    ""
+  ).trim();
+
+  const rawContact = (
+    data.contact ||
+    data.phone ||
+    data.phoneNumber ||
+    data.tel ||
+    data.mobile ||
+    ""
+  ).trim();
+
+  const normalizedContact = normalizeContactNumber(rawContact);
+  const fallbackName = (data.name || data.customerName || "").trim();
+
+  if (fallbackName) {
+    const parenMatch = fallbackName.match(
+      /^(.*?)\s*[\(\[\{（〔]([^\)\]\}）〕]+)[\)\]\}）〕]\s*(.*)$/
+    );
+    if (parenMatch) {
+      const part1 = (parenMatch[1] + " " + parenMatch[3]).trim();
+      const part2 = parenMatch[2].trim();
+
+      const isPart1Kor = /[가-힣]/.test(part1);
+      const isPart2Kor = /[가-힣]/.test(part2);
+      const isPart1Eng = /[a-zA-Z]/.test(part1);
+      const isPart2Eng = /[a-zA-Z]/.test(part2);
+
+      if (isPart1Eng && isPart2Kor) {
+        if (!eng) eng = part1;
+        if (!kor) kor = part2;
+      } else if (isPart2Eng && isPart1Kor) {
+        if (!eng) eng = part2;
+        if (!kor) kor = part1;
+      } else {
+        if (!eng && isPart1Eng) eng = part1;
+        if (!kor && isPart2Kor) kor = part2;
+        if (!eng && isPart2Eng) eng = part2;
+        if (!kor && isPart1Kor) kor = part1;
+      }
+    } else if (fallbackName.includes("_")) {
+      const parts = fallbackName.split("_").map((p) => p.trim());
+      parts.forEach((p) => {
+        if (/[a-zA-Z]/.test(p) && !eng) eng = p;
+        else if (/[가-힣]/.test(p) && !kor) kor = p;
+      });
+    } else {
+      const isKor = /[가-힣]/.test(fallbackName);
+      const isEng = /[a-zA-Z]/.test(fallbackName);
+      if (isKor && !kor) {
+        kor = fallbackName;
+      } else if (isEng && !eng) {
+        eng = fallbackName;
+      }
+    }
+  }
+
+  if (eng && /[가-힣]/.test(eng) && !kor) {
+    kor = eng;
+    eng = "";
+  }
+  if (kor && /[a-zA-Z]/.test(kor) && !eng) {
+    eng = kor;
+    kor = "";
+  }
+
+  return {
+    eng: eng.trim(),
+    kor: kor.trim(),
+    contact: normalizedContact,
+  };
+}
+
+export function buildCustomerFolderName(data: CustomerFolderInputData): string {
+  const { eng, kor, contact } = parseCustomerNameAndContact(data);
+
+  if (eng && kor) {
+    return `${eng}_${kor}`;
+  }
+  if (kor) {
+    return kor;
+  }
+  if (eng) {
+    return eng;
+  }
+  if (contact) {
+    return contact;
+  }
+
+  return "고객";
+}
+
+export function buildJobSeekerFolderName(
+  managementNo: string,
+  data: CustomerFolderInputData
+): string {
+  const { eng, kor, contact } = parseCustomerNameAndContact(data);
+  const cleanMgmtNo = (managementNo || "").trim();
+  const repName = eng || kor || contact || "구직자";
+
+  if (cleanMgmtNo) {
+    return `${cleanMgmtNo}_${repName}`;
+  }
+  return repName;
+}
+
+let cachedAdminDb: any = null;
+
+async function getLocalAdminDb() {
+  if (cachedAdminDb) return cachedAdminDb;
+  try {
+    const adminApp = await import("firebase-admin/app");
+    const adminFirestore = await import("firebase-admin/firestore");
+
+    let app: any = null;
+    if (adminApp.getApps().length) {
+      app = adminApp.getApps()[0];
+    } else {
+      let config: any = {};
+      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+      if (fs.existsSync(configPath)) {
+        try {
+          config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+        } catch {}
+      }
+
+      const saKeyEnv =
+        process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
+        process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
+      const saPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      const localSaPath = path.join(process.cwd(), "service-account.json");
+      const backendProjectId = process.env.FIREBASE_PROJECT_ID || config?.projectId;
+
+      if (saKeyEnv) {
+        const serviceAccount = JSON.parse(saKeyEnv.trim());
+        app = adminApp.initializeApp({
+          credential: adminApp.cert(serviceAccount),
+          projectId: backendProjectId || serviceAccount.project_id,
+        });
+      } else if (saPath && fs.existsSync(saPath)) {
+        const serviceAccount = JSON.parse(fs.readFileSync(saPath, "utf8"));
+        app = adminApp.initializeApp({
+          credential: adminApp.cert(serviceAccount),
+          projectId: backendProjectId || serviceAccount.project_id,
+        });
+      } else if (fs.existsSync(localSaPath)) {
+        const serviceAccount = JSON.parse(fs.readFileSync(localSaPath, "utf8"));
+        app = adminApp.initializeApp({
+          credential: adminApp.cert(serviceAccount),
+          projectId: backendProjectId || serviceAccount.project_id,
+        });
+      } else if (backendProjectId) {
+        app = adminApp.initializeApp({
+          projectId: backendProjectId,
+          storageBucket: config?.storageBucket,
+        });
+      } else {
+        app = adminApp.initializeApp();
+      }
+    }
+
+    if (!app) return null;
+
+    let config: any = {};
+    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+    if (fs.existsSync(configPath)) {
+      try {
+        config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      } catch {}
+    }
+    const backendDbId = process.env.FIREBASE_DATABASE_ID || config?.firestoreDatabaseId;
+    if (backendDbId) {
+      cachedAdminDb = adminFirestore.getFirestore(app, backendDbId);
+    } else {
+      cachedAdminDb = adminFirestore.getFirestore(app);
+    }
+    return cachedAdminDb;
+  } catch (err) {
+    console.warn("[ensure-folder] Firebase Admin init skipped or failed:", err);
+    return null;
+  }
+}
 
 const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
@@ -156,7 +381,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     let db: any = null;
     try {
-      db = getAdminDb();
+      db = await getLocalAdminDb();
     } catch (e) {
       console.warn("[ensure-folder] Firebase Admin not initialized:", e);
     }
