@@ -1586,9 +1586,13 @@ export default function ImmigrationTasksForeigners() {
       }
       (formData as any).photoUrl = initialPhotoUrl;
 
+      const rawName = (formData.name || '').trim();
+      const rawNameKor = (formData.nameKor || '').trim();
+      const validName = rawName || rawNameKor;
+
       const customerPayload = mergeCustomerPayload(existingCustomerData, {
-        name: formData.name.trim(),
-        nameKor: (formData.nameKor || '').trim(),
+        name: validName || rawName,
+        nameKor: rawNameKor,
         type: 'foreigner' as const,
         registrationNumber: formData.registrationNumber || '',
         visaType: formData.visaType || '',
@@ -1610,13 +1614,15 @@ export default function ImmigrationTasksForeigners() {
         // 기존 고객카드 업데이트 (중복 생성 없이 정보 보강)
         const customerRef = doc(db, 'customers', finalCustomerId);
         await updateDoc(customerRef, customerPayload);
-      } else {
-        // 신규 고객카드 생성 (중복이 없을 때만)
+      } else if (validName) {
+        // 신규 고객카드 생성 (성명이 존재하고 중복이 없을 때만)
         const newCustRef = await addDoc(collection(db, 'customers'), {
           ...customerPayload,
           createdAt: new Date().toISOString()
         });
         finalCustomerId = newCustRef.id;
+      } else {
+        console.warn('[ImmigrationTasksForeigners] 구직자 성명이 비어 있어 customers 신규 생성을 차단했습니다.');
       }
 
       // 2. 구직자 관리번호 발급 (신규 등록 시 Firestore Transaction 원자적 증가)

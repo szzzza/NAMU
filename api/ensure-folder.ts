@@ -161,12 +161,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // 2. Fetch customer from Firestore if exists
     let existingDriveFolderId: string | null = null;
+    let customerDocExists = false;
     let cData: any = {};
     if (db) {
       try {
         const docRef = db.collection("customers").doc(customerId);
         const docSnap = await docRef.get();
         if (docSnap.exists) {
+          customerDocExists = true;
           cData = docSnap.data() || {};
           existingDriveFolderId = cData.driveFolderId || null;
         }
@@ -206,14 +208,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         customerFolder = folder.data.id!;
       }
 
-      if (db && customerFolder) {
+      // customers 문서가 실제로 Firestore에 존재하는 경우에만 driveFolderId를 update.
+      // 문서가 없으면 빈 고객 문서를 신규 생성하지 않고 Drive 폴더 결과만 반환.
+      if (db && customerFolder && customerDocExists) {
         try {
-          await db.collection("customers").doc(customerId).set(
-            { driveFolderId: customerFolder },
-            { merge: true }
-          );
+          await db.collection("customers").doc(customerId).update({
+            driveFolderId: customerFolder,
+          });
         } catch (dbErr) {
-          console.error("[ensure-folder] Failed to save customer driveFolderId:", dbErr);
+          console.error("[ensure-folder] Failed to update customer driveFolderId:", dbErr);
         }
       }
     }

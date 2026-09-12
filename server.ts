@@ -1420,6 +1420,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       // Check Firestore to see if customer already has a driveFolderId or name
       const db = getAdminDb();
       let existingDriveFolderId = null;
+      let customerDocExists = false;
       let cData: any = {};
 
       if (db) {
@@ -1427,6 +1428,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
           const docRef = db.collection("customers").doc(customerId);
           const docSnap = await docRef.get();
           if (docSnap.exists) {
+            customerDocExists = true;
             cData = docSnap.data() || {};
             existingDriveFolderId = cData.driveFolderId || null;
           }
@@ -1467,12 +1469,12 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
           customerFolder = folder.data.id!;
         }
 
-        // Save it to Firestore
-        if (db && customerFolder) {
+        // Save it to Firestore only if customer document exists
+        if (db && customerFolder && customerDocExists) {
           try {
-            await db.collection("customers").doc(customerId).set({
+            await db.collection("customers").doc(customerId).update({
               driveFolderId: customerFolder
-            }, { merge: true });
+            });
           } catch (dbErr) {
             console.error("Failed to save driveFolderId to Firestore:", dbErr);
           }
@@ -1527,6 +1529,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       // 1. Fetch customer from Firestore using customerId to get verified customer data and driveFolderId
       let customerDriveFolderId: string | null = null;
+      let customerDocExists = false;
       let custData: any = {};
 
       if (db) {
@@ -1534,6 +1537,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
           const custDocRef = db.collection("customers").doc(customerId);
           const custDocSnap = await custDocRef.get();
           if (custDocSnap.exists) {
+            customerDocExists = true;
             custData = custDocSnap.data() || {};
             customerDriveFolderId = custData.driveFolderId || null;
           }
@@ -1587,12 +1591,12 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
           customerDriveFolderId = newCustFolder.data.id!;
         }
 
-        // Save customer driveFolderId to Firestore
-        if (db && customerDriveFolderId) {
+        // Save customer driveFolderId to Firestore only if customer document exists
+        if (db && customerDriveFolderId && customerDocExists) {
           try {
-            await db.collection("customers").doc(customerId).set({
+            await db.collection("customers").doc(customerId).update({
               driveFolderId: customerDriveFolderId,
-            }, { merge: true });
+            });
           } catch (dbErr) {
             console.error("Failed to update customer driveFolderId:", dbErr);
           }
@@ -1681,6 +1685,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       // 1. Fetch customer from Firestore using customerId to get verified customer data and driveFolderId
       let customerDriveFolderId: string | null = null;
+      let customerDocExists = false;
       let custData: any = {};
 
       if (db) {
@@ -1688,6 +1693,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
           const custDocRef = db.collection("customers").doc(customerId);
           const custDocSnap = await custDocRef.get();
           if (custDocSnap.exists) {
+            customerDocExists = true;
             custData = custDocSnap.data() || {};
             customerDriveFolderId = custData.driveFolderId || null;
           }
@@ -1741,12 +1747,12 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
           customerDriveFolderId = newCustFolder.data.id!;
         }
 
-        // Save customer driveFolderId to Firestore
-        if (db && customerDriveFolderId) {
+        // Save customer driveFolderId to Firestore only if customer document exists
+        if (db && customerDriveFolderId && customerDocExists) {
           try {
-            await db.collection("customers").doc(customerId).set({
+            await db.collection("customers").doc(customerId).update({
               driveFolderId: customerDriveFolderId,
-            }, { merge: true });
+            });
           } catch (dbErr) {
             console.error("Failed to update customer driveFolderId:", dbErr);
           }

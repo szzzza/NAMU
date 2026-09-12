@@ -111,6 +111,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   const [saveConfirm, setSaveConfirm] = useState(false);
   const [zoomedPhotoUrl, setZoomedPhotoUrl] = useState<string | null>(null);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
+  const [pendingPhotoFile, setPendingPhotoFile] = useState<File | null>(null);
   const [imageErrorIds, setImageErrorIds] = useState<Set<string>>(new Set());
   const [selectedDescriptionModal, setSelectedDescriptionModal] = useState<{ title: string, content: string } | null>(null);
 
@@ -398,6 +399,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   });
 
   const handleOpenModal = (customer?: Customer, viewMode: boolean = false) => {
+    setPendingPhotoFile(null);
     if (customer) {
       setSelectedCustomer(customer);
       // Fallback: check linked tasks, foreign_job_seekers, or task_files
@@ -533,6 +535,16 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       if (data.birthDate) {
         data.birthDate = normalizeBirthDate(data.birthDate) || data.birthDate;
       }
+
+      // 신규 고객 등록 시 이름 또는 핵심 식별정보가 전혀 없으면 생성 차단
+      const custName = (data.name || '').trim();
+      const custNameKor = (data.nameKor || '').trim();
+      if (!selectedCustomer && !custName && !custNameKor && !data.contact && !data.registrationNumber && !data.passportNumber) {
+        setToast({ message: '고객명 또는 기본 식별 정보를 입력해주세요.', type: 'error' });
+        setIsSaving(false);
+        setSaveConfirm(false);
+        return;
+      }
       
       if (selectedCustomer) {
         await updateDoc(doc(db, 'customers', selectedCustomer.id), data);
@@ -602,11 +614,48 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
 
           try {
             const folderResult = await ensureCustomerFolder(docRef.id, getCustomerDisplayName(data) || data.name);
+            let finalFolderId = "";
             if (folderResult && folderResult.folderId) {
+              finalFolderId = folderResult.folderId;
               await updateDoc(doc(db, 'customers', docRef.id), {
                 driveFolderId: folderResult.folderId
               });
             }
+
+            // 신규 고객 저장 완료 후 보류 중이던 사진 파일이 있다면 실제 customerId로 Drive 업로드
+            if (pendingPhotoFile) {
+              try {
+                const targetFolderId = folderResult?.subfolders?.common || finalFolderId;
+                const driveFile = await uploadFileToDrive(
+                  pendingPhotoFile,
+                  '고객 사진',
+                  profile.displayName || '',
+                  undefined,
+                  undefined,
+                  targetFolderId || 'default'
+                );
+                if (driveFile?.id) {
+                  const savedPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}`;
+                  await updateDoc(doc(db, 'customers', docRef.id), { photoUrl: savedPhotoUrl });
+                  await addUnifiedFile({
+                    customerId: docRef.id,
+                    name: pendingPhotoFile.name,
+                    size: pendingPhotoFile.size,
+                    type: pendingPhotoFile.type,
+                    data: savedPhotoUrl,
+                    driveFileId: driveFile.id,
+                    driveFolderId: targetFolderId || driveFile.folderId || '',
+                    webViewLink: driveFile.webViewLink || '',
+                    category: '프로필사진',
+                    fileScope: 'CUSTOMER' as const,
+                    scopeKey: `CUSTOMER:${docRef.id}`,
+                  }, { uid: profile.uid, displayName: profile.displayName || '담당자' });
+                }
+              } catch (photoUploadErr) {
+                console.warn('Failed to upload pending photo to Drive after customer creation:', photoUploadErr);
+              }
+            }
+
             setToast({ message: '신규 고객이 등록되었습니다.', type: 'success' });
           } catch (folderErr) {
             console.error('Failed to ensure customer folder structure on create:', folderErr);
@@ -614,6 +663,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           }
         }
       }
+      setPendingPhotoFile(null);
       setIsModalOpen(false);
       setSaveConfirm(false);
     } catch (error) {
@@ -706,54 +756,70 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       const uploadFileObj = new File([file], fileName, { type: file.type });
 
       let newPhotoUrl = "";
-      try {
-        const folderResult = await ensureCustomerFolder(selectedCustomer?.id || 'temp', formData.name || profile.displayName || '고객');
-        const targetFolderId = folderResult?.subfolders?.common || folderResult?.folderId;
-        const driveFile = await uploadFileToDrive(
-          uploadFileObj, 
-          '고객 사진', 
-          profile.displayName || '', 
-          undefined,
-          undefined,
-          targetFolderId || 'default'
-        );
-        if (driveFile?.id) {
-          newPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}`;
-        } else if (driveFile?.webViewLink) {
-          newPhotoUrl = driveFile.webViewLink;
-        }
 
-        // Sync with unifiedFileService (task_files master)
-        if (selectedCustomer?.id && driveFile?.id) {
-          const existingPhoto = customerFiles.find(f => f.category === '프로필사진');
-          const payload = {
-            customerId: selectedCustomer.id,
-            name: uploadFileObj.name,
-            size: uploadFileObj.size,
-            type: uploadFileObj.type,
-            data: newPhotoUrl,
-            driveFileId: driveFile.id,
-            driveFolderId: targetFolderId || driveFile.folderId || '',
-            webViewLink: driveFile.webViewLink || '',
-            category: '프로필사진',
-            fileScope: 'CUSTOMER' as const,
-            scopeKey: `CUSTOMER:${selectedCustomer.id}`,
-          };
-          const updater = { uid: profile.uid, displayName: profile.displayName || '담당자' };
-
-          if (existingPhoto?.id) {
-            await replaceUnifiedFile(existingPhoto.id, payload, updater);
-          } else {
-            await addUnifiedFile(payload, updater);
-          }
-        }
-      } catch (uploadError: any) {
-        console.warn("Drive upload failed, generating optimized base64 thumbnail:", uploadError);
+      // 1. 신규 고객 등록(selectedCustomer?.id가 없음)인 경우:
+      // "temp" ID로 ensureCustomerFolder를 절대 호출하지 않음.
+      // 압축 base64 썸네일로 즉시 미리보기 처리하고, 파일 객체는 pendingPhotoFile에 보관하여
+      // 고객이 저장되어 실제 customerId가 생성된 후 Drive로 안전하게 업로드.
+      if (!selectedCustomer?.id) {
         try {
           const compressed = await prepareImageForOcr(file, 400, 0.82);
           newPhotoUrl = compressed.base64;
+          setPendingPhotoFile(uploadFileObj);
         } catch {
           // Ignore
+        }
+      } else {
+        // 2. 이미 등록된 기존 고객인 경우에만 실제 customerId로 ensureCustomerFolder 및 Drive 업로드
+        try {
+          const folderResult = await ensureCustomerFolder(selectedCustomer.id, formData.name || profile.displayName || '고객');
+          const targetFolderId = folderResult?.subfolders?.common || folderResult?.folderId;
+          const driveFile = await uploadFileToDrive(
+            uploadFileObj, 
+            '고객 사진', 
+            profile.displayName || '', 
+            undefined,
+            undefined,
+            targetFolderId || 'default'
+          );
+          if (driveFile?.id) {
+            newPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}`;
+          } else if (driveFile?.webViewLink) {
+            newPhotoUrl = driveFile.webViewLink;
+          }
+
+          // Sync with unifiedFileService (task_files master)
+          if (selectedCustomer?.id && driveFile?.id) {
+            const existingPhoto = customerFiles.find(f => f.category === '프로필사진');
+            const payload = {
+              customerId: selectedCustomer.id,
+              name: uploadFileObj.name,
+              size: uploadFileObj.size,
+              type: uploadFileObj.type,
+              data: newPhotoUrl,
+              driveFileId: driveFile.id,
+              driveFolderId: targetFolderId || driveFile.folderId || '',
+              webViewLink: driveFile.webViewLink || '',
+              category: '프로필사진',
+              fileScope: 'CUSTOMER' as const,
+              scopeKey: `CUSTOMER:${selectedCustomer.id}`,
+            };
+            const updater = { uid: profile.uid, displayName: profile.displayName || '담당자' };
+
+            if (existingPhoto?.id) {
+              await replaceUnifiedFile(existingPhoto.id, payload, updater);
+            } else {
+              await addUnifiedFile(payload, updater);
+            }
+          }
+        } catch (uploadError: any) {
+          console.warn("Drive upload failed, generating optimized base64 thumbnail:", uploadError);
+          try {
+            const compressed = await prepareImageForOcr(file, 400, 0.82);
+            newPhotoUrl = compressed.base64;
+          } catch {
+            // Ignore
+          }
         }
       }
 

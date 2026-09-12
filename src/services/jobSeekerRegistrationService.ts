@@ -185,9 +185,13 @@ export const saveOrUpdateJobSeeker = async (
 
   const initialPhotoUrl = formData.photoUrl || existingCustomerData?.photoUrl || '';
 
+  const rawName = (formData.name || '').trim();
+  const rawNameKor = (formData.nameKor || '').trim();
+  const validName = rawName || rawNameKor;
+
   const customerPayload = mergeCustomerPayload(existingCustomerData, {
-    name: formData.name.trim(),
-    nameKor: (formData.nameKor || '').trim(),
+    name: validName || rawName,
+    nameKor: rawNameKor,
     type: 'foreigner' as const,
     registrationNumber: formData.registrationNumber || '',
     visaType: formData.visaType || '',
@@ -208,12 +212,15 @@ export const saveOrUpdateJobSeeker = async (
   if (finalCustomerId) {
     const customerRef = doc(db, 'customers', finalCustomerId);
     await updateDoc(customerRef, customerPayload);
-  } else {
+  } else if (validName) {
+    // 고객 신규 생성 직전에 이름(성명) 검증 - 성명이 유효할 때만 신규 customers 생성
     const newCustRef = await addDoc(collection(db, 'customers'), {
       ...customerPayload,
       createdAt: new Date().toISOString()
     });
     finalCustomerId = newCustRef.id;
+  } else {
+    console.warn('[jobSeekerRegistrationService] 구직자 성명이 비어 있어 customers 신규 생성을 차단했습니다.');
   }
 
   // 2. Generate management number
