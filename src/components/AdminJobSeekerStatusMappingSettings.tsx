@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   Plus,
   Trash2,
@@ -36,19 +36,28 @@ import {
   normalizeStatusConfig,
 } from '../services/jobSeekerStatusMappingService';
 
-interface AdminJobSeekerStatusMappingSettingsProps {
+export interface AdminJobSeekerStatusMappingSettingsProps {
+  mode?: 'mapping_and_types' | 'task_statuses_only' | 'all';
   onToast?: (message: string, type?: 'info' | 'success' | 'warning' | 'error') => void;
 }
 
 type SubTab = 'mapping' | 'task_statuses' | 'seeker_types';
 
 export default function AdminJobSeekerStatusMappingSettings({
+  mode = 'mapping_and_types',
   onToast,
 }: AdminJobSeekerStatusMappingSettingsProps) {
-  const [activeSubTab, setActiveSubTab] = useState<SubTab>('mapping');
-  const [loading, setLoading] = useState(true);
+  const [activeSubTab, setActiveSubTab] = useState<SubTab>(
+    mode === 'task_statuses_only' ? 'task_statuses' : 'mapping'
+  );
+  const [initialLoading, setInitialLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
+
+  const onToastRef = useRef(onToast);
+  useEffect(() => {
+    onToastRef.current = onToast;
+  }, [onToast]);
 
   // Core data states (sorted by sortOrder ASC)
   const [mappings, setMappings] = useState<StatusMappingItem[]>([]);
@@ -88,11 +97,14 @@ export default function AdminJobSeekerStatusMappingSettings({
   });
   const [isAddingSeekerType, setIsAddingSeekerType] = useState(false);
 
+  // 최초 화면 진입 시 1회만 로딩 수행 (의존성 루프 및 불필요한 전체 재호출 제거)
   useEffect(() => {
+    let isMounted = true;
     async function loadConfig() {
-      setLoading(true);
+      setInitialLoading(true);
       try {
         const config = await getFullStatusConfig();
+        if (!isMounted) return;
         setMappings(config.mappings);
         setTaskStatuses(config.taskStatuses);
         setSeekerTypes(config.seekerTypes);
@@ -102,20 +114,29 @@ export default function AdminJobSeekerStatusMappingSettings({
         config.taskStatuses.forEach((ts) => {
           const mapping = config.mappings.find((m) => m.statusId === ts.id);
           const currentSeekerStatuses = mapping?.seekerStatuses || [];
-          const available = config.seekerTypes.find((opt) => !currentSeekerStatuses.includes(opt.name));
+          const currentTypeIds = mapping?.jobSeekerTypeIds || [];
+          const available = config.seekerTypes.find(
+            (opt) => !currentSeekerStatuses.includes(opt.name) && !currentTypeIds.includes(opt.id)
+          );
           initialSelections[ts.id] = available ? available.name : (config.seekerTypes[0]?.name || '');
         });
         setSelectedSeekerOption(initialSelections);
       } catch (err) {
         console.error('Failed to load status configurations:', err);
-        onToast?.('설정을 불러오는 중 오류가 발생했습니다.', 'error');
+        onToastRef.current?.('설정을 불러오는 중 오류가 발생했습니다.', 'error');
       } finally {
-        setLoading(false);
+        if (isMounted) {
+          setInitialLoading(false);
+        }
       }
     }
 
     loadConfig();
-  }, [onToast]);
+
+    return () => {
+      isMounted = false;
+    };
+  }, []); // 의존성 배열 빈 배열로 고정하여 순환 refetch 방지
 
   // 구직자 유형 뱃지 스타일 찾기
   const getSeekerBadgeStyle = (name: string) => {
@@ -159,83 +180,161 @@ export default function AdminJobSeekerStatusMappingSettings({
     }
   };
 
-  // --- 1. 상태 매칭(Mapping) 핸들러 (statusId 기준) ---
-  const handleAddSeekerStatus = (statusId: string) => {
+  // --- 1. 상태 매칭(Mapping) 핸들러 (statusId & typeId 기준 엄격 분리 및 실시간 동기화) ---
+  const handleAddSeekerStatus = async (statusId: string) => {
     const targetStatus = taskStatuses.find((ts) => ts.id === statusId);
     if (!targetStatus) return;
 
     const selected = selectedSeekerOption[statusId] || (seekerTypes[0]?.name || '');
     if (!selected) {
-      onToast?.('추가할 구직자 유형을 선택해주세요.', 'warning');
+      onToastRef.current?.('추가할 구직자 유형을 선택해주세요.', 'warning');
       return;
     }
 
-    const matchedSeekerType = seekerTypes.find((st) => st.name === selected);
+    const matchedSeekerType = seekerTypes.find((st) => st.name === selected || st.id === selected);
+    const typeNameToAdd = matchedSeekerType ? matchedSeekerType.name : selected;
+    const typeIdToAdd = matchedSeekerType ? matchedSeekerType.id : selected;
 
-    setMappings((prev) => {
-      const existingIndex = prev.findIndex((m) => m.statusId === statusId);
-      if (existingIndex >= 0) {
-        const existing = prev[existingIndex];
-        if (existing.seekerStatuses.includes(selected)) {
-          onToast?.(`'${selected}' 유형은 이미 '${targetStatus.label}' 단계에 매칭되어 있습니다.`, 'warning');
-          return prev;
-        }
+    const existingMapping = mappings.find((m) => m.statusId === statusId);
+    if (
+      existingMapping &&
+      (existingMapping.seekerStatuses.includes(typeNameToAdd) ||
+        (existingMapping.jobSeekerTypeIds && existingMapping.jobSeekerTypeIds.includes(typeIdToAdd)))
+    ) {
+      onToastRef.current?.(`'${typeNameToAdd}' 유형은 이미 '${targetStatus.label}' 단계에 매칭되어 있습니다.`, 'warning');
+      return;
+    }
 
-        const updated = [...prev];
-        updated[existingIndex] = {
-          ...existing,
-          seekerStatuses: [...existing.seekerStatuses, selected],
-          jobSeekerTypeIds: matchedSeekerType
-            ? Array.from(new Set([...(existing.jobSeekerTypeIds || []), matchedSeekerType.id]))
-            : existing.jobSeekerTypeIds,
-        };
-        return updated;
-      } else {
-        // Create new mapping item for this statusId
-        const newMapping: StatusMappingItem = {
-          id: `mapping_${statusId}`,
-          statusId: statusId,
-          taskStatus: targetStatus.key,
-          taskStatusLabel: targetStatus.label,
-          seekerStatuses: [selected],
-          jobSeekerTypeIds: matchedSeekerType ? [matchedSeekerType.id] : [],
-        };
-        return [...prev, newMapping];
-      }
-    });
+    const previousMappings = mappings;
+    let nextMappings: StatusMappingItem[];
 
-    setHasChanges(true);
-    onToast?.(`'${targetStatus.label}' 단계에 '${selected}' 구직자 유형이 매칭되었습니다.`, 'success');
-  };
-
-  const handleRemoveSeekerStatus = (statusId: string, statusNameToRemove: string) => {
-    const targetStatus = taskStatuses.find((ts) => ts.id === statusId);
-    const matchedSeekerType = seekerTypes.find((st) => st.name === statusNameToRemove);
-
-    setMappings((prev) =>
-      prev.map((item) => {
+    if (existingMapping) {
+      nextMappings = mappings.map((item) => {
         if (item.statusId === statusId) {
           return {
             ...item,
-            seekerStatuses: item.seekerStatuses.filter((st) => st !== statusNameToRemove),
-            jobSeekerTypeIds: matchedSeekerType
-              ? (item.jobSeekerTypeIds || []).filter((id) => id !== matchedSeekerType.id)
-              : item.jobSeekerTypeIds,
+            seekerStatuses: Array.from(new Set([...item.seekerStatuses, typeNameToAdd])),
+            jobSeekerTypeIds: Array.from(new Set([...(item.jobSeekerTypeIds || []), typeIdToAdd])),
           };
         }
         return item;
-      })
+      });
+    } else {
+      const newMapping: StatusMappingItem = {
+        id: `mapping_${statusId}`,
+        statusId: statusId,
+        taskStatus: targetStatus.key,
+        taskStatusLabel: targetStatus.label,
+        seekerStatuses: [typeNameToAdd],
+        jobSeekerTypeIds: [typeIdToAdd],
+      };
+      nextMappings = [...mappings, newMapping];
+    }
+
+    // 1. 화면 UI 즉시 갱신
+    setMappings(nextMappings);
+
+    // 2. 드롭다운 후보에서 다음 미선택 항목으로 갱신
+    const updatedStatuses = nextMappings.find((m) => m.statusId === statusId)?.seekerStatuses || [];
+    const updatedTypeIds = nextMappings.find((m) => m.statusId === statusId)?.jobSeekerTypeIds || [];
+    const available = seekerTypes.find(
+      (st) => !updatedStatuses.includes(st.name) && !updatedTypeIds.includes(st.id)
     );
-    setHasChanges(true);
-    if (targetStatus) {
-      onToast?.(`'${targetStatus.label}' 단계에서 '${statusNameToRemove}' 매칭이 해제되었습니다.`, 'info');
+    if (available) {
+      setSelectedSeekerOption((prev) => ({
+        ...prev,
+        [statusId]: available.name,
+      }));
+    }
+
+    // 3. Firestore 즉시 저장
+    try {
+      await saveFullStatusConfig({
+        mappings: nextMappings,
+        taskStatuses,
+        seekerTypes,
+      });
+      setHasChanges(false);
+      onToastRef.current?.(`'${targetStatus.label}' 단계에 '${typeNameToAdd}' 구직자 유형이 매칭되었습니다.`, 'success');
+    } catch (error) {
+      console.error('Failed to save mapping addition:', error);
+      // 롤백
+      setMappings(previousMappings);
+      onToastRef.current?.('매칭 저장에 실패했습니다. 다시 시도해주세요.', 'error');
+    }
+  };
+
+  const handleRemoveSeekerStatus = async (
+    statusId: string,
+    typeIdToRemove: string,
+    statusNameToRemove?: string
+  ) => {
+    const targetStatus = taskStatuses.find((ts) => ts.id === statusId);
+    const matchedSeekerType = seekerTypes.find(
+      (st) => st.id === typeIdToRemove || st.name === statusNameToRemove || st.name === typeIdToRemove
+    );
+
+    const targetTypeId = matchedSeekerType ? matchedSeekerType.id : typeIdToRemove;
+    const targetName = matchedSeekerType ? matchedSeekerType.name : (statusNameToRemove || typeIdToRemove);
+
+    const previousMappings = mappings;
+
+    // statusId 및 jobSeekerTypeId/typeName 기준으로만 정확히 제거 (배열 인덱스 기준 제거 절대 금지, 다른 statusId 영향 없음)
+    const nextMappings = mappings.map((item) => {
+      if (item.statusId === statusId) {
+        return {
+          ...item,
+          jobSeekerTypeIds: (item.jobSeekerTypeIds || []).filter(
+            (id) => id !== targetTypeId && (!matchedSeekerType || id !== matchedSeekerType.id)
+          ),
+          seekerStatuses: (item.seekerStatuses || []).filter(
+            (name) => name !== targetName && (!matchedSeekerType || name !== matchedSeekerType.name)
+          ),
+        };
+      }
+      return item;
+    });
+
+    // 1. 화면에서 배지 즉시 제거 (새로고침 없이 실시간 반영)
+    setMappings(nextMappings);
+
+    // 2. 드롭다운 후보 상태 즉시 갱신
+    const remainingStatuses = nextMappings.find((m) => m.statusId === statusId)?.seekerStatuses || [];
+    const remainingTypeIds = nextMappings.find((m) => m.statusId === statusId)?.jobSeekerTypeIds || [];
+    const available = seekerTypes.find(
+      (st) => !remainingStatuses.includes(st.name) && !remainingTypeIds.includes(st.id)
+    );
+    if (available) {
+      setSelectedSeekerOption((prev) => ({
+        ...prev,
+        [statusId]: available.name,
+      }));
+    }
+
+    // 3. Firestore 설정 즉시 저장
+    try {
+      await saveFullStatusConfig({
+        mappings: nextMappings,
+        taskStatuses,
+        seekerTypes,
+      });
+      setHasChanges(false);
+      if (targetStatus) {
+        onToastRef.current?.(`'${targetStatus.label}' 단계에서 '${targetName}' 매칭이 해제되었습니다.`, 'success');
+      }
+    } catch (error) {
+      console.error('Failed to save mapping removal to Firestore:', error);
+      // 4. 실패 시 롤백 (제거했던 typeId를 UI에 다시 복구)
+      setMappings(previousMappings);
+      onToastRef.current?.('매칭 해제 저장에 실패했습니다. 다시 시도해주세요.', 'error');
     }
   };
 
   // --- 2. 업무상태(Task Status) 관리 및 드래그앤드롭 핸들러 ---
-  const handleMoveTaskStatus = (fromIndex: number, toIndex: number) => {
+  const handleMoveTaskStatus = async (fromIndex: number, toIndex: number) => {
     if (toIndex < 0 || toIndex >= taskStatuses.length || fromIndex === toIndex) return;
 
+    const previousTaskStatuses = taskStatuses;
     const updated = [...taskStatuses];
     const [movedItem] = updated.splice(fromIndex, 1);
     updated.splice(toIndex, 0, movedItem);
@@ -246,8 +345,22 @@ export default function AdminJobSeekerStatusMappingSettings({
       sortOrder: idx,
     }));
 
+    // 1. 로컬 state 순서 즉시 반영
     setTaskStatuses(reordered);
-    setHasChanges(true);
+
+    // 2. Firestore 저장 (전체 refetch 금지)
+    try {
+      await saveFullStatusConfig({
+        mappings,
+        taskStatuses: reordered,
+        seekerTypes,
+      });
+      setHasChanges(false);
+    } catch (error) {
+      console.error('Failed to save reordered task statuses:', error);
+      setTaskStatuses(previousTaskStatuses);
+      onToastRef.current?.('순서 저장에 실패했습니다. 다시 시도해주세요.', 'error');
+    }
   };
 
   const handleTaskStatusDragStart = (e: React.DragEvent, index: number) => {
@@ -277,46 +390,70 @@ export default function AdminJobSeekerStatusMappingSettings({
     setDragOverTaskStatusIndex(null);
   };
 
-  const handleSaveTaskStatus = () => {
+  const handleSaveTaskStatus = async () => {
     const label = taskStatusForm.label.trim();
     if (!label) {
-      onToast?.('업무상태명을 입력해주세요.', 'warning');
+      onToastRef.current?.('업무상태명을 입력해주세요.', 'warning');
       return;
     }
 
     if (editingTaskStatusId) {
       // 수정 모드
       const oldItem = taskStatuses.find((t) => t.id === editingTaskStatusId);
-      setTaskStatuses((prev) =>
-        prev.map((item) =>
-          item.id === editingTaskStatusId
-            ? {
-                ...item,
-                label,
-                color: taskStatusForm.color,
-                description: taskStatusForm.description.trim(),
-                stageType: taskStatusForm.stageType,
-              }
-            : item
-        )
+      if (!oldItem) return;
+
+      const previousTaskStatuses = taskStatuses;
+      const previousMappings = mappings;
+
+      const nextTaskStatuses = taskStatuses.map((item) =>
+        item.id === editingTaskStatusId
+          ? {
+              ...item,
+              label,
+              color: taskStatusForm.color,
+              description: taskStatusForm.description.trim(),
+              stageType: taskStatusForm.stageType,
+            }
+          : item
       );
 
       // 매칭 테이블에서도 statusId로 라벨 업데이트
-      setMappings((prev) =>
-        prev.map((m) =>
-          m.statusId === editingTaskStatusId
-            ? { ...m, taskStatusLabel: label }
-            : m
-        )
+      const nextMappings = mappings.map((m) =>
+        m.statusId === editingTaskStatusId ? { ...m, taskStatusLabel: label } : m
       );
 
+      // 1. 로컬 state 즉시 반영
+      setTaskStatuses(nextTaskStatuses);
+      setMappings(nextMappings);
       setEditingTaskStatusId(null);
-      onToast?.(`'${label}' 업무상태가 수정되었습니다.`, 'success');
+      setIsAddingTaskStatus(false);
+      setTaskStatusForm({
+        label: '',
+        color: COLOR_PRESETS[0].value,
+        description: '',
+        stageType: 'ACTIVE',
+      });
+
+      // 2. Firestore 저장 (전체 refetch 금지)
+      try {
+        await saveFullStatusConfig({
+          mappings: nextMappings,
+          taskStatuses: nextTaskStatuses,
+          seekerTypes,
+        });
+        setHasChanges(false);
+        onToastRef.current?.(`'${label}' 업무상태가 수정되었습니다.`, 'success');
+      } catch (error) {
+        console.error('Failed to update task status:', error);
+        setTaskStatuses(previousTaskStatuses);
+        setMappings(previousMappings);
+        onToastRef.current?.('업무상태 수정 저장에 실패했습니다. 다시 시도해주세요.', 'error');
+      }
     } else {
       // 신규 등록 모드
       const existing = taskStatuses.find((t) => t.label === label);
       if (existing) {
-        onToast?.('이미 존재하는 업무상태명입니다.', 'warning');
+        onToastRef.current?.('이미 존재하는 업무상태명입니다.', 'warning');
         return;
       }
 
@@ -337,9 +474,6 @@ export default function AdminJobSeekerStatusMappingSettings({
         stageType: taskStatusForm.stageType,
       };
 
-      setTaskStatuses((prev) => [...prev, newItem]);
-
-      // 매칭 테이블에도 statusId 기준 새 행 자동 생성
       const newMapping: StatusMappingItem = {
         id: `mapping_${newId}`,
         statusId: newId,
@@ -348,26 +482,46 @@ export default function AdminJobSeekerStatusMappingSettings({
         seekerStatuses: seekerTypes.length > 0 ? [seekerTypes[0].name] : [],
         jobSeekerTypeIds: seekerTypes.length > 0 ? [seekerTypes[0].id] : [],
       };
-      setMappings((prev) => [...prev, newMapping]);
+
+      const previousTaskStatuses = taskStatuses;
+      const previousMappings = mappings;
+      const nextTaskStatuses = [...taskStatuses, newItem];
+      const nextMappings = [...mappings, newMapping];
+
+      // 1. 로컬 state 즉시 반영
+      setTaskStatuses(nextTaskStatuses);
+      setMappings(nextMappings);
       setSelectedSeekerOption((prev) => ({
         ...prev,
         [newId]: seekerTypes[0]?.name || '',
       }));
+      setTaskStatusForm({
+        label: '',
+        color: COLOR_PRESETS[0].value,
+        description: '',
+        stageType: 'ACTIVE',
+      });
+      setIsAddingTaskStatus(false);
 
-      onToast?.(`'${label}' 업무상태가 새로 추가되었습니다. (매칭 테이블에도 자동 연동)`, 'success');
+      // 2. Firestore 저장 (전체 refetch 금지)
+      try {
+        await saveFullStatusConfig({
+          mappings: nextMappings,
+          taskStatuses: nextTaskStatuses,
+          seekerTypes,
+        });
+        setHasChanges(false);
+        onToastRef.current?.(`'${label}' 업무상태가 새로 추가되었습니다. (매칭 테이블에도 자동 연동)`, 'success');
+      } catch (error) {
+        console.error('Failed to create task status:', error);
+        setTaskStatuses(previousTaskStatuses);
+        setMappings(previousMappings);
+        onToastRef.current?.('새 업무상태 저장에 실패했습니다. 다시 시도해주세요.', 'error');
+      }
     }
-
-    setTaskStatusForm({
-      label: '',
-      color: COLOR_PRESETS[0].value,
-      description: '',
-      stageType: 'ACTIVE',
-    });
-    setIsAddingTaskStatus(false);
-    setHasChanges(true);
   };
 
-  const handleDeleteTaskStatus = (id: string) => {
+  const handleDeleteTaskStatus = async (id: string) => {
     const target = taskStatuses.find((t) => t.id === id);
     if (!target) return;
 
@@ -375,12 +529,33 @@ export default function AdminJobSeekerStatusMappingSettings({
       return;
     }
 
-    setTaskStatuses((prev) =>
-      prev.filter((t) => t.id !== id).map((t, idx) => ({ ...t, sortOrder: idx }))
-    );
-    setMappings((prev) => prev.filter((m) => m.statusId !== id && m.taskStatus !== target.key));
-    setHasChanges(true);
-    onToast?.(`'${target.label}' 업무상태가 삭제되었습니다.`, 'info');
+    const previousTaskStatuses = taskStatuses;
+    const previousMappings = mappings;
+
+    const nextTaskStatuses = taskStatuses
+      .filter((t) => t.id !== id)
+      .map((t, idx) => ({ ...t, sortOrder: idx }));
+    const nextMappings = mappings.filter((m) => m.statusId !== id && m.taskStatus !== target.key);
+
+    // 1. 로컬 state 즉시 반영
+    setTaskStatuses(nextTaskStatuses);
+    setMappings(nextMappings);
+
+    // 2. Firestore 저장
+    try {
+      await saveFullStatusConfig({
+        mappings: nextMappings,
+        taskStatuses: nextTaskStatuses,
+        seekerTypes,
+      });
+      setHasChanges(false);
+      onToastRef.current?.(`'${target.label}' 업무상태가 삭제되었습니다.`, 'info');
+    } catch (error) {
+      console.error('Failed to delete task status:', error);
+      setTaskStatuses(previousTaskStatuses);
+      setMappings(previousMappings);
+      onToastRef.current?.('업무상태 삭제 저장에 실패했습니다. 다시 시도해주세요.', 'error');
+    }
   };
 
   const handleStartEditTaskStatus = (item: TaskStatusItem) => {
@@ -395,9 +570,10 @@ export default function AdminJobSeekerStatusMappingSettings({
   };
 
   // --- 3. 구직외국인 유형(Seeker Type) 관리 및 드래그앤드롭 핸들러 ---
-  const handleMoveSeekerType = (fromIndex: number, toIndex: number) => {
+  const handleMoveSeekerType = async (fromIndex: number, toIndex: number) => {
     if (toIndex < 0 || toIndex >= seekerTypes.length || fromIndex === toIndex) return;
 
+    const previousSeekerTypes = seekerTypes;
     const updated = [...seekerTypes];
     const [movedItem] = updated.splice(fromIndex, 1);
     updated.splice(toIndex, 0, movedItem);
@@ -408,8 +584,22 @@ export default function AdminJobSeekerStatusMappingSettings({
       sortOrder: idx,
     }));
 
+    // 1. 로컬 state 즉시 반영 (전체 refetch 금지)
     setSeekerTypes(reordered);
-    setHasChanges(true);
+
+    // 2. Firestore 저장
+    try {
+      await saveFullStatusConfig({
+        mappings,
+        taskStatuses,
+        seekerTypes: reordered,
+      });
+      setHasChanges(false);
+    } catch (error) {
+      console.error('Failed to save reordered seeker types:', error);
+      setSeekerTypes(previousSeekerTypes);
+      onToastRef.current?.('순서 저장에 실패했습니다. 다시 시도해주세요.', 'error');
+    }
   };
 
   const handleSeekerTypeDragStart = (e: React.DragEvent, index: number) => {
@@ -439,41 +629,64 @@ export default function AdminJobSeekerStatusMappingSettings({
     setDragOverSeekerTypeIndex(null);
   };
 
-  const handleSaveSeekerType = () => {
+  const handleSaveSeekerType = async () => {
     const name = seekerTypeForm.name.trim();
     if (!name) {
-      onToast?.('구직외국인 유형명을 입력해주세요.', 'warning');
+      onToastRef.current?.('구직외국인 유형명을 입력해주세요.', 'warning');
       return;
     }
 
     if (editingSeekerTypeId) {
       // 수정 모드
       const oldItem = seekerTypes.find((s) => s.id === editingSeekerTypeId);
-      setSeekerTypes((prev) =>
-        prev.map((item) =>
-          item.id === editingSeekerTypeId
-            ? { ...item, name, color: seekerTypeForm.color, description: seekerTypeForm.description.trim() }
-            : item
-        )
+      if (!oldItem) return;
+
+      const previousSeekerTypes = seekerTypes;
+      const previousMappings = mappings;
+
+      const nextSeekerTypes = seekerTypes.map((item) =>
+        item.id === editingSeekerTypeId
+          ? { ...item, name, color: seekerTypeForm.color, description: seekerTypeForm.description.trim() }
+          : item
       );
 
-      // 매칭 테이블에서도 기존 이름 치환
-      if (oldItem && oldItem.name !== name) {
-        setMappings((prev) =>
-          prev.map((m) => ({
+      // 매칭 테이블에서도 기존 이름 치환 (로컬 상태 즉시 부분 교체)
+      const nextMappings = oldItem.name !== name
+        ? mappings.map((m) => ({
             ...m,
             seekerStatuses: m.seekerStatuses.map((st) => (st === oldItem.name ? name : st)),
           }))
-        );
-      }
+        : mappings;
 
+      // 1. 로컬 state 즉시 교체 (전체 재조회 없이 해당 항목만 부분 갱신)
+      setSeekerTypes(nextSeekerTypes);
+      if (oldItem.name !== name) {
+        setMappings(nextMappings);
+      }
       setEditingSeekerTypeId(null);
-      onToast?.(`'${name}' 구직자 유형이 수정되었습니다.`, 'success');
+      setIsAddingSeekerType(false);
+      setSeekerTypeForm({ name: '', color: COLOR_PRESETS[0].value, description: '' });
+
+      // 2. Firestore 저장 (전체 refetch 금지)
+      try {
+        await saveFullStatusConfig({
+          mappings: nextMappings,
+          taskStatuses,
+          seekerTypes: nextSeekerTypes,
+        });
+        setHasChanges(false);
+        onToastRef.current?.(`'${name}' 구직자 유형이 수정되었습니다.`, 'success');
+      } catch (error) {
+        console.error('Failed to update seeker type:', error);
+        setSeekerTypes(previousSeekerTypes);
+        setMappings(previousMappings);
+        onToastRef.current?.('유형 수정 저장에 실패했습니다. 다시 시도해주세요.', 'error');
+      }
     } else {
       // 신규 등록 모드
       const existing = seekerTypes.find((s) => s.name === name);
       if (existing) {
-        onToast?.('이미 존재하는 구직외국인 유형명입니다.', 'warning');
+        onToastRef.current?.('이미 존재하는 구직외국인 유형명입니다.', 'warning');
         return;
       }
 
@@ -491,16 +704,32 @@ export default function AdminJobSeekerStatusMappingSettings({
         sortOrder: maxOrder + 1,
       };
 
-      setSeekerTypes((prev) => [...prev, newItem]);
-      onToast?.(`'${name}' 구직외국인 유형이 새로 추가되었습니다. (매칭 드롭다운에 즉시 반영)`, 'success');
-    }
+      const previousSeekerTypes = seekerTypes;
+      const nextSeekerTypes = [...seekerTypes, newItem];
 
-    setSeekerTypeForm({ name: '', color: COLOR_PRESETS[0].value, description: '' });
-    setIsAddingSeekerType(false);
-    setHasChanges(true);
+      // 1. 로컬 state에 즉시 append (전체 getDocs/refetch 금지)
+      setSeekerTypes(nextSeekerTypes);
+      setSeekerTypeForm({ name: '', color: COLOR_PRESETS[0].value, description: '' });
+      setIsAddingSeekerType(false);
+
+      // 2. Firestore 저장 (전체 refetch 금지)
+      try {
+        await saveFullStatusConfig({
+          mappings,
+          taskStatuses,
+          seekerTypes: nextSeekerTypes,
+        });
+        setHasChanges(false);
+        onToastRef.current?.(`'${name}' 구직외국인 유형이 새로 추가되었습니다. (매칭 드롭다운에 즉시 반영)`, 'success');
+      } catch (error) {
+        console.error('Failed to create seeker type:', error);
+        setSeekerTypes(previousSeekerTypes);
+        onToastRef.current?.('새 유형 저장에 실패했습니다. 다시 시도해주세요.', 'error');
+      }
+    }
   };
 
-  const handleDeleteSeekerType = (id: string) => {
+  const handleDeleteSeekerType = async (id: string) => {
     const target = seekerTypes.find((s) => s.id === id);
     if (!target) return;
 
@@ -508,19 +737,38 @@ export default function AdminJobSeekerStatusMappingSettings({
       return;
     }
 
-    setSeekerTypes((prev) =>
-      prev.filter((s) => s.id !== id).map((s, idx) => ({ ...s, sortOrder: idx }))
-    );
-    // 매칭 테이블에서도 제거
-    setMappings((prev) =>
-      prev.map((m) => ({
-        ...m,
-        seekerStatuses: m.seekerStatuses.filter((st) => st !== target.name),
-        jobSeekerTypeIds: (m.jobSeekerTypeIds || []).filter((typeId) => typeId !== id),
-      }))
-    );
-    setHasChanges(true);
-    onToast?.(`'${target.name}' 구직외국인 유형이 삭제되었습니다.`, 'info');
+    const previousSeekerTypes = seekerTypes;
+    const previousMappings = mappings;
+
+    const nextSeekerTypes = seekerTypes
+      .filter((s) => s.id !== id)
+      .map((s, idx) => ({ ...s, sortOrder: idx }));
+
+    const nextMappings = mappings.map((m) => ({
+      ...m,
+      seekerStatuses: m.seekerStatuses.filter((st) => st !== target.name),
+      jobSeekerTypeIds: (m.jobSeekerTypeIds || []).filter((typeId) => typeId !== id),
+    }));
+
+    // 1. 해당 typeId만 state에서 즉시 제거 (전체 목록 재조회 금지)
+    setSeekerTypes(nextSeekerTypes);
+    setMappings(nextMappings);
+
+    // 2. Firestore 저장 (전체 refetch 금지)
+    try {
+      await saveFullStatusConfig({
+        mappings: nextMappings,
+        taskStatuses,
+        seekerTypes: nextSeekerTypes,
+      });
+      setHasChanges(false);
+      onToastRef.current?.(`'${target.name}' 구직외국인 유형이 삭제되었습니다.`, 'info');
+    } catch (error) {
+      console.error('Failed to delete seeker type:', error);
+      setSeekerTypes(previousSeekerTypes);
+      setMappings(previousMappings);
+      onToastRef.current?.('유형 삭제 저장에 실패했습니다. 다시 시도해주세요.', 'error');
+    }
   };
 
   const handleStartEditSeekerType = (item: JobSeekerTypeItem) => {
@@ -534,7 +782,7 @@ export default function AdminJobSeekerStatusMappingSettings({
   };
 
   // --- 4. 초기화 및 저장 ---
-  const handleResetToDefault = () => {
+  const handleResetToDefault = async () => {
     if (
       !window.confirm(
         '모든 상태 매칭, 업무상태, 구직외국인 유형을 표준 기본값으로 초기화하시겠습니까?\n\n' +
@@ -559,8 +807,18 @@ export default function AdminJobSeekerStatusMappingSettings({
     });
     setSelectedSeekerOption(initialSelections);
 
-    setHasChanges(true);
-    onToast?.('기본값으로 복원되었습니다. [설정 저장] 버튼을 누르면 적용됩니다.', 'info');
+    try {
+      await saveFullStatusConfig({
+        mappings: DEFAULT_STATUS_MAPPINGS,
+        taskStatuses: DEFAULT_TASK_STATUSES,
+        seekerTypes: DEFAULT_SEEKER_TYPES,
+      });
+      setHasChanges(false);
+      onToastRef.current?.('기본값으로 복원 및 저장되었습니다.', 'info');
+    } catch (error) {
+      console.error('Failed to reset to defaults:', error);
+      onToastRef.current?.('기본값 복원 저장 중 오류가 발생했습니다.', 'error');
+    }
   };
 
   const handleSaveAll = async () => {
@@ -572,16 +830,16 @@ export default function AdminJobSeekerStatusMappingSettings({
         seekerTypes,
       });
       setHasChanges(false);
-      onToast?.('업무상태, 구직외국인 유형 및 매칭 설정이 성공적으로 저장되었습니다.', 'success');
+      onToastRef.current?.('업무상태, 구직외국인 유형 및 매칭 설정이 성공적으로 저장되었습니다.', 'success');
     } catch (error) {
       console.error('Failed to save status configs:', error);
-      onToast?.('설정을 저장하는 중 오류가 발생했습니다.', 'error');
+      onToastRef.current?.('설정을 저장하는 중 오류가 발생했습니다.', 'error');
     } finally {
       setSaving(false);
     }
   };
 
-  if (loading) {
+  if (initialLoading) {
     return (
       <div className="py-12 flex flex-col items-center justify-center gap-3 text-neutral-400">
         <div className="w-6 h-6 border-2 border-blue-600 border-t-transparent rounded-full animate-spin" />
@@ -595,58 +853,50 @@ export default function AdminJobSeekerStatusMappingSettings({
       {/* 상단 컨트롤 및 서브 탭 바 */}
       <div className="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 pb-4 border-b border-neutral-200 dark:border-neutral-800">
         {/* 서브 탭 전환 버튼들 */}
-        <div className="flex items-center gap-1.5 p-1 bg-neutral-100 dark:bg-neutral-800/80 rounded-2xl border border-neutral-200/80 dark:border-neutral-700/80">
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('mapping')}
-            className={cn(
-              "px-4 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2",
-              activeSubTab === 'mapping'
-                ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-xs"
-                : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200"
-            )}
-          >
-            <ListTree size={14} />
-            <span>상태 매칭 설정</span>
-            <span className="px-1.5 py-0.2 bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-[10px] rounded-full">
-              {taskStatuses.length}
-            </span>
-          </button>
+        {mode !== 'task_statuses_only' ? (
+          <div className="flex items-center gap-1.5 p-1 bg-neutral-100 dark:bg-neutral-800/80 rounded-2xl border border-neutral-200/80 dark:border-neutral-700/80">
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('mapping')}
+              className={cn(
+                "px-4 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2",
+                activeSubTab === 'mapping'
+                  ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-xs"
+                  : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200"
+              )}
+            >
+              <ListTree size={14} />
+              <span>상태 매칭 설정</span>
+              <span className="px-1.5 py-0.2 bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 text-[10px] rounded-full">
+                {taskStatuses.length}
+              </span>
+            </button>
 
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('task_statuses')}
-            className={cn(
-              "px-4 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2",
-              activeSubTab === 'task_statuses'
-                ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-xs"
-                : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200"
-            )}
-          >
-            <Tag size={14} />
-            <span>업무상태 관리</span>
-            <span className="px-1.5 py-0.2 bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300 text-[10px] rounded-full">
-              {taskStatuses.length}
+            <button
+              type="button"
+              onClick={() => setActiveSubTab('seeker_types')}
+              className={cn(
+                "px-4 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2",
+                activeSubTab === 'seeker_types'
+                  ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-xs"
+                  : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200"
+              )}
+            >
+              <UserCheck size={14} />
+              <span>구직외국인 유형 관리</span>
+              <span className="px-1.5 py-0.2 bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300 text-[10px] rounded-full">
+                {seekerTypes.length}
+              </span>
+            </button>
+          </div>
+        ) : (
+          <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
+            <Tag size={16} className="text-blue-600 dark:text-blue-400" />
+            <span className="font-semibold text-neutral-700 dark:text-neutral-300">
+              행정사 업무의 진행 단계 및 업무상태 목록을 등록, 수정, 정렬합니다. (총 {taskStatuses.length}개 상태)
             </span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setActiveSubTab('seeker_types')}
-            className={cn(
-              "px-4 py-2 text-xs font-bold rounded-xl transition-all flex items-center gap-2",
-              activeSubTab === 'seeker_types'
-                ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-xs"
-                : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-200"
-            )}
-          >
-            <UserCheck size={14} />
-            <span>구직외국인 유형 관리</span>
-            <span className="px-1.5 py-0.2 bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300 text-[10px] rounded-full">
-              {seekerTypes.length}
-            </span>
-          </button>
-        </div>
+          </div>
+        )}
 
         {/* 우측 공통 액션 버튼: 기본값 복원 & 전체 설정 저장 */}
         <div className="flex items-center gap-2 w-full md:w-auto justify-end">
@@ -713,9 +963,38 @@ export default function AdminJobSeekerStatusMappingSettings({
                 taskStatuses.map((taskStatusItem) => {
                   const statusId = taskStatusItem.id;
                   const mapping = mappings.find((m) => m.statusId === statusId);
-                  const seekerStatuses = mapping?.seekerStatuses || [];
                   const currentSelected = selectedSeekerOption[statusId] || (seekerTypes[0]?.name || '');
                   const taskBadgeStyle = getTaskStatusBadgeStyle(taskStatusItem.id);
+
+                  // statusId 기준 매칭된 구직자 유형 뱃지 목록 (typeId 및 name 기준 정확한 매핑)
+                  const matchedBadges: Array<{ id: string; name: string; color: string }> = [];
+                  const seenNames = new Set<string>();
+
+                  // 1) seekerStatuses 기준
+                  (mapping?.seekerStatuses || []).forEach((stName) => {
+                    if (!seenNames.has(stName)) {
+                      const found = seekerTypes.find((st) => st.name === stName);
+                      matchedBadges.push({
+                        id: found?.id || stName,
+                        name: stName,
+                        color: found?.color || getSeekerBadgeStyle(stName),
+                      });
+                      seenNames.add(stName);
+                    }
+                  });
+
+                  // 2) jobSeekerTypeIds 기준
+                  (mapping?.jobSeekerTypeIds || []).forEach((typeId) => {
+                    const found = seekerTypes.find((st) => st.id === typeId);
+                    if (found && !seenNames.has(found.name)) {
+                      matchedBadges.push({
+                        id: found.id,
+                        name: found.name,
+                        color: found.color || getSeekerBadgeStyle(found.name),
+                      });
+                      seenNames.add(found.name);
+                    }
+                  });
 
                   return (
                     <div
@@ -739,25 +1018,25 @@ export default function AdminJobSeekerStatusMappingSettings({
                       {/* 2. 구직자 등록 상태 매칭 컬럼 */}
                       <div className="col-span-12 sm:col-span-8 flex flex-wrap items-center gap-2">
                         <div className="flex flex-wrap items-center gap-1.5 min-h-[32px] flex-1">
-                          {seekerStatuses.length === 0 ? (
+                          {matchedBadges.length === 0 ? (
                             <span className="text-xs text-neutral-400 italic">
                               매칭된 유형 없음 (우측 드롭다운에서 선택 후 + 클릭)
                             </span>
                           ) : (
-                            seekerStatuses.map((seekerSt) => (
+                            matchedBadges.map((badge) => (
                               <span
-                                key={seekerSt}
+                                key={`${statusId}_${badge.id}_${badge.name}`}
                                 className={cn(
                                   "inline-flex items-center gap-1 pl-2.5 pr-1.5 py-0.5 rounded-md text-xs font-semibold border transition-all shadow-2xs group",
-                                  getSeekerBadgeStyle(seekerSt)
+                                  badge.color
                                 )}
                               >
-                                <span>{seekerSt}</span>
+                                <span>{badge.name}</span>
                                 <button
                                   type="button"
-                                  onClick={() => handleRemoveSeekerStatus(statusId, seekerSt)}
+                                  onClick={() => handleRemoveSeekerStatus(statusId, badge.id, badge.name)}
                                   className="p-0.5 hover:bg-black/10 dark:hover:bg-white/10 rounded-full transition-colors text-neutral-400 hover:text-rose-600 cursor-pointer"
-                                  title={`'${taskStatusItem.label}'에서 '${seekerSt}' 매칭 해제`}
+                                  title={`'${taskStatusItem.label}'에서 '${badge.name}' 매칭 해제`}
                                 >
                                   <span className="text-[10px] font-bold leading-none">✕</span>
                                 </button>
@@ -779,7 +1058,7 @@ export default function AdminJobSeekerStatusMappingSettings({
                             className="text-xs py-1 px-2.5 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 text-neutral-800 dark:text-neutral-200 focus:outline-none focus:ring-1 focus:ring-blue-500 font-medium cursor-pointer"
                           >
                             {seekerTypes.map((st) => {
-                              const isAlready = seekerStatuses.includes(st.name);
+                              const isAlready = seenNames.has(st.name) || (mapping?.jobSeekerTypeIds || []).includes(st.id);
                               return (
                                 <option key={st.id} value={st.name}>
                                   {st.name} {isAlready ? '(이미 매칭됨)' : ''}

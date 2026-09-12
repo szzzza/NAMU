@@ -2279,6 +2279,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     dashboardSettingsCard: true,
     hikoreaShortcutsCard: true,
     jobSeekerStatusMapping: true,
+    taskStatusesManagement: true,
   });
 
   const toggleSection = (section: string) => {
@@ -8074,6 +8075,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           {expandedSections["jobSeekerStatusMapping"] && (
                             <div className="p-6 bg-white dark:bg-neutral-900 border-t border-neutral-200 dark:border-neutral-800">
                               <AdminJobSeekerStatusMappingSettings
+                                mode="mapping_and_types"
                                 onToast={(message, type) =>
                                   setToast({
                                     message,
@@ -8088,6 +8090,55 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           )}
                         </div>
                       </>
+                    ) : mainCategory === "기타" ? (
+                      <div className="space-y-6">
+                        {/* 업무상태 관리 */}
+                        <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden">
+                          <button
+                            onClick={() => toggleSection("taskStatusesManagement")}
+                            className="w-full flex items-center justify-between p-4 bg-neutral-50 dark:bg-neutral-800/30 hover:bg-neutral-100 dark:hover:bg-neutral-800/50 transition-colors"
+                          >
+                            <div className="flex items-center gap-3">
+                              <div>
+                                <h3 className="text-lg font-bold dark:text-white text-left">
+                                  업무상태 관리
+                                </h3>
+                                <p className="text-sm text-neutral-500 dark:text-neutral-400 text-left">
+                                  행정사 업무의 진행 단계 및 업무상태 목록을 등록, 수정, 정렬합니다.
+                                </p>
+                              </div>
+                            </div>
+                            {expandedSections["taskStatusesManagement"] ? (
+                              <ChevronUp
+                                size={20}
+                                className="text-neutral-400"
+                              />
+                            ) : (
+                              <ChevronDown
+                                size={20}
+                                className="text-neutral-400"
+                              />
+                            )}
+                          </button>
+
+                          {expandedSections["taskStatusesManagement"] && (
+                            <div className="p-6 bg-white dark:bg-neutral-900 border-t border-neutral-200 dark:border-neutral-800">
+                              <AdminJobSeekerStatusMappingSettings
+                                mode="task_statuses_only"
+                                onToast={(message, type) =>
+                                  setToast({
+                                    message,
+                                    type:
+                                      type === "warning"
+                                        ? "error"
+                                        : type || "info",
+                                  })
+                                }
+                              />
+                            </div>
+                          )}
+                        </div>
+                      </div>
                     ) : (
                       <div className="text-center py-12 text-neutral-500 dark:text-neutral-400">
                         준비 중입니다.

@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Plus, 
+  Minus,
   Search, 
   Filter, 
   Download, 
@@ -48,6 +49,15 @@ import { UserProfile, Task, Customer } from '../types';
 import { FinancialTransaction } from '../types/finance';
 import { cn, formatCurrency, formatDate } from '../lib/utils';
 import * as XLSX from 'xlsx';
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip as RechartsTooltip
+} from 'recharts';
 
 export type FinanceTab = 'income' | 'expense' | 'receivables' | 'settlement';
 
@@ -97,6 +107,7 @@ export default function FinanceManagement({
   const [loading, setLoading] = useState(true);
 
   // Filter States
+  const [settlementViewMode, setSettlementViewMode] = useState<'table' | 'chart'>('chart');
   const [searchTerm, setSearchTerm] = useState('');
   const [startDate, setStartDate] = useState(() => {
     const d = new Date();
@@ -607,17 +618,14 @@ export default function FinanceManagement({
     <div className="space-y-6">
       {/* Top Header Card */}
       <div className="bg-white dark:bg-neutral-900 p-6 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <div className="w-12 h-12 rounded-2xl bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shadow-sm">
               <Coins size={26} />
             </div>
             <div>
-              <h1 className="text-2xl font-bold text-neutral-900 dark:text-white flex items-center gap-2">
+              <h1 className="text-2xl font-bold text-neutral-900 dark:text-white">
                 재무관리
-                <span className="text-xs px-2.5 py-1 bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 rounded-full font-bold">
-                  NAMU Finance
-                </span>
               </h1>
               <p className="text-xs sm:text-sm text-neutral-500 dark:text-neutral-400 mt-0.5">
                 수입, 지출, 미수금 현황을 통합 관리하고 실시간 정산 지표를 확인합니다.
@@ -625,66 +633,55 @@ export default function FinanceManagement({
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <button
-              onClick={handleExportExcel}
-              className="flex items-center gap-2 px-3.5 py-2.5 bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors text-xs font-bold"
-              title="엑셀 다운로드"
-            >
-              <Download size={16} />
-              <span>엑셀 다운로드</span>
-            </button>
-            <button
-              onClick={() => handleOpenModal('income')}
-              className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl shadow-sm transition-all text-xs font-bold cursor-pointer"
-            >
-              <Plus size={16} />
-              <span>수입 등록</span>
-            </button>
-            <button
-              onClick={() => handleOpenModal('expense')}
-              className="flex items-center gap-2 px-4 py-2.5 bg-rose-600 hover:bg-rose-700 text-white rounded-xl shadow-sm transition-all text-xs font-bold cursor-pointer"
-            >
-              <Plus size={16} />
-              <span>지출 등록</span>
-            </button>
-          </div>
-        </div>
-
-        {/* Sub Navigation Tabs */}
-        <div className="flex border-b border-neutral-100 dark:border-neutral-800 mt-6 overflow-x-auto gap-2">
-          {[
-            { id: 'income', label: '수입관리', icon: ArrowUpRight, count: transactions.filter(t => t.type === 'income').length, color: 'text-blue-600' },
-            { id: 'expense', label: '지출관리', icon: ArrowDownRight, count: transactions.filter(t => t.type === 'expense').length, color: 'text-rose-600' },
-            { id: 'receivables', label: '미수금관리', icon: AlertCircle, count: receivablesData.length, color: 'text-amber-600' },
-            { id: 'settlement', label: '정산현황', icon: TrendingUp, count: null, color: 'text-emerald-600' },
-          ].map((tab) => {
-            const Icon = tab.icon;
-            const isActive = currentTab === tab.id;
-            return (
+          <div className="flex items-center gap-2 self-end sm:self-auto">
+            {/* 1. 수입 등록 */}
+            <div className="relative group">
               <button
-                key={tab.id}
-                onClick={() => handleTabChange(tab.id as FinanceTab)}
-                className={cn(
-                  "flex items-center gap-2 py-3 px-4 text-sm font-bold border-b-2 transition-all shrink-0 cursor-pointer",
-                  isActive 
-                    ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-900/10 rounded-t-xl" 
-                    : "border-transparent text-neutral-500 hover:text-neutral-900 dark:hover:text-neutral-200"
-                )}
+                type="button"
+                onClick={() => handleOpenModal('income')}
+                aria-label="수입 등록"
+                title="수입 등록"
+                className="w-11 h-11 rounded-xl bg-blue-600 hover:bg-blue-700 active:scale-95 text-white flex items-center justify-center shadow-sm transition-all cursor-pointer"
               >
-                <Icon size={16} className={isActive ? tab.color : ""} />
-                <span>{tab.label}</span>
-                {tab.count !== null && (
-                  <span className={cn(
-                    "text-[10px] px-2 py-0.5 rounded-full font-bold",
-                    isActive ? "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300" : "bg-neutral-100 dark:bg-neutral-800 text-neutral-500"
-                  )}>
-                    {tab.count}
-                  </span>
-                )}
+                <Plus size={20} className="stroke-[2.5]" />
               </button>
-            );
-          })}
+              <div className="pointer-events-none absolute -bottom-8 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-[11px] font-semibold rounded-md shadow-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150 z-30">
+                수입 등록
+              </div>
+            </div>
+
+            {/* 2. 지출 등록 */}
+            <div className="relative group">
+              <button
+                type="button"
+                onClick={() => handleOpenModal('expense')}
+                aria-label="지출 등록"
+                title="지출 등록"
+                className="w-11 h-11 rounded-xl bg-rose-600 hover:bg-rose-700 active:scale-95 text-white flex items-center justify-center shadow-sm transition-all cursor-pointer"
+              >
+                <Minus size={20} className="stroke-[2.5]" />
+              </button>
+              <div className="pointer-events-none absolute -bottom-8 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-[11px] font-semibold rounded-md shadow-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150 z-30">
+                지출 등록
+              </div>
+            </div>
+
+            {/* 3. 엑셀 다운로드 */}
+            <div className="relative group">
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                aria-label="엑셀 다운로드"
+                title="엑셀 다운로드"
+                className="w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 active:scale-95 flex items-center justify-center shadow-sm transition-all cursor-pointer"
+              >
+                <Download size={18} className="stroke-[2.2]" />
+              </button>
+              <div className="pointer-events-none absolute -bottom-8 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-[11px] font-semibold rounded-md shadow-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150 z-30">
+                엑셀 다운로드
+              </div>
+            </div>
+          </div>
         </div>
       </div>
 
@@ -1134,50 +1131,221 @@ export default function FinanceManagement({
       {/* Tab 4: 정산현황 (Settlement) */}
       {currentTab === 'settlement' && (
         <div className="space-y-6">
-          {/* Monthly Trend Table */}
+          {/* Monthly Trend Card (Table & Chart) */}
           <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden p-6">
-            <h3 className="text-lg font-bold dark:text-white mb-2">최근 6개월 수입/지출/순익 추이</h3>
-            <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-6">월별 수지 분석 및 결산 데이터</p>
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-6">
+              <div>
+                <h3 className="text-lg font-bold dark:text-white">최근 6개월 수입/지출/순익 추이</h3>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">월별 수지 분석 및 결산 데이터</p>
+              </div>
 
-            <div className="overflow-x-auto">
-              <table className="w-full text-left border-collapse text-xs">
-                <thead>
-                  <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
-                    <th className="py-3 px-4">년월</th>
-                    <th className="py-3 px-4 text-right">총 수입</th>
-                    <th className="py-3 px-4 text-right">총 지출</th>
-                    <th className="py-3 px-4 text-right">순이익</th>
-                    <th className="py-3 px-4 text-right">수익률</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                  {settlementStats.monthlyData.map((m) => {
-                    const margin = m.income > 0 ? ((m.net / m.income) * 100).toFixed(1) : '0';
-                    return (
-                      <tr key={m.month} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
-                        <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white font-mono">
-                          {m.month}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono font-bold text-blue-600 dark:text-blue-400">
-                          {formatCurrency(m.income)}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono font-bold text-rose-600 dark:text-rose-400">
-                          {formatCurrency(m.expense)}
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono font-extrabold text-sm">
-                          <span className={m.net >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}>
-                            {formatCurrency(m.net)}
-                          </span>
-                        </td>
-                        <td className="py-3.5 px-4 text-right font-mono font-bold text-neutral-500">
-                          {margin}%
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
+              {/* Segmented Tab: [ 표 ] [ 그래프 ] */}
+              <div className="inline-flex items-center p-1 bg-neutral-100 dark:bg-neutral-800/80 rounded-xl text-xs font-semibold self-start sm:self-auto border border-neutral-200/50 dark:border-neutral-700/50">
+                <button
+                  type="button"
+                  onClick={() => setSettlementViewMode('table')}
+                  className={cn(
+                    "px-3.5 py-1.5 rounded-lg transition-all cursor-pointer select-none",
+                    settlementViewMode === 'table'
+                      ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 font-bold shadow-xs"
+                      : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white"
+                  )}
+                >
+                  표
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSettlementViewMode('chart')}
+                  className={cn(
+                    "px-3.5 py-1.5 rounded-lg transition-all cursor-pointer select-none",
+                    settlementViewMode === 'chart'
+                      ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 font-bold shadow-xs"
+                      : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white"
+                  )}
+                >
+                  그래프
+                </button>
+              </div>
             </div>
+
+            {settlementViewMode === 'table' ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-xs">
+                  <thead>
+                    <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
+                      <th className="py-3 px-4">년월</th>
+                      <th className="py-3 px-4 text-right">총 수입</th>
+                      <th className="py-3 px-4 text-right">총 지출</th>
+                      <th className="py-3 px-4 text-right">순이익</th>
+                      <th className="py-3 px-4 text-right">수익률</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                    {settlementStats.monthlyData.map((m) => {
+                      const margin = m.income > 0 ? ((m.net / m.income) * 100).toFixed(1) : '0';
+                      return (
+                        <tr key={m.month} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                          <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white font-mono">
+                            {m.month}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-bold text-blue-600 dark:text-blue-400">
+                            {formatCurrency(m.income)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-bold text-rose-600 dark:text-rose-400">
+                            {formatCurrency(m.expense)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-extrabold text-sm">
+                            <span className={m.net >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"}>
+                              {formatCurrency(m.net)}
+                            </span>
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-bold text-neutral-500">
+                            {margin}%
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
+              <div className="space-y-4">
+                {/* Chart Container */}
+                <div className="w-full h-80 pt-2">
+                  <ResponsiveContainer width="100%" height="100%">
+                    <LineChart
+                      data={settlementStats.monthlyData}
+                      margin={{ top: 12, right: 20, left: 0, bottom: 6 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" stroke="#e5e7eb" className="dark:opacity-20" />
+                      <XAxis
+                        dataKey="month"
+                        stroke="#9ca3af"
+                        fontSize={12}
+                        tickLine={false}
+                        axisLine={{ stroke: '#e5e7eb' }}
+                        dy={6}
+                      />
+                      <YAxis
+                        stroke="#9ca3af"
+                        fontSize={11}
+                        tickLine={false}
+                        axisLine={false}
+                        tickFormatter={(val) => {
+                          if (val === 0) return '0';
+                          if (Math.abs(val) >= 100000000) return `${(val / 100000000).toFixed(1)}억`;
+                          if (Math.abs(val) >= 10000) return `${Math.round(val / 10000).toLocaleString()}만`;
+                          return `${val.toLocaleString()}원`;
+                        }}
+                      />
+                      <RechartsTooltip
+                        content={({ active, payload, label }) => {
+                          if (active && payload && payload.length) {
+                            const data = payload[0].payload as {
+                              month: string;
+                              income: number;
+                              expense: number;
+                              net: number;
+                            };
+                            const income = data.income || 0;
+                            const expense = data.expense || 0;
+                            const net = data.net || 0;
+                            const margin = income > 0 ? ((net / income) * 100).toFixed(1) : '0.0';
+
+                            return (
+                              <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-3.5 shadow-xl text-xs space-y-2.5 min-w-[200px]">
+                                <div className="font-bold text-neutral-900 dark:text-neutral-100 border-b border-neutral-100 dark:border-neutral-800 pb-1.5 font-mono text-sm">
+                                  {label}
+                                </div>
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-3">
+                                    <span className="flex items-center gap-1.5 text-blue-600 dark:text-blue-400 font-medium">
+                                      <span className="w-2.5 h-2.5 rounded-full bg-blue-600 inline-block" />
+                                      총 수입
+                                    </span>
+                                    <span className="font-bold font-mono text-neutral-800 dark:text-neutral-200">
+                                      {formatCurrency(income)}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-3">
+                                    <span className="flex items-center gap-1.5 text-rose-600 dark:text-rose-400 font-medium">
+                                      <span className="w-2.5 h-2.5 rounded-full bg-rose-600 inline-block" />
+                                      총 지출
+                                    </span>
+                                    <span className="font-bold font-mono text-neutral-800 dark:text-neutral-200">
+                                      {formatCurrency(expense)}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-3 pt-1.5 border-t border-dashed border-neutral-200 dark:border-neutral-800">
+                                    <span className="flex items-center gap-1.5 text-emerald-600 dark:text-emerald-400 font-medium">
+                                      <span className="w-2.5 h-2.5 rounded-full bg-emerald-600 inline-block" />
+                                      순이익
+                                    </span>
+                                    <span className={cn("font-bold font-mono", net >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400")}>
+                                      {formatCurrency(net)}
+                                    </span>
+                                  </div>
+                                  <div className="flex items-center justify-between gap-3 pt-1 text-neutral-500 dark:text-neutral-400">
+                                    <span>수익률</span>
+                                    <span className="font-bold font-mono text-neutral-800 dark:text-neutral-200">
+                                      {margin}%
+                                    </span>
+                                  </div>
+                                </div>
+                              </div>
+                            );
+                          }
+                          return null;
+                        }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="income"
+                        name="총 수입"
+                        stroke="#2563eb"
+                        strokeWidth={2.5}
+                        dot={{ r: 4, fill: '#2563eb', strokeWidth: 1, stroke: '#ffffff' }}
+                        activeDot={{ r: 6, stroke: '#2563eb', strokeWidth: 2 }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="expense"
+                        name="총 지출"
+                        stroke="#e11d48"
+                        strokeWidth={2.5}
+                        dot={{ r: 4, fill: '#e11d48', strokeWidth: 1, stroke: '#ffffff' }}
+                        activeDot={{ r: 6, stroke: '#e11d48', strokeWidth: 2 }}
+                      />
+                      <Line
+                        type="monotone"
+                        dataKey="net"
+                        name="순이익"
+                        stroke="#059669"
+                        strokeWidth={2.5}
+                        dot={{ r: 4, fill: '#059669', strokeWidth: 1, stroke: '#ffffff' }}
+                        activeDot={{ r: 6, stroke: '#059669', strokeWidth: 2 }}
+                      />
+                    </LineChart>
+                  </ResponsiveContainer>
+                </div>
+
+                {/* Legend Indicator */}
+                <div className="flex flex-wrap items-center justify-center gap-6 pt-2 text-xs font-semibold text-neutral-600 dark:text-neutral-400 border-t border-neutral-100 dark:border-neutral-800/80">
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-full bg-blue-600 inline-block shadow-xs" />
+                    <span>총 수입</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-full bg-rose-600 inline-block shadow-xs" />
+                    <span>총 지출</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="w-3 h-3 rounded-full bg-emerald-600 inline-block shadow-xs" />
+                    <span>순이익</span>
+                  </div>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* Category Breakdown Grid */}
