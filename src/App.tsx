@@ -97,6 +97,7 @@ import ConfirmModal from './components/ConfirmModal';
 import Toast from './components/Toast';
 import NotificationSettings from './components/NotificationSettings';
 import FinanceManagement, { FinanceTab } from './components/FinanceManagement';
+import ImmigrationFloatingSubmenu from './components/ImmigrationFloatingSubmenu';
 import { playNamuNotificationSound, playNamuMessageSound } from './utils/sound';
 
 type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'messenger' | 'settings' | 'admin-settings' | 'admin-settings-ocr' | 'notification-settings';
@@ -142,6 +143,7 @@ export default function App() {
   const [isTasksOpen, setIsTasksOpen] = useState(false);
   const [isTaskGuideOpen, setIsTaskGuideOpen] = useState(false);
   const [isImmigrationTasksOpen, setIsImmigrationTasksOpen] = useState(false);
+  const [immigrationTriggerEl, setImmigrationTriggerEl] = useState<HTMLElement | null>(null);
   const [isJobsCategoryOpen, setIsJobsCategoryOpen] = useState(false);
   const [isCustomersOpen, setIsCustomersOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
@@ -944,147 +946,51 @@ export default function App() {
                           exit={{ height: 0, opacity: 0, overflow: 'hidden' }}
                           className="pl-10 space-y-1"
                         >
-                          {item.subItems?.map(sub => (
-                            <div key={sub.id} className={cn("space-y-1", sub.id === 'immigration-tasks' && "relative")}>
-                              <button
-                                onClick={() => {
-                                  if ('subItems' in sub && sub.subItems) {
-                                    // Toggle nested sub-items
-                                    if (sub.id === 'task-guide') setIsTaskGuideOpen(!isTaskGuideOpen);
-                                    if (sub.id === 'immigration-tasks') setIsImmigrationTasksOpen(!isImmigrationTasksOpen);
-                                  } else {
-                                    setActiveNav(sub.id as NavItem);
-                                  }
-                                }}
-                                className={cn(
-                                  "w-full flex items-center gap-3 p-2 rounded-lg transition-all text-sm group cursor-pointer",
-                                  isItemActive(sub, activeNav)
-                                    ? "text-neutral-900 dark:text-neutral-50 font-bold" 
-                                    : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100"
-                                )}
-                              >
-                                <sub.icon size={16} className={cn(
-                                  isItemActive(sub, activeNav)
-                                    ? "text-blue-600 dark:text-blue-400" : ""
-                                )} />
-                                <span className="flex-1 text-left">{sub.label}</span>
-                                {'subItems' in sub && sub.subItems && (
-                                  sub.id === 'immigration-tasks' ? (
-                                    <ChevronRight size={14} className={cn("transition-all opacity-0 group-hover:opacity-100", isImmigrationTasksOpen && "opacity-100")} />
-                                  ) : (
-                                    <ChevronDown size={14} className={cn("transition-transform", (sub.id === 'task-guide' ? isTaskGuideOpen : isImmigrationTasksOpen) && "rotate-180")} />
-                                  )
-                                )}
-                              </button>
-                              
-                              {sub.id === 'immigration-tasks' && isImmigrationTasksOpen && (
-                                <div className="fixed inset-0 z-50" onClick={(e) => { e.stopPropagation(); setIsImmigrationTasksOpen(false); }} />
-                              )}
+                          {item.subItems?.map(sub => {
+                            const isImmigration = sub.id === 'immigration-tasks';
+                            const isSubActive = isItemActive(sub, activeNav);
+                            const isSelectedOrOpen = isSubActive || (isImmigration && isImmigrationTasksOpen);
 
-                              <AnimatePresence>
-                                {'subItems' in sub && sub.subItems && ((sub.id === 'task-guide' && isTaskGuideOpen) || (sub.id === 'immigration-tasks' && isImmigrationTasksOpen)) && (
-                                  <motion.div
-                                    initial={sub.id === 'immigration-tasks' ? { opacity: 0, x: -10 } : { height: 0, opacity: 0 }}
-                                    animate={sub.id === 'immigration-tasks' ? { opacity: 1, x: 0 } : { height: 'auto', opacity: 1 }}
-                                    exit={sub.id === 'immigration-tasks' ? { opacity: 0, x: -10 } : { height: 0, opacity: 0 }}
-                                    className={cn(
-                                      sub.id === 'immigration-tasks'
-                                        ? "absolute left-full top-0 ml-2 w-56 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl shadow-lg p-2 z-[60]"
-                                        : "overflow-hidden pl-6 space-y-1"
-                                    )}
-                                  >
-                                    {(sub.subItems as any[]).map(nested => {
-                                      if (nested.isDivider) {
-                                        return <div key={nested.id} className="h-px bg-neutral-200 dark:bg-neutral-800 my-2" />;
-                                      }
-
-                                      if (nested.subItems && nested.subItems.length > 0) {
-                                        const isCatActive = isItemActive(nested, activeNav);
-                                        return (
-                                          <div key={nested.id} className="space-y-1 my-1">
-                                            <button
-                                              type="button"
-                                              onClick={(e) => {
-                                                e.stopPropagation();
-                                                setIsJobsCategoryOpen(!isJobsCategoryOpen);
-                                              }}
-                                              className={cn(
-                                                "w-full flex items-center justify-between p-1.5 px-2 rounded-lg transition-all text-sm cursor-pointer",
-                                                isJobsCategoryOpen ? "font-bold" : "font-normal",
-                                                isCatActive 
-                                                  ? "text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-900/20" 
-                                                  : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                                              )}
-                                            >
-                                              <div className="flex items-center gap-2">
-                                                <nested.icon size={16} className={cn(isCatActive ? "text-blue-600 dark:text-blue-400" : "text-neutral-500")} />
-                                                <span>{nested.label}</span>
-                                              </div>
-                                              <ChevronDown size={14} className={cn("transition-transform duration-200", isJobsCategoryOpen && "rotate-180")} />
-                                            </button>
-
-                                            <AnimatePresence>
-                                              {isJobsCategoryOpen && (
-                                                <motion.div
-                                                  initial={{ height: 0, opacity: 0 }}
-                                                  animate={{ height: "auto", opacity: 1 }}
-                                                  exit={{ height: 0, opacity: 0 }}
-                                                  className="overflow-hidden pl-3 space-y-1"
-                                                >
-                                                  {nested.subItems.map((child: any) => (
-                                                    <button
-                                                      key={child.id}
-                                                      type="button"
-                                                      onClick={() => {
-                                                        setActiveNav(child.id as NavItem);
-                                                        if (sub.id === 'immigration-tasks') setIsImmigrationTasksOpen(false);
-                                                      }}
-                                                      className={cn(
-                                                        "w-full flex items-center gap-2 p-1.5 rounded-lg transition-all text-sm cursor-pointer",
-                                                        activeNav === child.id 
-                                                          ? "text-neutral-900 dark:text-neutral-50 font-bold bg-neutral-100 dark:bg-neutral-800" 
-                                                          : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-50 dark:hover:bg-neutral-800"
-                                                      )}
-                                                    >
-                                                      <child.icon size={15} className={cn(
-                                                        activeNav === child.id ? "text-blue-600 dark:text-blue-400" : ""
-                                                      )} />
-                                                      <span>{child.label}</span>
-                                                    </button>
-                                                  ))}
-                                                </motion.div>
-                                              )}
-                                            </AnimatePresence>
-                                          </div>
-                                        );
-                                      }
-
-                                      return (
-                                        <button
-                                          key={nested.id}
-                                          onClick={() => {
-                                            setActiveNav(nested.id as NavItem);
-                                            if (sub.id === 'immigration-tasks') setIsImmigrationTasksOpen(false);
-                                          }}
-                                          className={cn(
-                                            "w-full flex items-center gap-2 p-1.5 rounded-lg transition-all text-sm cursor-pointer",
-                                            activeNav === nested.id 
-                                              ? "text-neutral-900 dark:text-neutral-50 font-bold bg-neutral-100 dark:bg-neutral-800" 
-                                              : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-50 dark:hover:bg-neutral-800"
-                                          )}
-                                        >
-                                          <nested.icon size={16} className={cn(
-                                            activeNav === nested.id ? "text-blue-600 dark:text-blue-400" : ""
-                                          )} />
-                                          <span>{nested.label}</span>
-                                        </button>
-                                      );
-                                    })}
-                                  </motion.div>
-                                )}
-                              </AnimatePresence>
-                            </div>
-                          ))}
+                            return (
+                              <div key={sub.id} className="space-y-1">
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    if (isImmigration) {
+                                      setImmigrationTriggerEl(e.currentTarget);
+                                      setIsImmigrationTasksOpen(!isImmigrationTasksOpen);
+                                    } else if ('subItems' in sub && sub.subItems) {
+                                      if (sub.id === 'task-guide') setIsTaskGuideOpen(!isTaskGuideOpen);
+                                    } else {
+                                      setActiveNav(sub.id as NavItem);
+                                    }
+                                  }}
+                                  className={cn(
+                                    "w-full flex items-center gap-3 p-2 rounded-lg transition-all text-sm group cursor-pointer",
+                                    isSelectedOrOpen
+                                      ? "text-blue-600 dark:text-blue-400 font-bold bg-blue-50/60 dark:bg-blue-900/20" 
+                                      : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
+                                  )}
+                                >
+                                  <sub.icon size={16} className={cn(
+                                    isSelectedOrOpen ? "text-blue-600 dark:text-blue-400" : ""
+                                  )} />
+                                  <span className="flex-1 text-left">{sub.label}</span>
+                                  {isImmigration ? (
+                                    <ChevronRight 
+                                      size={14} 
+                                      className={cn(
+                                        "transition-all text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200", 
+                                        isImmigrationTasksOpen && "translate-x-0.5 text-blue-600 dark:text-blue-400"
+                                      )} 
+                                    />
+                                  ) : ('subItems' in sub && sub.subItems ? (
+                                    <ChevronDown size={14} className={cn("transition-transform", isTaskGuideOpen && "rotate-180")} />
+                                  ) : null)}
+                                </button>
+                              </div>
+                            );
+                          })}
                         </motion.div>
                       )}
                     </AnimatePresence>
@@ -1438,6 +1344,18 @@ export default function App() {
           />
         )}
       </AnimatePresence>
+
+      {/* Floating Submenu for Immigration Tasks */}
+      <ImmigrationFloatingSubmenu
+        isOpen={isImmigrationTasksOpen}
+        onClose={() => setIsImmigrationTasksOpen(false)}
+        triggerElement={immigrationTriggerEl}
+        activeNav={activeNav}
+        onSelectNav={(navId) => {
+          setActiveNav(navId as NavItem);
+          setIsImmigrationTasksOpen(false);
+        }}
+      />
     </div>
   );
 }
