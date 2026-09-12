@@ -439,6 +439,8 @@ export interface Task {
   residenceProvider?: ResidenceProvider;
   identityGuarantor?: IdentityGuarantor;
   jobSearchInfo?: JobSearchInfo;
+  photoUrl?: string;
+  customerPhotoUrl?: string;
   
   type: '출입국(VISA)' | '인허가' | '기업인증' | '토지보상' | '기타';
   taskContent?: string;

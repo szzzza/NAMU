@@ -1,6 +1,7 @@
 import { db } from '../firebase';
 import { collection, query, where, getDocs, doc, updateDoc, writeBatch, serverTimestamp, getDoc, addDoc } from 'firebase/firestore';
 import { getJobSeekerStatusMappings } from '../services/jobSeekerStatusMappingService';
+import { isTaskCompleted, applyIfValid, updateLinkedActiveTasks, getSharedJobSeekerTaskFields } from '../services/jobSeekerTaskSyncService';
 
 /**
  * Sync data when a Foreign Job Seeker is registered or updated
@@ -99,22 +100,27 @@ export async function syncFromJobSeeker(seekerData: {
         if (!firstMatchedTaskId) firstMatchedTaskId = tId;
         if (!firstMatchedTaskSerial && existingTaskData?.serialNumber) firstMatchedTaskSerial = existingTaskData.serialNumber;
 
+        // Skip completed tasks to preserve history!
+        if (existingTaskData && isTaskCompleted(existingTaskData.status)) {
+          continue;
+        }
+
         const taskRef = doc(db, 'tasks', tId);
         const updates: any = {
-          customerName: seekerData.name?.trim() || '',
-          customerNameKor: (seekerData.nameKor || '').trim(),
-          customerContact: seekerData.contact || '',
-          customerBirthDate: seekerData.birthDate || '',
-          customerGender: seekerData.gender === 'female' ? 'female' : 'male',
-          customerAddress: seekerData.residence || '',
-          customerAddressDetail: seekerData.detailedResidence || '',
-          registrationNumber: seekerData.registrationNumber || '',
-          visaType: seekerData.visaType || '',
-          nationality: seekerData.nationality || '',
-          workplace: seekerData.currentWorkplace || '',
-          job: seekerData.desiredJob1 || '',
+          customerName: applyIfValid(seekerData.name?.trim(), existingTaskData?.customerName) || '',
+          customerNameKor: applyIfValid((seekerData.nameKor || '').trim(), existingTaskData?.customerNameKor) || '',
+          customerContact: applyIfValid(seekerData.contact, existingTaskData?.customerContact) || '',
+          customerBirthDate: applyIfValid(seekerData.birthDate, existingTaskData?.customerBirthDate) || '',
+          customerGender: (applyIfValid(seekerData.gender === 'female' ? 'female' : seekerData.gender === 'male' ? 'male' : undefined, existingTaskData?.customerGender) || 'male'),
+          customerAddress: applyIfValid(seekerData.residence, existingTaskData?.customerAddress) || '',
+          customerAddressDetail: applyIfValid(seekerData.detailedResidence, existingTaskData?.customerAddressDetail) || '',
+          registrationNumber: applyIfValid(seekerData.registrationNumber, existingTaskData?.registrationNumber) || '',
+          visaType: applyIfValid(seekerData.visaType, existingTaskData?.visaType) || '',
+          nationality: applyIfValid(seekerData.nationality, existingTaskData?.nationality) || '',
+          workplace: applyIfValid(seekerData.currentWorkplace, existingTaskData?.workplace) || '',
+          job: applyIfValid(seekerData.desiredJob1, existingTaskData?.job) || '',
           isJobSeeker: true,
-          jobSeekExpiryDate: jobSeekExpDate,
+          jobSeekExpiryDate: applyIfValid(jobSeekExpDate, existingTaskData?.jobSeekExpiryDate) || '',
           updatedAt: new Date().toISOString(),
         };
 
@@ -388,6 +394,21 @@ export async function syncFromTask(taskData: {
         batch.update(seekerRef, updates);
       }
       await batch.commit();
+
+      if (firstMatchedSeekerId) {
+        try {
+          const sharedTaskUpdates = getSharedJobSeekerTaskFields({
+            ...taskData,
+            name: customerName || taskData.customerName,
+            nameKor: taskData.customerNameKor,
+            contact: customerContact || taskData.customerContact,
+            registrationNumber,
+          });
+          await updateLinkedActiveTasks(firstMatchedSeekerId, sharedTaskUpdates, taskId);
+        } catch (otherTasksErr) {
+          console.warn('Failed to propagate task updates to other linked tasks:', otherTasksErr);
+        }
+      }
 
       if (taskId && (firstMatchedSeekerId || firstMatchedManagementNo) && (!seekerId || !managementNo)) {
         try {

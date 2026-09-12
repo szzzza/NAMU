@@ -14,6 +14,10 @@ import {
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { 
+  getSharedJobSeekerTaskFields, 
+  syncJobSeekerToTasks 
+} from './jobSeekerTaskSyncService';
+import { 
   ensureJobSeekerFolder, 
   ensureCustomerFolder, 
   ensureTaskFolderInDrive, 
@@ -331,28 +335,26 @@ export const saveOrUpdateJobSeeker = async (
           `- 담당 직원: ${staffName}`
         ];
 
-        const newTaskData = {
-          serialNumber: createdTaskSerial,
-          customerId: finalCustomerId,
-          customerName: formData.name.trim(),
-          customerNameKor: (formData.nameKor || '').trim(),
-          customerContact: formData.contact || '',
-          customerBirthDate: formData.birthDate || '',
-          customerGender: formData.gender === 'female' ? ('female' as const) : ('male' as const),
-          customerAddress: formData.residence || '',
-          customerAddressDetail: formData.detailedResidence || '',
-          customerType: 'foreigner' as const,
-          registrationNumber: formData.registrationNumber || '',
-          visaType: formData.visaType || '',
-          targetVisaType: formData.desiredVisaType || '',
-          nationality: formData.nationality || '',
-          job: formData.desiredJob1 || '',
-          workplace: formData.currentWorkplace || '',
-          customerPhotoUrl: initialPhotoUrl,
-          photoUrl: initialPhotoUrl,
-          isJobSeeker: true,
+        const sharedFields1 = getSharedJobSeekerTaskFields({
+          ...dataToSave,
+          id: savedSeekerId,
           jobSeekerId: savedSeekerId,
           managementNo: finalManagementNo,
+          customerId: finalCustomerId,
+          passportNumber: formData.passportNumber || '',
+          photoUrl: initialPhotoUrl,
+        });
+
+        const newTaskData = {
+          ...sharedFields1,
+          serialNumber: createdTaskSerial,
+          customerId: finalCustomerId,
+          customerType: 'foreigner' as const,
+          isJobSeeker: true,
+          jobSeekerId: savedSeekerId,
+          foreignJobSeekerId: savedSeekerId,
+          managementNo: finalManagementNo,
+          targetVisaType: formData.desiredVisaType || '',
 
           type: '출입국(VISA)' as const,
           taskContent: tType.content,
@@ -446,26 +448,24 @@ export const saveOrUpdateJobSeeker = async (
         `- 담당 직원: ${staffName}`
       ];
 
+      const sharedFields2 = getSharedJobSeekerTaskFields({
+        ...dataToSave,
+        id: savedSeekerId,
+        jobSeekerId: savedSeekerId,
+        managementNo: finalManagementNo,
+        customerId: finalCustomerId,
+        passportNumber: formData.passportNumber || '',
+        photoUrl: initialPhotoUrl,
+      });
+
       const newTaskData = {
+        ...sharedFields2,
         serialNumber: createdTaskSerial,
         customerId: finalCustomerId,
-        customerName: formData.name.trim(),
-        customerNameKor: (formData.nameKor || '').trim(),
-        customerContact: formData.contact || '',
-        customerBirthDate: formData.birthDate || '',
-        customerGender: formData.gender === 'female' ? ('female' as const) : ('male' as const),
-        customerAddress: formData.residence || '',
-        customerAddressDetail: formData.detailedResidence || '',
         customerType: 'foreigner' as const,
-        registrationNumber: formData.registrationNumber || '',
-        visaType: formData.visaType || '',
-        nationality: formData.nationality || '',
-        job: formData.desiredJob1 || '',
-        workplace: formData.currentWorkplace || '',
-        customerPhotoUrl: initialPhotoUrl,
-        photoUrl: initialPhotoUrl,
         isJobSeeker: true,
         jobSeekerId: savedSeekerId,
+        foreignJobSeekerId: savedSeekerId,
         managementNo: finalManagementNo,
 
         type: '출입국(VISA)' as const,
@@ -546,12 +546,12 @@ export const saveOrUpdateJobSeeker = async (
   const mainTaskSerial = createdTasks[0]?.serialNumber || formData.taskSerialNumber || '';
 
   try {
-    await syncFromJobSeeker({
+    await syncJobSeekerToTasks(savedSeekerId, {
+      ...dataToSave,
       id: savedSeekerId,
       customerId: finalCustomerId,
       managementNo: finalManagementNo,
       taskId: mainTaskId,
-      ...dataToSave,
     });
     // Update the record with linked main task info if newly created
     if (createdTasks.length > 0) {

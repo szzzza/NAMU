@@ -117,6 +117,11 @@ import {
   OcrNationalitySelectionState,
 } from "../types";
 import { syncFromTask } from "../utils/entitySync";
+import { 
+  syncTaskToJobSeeker, 
+  loadJobSeekerCommonFieldsForTask, 
+  getSharedJobSeekerTaskFields 
+} from "../services/jobSeekerTaskSyncService";
 import {
   formatDate,
   parseDate,
@@ -1420,6 +1425,9 @@ export default function TaskList({
               identityGuarantor: matchedCust.identityGuarantor || prev.identityGuarantor,
             }));
             setToast({ message: "기존 고객 정보를 자동으로 불러왔습니다.", type: "info" });
+            if (matchedCust.isJobSeeker || matchedCust.type === "foreigner" || matchedCust.id) {
+              loadAndApplyJobSeekerFields(matchedCust.id, matchedCust.registrationNumber, matchedCust.name);
+            }
           }
         } else {
           // Multiple candidates exist (normalizedName + birthDate match)
@@ -1467,6 +1475,9 @@ export default function TaskList({
                 identityGuarantor: matchedCust.identityGuarantor || prev.identityGuarantor,
               }));
               setToast({ message: "기존 국적 일치 고객 정보를 불러왔습니다.", type: "info" });
+              if (matchedCust.isJobSeeker || matchedCust.type === "foreigner" || matchedCust.id) {
+                loadAndApplyJobSeekerFields(matchedCust.id, matchedCust.registrationNumber, matchedCust.name);
+              }
             }
           } else {
             // Display candidate selection UI and do not pick a default one (Requirement 7)
@@ -1675,6 +1686,40 @@ export default function TaskList({
     }
   };
 
+  const loadAndApplyJobSeekerFields = async (customerId?: string, regNum?: string, name?: string) => {
+    try {
+      let seekerData: any = null;
+      if (customerId) {
+        const qC = query(collection(db, "foreign_job_seekers"), where("customerId", "==", customerId));
+        const sC = await getDocs(qC);
+        if (!sC.empty) seekerData = { id: sC.docs[0].id, ...sC.docs[0].data() };
+      }
+      if (!seekerData && regNum) {
+        const qR = query(collection(db, "foreign_job_seekers"), where("registrationNumber", "==", regNum.trim()));
+        const sR = await getDocs(qR);
+        if (!sR.empty) seekerData = { id: sR.docs[0].id, ...sR.docs[0].data() };
+      }
+      if (!seekerData && name) {
+        const qN = query(collection(db, "foreign_job_seekers"), where("name", "==", name.trim()));
+        const sN = await getDocs(qN);
+        if (!sN.empty) seekerData = { id: sN.docs[0].id, ...sN.docs[0].data() };
+      }
+      if (seekerData) {
+        const sharedFields = getSharedJobSeekerTaskFields(seekerData);
+        setFormData(prev => ({
+          ...prev,
+          ...sharedFields,
+          jobSeekerId: seekerData.id,
+          foreignJobSeekerId: seekerData.id,
+          managementNo: seekerData.managementNo || prev.managementNo,
+          isJobSeeker: true,
+        }));
+      }
+    } catch (err) {
+      console.warn("Failed to auto-populate job seeker fields:", err);
+    }
+  };
+
   const handleSelectCandidate = (candidate: any) => {
     setFormData(prev => ({
       ...prev,
@@ -1712,6 +1757,11 @@ export default function TaskList({
     setCustomerCandidates([]);
     setIsNewCustomerSelected(false);
     setToast({ message: "선택한 기존 고객 정보를 연결했습니다.", type: "success" });
+
+    // Bidirectional sync: if candidate is a job seeker or foreigner, auto-load all common fields from foreign_job_seekers
+    if (candidate.isJobSeeker || candidate.type === "foreigner" || candidate.id) {
+      loadAndApplyJobSeekerFields(candidate.id, candidate.registrationNumber, candidate.name);
+    }
   };
 
   const handleSelectNewCustomer = () => {
@@ -2034,30 +2084,44 @@ export default function TaskList({
     if (task) {
       setSelectedTask(task);
       setFormData(task);
-      if (task.isJobSeeker && !task.jobSearchInfo) {
-        // Fallback: auto-load jobSearchInfo from foreign_job_seekers or customers
+      const seekerId = (task as any).foreignJobSeekerId || (task as any).jobSeekerId;
+      if (task.isJobSeeker || seekerId || task.customerId) {
+        // Auto-load and merge common fields from foreign_job_seekers (Single source of truth)
         (async () => {
           try {
             let seekerData: any = null;
-            if ((task as any).foreignJobSeekerId || (task as any).jobSeekerId) {
-              const sDoc = await getDoc(doc(db, "foreign_job_seekers", (task as any).foreignJobSeekerId || (task as any).jobSeekerId));
-              if (sDoc.exists()) seekerData = sDoc.data();
+            if (seekerId) {
+              const sDoc = await getDoc(doc(db, "foreign_job_seekers", seekerId));
+              if (sDoc.exists()) seekerData = { id: sDoc.id, ...sDoc.data() };
             }
             if (!seekerData && task.customerId) {
               const q = query(collection(db, "foreign_job_seekers"), where("customerId", "==", task.customerId));
               const snap = await getDocs(q);
-              if (!snap.empty) seekerData = snap.docs[0].data();
+              if (!snap.empty) seekerData = { id: snap.docs[0].id, ...snap.docs[0].data() };
+            }
+            if (!seekerData && task.registrationNumber) {
+              const qReg = query(collection(db, "foreign_job_seekers"), where("registrationNumber", "==", task.registrationNumber.trim()));
+              const snapReg = await getDocs(qReg);
+              if (!snapReg.empty) seekerData = { id: snapReg.docs[0].id, ...snapReg.docs[0].data() };
             }
             if (!seekerData && task.customerName) {
-              const q = query(collection(db, "foreign_job_seekers"), where("name", "==", task.customerName));
+              const q = query(collection(db, "foreign_job_seekers"), where("name", "==", task.customerName.trim()));
               const snap = await getDocs(q);
-              if (!snap.empty) seekerData = snap.docs[0].data();
+              if (!snap.empty) seekerData = { id: snap.docs[0].id, ...snap.docs[0].data() };
             }
-            if (seekerData?.jobSearchInfo) {
-              setFormData((prev) => ({ ...prev, jobSearchInfo: seekerData.jobSearchInfo }));
+            if (seekerData) {
+              const shared = getSharedJobSeekerTaskFields(seekerData, task);
+              setFormData((prev) => ({
+                ...prev,
+                ...shared,
+                jobSeekerId: seekerData.id,
+                foreignJobSeekerId: seekerData.id,
+                managementNo: seekerData.managementNo || prev.managementNo,
+                isJobSeeker: true,
+              }));
             }
           } catch (loadErr) {
-            console.warn("Failed to auto-load jobSearchInfo from foreign_job_seekers:", loadErr);
+            console.warn("Failed to auto-load shared fields from foreign_job_seekers:", loadErr);
           }
         })();
       }
@@ -3544,11 +3608,17 @@ export default function TaskList({
 
           // Cross-entity synchronization across tasks, customers, and foreign_job_seekers
           try {
-            await syncFromTask({
-              id: selectedTask ? selectedTask.id : (taskId || ''),
+            const finalTaskId = selectedTask ? selectedTask.id : (taskId || '');
+            const syncPayload = {
+              id: finalTaskId,
               ...savedData,
-              customerId: matchedCustomerId || formData.customerId,
-            });
+              jobSeekerId: formData.jobSeekerId || (formData as any).foreignJobSeekerId || (selectedTask as any)?.jobSeekerId,
+              foreignJobSeekerId: formData.jobSeekerId || (formData as any).foreignJobSeekerId || (selectedTask as any)?.foreignJobSeekerId,
+              managementNo: formData.managementNo || selectedTask?.managementNo,
+              customerId: matchedCustomerId || formData.customerId || selectedTask?.customerId,
+            };
+            await syncTaskToJobSeeker(syncPayload);
+            await syncFromTask(syncPayload);
           } catch (syncErr) {
             console.error("Failed to sync task data to customer and job seekers:", syncErr);
           }
@@ -4126,12 +4196,18 @@ export default function TaskList({
       
       // Cross-entity sync fee to foreign_job_seekers and customer
       try {
-        await syncFromTask({
+        const syncPayload = {
           id: selectedTask.id,
           ...selectedTask,
           ...formData,
           ...feeUpdates,
-        });
+          jobSeekerId: (selectedTask as any)?.jobSeekerId || (selectedTask as any)?.foreignJobSeekerId || formData.jobSeekerId,
+          foreignJobSeekerId: (selectedTask as any)?.jobSeekerId || (selectedTask as any)?.foreignJobSeekerId || formData.jobSeekerId,
+          managementNo: (selectedTask as any)?.managementNo || formData.managementNo,
+          customerId: (selectedTask as any)?.customerId || formData.customerId,
+        };
+        await syncTaskToJobSeeker(syncPayload);
+        await syncFromTask(syncPayload);
       } catch (syncErr) {
         console.error("Failed to sync fee updates from task:", syncErr);
       }
