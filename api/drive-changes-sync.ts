@@ -798,7 +798,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     );
   } catch (error: any) {
     console.error("[drive-changes-sync] Error:", error?.response?.data || error?.message || error);
-    const message = error?.response?.data?.error?.message || error?.message || "Unknown error";
+    const message =
+      error?.response?.data?.error_description ||
+      error?.response?.data?.error?.message ||
+      (typeof error?.response?.data?.error === "string"
+        ? `${error.response.data.error}: ${error.response.data.error_description || "Unauthorized"}`
+        : null) ||
+      error?.message ||
+      "Unknown error";
 
     // Release lock with ERROR status, DO NOT advance pageToken
     try {

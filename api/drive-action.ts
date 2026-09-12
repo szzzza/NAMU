@@ -4,9 +4,15 @@ const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
 
 function getOAuth2Client(googleObj: any) {
-  const adminClientId = cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_ID);
-  const adminClientSecret = cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_SECRET);
-  const adminRefreshToken = cleanEnv(process.env.ADMIN_GOOGLE_REFRESH_TOKEN);
+  const adminClientId =
+    cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_ID) ||
+    cleanEnv(process.env.GOOGLE_ADMIN_CLIENT_ID);
+  const adminClientSecret =
+    cleanEnv(process.env.ADMIN_GOOGLE_CLIENT_SECRET) ||
+    cleanEnv(process.env.GOOGLE_ADMIN_CLIENT_SECRET);
+  const adminRefreshToken =
+    cleanEnv(process.env.ADMIN_GOOGLE_REFRESH_TOKEN) ||
+    cleanEnv(process.env.GOOGLE_ADMIN_REFRESH_TOKEN);
 
   if (!adminClientId || !adminClientSecret || !adminRefreshToken) {
     return null;

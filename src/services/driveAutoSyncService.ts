@@ -155,6 +155,7 @@ export async function runDriveAutoSync(user?: FirebaseUser | null): Promise<Driv
     }
 
     if (!res.ok) {
+      lastAutoSyncTimestamp = Date.now();
       lastSyncStatus = 'ERROR';
       lastSyncError = `HTTP ${res.status}`;
       notifyStateChange();
