@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, Pencil, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2, ExternalLink, Folder, Upload, Image, FileCheck, AlertCircle, Paperclip, Eye, BookOpen, Coins, Link, RefreshCw } from 'lucide-react';
-import { cn, parseDate, formatDate, formatPhoneNumber, formatRegistrationNumber, getCustomerDisplayName, numberToKorean } from '../lib/utils';
+import { cn, parseDate, formatDate, formatPhoneNumber, formatRegistrationNumber, getCustomerDisplayName, numberToKorean, removeUndefinedDeep } from '../lib/utils';
 import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, deleteDoc, runTransaction, onSnapshot } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import SearchableSelect from './SearchableSelect';
@@ -515,13 +515,13 @@ export default function ImmigrationTasksForeigners() {
 
       // Sync fee to linked task & customer
       await syncFromJobSeeker({
+        ...formData,
+        ...feeUpdates,
         id: seekerId,
         customerId: formData.customerId,
         managementNo: formData.managementNo,
         taskId: currentTaskId,
         name: formData.name,
-        ...formData,
-        ...feeUpdates,
       });
 
       setIsFeeEditing(false);
@@ -1720,7 +1720,7 @@ export default function ImmigrationTasksForeigners() {
             isDeleted: false
           };
 
-          const taskRef = await addDoc(collection(db, 'tasks'), newTaskData);
+          const taskRef = await addDoc(collection(db, 'tasks'), removeUndefinedDeep(newTaskData));
           createdTaskId = taskRef.id;
 
           // Create the task-specific subfolder in Google Drive
@@ -1822,15 +1822,15 @@ export default function ImmigrationTasksForeigners() {
       let savedSeekerId = seekerId || '';
       if (seekerId) {
         const docRef = doc(db, 'foreign_job_seekers', seekerId);
-        await updateDoc(docRef, {
+        await updateDoc(docRef, removeUndefinedDeep({
           ...dataToSave,
           updatedAt: serverTimestamp()
-        });
+        }));
       } else {
-        const newSeekerRef = await addDoc(collection(db, 'foreign_job_seekers'), {
+        const newSeekerRef = await addDoc(collection(db, 'foreign_job_seekers'), removeUndefinedDeep({
           ...dataToSave,
           createdAt: serverTimestamp()
-        });
+        }));
         savedSeekerId = newSeekerRef.id;
       }
 
@@ -1838,11 +1838,11 @@ export default function ImmigrationTasksForeigners() {
       const currentTaskId = createdTaskId || (formData as any).taskId || '';
       try {
         await syncFromJobSeeker({
+          ...dataToSave,
           id: savedSeekerId,
           customerId: finalCustomerId,
           managementNo: finalManagementNo,
           taskId: currentTaskId,
-          ...dataToSave,
         });
       } catch (syncErr) {
         console.error('Cross-entity synchronization failed:', syncErr);

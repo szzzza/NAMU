@@ -17,6 +17,7 @@ import {
   getSharedJobSeekerTaskFields, 
   syncJobSeekerToTasks 
 } from './jobSeekerTaskSyncService';
+import { removeUndefinedDeep } from '../lib/utils';
 import { 
   ensureJobSeekerFolder, 
   ensureCustomerFolder, 
@@ -215,13 +216,13 @@ export const saveOrUpdateJobSeeker = async (
 
   if (finalCustomerId) {
     const customerRef = doc(db, 'customers', finalCustomerId);
-    await updateDoc(customerRef, customerPayload);
+    await updateDoc(customerRef, removeUndefinedDeep(customerPayload));
   } else if (validName) {
     // 고객 신규 생성 직전에 이름(성명) 검증 - 성명이 유효할 때만 신규 customers 생성
-    const newCustRef = await addDoc(collection(db, 'customers'), {
+    const newCustRef = await addDoc(collection(db, 'customers'), removeUndefinedDeep({
       ...customerPayload,
       createdAt: new Date().toISOString()
-    });
+    }));
     finalCustomerId = newCustRef.id;
   } else {
     console.warn('[jobSeekerRegistrationService] 구직자 성명이 비어 있어 customers 신규 생성을 차단했습니다.');
@@ -253,17 +254,17 @@ export const saveOrUpdateJobSeeker = async (
   let savedSeekerId = seekerId || '';
   if (isEditMode) {
     const docRef = doc(db, 'foreign_job_seekers', seekerId);
-    await updateDoc(docRef, {
+    await updateDoc(docRef, removeUndefinedDeep({
       ...dataToSave,
       updatedAt: serverTimestamp()
-    });
+    }));
   } else {
     if (onProgress) onProgress('구직 외국인 정보 등록 중...');
-    const newSeekerRef = await addDoc(collection(db, 'foreign_job_seekers'), {
+    const newSeekerRef = await addDoc(collection(db, 'foreign_job_seekers'), removeUndefinedDeep({
       ...dataToSave,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
-    });
+    }));
     savedSeekerId = newSeekerRef.id;
   }
 
@@ -393,7 +394,7 @@ export const saveOrUpdateJobSeeker = async (
         isDeleted: false
       };
 
-      const docRef = await addDoc(collection(db, 'tasks'), newTaskData);
+      const docRef = await addDoc(collection(db, 'tasks'), removeUndefinedDeep(newTaskData));
       const createdTaskId = docRef.id;
 
       // Auto create folder for task in Google Drive
@@ -504,7 +505,7 @@ export const saveOrUpdateJobSeeker = async (
         isDeleted: false
       };
 
-      const docRef = await addDoc(collection(db, 'tasks'), newTaskData);
+      const docRef = await addDoc(collection(db, 'tasks'), removeUndefinedDeep(newTaskData));
       const createdTaskId = docRef.id;
 
       let taskDriveFolderId = '';

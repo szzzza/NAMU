@@ -437,3 +437,45 @@ export function getCustomerFullDisplayName(
   return { primary: kor || eng || '' };
 }
 
+/**
+ * Recursively removes keys with `undefined` values from an object or array before Firestore storage.
+ * Behavior:
+ * - undefined fields are stripped
+ * - null is preserved
+ * - empty strings (""), 0, false are preserved
+ * - Arrays are traversed recursively
+ * - Date, Firestore Timestamp, FieldValue, or other non-plain class instances are preserved without mutation
+ */
+export function removeUndefinedDeep<T>(obj: T): T {
+  if (obj === null || obj === undefined) {
+    return obj;
+  }
+
+  if (typeof obj !== 'object') {
+    return obj;
+  }
+
+  if (obj instanceof Date) {
+    return obj;
+  }
+
+  if (Array.isArray(obj)) {
+    return obj.map((item) => removeUndefinedDeep(item)) as unknown as T;
+  }
+
+  const proto = Object.getPrototypeOf(obj);
+  const isPlainObject = proto === Object.prototype || proto === null;
+  if (!isPlainObject) {
+    return obj;
+  }
+
+  const cleaned: Record<string, any> = {};
+  for (const [key, val] of Object.entries(obj as Record<string, any>)) {
+    if (val !== undefined) {
+      cleaned[key] = removeUndefinedDeep(val);
+    }
+  }
+
+  return cleaned as T;
+}
+

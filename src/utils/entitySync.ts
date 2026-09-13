@@ -3,6 +3,7 @@ import { collection, query, where, getDocs, doc, updateDoc, writeBatch, serverTi
 import { getJobSeekerStatusMappings } from '../services/jobSeekerStatusMappingService';
 import { isTaskCompleted, applyIfValid, updateLinkedActiveTasks, getSharedJobSeekerTaskFields } from '../services/jobSeekerTaskSyncService';
 import { syncJobSeekerFeesToIncome, syncTaskFeesToIncome } from '../services/incomeSyncService';
+import { removeUndefinedDeep } from '../lib/utils';
 
 /**
  * Sync data when a Foreign Job Seeker is registered or updated
@@ -174,7 +175,7 @@ export async function syncFromJobSeeker(seekerData: {
           updates.photoUrl = seekerData.photoUrl;
         }
 
-        batch.update(taskRef, updates);
+        batch.update(taskRef, removeUndefinedDeep(updates));
       }
       await batch.commit();
 
@@ -475,12 +476,12 @@ export async function syncFromTask(taskData: {
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp(),
         };
-        const newDoc = await addDoc(collection(db, 'foreign_job_seekers'), newSeekerData);
+        const newDoc = await addDoc(collection(db, 'foreign_job_seekers'), removeUndefinedDeep(newSeekerData));
         if (taskId) {
-          await updateDoc(doc(db, 'tasks', taskId), {
+          await updateDoc(doc(db, 'tasks', taskId), removeUndefinedDeep({
             foreignJobSeekerId: newDoc.id,
             jobSeekerId: newDoc.id,
-          });
+          }));
         }
       } catch (createErr) {
         console.warn('Failed to auto-create foreign_job_seeker from task:', createErr);
@@ -496,7 +497,7 @@ export async function syncFromTask(taskData: {
         };
         if (taskData.isJobSeeker !== undefined) custUpdates.isJobSeeker = taskData.isJobSeeker;
         if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = jobSeekExpDate;
-        await updateDoc(custRef, custUpdates);
+        await updateDoc(custRef, removeUndefinedDeep(custUpdates));
       } catch (cErr) {
         console.warn('Failed to update customer from task:', cErr);
       }
@@ -634,7 +635,7 @@ export async function syncFromCustomer(customerData: {
         if (jobSeekExpDate) {
           tUpdates.jobSeekExpiryDate = jobSeekExpDate;
         }
-        batchT.update(tRef, tUpdates);
+        batchT.update(tRef, removeUndefinedDeep(tUpdates));
       }
       await batchT.commit();
     }

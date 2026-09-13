@@ -11,6 +11,9 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { Task, JobSearchInfo } from '../types';
+import { removeUndefinedDeep } from '../lib/utils';
+
+export { removeUndefinedDeep } from '../lib/utils';
 
 /**
  * Global in-memory lock registry to prevent recursive/infinite sync loops.
@@ -102,21 +105,21 @@ export function getSharedJobSeekerTaskFields(
   };
 
   // Build koreanLevel
-  const koreanLevel = {
+  const koreanLevel: Record<string, any> = {
     topik: applyIfValid(seekerData.topikLevel, existingJobSearchInfo.koreanLevel?.topik) || '',
     kiip: applyIfValid(seekerData.kiipLevel, existingJobSearchInfo.koreanLevel?.kiip) || '',
-    general: (applyIfValid(seekerData.koreanEvaluation, existingJobSearchInfo.koreanLevel?.general) as any) || undefined,
   };
+  const klGeneral = applyIfValid(seekerData.koreanEvaluation, existingJobSearchInfo.koreanLevel?.general);
+  if (klGeneral) {
+    koreanLevel.general = klGeneral;
+  }
 
   // Compiled jobSearchInfo
-  const compiledJobSearchInfo: JobSearchInfo = {
+  const compiledJobSearchInfo: Record<string, any> = {
     ...existingJobSearchInfo,
     ...seekerJobSearchInfo,
     jobSeekExpiryDate: applyIfValid(seekerData.jobSeekExpiryDate, existingJobSearchInfo.jobSeekExpiryDate) || '',
-    maritalStatus: (applyIfValid(seekerData.maritalStatus, existingJobSearchInfo.maritalStatus) as any) || undefined,
-    educationLevel: (applyIfValid(seekerData.educationLevel, existingJobSearchInfo.educationLevel) as any) || undefined,
     finalSchoolName: applyIfValid(seekerData.schoolName, existingJobSearchInfo.finalSchoolName) || '',
-    hasDriverLicense: (applyIfValid(seekerData.hasDriverLicense, existingJobSearchInfo.hasDriverLicense) as any) || undefined,
     certifications: applyIfValid(seekerData.certifications, existingJobSearchInfo.certifications) || '',
     height: applyIfValid(seekerData.height, existingJobSearchInfo.height) || '',
     weight: applyIfValid(seekerData.weight, existingJobSearchInfo.weight) || '',
@@ -129,6 +132,21 @@ export function getSharedJobSeekerTaskFields(
     koreanLevel,
     desiredJobConditions,
   };
+
+  const validMaritalStatus = applyIfValid(seekerData.maritalStatus, existingJobSearchInfo.maritalStatus);
+  if (validMaritalStatus) {
+    compiledJobSearchInfo.maritalStatus = validMaritalStatus;
+  }
+
+  const validEducationLevel = applyIfValid(seekerData.educationLevel, existingJobSearchInfo.educationLevel);
+  if (validEducationLevel) {
+    compiledJobSearchInfo.educationLevel = validEducationLevel;
+  }
+
+  const validDriverLicense = applyIfValid(seekerData.hasDriverLicense, existingJobSearchInfo.hasDriverLicense);
+  if (validDriverLicense) {
+    compiledJobSearchInfo.hasDriverLicense = validDriverLicense;
+  }
 
   const sharedTaskUpdates: Partial<Task> = {
     customerName: applyIfValid(seekerData.name?.trim(), existingTaskData?.customerName) || '',
@@ -153,7 +171,7 @@ export function getSharedJobSeekerTaskFields(
     job: applyIfValid(seekerData.desiredJob1 || seekerData.currentJobDescription, existingTaskData?.job) || '',
     schoolName: applyIfValid(seekerData.schoolName, existingTaskData?.schoolName) || '',
     isJobSeeker: true,
-    jobSearchInfo: compiledJobSearchInfo,
+    jobSearchInfo: removeUndefinedDeep(compiledJobSearchInfo) as JobSearchInfo,
   };
 
   // Connection keys (must be maintained)
@@ -175,7 +193,7 @@ export function getSharedJobSeekerTaskFields(
     sharedTaskUpdates.customerPhotoUrl = seekerData.photoUrl;
   }
 
-  return sharedTaskUpdates;
+  return removeUndefinedDeep(sharedTaskUpdates);
 }
 
 /**
@@ -371,14 +389,8 @@ export function extractCommonFieldsFromTask(
     commonUpdates.photoUrl = photo;
   }
 
-  // Clean undefined keys
-  Object.keys(commonUpdates).forEach((k) => {
-    if (commonUpdates[k] === undefined) {
-      delete commonUpdates[k];
-    }
-  });
-
-  return commonUpdates;
+  // Clean undefined keys recursively
+  return removeUndefinedDeep(commonUpdates);
 }
 
 /**
@@ -469,7 +481,7 @@ export async function updateLinkedActiveTasks(
         };
       }
 
-      batch.update(taskRef, sanitizedUpdates);
+      batch.update(taskRef, removeUndefinedDeep(sanitizedUpdates));
       updatedCount++;
     }
 
