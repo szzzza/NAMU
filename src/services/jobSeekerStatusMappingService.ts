@@ -422,3 +422,61 @@ export function getMatchedSeekerStatus(
   return null;
 }
 
+/**
+ * 업무 상태 값을 영문 Canonical Key로 정규화
+ * 기존 한글 상태값 호환:
+ * - 상담 → consultation
+ * - 계약 → contract
+ * - 서류준비 → preparation
+ * - 접수 → submission
+ * - 보완 → supplement
+ * - 완료 → completion
+ */
+export function normalizeTaskStatus(
+  status: string | null | undefined,
+  fallback: TaskStatus = 'consultation'
+): TaskStatus {
+  if (!status) return fallback;
+  const norm = status.trim().toLowerCase();
+
+  switch (norm) {
+    case 'consultation':
+    case '상담':
+    case 'ts_consultation':
+      return 'consultation';
+
+    case 'contract':
+    case '계약':
+    case 'ts_contract':
+      return 'contract';
+
+    case 'preparation':
+    case '서류준비':
+    case '서류 준비':
+    case 'ts_preparation':
+      return 'preparation';
+
+    case 'submission':
+    case '접수':
+    case 'ts_submission':
+      return 'submission';
+
+    case 'supplement':
+    case '보완':
+    case 'ts_supplement':
+      return 'supplement';
+
+    case 'completion':
+    case '완료':
+    case 'ts_completion':
+      return 'completion';
+
+    default:
+      // Canonical set check
+      if (['consultation', 'contract', 'preparation', 'submission', 'supplement', 'completion'].includes(norm)) {
+        return norm as TaskStatus;
+      }
+      return fallback;
+  }
+}
+

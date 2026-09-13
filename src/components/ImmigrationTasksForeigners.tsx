@@ -1700,7 +1700,7 @@ export default function ImmigrationTasksForeigners() {
 
             type: '출입국(VISA)' as const,
             taskContent: autoTaskContent,
-            status: '접수' as const,
+            status: 'consultation' as const,
             contractDate: formData.consultationDate || todayStr,
             receptionDate: formData.consultationDate || todayStr,
             totalFee: formData.totalFee || 0,

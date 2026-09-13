@@ -409,7 +409,12 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     const viewableTasks = tasksViewMode === 'all' ? allTasks : allTasks.filter(t => t.assignedStaffId === profile.uid);
     const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
 
-    const active = viewableTasks.filter(t => !t.isDeleted && isTaskActive(t.status, currentStatuses)).length;
+    const active = viewableTasks.filter(
+      (t) =>
+        !t.isDeleted &&
+        !isTaskConsultation(t.status, currentStatuses) &&
+        isTaskActive(t.status, currentStatuses),
+    ).length;
     
     // Helper to get completion date for monthly completed task counting
     const getTaskCompletionDate = (t: Task) => t.completedAt || t.contractDate || '';

@@ -122,6 +122,7 @@ import {
   loadJobSeekerCommonFieldsForTask, 
   getSharedJobSeekerTaskFields 
 } from "../services/jobSeekerTaskSyncService";
+import { normalizeTaskStatus } from "../services/jobSeekerStatusMappingService";
 import {
   formatDate,
   parseDate,
@@ -2082,8 +2083,12 @@ export default function TaskList({
     setIsFeeEditing(false);
     clearOcrTemporaryState();
     if (task) {
-      setSelectedTask(task);
-      setFormData(task);
+      const normalizedTask = {
+        ...task,
+        status: normalizeTaskStatus(task.status, "consultation"),
+      };
+      setSelectedTask(normalizedTask);
+      setFormData(normalizedTask);
       const seekerId = (task as any).foreignJobSeekerId || (task as any).jobSeekerId;
       if (task.isJobSeeker || seekerId || task.customerId) {
         // Auto-load and merge common fields from foreign_job_seekers (Single source of truth)
@@ -2198,7 +2203,10 @@ export default function TaskList({
     if (selectedTask && !isReadOnly) {
       setIsReadOnly(true);
       setIsFeeEditing(false);
-      setFormData(selectedTask); // Reset form data to original task values
+      setFormData({
+        ...selectedTask,
+        status: normalizeTaskStatus(selectedTask.status, "consultation"),
+      }); // Reset form data to original task values
       return;
     }
 
@@ -3291,6 +3299,7 @@ export default function TaskList({
         savedData = JSON.parse(
           JSON.stringify({
             ...formData,
+            status: normalizeTaskStatus(formData.status, "consultation"),
             checklistProgress: updatedChecklistProgress,
             linkedDocuments: Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
           }),
@@ -3329,6 +3338,7 @@ export default function TaskList({
 
         const finalFormData = {
           ...formData,
+          status: normalizeTaskStatus(formData.status, "consultation"),
           serialNumber: actualSerialNumber,
           driveFolderId: null,
           driveFolderWebViewLink: "",
@@ -4312,7 +4322,7 @@ export default function TaskList({
       "목표 체류자격": task.targetVisaType || "",
       계약일: task.contractDate,
       수임액: task.totalFee ? formatWithCommas(task.totalFee) : "",
-      상태: STATUS_LABELS[task.status],
+      상태: STATUS_LABELS[normalizeTaskStatus(task.status)],
       담당자: task.assignedStaffName,
       비고: task.taskContent || "",
     }));
@@ -4348,7 +4358,8 @@ export default function TaskList({
         t.serialNumber.toLowerCase().includes(searchTerm.toLowerCase())) ||
       (t.taskContent &&
         t.taskContent.toLowerCase().includes(searchTerm.toLowerCase()));
-    const matchesStatus = filterStatus === "all" || t.status === filterStatus;
+    const normalizedTaskStatus = normalizeTaskStatus(t.status);
+    const matchesStatus = filterStatus === "all" || normalizedTaskStatus === filterStatus;
     const matchesType = filterType === "all" || t.type === filterType;
     return matchesSearch && matchesStatus && matchesType;
   });
@@ -6049,10 +6060,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase",
                       task.isDeleted
                         ? "bg-neutral-100 text-neutral-400"
-                        : STATUS_COLORS[task.status],
+                        : STATUS_COLORS[normalizeTaskStatus(task.status)],
                     )}
                   >
-                    {STATUS_LABELS[task.status]}
+                    {STATUS_LABELS[normalizeTaskStatus(task.status)]}
                   </span>
                   {task.customerType === "foreigner" && (
                     <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
@@ -6060,9 +6071,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     </span>
                   )}
                   <span className="text-xs text-neutral-400 dark:text-neutral-500 font-medium">
-                    {task.status === "contract" ? "계약일" : "접수일"}:{" "}
+                    {normalizeTaskStatus(task.status) === "contract" ? "계약일" : "접수일"}:{" "}
                     {formatDate(
-                      task.status === "contract"
+                      normalizeTaskStatus(task.status) === "contract"
                         ? task.contractDate
                         : task.receptionDate || task.contractDate,
                     )}
@@ -6118,7 +6129,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       <span
                         key={step}
                         className={cn(
-                          STATUS_STEPS.indexOf(task.status) >= i
+                          STATUS_STEPS.indexOf(normalizeTaskStatus(task.status)) >= i
                             ? "text-blue-600 dark:text-blue-400"
                             : "",
                         )}
@@ -6130,7 +6141,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   <div className="h-2 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden relative">
                     <motion.div
                       initial={{ width: 0 }}
-                      animate={{ width: getProgressWidth(task.status) }}
+                      animate={{ width: getProgressWidth(normalizeTaskStatus(task.status)) }}
                       className="h-full bg-blue-600 dark:bg-blue-500 rounded-full shadow-[0_0_10px_rgba(37,99,235,0.3)]"
                     />
                   </div>
@@ -7785,11 +7796,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           <select
                             disabled={formData.isDeleted || isReadOnly}
                             className="flex-1 p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white disabled:opacity-70"
-                            value={formData.status || "consultation"}
+                            value={normalizeTaskStatus(formData.status, "consultation")}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
-                                status: e.target.value as TaskStatus,
+                                status: normalizeTaskStatus(e.target.value, "consultation"),
                               })
                             }
                           >

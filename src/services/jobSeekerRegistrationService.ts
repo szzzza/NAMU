@@ -374,7 +374,7 @@ export const saveOrUpdateJobSeeker = async (
         type: '출입국(VISA)' as const,
         taskContent: mainContent,
         additionalTasks: additionalTasks,
-        status: '접수' as const,
+        status: 'consultation' as const,
         contractDate: formData.consultationDate || todayStr,
         receptionDate: formData.consultationDate || todayStr,
         totalFee: formData.totalFee || 0,
@@ -485,7 +485,7 @@ export const saveOrUpdateJobSeeker = async (
 
         type: '출입국(VISA)' as const,
         taskContent: content,
-        status: '접수' as const,
+        status: 'consultation' as const,
         contractDate: formData.consultationDate || todayStr,
         receptionDate: formData.consultationDate || todayStr,
         totalFee: formData.totalFee || 0,
