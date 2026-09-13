@@ -281,6 +281,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         customerName,
         undefined,
         undefined,
+        undefined,
         targetFolderId
       );
 
@@ -329,6 +330,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         newFile,
         '고객 공통서류',
         customerName,
+        undefined,
         undefined,
         undefined,
         targetFolderId
@@ -632,7 +634,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                   profile.displayName || '',
                   undefined,
                   undefined,
-                  targetFolderId || 'default'
+                  undefined,
+                  targetFolderId || undefined
                 );
                 if (driveFile?.id) {
                   const savedPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}`;
@@ -780,7 +783,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             profile.displayName || '', 
             undefined,
             undefined,
-            targetFolderId || 'default'
+            undefined,
+            targetFolderId || undefined
           );
           if (driveFile?.id) {
             newPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}`;

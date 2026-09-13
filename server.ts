@@ -1392,13 +1392,22 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       );
 
       let targetFolder = userFolder;
-      if (taskFolder) {
-        targetFolder = await getFolderId(
-          drive,
-          userFolder,
-          taskFolder,
-          userEmail,
-        );
+      if (taskFolder && typeof taskFolder === "string" && taskFolder.trim()) {
+        const trimmed = taskFolder.trim();
+        // Defensive check: If taskFolder looks like a Drive ID (alphanumeric, 20+ chars, no spaces, no korean),
+        // do not create it as a folder name! Return it directly or use userFolder.
+        const isLikelyDriveId = /^[a-zA-Z0-9_-]{20,}$/.test(trimmed);
+        if (isLikelyDriveId) {
+          console.warn(`[server.ts ensure-folder] Ignored taskFolder as it appears to be a raw Drive ID instead of a folder name: ${trimmed}`);
+          targetFolder = trimmed;
+        } else {
+          targetFolder = await getFolderId(
+            drive,
+            userFolder,
+            trimmed,
+            userEmail,
+          );
+        }
       }
 
       res.json({ folderId: targetFolder });

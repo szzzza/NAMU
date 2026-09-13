@@ -172,6 +172,16 @@ export const uploadFileToDrive = async (
 
   try {
     let folderId = targetFolderId;
+
+    // Defensive check: If taskFolder is passed as a Drive ID (e.g., alphanumeric string > 20 chars without spaces)
+    // and targetFolderId is missing, treat it directly as targetFolderId instead of a folder name.
+    if (!folderId && taskFolder && typeof taskFolder === 'string') {
+      const trimmed = taskFolder.trim();
+      if (/^[a-zA-Z0-9_-]{20,}$/.test(trimmed)) {
+        console.warn(`[uploadFileToDrive] taskFolder appears to be a Drive ID (${trimmed}). Promoting to targetFolderId directly.`);
+        folderId = trimmed;
+      }
+    }
     
     if (!folderId) {
       // 1. Prepare folder structure through server (using admin credentials)

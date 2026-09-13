@@ -628,6 +628,7 @@ export const saveOrUpdateJobSeeker = async (
       formData.name.trim(),
       undefined,
       undefined,
+      undefined,
       targetFolderId
     );
 
@@ -715,7 +716,7 @@ export const saveOrUpdateJobSeeker = async (
       if (onProgress) onProgress('공통 서류 업로드 중...');
       const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId;
       for (const f of files.commonFiles) {
-        const driveResult = await uploadFileToDrive(f, '공통서류', formData.name.trim(), undefined, undefined, uploadFolderId);
+        const driveResult = await uploadFileToDrive(f, '공통서류', formData.name.trim(), undefined, undefined, undefined, uploadFolderId);
         const { fileScope, scopeKey } = getUploadFileScopeAndKey('공통서류', f.name, { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: mainTaskId });
         await addUnifiedFile({
           customerId: finalCustomerId,
@@ -745,7 +746,7 @@ export const saveOrUpdateJobSeeker = async (
     if (files.additionalFiles && files.additionalFiles.length > 0) {
       if (onProgress) onProgress('추가 첨부 파일 업로드 중...');
       for (const item of files.additionalFiles) {
-        const driveResult = await uploadFileToDrive(item.file, '기타', formData.name.trim(), undefined, undefined, driveFolderInfo.driveFolderId);
+        const driveResult = await uploadFileToDrive(item.file, '기타', formData.name.trim(), undefined, undefined, undefined, driveFolderInfo.driveFolderId);
         const { fileScope, scopeKey } = getUploadFileScopeAndKey('추가첨부파일', item.name, { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: mainTaskId });
         await addUnifiedFile({
           customerId: finalCustomerId,
