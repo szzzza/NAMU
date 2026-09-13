@@ -26,7 +26,6 @@ import {
 } from 'lucide-react';
 import DatePicker from 'react-datepicker';
 import { format } from 'date-fns';
-import PeriodPickerField, { parsePeriodString } from './PeriodPickerField';
 import { cn, parseDate, formatPhoneNumber, formatRegistrationNumber, numberToKorean } from '../lib/utils';
 import SearchableSelect from './SearchableSelect';
 import DriveSyncStatusBadge from './DriveSyncStatusBadge';
@@ -326,11 +325,6 @@ export default function ForeignJobSeekerFormFields({
       const updated = [...(prev.manualExperience || [])];
       if (updated[idx]) {
         updated[idx] = { ...updated[idx], [field]: value };
-        if (field === 'period') {
-          const parsed = parsePeriodString(value);
-          updated[idx].startDate = parsed.start ? format(parsed.start, 'yyyy-MM-dd') : '';
-          updated[idx].endDate = parsed.end ? format(parsed.end, 'yyyy-MM-dd') : '';
-        }
       }
       return { ...prev, manualExperience: updated };
     });
@@ -547,7 +541,7 @@ export default function ForeignJobSeekerFormFields({
               <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
               <DatePicker disabled={isViewMode}
                 selected={parseDate(formData.birthDate)}
-                onChange={(date: Date | null) => setFormData({ ...formData, birthDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                onChange={(date) => setFormData({ ...formData, birthDate: date ? format(date, 'yyyy-MM-dd') : '' })}
                 dateFormat="yyyy-MM-dd"
                 locale="ko"
                 placeholderText="YYYY-MM-DD"
@@ -714,14 +708,7 @@ export default function ForeignJobSeekerFormFields({
           {/* 5행: 국내 체류기간, 체류기간 만료일, 구직기간 만료일 */}
           <div className="md:col-span-4">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국내 체류기간</label>
-            <PeriodPickerField
-              id="field-residence-period"
-              value={formData.residencePeriod || ''}
-              onChange={(val) => setFormData((prev: any) => ({ ...prev, residencePeriod: val }))}
-              disabled={isViewMode}
-              startPlaceholder="시작일자"
-              endPlaceholder="종료일자"
-            />
+            <input type="text" name="residencePeriod" placeholder="예: 2023.02.13 ~ 2027.09.23" value={formData.residencePeriod || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
           </div>
 
           <div className="md:col-span-4">
@@ -730,7 +717,7 @@ export default function ForeignJobSeekerFormFields({
               <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
               <DatePicker disabled={isViewMode}
                 selected={parseDate(formData.visaExpiryDate)}
-                onChange={(date: Date | null) => setFormData({ ...formData, visaExpiryDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                onChange={(date) => setFormData({ ...formData, visaExpiryDate: date ? format(date, 'yyyy-MM-dd') : '' })}
                 dateFormat="yyyy-MM-dd"
                 locale="ko"
                 placeholderText="만료일 선택"
@@ -750,7 +737,7 @@ export default function ForeignJobSeekerFormFields({
               <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
               <DatePicker disabled={isViewMode}
                 selected={parseDate(formData.jobSeekExpiryDate)}
-                onChange={(date: Date | null) => setFormData({ ...formData, jobSeekExpiryDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                onChange={(date) => setFormData({ ...formData, jobSeekExpiryDate: date ? format(date, 'yyyy-MM-dd') : '' })}
                 dateFormat="yyyy-MM-dd"
                 locale="ko"
                 placeholderText="구직 만료일 선택"
@@ -890,14 +877,7 @@ export default function ForeignJobSeekerFormFields({
           </div>
           <div>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">재직기간</label>
-            <PeriodPickerField
-              id="field-work-period"
-              value={formData.workPeriod || ''}
-              onChange={(val) => setFormData((prev: any) => ({ ...prev, workPeriod: val }))}
-              disabled={isViewMode}
-              startPlaceholder="시작일자"
-              endPlaceholder="종료일자"
-            />
+            <input type="text" disabled={isViewMode} name="workPeriod" value={formData.workPeriod || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
           </div>
           <div>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">급여 (만원)</label>
@@ -1036,13 +1016,12 @@ export default function ForeignJobSeekerFormFields({
                 </div>
                 <div>
                   <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">재직기간</label>
-                  <PeriodPickerField
-                    id={`field-prev-period-${idx}`}
-                    value={pw.period || ''}
-                    onChange={(val) => handlePrevWorkplaceChange(idx, 'period', val)}
+                  <input
+                    type="text"
                     disabled={isViewMode}
-                    startPlaceholder="시작일자"
-                    endPlaceholder="종료일자"
+                    value={pw.period || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'period', e.target.value)}
+                    className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
                   />
                 </div>
                 <div>
@@ -1124,7 +1103,7 @@ export default function ForeignJobSeekerFormFields({
               <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
               <DatePicker disabled={isViewMode}
                 selected={parseDate(formData.availableStartDate)}
-                onChange={(date: Date | null) => setFormData({ ...formData, availableStartDate: date ? format(date, 'yyyy-MM-dd') : '' })}
+                onChange={(date) => setFormData({ ...formData, availableStartDate: date ? format(date, 'yyyy-MM-dd') : '' })}
                 dateFormat="yyyy-MM-dd"
                 locale="ko"
                 placeholderText="날짜 선택"
@@ -1229,14 +1208,13 @@ export default function ForeignJobSeekerFormFields({
                 </span>
               </div>
               <div className="sm:col-span-4">
-                <PeriodPickerField
-                  id="field-career-work-period"
-                  value={formData.workPeriod || ''}
-                  onChange={(val) => setFormData((prev: any) => ({ ...prev, workPeriod: val }))}
+                <input
+                  type="text"
                   disabled={isViewMode}
-                  compact={true}
-                  startPlaceholder="시작일자"
-                  endPlaceholder="종료일자"
+                  placeholder="재직기간 (예: 2023.06.12 ~ )"
+                  value={formData.workPeriod || ''}
+                  onChange={(e) => setFormData((prev: any) => ({ ...prev, workPeriod: e.target.value }))}
+                  className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-emerald-500 dark:text-white"
                 />
               </div>
               <div className="sm:col-span-3">
@@ -1270,14 +1248,13 @@ export default function ForeignJobSeekerFormFields({
                   </span>
                 </div>
                 <div className="sm:col-span-4">
-                  <PeriodPickerField
-                    id={`field-career-prev-period-${idx}`}
-                    value={pw.period || ''}
-                    onChange={(val) => handlePrevWorkplaceChange(idx, 'period', val)}
+                  <input
+                    type="text"
                     disabled={isViewMode}
-                    compact={true}
-                    startPlaceholder="시작일자"
-                    endPlaceholder="종료일자"
+                    placeholder="재직기간 (예: 2022.01.10 ~ 2023.05.30)"
+                    value={pw.period || ''}
+                    onChange={(e) => handlePrevWorkplaceChange(idx, 'period', e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-teal-500 dark:text-white"
                   />
                 </div>
                 <div className="sm:col-span-3">
@@ -1321,14 +1298,13 @@ export default function ForeignJobSeekerFormFields({
                   )}
                 </div>
                 <div className="sm:col-span-4">
-                  <PeriodPickerField
-                    id={`field-career-manual-period-${idx}`}
-                    value={exp.period || (exp.startDate ? `${exp.startDate} ~ ${exp.endDate || ''}` : '')}
-                    onChange={(val) => handleManualExperienceChange(idx, 'period', val)}
+                  <input
+                    type="text"
                     disabled={isViewMode}
-                    compact={true}
-                    startPlaceholder="시작일자"
-                    endPlaceholder="종료일자"
+                    placeholder="재직기간 (예: 2020.03 ~ 2021.12)"
+                    value={exp.period || (exp.startDate ? `${exp.startDate} ~ ${exp.endDate || ''}` : '')}
+                    onChange={(e) => handleManualExperienceChange(idx, 'period', e.target.value)}
+                    className="w-full px-3 py-2 text-sm bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:text-white"
                   />
                 </div>
                 <div className="sm:col-span-3">
@@ -1373,7 +1349,7 @@ export default function ForeignJobSeekerFormFields({
               <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
               <DatePicker disabled={isViewMode}
                 selected={parseDate(formData.consultationDate)}
-                onChange={(date: Date | null) => setFormData({ ...formData, consultationDate: date ? format(date, 'yyyy.MM.dd') : '' })}
+                onChange={(date) => setFormData({ ...formData, consultationDate: date ? format(date, 'yyyy.MM.dd') : '' })}
                 dateFormat="yyyy.MM.dd"
                 locale="ko"
                 placeholderText="YYYY.MM.DD"
@@ -2039,7 +2015,7 @@ export default function ForeignJobSeekerFormFields({
                   <div className="relative">
                     <DatePicker
                       selected={parseDate(formData.downPaymentDate)}
-                      onChange={(date: Date | null) => {
+                      onChange={(date) => {
                         const dateStr = date ? format(date, "yyyy-MM-dd") : "";
                         setFormData({
                           ...formData,
@@ -2126,7 +2102,7 @@ export default function ForeignJobSeekerFormFields({
                         <div className="relative flex-1">
                           <DatePicker
                             selected={parseDate(item.date)}
-                            onChange={(date: Date | null) => {
+                            onChange={(date) => {
                               const dateStr = date ? format(date, "yyyy-MM-dd") : "";
                               updateItemizedFeeItem(item.id, {
                                 date: dateStr,
@@ -2202,7 +2178,7 @@ export default function ForeignJobSeekerFormFields({
                   <div className="relative">
                     <DatePicker
                       selected={parseDate(formData.balanceDate)}
-                      onChange={(date: Date | null) => {
+                      onChange={(date) => {
                         const dateStr = date ? format(date, "yyyy-MM-dd") : "";
                         setFormData({
                           ...formData,
