@@ -1,7 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, Pencil, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2, ExternalLink, Folder, Upload, Image, FileCheck, AlertCircle, Paperclip, Eye, BookOpen, Coins, Link, RefreshCw } from 'lucide-react';
-import { cn, parseDate, formatDate, formatPhoneNumber, getCustomerDisplayName, numberToKorean } from '../lib/utils';
+import { cn, parseDate, formatDate, formatPhoneNumber, formatRegistrationNumber, getCustomerDisplayName, numberToKorean } from '../lib/utils';
 import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, deleteDoc, runTransaction, onSnapshot } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import SearchableSelect from './SearchableSelect';
@@ -1013,7 +1013,7 @@ export default function ImmigrationTasksForeigners() {
 
         name: finalEngName,
         nameKor: finalKorName,
-        registrationNumber: regNum || prev.registrationNumber,
+        registrationNumber: regNum ? formatRegistrationNumber(regNum) : prev.registrationNumber,
       gender: (customerUpdates.gender || ((customerUpdates as any).customerGender === 'female' ? 'female' : 'male')) || prev.gender,
       birthDate: extractedBirthDate || prev.birthDate,
       contact: formatPhoneNumber(customerUpdates.contact || (customerUpdates as any).customerContact || rawOcrData.customerContact || prev.contact),
@@ -1406,6 +1406,7 @@ export default function ImmigrationTasksForeigners() {
         name: customer.name || '',
         nationality: customer.nationality || '',
         visaType: customer.visaType || '',
+        registrationNumber: customer.registrationNumber ? formatRegistrationNumber(customer.registrationNumber) : (prev.registrationNumber || ''),
         contact: formatPhoneNumber(customer.contact || ''),
         birthDate: customer.birthDate || '',
         gender: customer.gender === 'female' ? 'female' : 'male',

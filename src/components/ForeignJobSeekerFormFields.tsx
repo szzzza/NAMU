@@ -26,7 +26,7 @@ import {
 } from 'lucide-react';
 import DatePicker from 'react-datepicker';
 import { format } from 'date-fns';
-import { cn, parseDate, formatPhoneNumber, numberToKorean } from '../lib/utils';
+import { cn, parseDate, formatPhoneNumber, formatRegistrationNumber, numberToKorean } from '../lib/utils';
 import SearchableSelect from './SearchableSelect';
 import DriveSyncStatusBadge from './DriveSyncStatusBadge';
 import { useData } from '../contexts/DataContext';
@@ -214,7 +214,13 @@ export default function ForeignJobSeekerFormFields({
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
-    setFormData((prev: any) => ({ ...prev, [name]: value }));
+    let formattedValue = value;
+    if (name === 'registrationNumber') {
+      formattedValue = formatRegistrationNumber(value);
+    } else if (name === 'contact' || name === 'currentWorkplaceContact') {
+      formattedValue = formatPhoneNumber(value);
+    }
+    setFormData((prev: any) => ({ ...prev, [name]: formattedValue }));
   };
 
   const handleAddPrevWorkplace = () => {
@@ -552,12 +558,30 @@ export default function ForeignJobSeekerFormFields({
           {/* 2행: 외국인등록번호, 연락처, 국적 */}
           <div className="md:col-span-4">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">외국인등록번호</label>
-            <input type="text" name="registrationNumber" placeholder="000000-0000000" value={formData.registrationNumber || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+            <input
+              type="text"
+              name="registrationNumber"
+              placeholder="000000-0000000"
+              maxLength={14}
+              disabled={isViewMode}
+              value={formData.registrationNumber || ''}
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm"
+            />
           </div>
 
           <div className="md:col-span-4">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">연락처(휴대폰)</label>
-            <input type="text" name="contact" value={formData.contact || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+            <input
+              type="text"
+              name="contact"
+              placeholder="010-0000-0000"
+              maxLength={13}
+              disabled={isViewMode}
+              value={formData.contact || ''}
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm"
+            />
           </div>
 
           <div className="md:col-span-4">
@@ -844,6 +868,8 @@ export default function ForeignJobSeekerFormFields({
               type="text"
               disabled={isViewMode}
               name="currentWorkplaceContact"
+              placeholder="010-0000-0000"
+              maxLength={13}
               value={formData.currentWorkplaceContact || ''}
               onChange={(e) => setFormData((prev: any) => ({ ...prev, currentWorkplaceContact: formatPhoneNumber(e.target.value) }))}
               className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
@@ -981,6 +1007,8 @@ export default function ForeignJobSeekerFormFields({
                   <input
                     type="text"
                     disabled={isViewMode}
+                    placeholder="010-0000-0000"
+                    maxLength={13}
                     value={pw.contact || ''}
                     onChange={(e) => handlePrevWorkplaceChange(idx, 'contact', e.target.value)}
                     className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
