@@ -61,6 +61,7 @@ import {
   isTaskActive,
   isTaskCompleted,
   isTaskConsultation,
+  normalizeTaskStatus,
   DEFAULT_TASK_STATUSES,
 } from '../services/jobSeekerStatusMappingService';
 
@@ -339,6 +340,30 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     fetchHikorea();
   }, []);
 
+  // One-time cleanup: Update test tasks with status "접수" to "consultation" (excluding completed)
+  useEffect(() => {
+    if (!allTasks || allTasks.length === 0) return;
+    const tasksToUpdate = allTasks.filter(
+      (t) =>
+        !t.isDeleted &&
+        (t.status === '접수' || (t.status as any) === '접수') &&
+        t.status !== 'completion' &&
+        t.status !== '완료'
+    );
+    if (tasksToUpdate.length > 0) {
+      tasksToUpdate.forEach(async (taskItem) => {
+        try {
+          await updateDoc(doc(db, 'tasks', taskItem.id), {
+            status: 'consultation',
+            updatedAt: new Date().toISOString()
+          });
+        } catch (e) {
+          console.error('Failed to update task status to consultation:', e);
+        }
+      });
+    }
+  }, [allTasks]);
+
   const toggleSalaryVisibility = () => {
     const newState = !isSalaryHidden;
     setIsSalaryHidden(newState);
@@ -410,10 +435,11 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
 
     const active = viewableTasks.filter(
-      (t) =>
-        !t.isDeleted &&
-        !isTaskConsultation(t.status, currentStatuses) &&
-        isTaskActive(t.status, currentStatuses),
+      (t) => {
+        if (t.isDeleted) return false;
+        const normStatus = normalizeTaskStatus(t.status);
+        return !isTaskConsultation(normStatus, currentStatuses) && isTaskActive(normStatus, currentStatuses);
+      }
     ).length;
     
     // Helper to get completion date for monthly completed task counting
@@ -422,7 +448,8 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     // Calculate monthly stats based on selectedMonth
     const completed = viewableTasks.filter(t => {
       if (t.isDeleted) return false;
-      if (!isTaskCompleted(t.status, currentStatuses)) return false;
+      const normStatus = normalizeTaskStatus(t.status);
+      if (!isTaskCompleted(normStatus, currentStatuses)) return false;
       const compDate = getTaskCompletionDate(t);
       return compDate && compDate.startsWith(selectedMonth);
     }).length;
@@ -451,7 +478,8 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
     const lastMonthCompleted = viewableTasks.filter(t => {
       if (t.isDeleted) return false;
-      if (!isTaskCompleted(t.status, currentStatuses)) return false;
+      const normStatus = normalizeTaskStatus(t.status);
+      if (!isTaskCompleted(normStatus, currentStatuses)) return false;
       const compDate = getTaskCompletionDate(t);
       return compDate && compDate.startsWith(lastMonthStr);
     }).length;
