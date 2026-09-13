@@ -233,6 +233,9 @@ export const uploadFileToDrive = async (
       throw new Error(`관리자 드라이브 세션 생성 실패: ${sessionData.error || sessionRes.statusText}`);
     }
     const { uploadUrl } = sessionData;
+    if (!uploadUrl || typeof uploadUrl !== 'string' || !uploadUrl.startsWith('https://')) {
+      throw new Error(`관리자 드라이브 세션 생성 오류: 유효한 업로드 URL을 받지 못했습니다 (${uploadUrl})`);
+    }
 
     // 3. Upload file DIRECTLY to Google (via the session URL)
     try {
@@ -272,6 +275,9 @@ const uploadDirectlyToGoogle = async (
   signal?: AbortSignal
 ): Promise<{ id: string, webViewLink: string, folderId: string }> => {
   return new Promise((resolve, reject) => {
+    if (!uploadUrl || typeof uploadUrl !== 'string' || !uploadUrl.startsWith('https://')) {
+      return reject(new Error(`유효하지 않은 구글 업로드 URL: ${uploadUrl}`));
+    }
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', uploadUrl);
     xhr.setRequestHeader('Content-Type', file.type);
@@ -489,6 +495,9 @@ export const uploadMarkdownImageToDrive = async (
       throw new Error(`관리자 드라이브 세션 생성 실패: ${sessionData.error || sessionRes.statusText}`);
     }
     const { uploadUrl } = sessionData;
+    if (!uploadUrl || typeof uploadUrl !== 'string' || !uploadUrl.startsWith('https://')) {
+      throw new Error(`관리자 드라이브 세션 생성 오류: 유효한 업로드 URL을 받지 못했습니다 (${uploadUrl})`);
+    }
 
     try {
       const result = await uploadDirectlyToGoogle(uploadUrl, file, folderId, onProgress, signal);

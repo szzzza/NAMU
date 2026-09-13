@@ -468,6 +468,7 @@ export interface Task {
   balanceDate?: string;
   itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE' | string; paymentMethod?: string; memo?: string; }[];
   submissionDeadline?: string;
+  completedAt?: string;
   assignedStaffId: string;
   assignedStaffName?: string;
   schedules: TaskSchedule[];

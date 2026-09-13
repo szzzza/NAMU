@@ -78,8 +78,31 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const { google } = await import("googleapis");
     const client = getOAuth2Client(google);
 
+    // Legacy URL-based or query-based action fallback ONLY if action is not provided
+    const resolvedAction = action || (
+      req.url?.includes("drive-image")
+        ? "GET_IMAGE"
+        : req.url?.includes("move-drive-file")
+        ? "MOVE_FILE"
+        : req.url?.includes("drive-upload-session")
+        ? "UPLOAD_SESSION"
+        : req.url?.includes("templates")
+        ? "GET_TEMPLATES"
+        : req.method === "DELETE" && req.url?.includes("/api/drive-file/")
+        ? "DELETE_FILE"
+        : req.method === "DELETE" && req.url?.includes("/api/drive-folder/")
+        ? "DELETE_FOLDER"
+        : (req.method === "GET" || req.method === "POST") && (urlObj.searchParams.get("folderId") || req.url?.includes("/api/drive-list-folder"))
+        ? "LIST_FOLDER"
+        : (req.method === "POST" || req.method === "GET") && (urlObj.searchParams.get("fileId") || req.url?.includes("/api/drive-trash"))
+        ? "TRASH"
+        : req.method === "GET"
+        ? "STATUS"
+        : ""
+    );
+
     // 1. STATUS
-    if (action === "STATUS") {
+    if (resolvedAction === "STATUS") {
       if (!client) {
         res.statusCode = 200;
         res.end(JSON.stringify({ connected: false, reason: "credentials_missing" }));
@@ -110,7 +133,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const drive = google.drive({ version: "v3", auth: client });
 
     // 0. GET_IMAGE (Stream Proxy)
-    if (action === "GET_IMAGE" || req.url?.includes("drive-image")) {
+    if (resolvedAction === "GET_IMAGE") {
       const fileId =
         body.fileId ||
         urlObj.searchParams.get("fileId") ||
@@ -184,7 +207,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // MOVE_FILE
-    if (action === "MOVE_FILE" || req.url?.includes("move-drive-file")) {
+    else if (resolvedAction === "MOVE_FILE") {
       const fileId = body.fileId || urlObj.searchParams.get("fileId");
       const addParents = body.addParents || urlObj.searchParams.get("addParents");
       const removeParents = body.removeParents || urlObj.searchParams.get("removeParents");
@@ -211,10 +234,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // DELETE_FILE
-    if (
-      action === "DELETE_FILE" ||
-      (req.method === "DELETE" && (req.url?.includes("/api/drive-file/") || body.fileId))
-    ) {
+    else if (resolvedAction === "DELETE_FILE") {
       const fileId =
         body.fileId ||
         urlObj.searchParams.get("fileId") ||
@@ -242,10 +262,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // DELETE_FOLDER
-    if (
-      action === "DELETE_FOLDER" ||
-      (req.method === "DELETE" && (req.url?.includes("/api/drive-folder/") || body.folderId))
-    ) {
+    else if (resolvedAction === "DELETE_FOLDER") {
       const folderId =
         body.folderId ||
         urlObj.searchParams.get("folderId") ||
@@ -290,7 +307,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // 2. LIST_FOLDER
-    if (action === "LIST_FOLDER" || urlObj.searchParams.get("folderId") || body.folderId) {
+    else if (resolvedAction === "LIST_FOLDER") {
       const folderId =
         body.folderId ||
         urlObj.searchParams.get("folderId") ||
@@ -317,7 +334,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // 3. TRASH
-    if (action === "TRASH" || urlObj.searchParams.get("fileId") || body.fileId) {
+    else if (resolvedAction === "TRASH") {
       const fileId =
         body.fileId ||
         urlObj.searchParams.get("fileId") ||
@@ -349,11 +366,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // 4. UPLOAD_SESSION
-    if (
-      action === "UPLOAD_SESSION" ||
-      req.url?.includes("drive-upload-session") ||
-      (body.filename && body.folderId)
-    ) {
+    else if (resolvedAction === "UPLOAD_SESSION") {
       const { folderId, filename, contentType, fileSize, origin } = body;
 
       if (!folderId || !filename) {
@@ -396,7 +409,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // 5. GET_TEMPLATES
-    if (action === "GET_TEMPLATES" || req.url?.includes("templates")) {
+    else if (resolvedAction === "GET_TEMPLATES") {
       if (!client) {
         res.statusCode = 200;
         res.end(JSON.stringify([]));
@@ -505,7 +518,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     res.statusCode = 400;
-    res.end(JSON.stringify({ error: `Unknown or missing action: ${action}` }));
+    res.end(JSON.stringify({ error: `Unknown or missing action: ${resolvedAction || action}` }));
   } catch (error: any) {
     console.error("[drive-action] Error:", error?.response?.data || error?.message || error);
     const message = error?.response?.data?.error?.message || error?.message || "Drive action failed";

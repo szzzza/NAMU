@@ -411,9 +411,16 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
     const active = viewableTasks.filter(t => !t.isDeleted && isTaskActive(t.status, currentStatuses)).length;
     
+    // Helper to get completion date for monthly completed task counting
+    const getTaskCompletionDate = (t: Task) => t.completedAt || t.contractDate || '';
+
     // Calculate monthly stats based on selectedMonth
-    const monthlyTasks = viewableTasks.filter(t => !t.isDeleted && t.contractDate && t.contractDate.startsWith(selectedMonth));
-    const completed = monthlyTasks.filter(t => isTaskCompleted(t.status, currentStatuses)).length;
+    const completed = viewableTasks.filter(t => {
+      if (t.isDeleted) return false;
+      if (!isTaskCompleted(t.status, currentStatuses)) return false;
+      const compDate = getTaskCompletionDate(t);
+      return compDate && compDate.startsWith(selectedMonth);
+    }).length;
     
     // Admin revenue calculation always uses all tasks, while others only see zero or don't see the card anyway. Wait, the card is adminOnly.
     const revenueTasks = profile.role === 'admin' ? allTasks : viewableTasks;
@@ -437,8 +444,12 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     }
     const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
 
-    const lastMonthTasks = viewableTasks.filter(t => !t.isDeleted && t.contractDate && t.contractDate.startsWith(lastMonthStr));
-    const lastMonthCompleted = lastMonthTasks.filter(t => isTaskCompleted(t.status, currentStatuses)).length;
+    const lastMonthCompleted = viewableTasks.filter(t => {
+      if (t.isDeleted) return false;
+      if (!isTaskCompleted(t.status, currentStatuses)) return false;
+      const compDate = getTaskCompletionDate(t);
+      return compDate && compDate.startsWith(lastMonthStr);
+    }).length;
 
     const lastMonthRevenueTasks = revenueTasks.filter(t => !t.isDeleted && t.contractDate && t.contractDate.startsWith(lastMonthStr));
     const lastMonthRevenue = lastMonthRevenueTasks.reduce((acc, t) => {
