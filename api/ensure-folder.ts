@@ -255,6 +255,31 @@ function getOAuth2Client(googleObj: any) {
   return client;
 }
 
+/**
+ * Checks if a Google Drive folder ID exists, is not trashed, and is accessible.
+ * Returns true if valid, false if 404 / trashed / not found.
+ */
+async function checkDriveFolderExists(drive: any, folderId?: string | null): Promise<boolean> {
+  if (!folderId || typeof folderId !== "string" || folderId === "default" || folderId.trim() === "") {
+    return false;
+  }
+  try {
+    const res = await drive.files.get({
+      fileId: folderId.trim(),
+      fields: "id, trashed",
+      supportsAllDrives: true,
+    });
+    return res.data && !res.data.trashed;
+  } catch (err: any) {
+    const status = err?.code || err?.status || err?.response?.status;
+    if (status === 404 || status === 400 || err?.message?.includes("File not found")) {
+      return false;
+    }
+    console.warn(`[ensure-folder] Warning checking folderId ${folderId}:`, err?.message || err);
+    return false;
+  }
+}
+
 async function getFolderId(
   drive: any,
   parentId: string | null,
@@ -416,17 +441,39 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const customerFolderName = buildCustomerFolderName(mergedData);
     let customerFolder = existingDriveFolderId;
 
+    // Check if the existing driveFolderId is actually still present in Google Drive
+    if (customerFolder) {
+      const isValid = await checkDriveFolderExists(drive, customerFolder);
+      if (!isValid) {
+        console.warn(`[ensure-folder] Customer driveFolderId ${customerFolder} is stale or 404. Resetting...`);
+        customerFolder = null;
+        if (db && customerDocExists) {
+          try {
+            await db.collection("customers").doc(customerId).update({
+              driveFolderId: null,
+              driveFolderWebViewLink: null,
+              driveFolderName: null,
+            });
+          } catch (dbErr) {
+            console.error("[ensure-folder] Failed to reset stale customer driveFolderId in Firestore:", dbErr);
+          }
+        }
+      }
+    }
+
     if (!customerFolder) {
       const searchRes = await drive.files.list({
         q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName.replace(/'/g, "\\'")}' and '${customerDocsFolder}' in parents and trashed=false`,
-        fields: "files(id)",
+        fields: "files(id, webViewLink)",
         includeItemsFromAllDrives: true,
         supportsAllDrives: true,
         corpora: "allDrives",
       });
 
+      let customerWebViewLink: string | null = null;
       if (searchRes.data.files && searchRes.data.files.length > 0) {
         customerFolder = searchRes.data.files[0].id!;
+        customerWebViewLink = searchRes.data.files[0].webViewLink || `https://drive.google.com/drive/folders/${customerFolder}`;
       } else {
         const folder = await drive.files.create({
           requestBody: {
@@ -434,9 +481,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             mimeType: "application/vnd.google-apps.folder",
             parents: [customerDocsFolder],
           },
-          fields: "id",
+          fields: "id, webViewLink",
         });
         customerFolder = folder.data.id!;
+        customerWebViewLink = folder.data.webViewLink || `https://drive.google.com/drive/folders/${customerFolder}`;
+
+        if (userEmail && customerFolder) {
+          try {
+            await drive.permissions.create({
+              fileId: customerFolder,
+              requestBody: { role: "writer", type: "user", emailAddress: userEmail },
+            });
+          } catch (e) {}
+        }
       }
 
       // customers 문서가 실제로 Firestore에 존재하는 경우에만 driveFolderId를 update.
@@ -445,6 +502,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         try {
           await db.collection("customers").doc(customerId).update({
             driveFolderId: customerFolder,
+            driveFolderName: customerFolderName,
+            driveFolderWebViewLink: customerWebViewLink || `https://drive.google.com/drive/folders/${customerFolder}`,
           });
         } catch (dbErr) {
           console.error("[ensure-folder] Failed to update customer driveFolderId:", dbErr);

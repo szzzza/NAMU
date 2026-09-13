@@ -758,19 +758,21 @@ export default function ImmigrationTasksForeigners() {
   ]);
 
   const handleDeleteSingleFile = async (fileRecord: TaskFileRecord) => {
-    if (!window.confirm(`'${fileRecord.name}' 파일을 삭제(휴지통으로 이동)하시겠습니까?`)) {
-      return;
-    }
-    setDeletingFileId(fileRecord.id || fileRecord.driveFileId);
+    const targetId = fileRecord.id || fileRecord.driveFileId;
+    if (!targetId) return;
+
+    setDeletingFileId(targetId);
     try {
-      if (fileRecord.id) {
-        await removeUnifiedFile(fileRecord.id);
-      }
-      setExistingFiles(prev => prev.filter(f => f.id !== fileRecord.id && f.driveFileId !== fileRecord.driveFileId));
-      alert('파일이 휴지통으로 이동되었습니다.');
+      // Optimistic UI update so it immediately disappears from UI
+      setExistingFiles(prev => prev.filter(f => {
+        if (fileRecord.id && f.id === fileRecord.id) return false;
+        if (fileRecord.driveFileId && f.driveFileId === fileRecord.driveFileId) return false;
+        return true;
+      }));
+
+      await removeUnifiedFile(targetId);
     } catch (err) {
       console.error('Failed to delete/trash file:', err);
-      alert('파일 삭제 중 오류가 발생했습니다.');
     } finally {
       setDeletingFileId(null);
     }
@@ -2629,6 +2631,7 @@ export default function ImmigrationTasksForeigners() {
                     setAdditionalFiles={setAdditionalFiles}
                     existingFiles={existingFiles}
                     handleDeleteSingleFile={handleDeleteSingleFile}
+                    deletingFileId={deletingFileId}
                     isDriveConnected={isDriveConnected}
                     isSyncingDrive={isSyncingDrive}
                     handleDriveSync={handleDriveSync}

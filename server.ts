@@ -87,6 +87,31 @@ app.use(express.urlencoded({ limit: "500mb", extended: true }));
     return geminiClient;
   }
 
+  /**
+   * Checks if a Google Drive folder ID exists, is not trashed, and is accessible.
+   * Returns true if valid, false if 404 / trashed / not found.
+   */
+  async function checkDriveFolderExists(drive: any, folderId?: string | null): Promise<boolean> {
+    if (!folderId || typeof folderId !== "string" || folderId === "default" || folderId.trim() === "") {
+      return false;
+    }
+    try {
+      const res = await drive.files.get({
+        fileId: folderId.trim(),
+        fields: "id, trashed",
+        supportsAllDrives: true,
+      });
+      return res.data && !res.data.trashed;
+    } catch (err: any) {
+      const status = err?.code || err?.status || err?.response?.status;
+      if (status === 404 || status === 400 || err?.message?.includes("File not found")) {
+        return false;
+      }
+      console.warn(`[server] Warning checking folderId ${folderId}:`, err?.message || err);
+      return false;
+    }
+  }
+
   // Helper to ensure nested folders
   const pendingFolderRequests: Record<string, Promise<string>> = {};
 
@@ -1444,18 +1469,40 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       const customerFolderName = buildCustomerFolderName(mergedData);
       let customerFolder = existingDriveFolderId;
+
+      // Check if existingDriveFolderId is actually still in Google Drive
+      if (customerFolder) {
+        const isValid = await checkDriveFolderExists(drive, customerFolder);
+        if (!isValid) {
+          console.warn(`[ensure-customer-folder] Customer driveFolderId ${customerFolder} is stale or 404. Resetting...`);
+          customerFolder = null;
+          if (db && customerDocExists) {
+            try {
+              await db.collection("customers").doc(customerId).update({
+                driveFolderId: null,
+                driveFolderWebViewLink: null,
+                driveFolderName: null,
+              });
+            } catch (dbErr) {
+              console.error("Failed to reset stale customer driveFolderId in Firestore:", dbErr);
+            }
+          }
+        }
+      }
       
-      // If no folder exists in DB, check Drive by name to avoid duplicates (idempotency)
+      // If no folder exists in DB (or was stale), check Drive by name to avoid duplicates (idempotency)
       if (!customerFolder) {
         const searchRes = await drive.files.list({
           q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName.replace(/'/g, "\\'")}' and '${customerDocsFolder}' in parents and trashed=false`,
-          fields: "files(id)",
+          fields: "files(id, webViewLink)",
           includeItemsFromAllDrives: true,
           supportsAllDrives: true,
           corpora: "allDrives",
         });
+        let customerWebViewLink = null;
         if (searchRes.data.files && searchRes.data.files.length > 0) {
           customerFolder = searchRes.data.files[0].id;
+          customerWebViewLink = searchRes.data.files[0].webViewLink || `https://drive.google.com/drive/folders/${customerFolder}`;
         } else {
           // Create new folder
           const folder = await drive.files.create({
@@ -1464,16 +1511,28 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
               mimeType: "application/vnd.google-apps.folder",
               parents: [customerDocsFolder],
             },
-            fields: "id",
+            fields: "id, webViewLink",
           });
           customerFolder = folder.data.id!;
+          customerWebViewLink = folder.data.webViewLink || `https://drive.google.com/drive/folders/${customerFolder}`;
+
+          if (userEmail && customerFolder) {
+            try {
+              await drive.permissions.create({
+                fileId: customerFolder,
+                requestBody: { role: "writer", type: "user", emailAddress: userEmail },
+              });
+            } catch (e) {}
+          }
         }
 
         // Save it to Firestore only if customer document exists
         if (db && customerFolder && customerDocExists) {
           try {
             await db.collection("customers").doc(customerId).update({
-              driveFolderId: customerFolder
+              driveFolderId: customerFolder,
+              driveFolderName: customerFolderName,
+              driveFolderWebViewLink: customerWebViewLink || `https://drive.google.com/drive/folders/${customerFolder}`,
             });
           } catch (dbErr) {
             console.error("Failed to save driveFolderId to Firestore:", dbErr);
@@ -1567,18 +1626,40 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       const customerFolderName = buildCustomerFolderName(mergedCustomerData);
 
+      // Check if customerDriveFolderId is valid in Google Drive
+      if (customerDriveFolderId) {
+        const isValid = await checkDriveFolderExists(drive, customerDriveFolderId);
+        if (!isValid) {
+          console.warn(`[ensure-jobseeker-folder] Customer driveFolderId ${customerDriveFolderId} is stale or 404. Resetting...`);
+          customerDriveFolderId = null;
+          if (db && customerDocExists) {
+            try {
+              await db.collection("customers").doc(customerId).update({
+                driveFolderId: null,
+                driveFolderWebViewLink: null,
+                driveFolderName: null,
+              });
+            } catch (dbErr) {
+              console.error("Failed to reset stale customer driveFolderId in Firestore:", dbErr);
+            }
+          }
+        }
+      }
+
       // If customer document does not have driveFolderId or needs creation/lookup
       if (!customerDriveFolderId) {
         const searchCustomerFolderRes = await drive.files.list({
           q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName.replace(/'/g, "\\'")}' and '${customerDocsFolder}' in parents and trashed=false`,
-          fields: "files(id)",
+          fields: "files(id, webViewLink)",
           includeItemsFromAllDrives: true,
           supportsAllDrives: true,
           corpora: "allDrives",
         });
 
+        let customerWebViewLink: string | null = null;
         if (searchCustomerFolderRes.data.files && searchCustomerFolderRes.data.files.length > 0) {
           customerDriveFolderId = searchCustomerFolderRes.data.files[0].id!;
+          customerWebViewLink = searchCustomerFolderRes.data.files[0].webViewLink || `https://drive.google.com/drive/folders/${customerDriveFolderId}`;
         } else {
           const newCustFolder = await drive.files.create({
             requestBody: {
@@ -1586,9 +1667,19 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
               mimeType: "application/vnd.google-apps.folder",
               parents: [customerDocsFolder],
             },
-            fields: "id",
+            fields: "id, webViewLink",
           });
           customerDriveFolderId = newCustFolder.data.id!;
+          customerWebViewLink = newCustFolder.data.webViewLink || `https://drive.google.com/drive/folders/${customerDriveFolderId}`;
+
+          if (userEmail && customerDriveFolderId) {
+            try {
+              await drive.permissions.create({
+                fileId: customerDriveFolderId,
+                requestBody: { role: "writer", type: "user", emailAddress: userEmail },
+              });
+            } catch (e) {}
+          }
         }
 
         // Save customer driveFolderId to Firestore only if customer document exists
@@ -1596,6 +1687,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
           try {
             await db.collection("customers").doc(customerId).update({
               driveFolderId: customerDriveFolderId,
+              driveFolderName: customerFolderName,
+              driveFolderWebViewLink: customerWebViewLink || `https://drive.google.com/drive/folders/${customerDriveFolderId}`,
             });
           } catch (dbErr) {
             console.error("Failed to update customer driveFolderId:", dbErr);
@@ -1723,18 +1816,40 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       const customerFolderName = buildCustomerFolderName(mergedCustomerData);
 
+      // Check if customerDriveFolderId is valid in Google Drive
+      if (customerDriveFolderId) {
+        const isValid = await checkDriveFolderExists(drive, customerDriveFolderId);
+        if (!isValid) {
+          console.warn(`[ensure-task-folder] Customer driveFolderId ${customerDriveFolderId} is stale or 404. Resetting...`);
+          customerDriveFolderId = null;
+          if (db && customerDocExists) {
+            try {
+              await db.collection("customers").doc(customerId).update({
+                driveFolderId: null,
+                driveFolderWebViewLink: null,
+                driveFolderName: null,
+              });
+            } catch (dbErr) {
+              console.error("Failed to reset stale customer driveFolderId in Firestore:", dbErr);
+            }
+          }
+        }
+      }
+
       // If customer document does not have driveFolderId or needs creation/lookup
       if (!customerDriveFolderId) {
         const searchCustomerFolderRes = await drive.files.list({
           q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName.replace(/'/g, "\\'")}' and '${customerDocsFolder}' in parents and trashed=false`,
-          fields: "files(id)",
+          fields: "files(id, webViewLink)",
           includeItemsFromAllDrives: true,
           supportsAllDrives: true,
           corpora: "allDrives",
         });
 
+        let customerWebViewLink: string | null = null;
         if (searchCustomerFolderRes.data.files && searchCustomerFolderRes.data.files.length > 0) {
           customerDriveFolderId = searchCustomerFolderRes.data.files[0].id!;
+          customerWebViewLink = searchCustomerFolderRes.data.files[0].webViewLink || `https://drive.google.com/drive/folders/${customerDriveFolderId}`;
         } else {
           const newCustFolder = await drive.files.create({
             requestBody: {
@@ -1742,9 +1857,19 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
               mimeType: "application/vnd.google-apps.folder",
               parents: [customerDocsFolder],
             },
-            fields: "id",
+            fields: "id, webViewLink",
           });
           customerDriveFolderId = newCustFolder.data.id!;
+          customerWebViewLink = newCustFolder.data.webViewLink || `https://drive.google.com/drive/folders/${customerDriveFolderId}`;
+
+          if (userEmail && customerDriveFolderId) {
+            try {
+              await drive.permissions.create({
+                fileId: customerDriveFolderId,
+                requestBody: { role: "writer", type: "user", emailAddress: userEmail },
+              });
+            } catch (e) {}
+          }
         }
 
         // Save customer driveFolderId to Firestore only if customer document exists
@@ -1752,6 +1877,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
           try {
             await db.collection("customers").doc(customerId).update({
               driveFolderId: customerDriveFolderId,
+              driveFolderName: customerFolderName,
+              driveFolderWebViewLink: customerWebViewLink || `https://drive.google.com/drive/folders/${customerDriveFolderId}`,
             });
           } catch (dbErr) {
             console.error("Failed to update customer driveFolderId:", dbErr);

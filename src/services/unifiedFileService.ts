@@ -641,129 +641,165 @@ export async function removeUnifiedFile(
   fileId: string
 ): Promise<boolean> {
   try {
-    const fileDocRef = doc(db, 'task_files', fileId);
-    const fileDocSnap = await getDoc(fileDocRef);
-    if (!fileDocSnap.exists()) {
-      console.warn(`removeUnifiedFile: File record ${fileId} not found.`);
-      return false;
-    }
+    let fileDocRef = doc(db, 'task_files', fileId);
+    let fileDocSnap = await getDoc(fileDocRef);
+    let driveFileId = '';
+    let customerId = '';
+    let fileScope = '';
+    let isAlreadyMissing = false;
 
-    const fileData = fileDocSnap.data();
-    const driveFileId = fileData.driveFileId;
-    const customerId = fileData.customerId;
-    const fileScope = fileData.fileScope;
-
-    // 1. Trash Google Drive file
-    let trashSuccess = true;
-    if (driveFileId) {
-      try {
-        await trashDriveFile(driveFileId);
-      } catch (e: any) {
-        console.error(`removeUnifiedFile: Failed to trash file ${driveFileId} on Google Drive`, e);
-        trashSuccess = false;
-
-        // Drive trash failed: Update Firestore status to ERROR with error details
-        await updateDoc(fileDocRef, {
-          syncStatus: 'ERROR',
-          lastSyncError: e.message || 'Drive Trash Failed',
-          lastSyncAttemptAt: new Date().toISOString()
-        });
+    if (fileDocSnap.exists()) {
+      const fileData = fileDocSnap.data();
+      driveFileId = fileData?.driveFileId || '';
+      customerId = fileData?.customerId || '';
+      fileScope = fileData?.fileScope || '';
+      isAlreadyMissing = fileData?.isDriveMissing === true || fileData?.syncStatus === 'MISSING';
+    } else {
+      // Check if fileId is actually a driveFileId in task_files
+      const qByDrive = query(collection(db, 'task_files'), where('driveFileId', '==', fileId));
+      const snapByDrive = await getDocs(qByDrive);
+      if (!snapByDrive.empty) {
+        fileDocSnap = snapByDrive.docs[0];
+        fileDocRef = fileDocSnap.ref;
+        const fileData = fileDocSnap.data();
+        driveFileId = fileData?.driveFileId || '';
+        customerId = fileData?.customerId || '';
+        fileScope = fileData?.fileScope || '';
+        isAlreadyMissing = fileData?.isDriveMissing === true || fileData?.syncStatus === 'MISSING';
+      } else {
+        // Also check if fileId is a customer_documents ID
+        try {
+          const custDocRef = doc(db, 'customer_documents', fileId);
+          const custDocSnap = await getDoc(custDocRef);
+          if (custDocSnap.exists()) {
+            const cData = custDocSnap.data();
+            driveFileId = cData?.driveFileId || '';
+            customerId = cData?.customerId || '';
+            fileScope = 'CUSTOMER';
+          } else {
+            // Not found in task_files or customer_documents, treat fileId as raw driveFileId
+            driveFileId = fileId;
+          }
+        } catch {
+          driveFileId = fileId;
+        }
       }
     }
 
-    if (!trashSuccess) {
-      return false; // Return false to indicate deletion was not finalized
+    // 1. Trash Google Drive file (if exists on Drive and not already marked as MISSING)
+    if (driveFileId && !isAlreadyMissing) {
+      try {
+        const trashResult = await trashDriveFile(driveFileId);
+        if (trashResult === 'ERROR') {
+          console.warn(`removeUnifiedFile: trashDriveFile returned ERROR for ${driveFileId}`);
+        }
+      } catch (e: any) {
+        console.error(`removeUnifiedFile: Failed to trash file ${driveFileId} on Google Drive`, e);
+      }
     }
 
-    // 2. Delete the task_files record
-    await deleteDoc(fileDocRef);
+    // 2. Delete the task_files record (and any task_files sharing this driveFileId)
+    if (fileDocSnap && fileDocSnap.exists()) {
+      await deleteDoc(fileDocRef);
+    }
+    if (driveFileId) {
+      try {
+        const qAllTasks = query(collection(db, 'task_files'), where('driveFileId', '==', driveFileId));
+        const allTasksSnap = await getDocs(qAllTasks);
+        for (const tDoc of allTasksSnap.docs) {
+          await deleteDoc(tDoc.ref);
+        }
+      } catch (err) {
+        console.warn('removeUnifiedFile: error cleaning additional task_files', err);
+      }
+    }
 
-    // 3. Clean up customer_documents if this is a CUSTOMER file
-    if (fileScope === 'CUSTOMER' && driveFileId && customerId) {
-      const qDocs = query(
-        collection(db, 'customer_documents'),
-        where('customerId', '==', customerId),
-        where('driveFileId', '==', driveFileId)
-      );
-      const docsSnap = await getDocs(qDocs);
+    // 3. Clean up customer_documents if associated with driveFileId or customerId
+    if (driveFileId) {
+      try {
+        const qDocs = customerId
+          ? query(collection(db, 'customer_documents'), where('customerId', '==', customerId), where('driveFileId', '==', driveFileId))
+          : query(collection(db, 'customer_documents'), where('driveFileId', '==', driveFileId));
+        const docsSnap = await getDocs(qDocs);
 
-      for (const docSnap of docsSnap.docs) {
-        const docData = docSnap.data();
-        const documentType = docData.documentType;
-        const isCurrent = docData.isCurrent;
+        for (const docSnap of docsSnap.docs) {
+          const docData = docSnap.data();
+          const documentType = docData.documentType;
+          const isCurrent = docData.isCurrent;
+          const targetCustomerId = customerId || docData.customerId;
 
-        // Soft delete instead of physical deletion
-        await updateDoc(docSnap.ref, {
-          isCurrent: false,
-          status: 'deleted',
-          deletedAt: new Date().toISOString(),
-          deletedBy: 'system'
-        });
-        console.log(`removeUnifiedFile: Soft-deleted customer_documents record ${docSnap.id}`);
+          // Soft delete customer_documents
+          await updateDoc(docSnap.ref, {
+            isCurrent: false,
+            status: 'deleted',
+            deletedAt: new Date().toISOString(),
+            deletedBy: 'system'
+          });
+          console.log(`removeUnifiedFile: Soft-deleted customer_documents record ${docSnap.id}`);
 
-        // If it was the current document, promote the next available version
-        if (isCurrent && documentType) {
-          const qOthers = query(
-            collection(db, 'customer_documents'),
-            where('customerId', '==', customerId),
-            where('documentType', '==', documentType),
-            where('status', '==', 'archived')
-          );
-          const othersSnap = await getDocs(qOthers);
+          // If it was the current document, promote the next available version
+          if (isCurrent && documentType && targetCustomerId) {
+            const qOthers = query(
+              collection(db, 'customer_documents'),
+              where('customerId', '==', targetCustomerId),
+              where('documentType', '==', documentType),
+              where('status', '==', 'archived')
+            );
+            const othersSnap = await getDocs(qOthers);
 
-          let candidateDoc: any = null;
-          let maxVersion = 0;
+            let candidateDoc: any = null;
+            let maxVersion = 0;
 
-          for (const otherDoc of othersSnap.docs) {
-            const otherData = otherDoc.data();
-            if (otherData.version && otherData.version > maxVersion) {
-              maxVersion = otherData.version;
-              candidateDoc = otherDoc;
-            }
-          }
-
-          let newCurrentDocId = '';
-          let newVersion = 0;
-
-          if (candidateDoc) {
-            await updateDoc(candidateDoc.ref, {
-              isCurrent: true,
-              status: 'active'
-            });
-            newCurrentDocId = candidateDoc.id;
-            newVersion = maxVersion;
-            console.log(`removeUnifiedFile: Promoted version ${maxVersion} (id: ${candidateDoc.id}) of type ${documentType} to current.`);
-          }
-
-          // Update linkedDocuments on tasks
-          const tasksQuery = query(collection(db, 'tasks'), where('customerId', '==', customerId));
-          const tasksSnap = await getDocs(tasksQuery);
-
-          for (const taskDoc of tasksSnap.docs) {
-            const taskData = taskDoc.data();
-            if (taskData.status === 'completion') {
-              console.log(`removeUnifiedFile: Skipping completed task ${taskDoc.id} to freeze linked documents history.`);
-              continue;
-            }
-            const linkedDocs = taskData.linkedDocuments || {};
-
-            if (linkedDocs[documentType] && linkedDocs[documentType].customerDocumentId === docSnap.id) {
-              const updatedLinked = { ...linkedDocs };
-              if (newCurrentDocId) {
-                updatedLinked[documentType] = {
-                  customerDocumentId: newCurrentDocId,
-                  version: newVersion,
-                  linkedAt: new Date().toISOString()
-                };
-                console.log(`removeUnifiedFile: Updated linkedDocuments.${documentType} in task ${taskDoc.id} to promoted version ${newVersion}`);
-              } else {
-                delete updatedLinked[documentType];
-                console.log(`removeUnifiedFile: Removed linkedDocuments.${documentType} from task ${taskDoc.id}`);
+            for (const otherDoc of othersSnap.docs) {
+              const otherData = otherDoc.data();
+              if (otherData.version && otherData.version > maxVersion) {
+                maxVersion = otherData.version;
+                candidateDoc = otherDoc;
               }
-              await updateDoc(taskDoc.ref, { linkedDocuments: updatedLinked });
+            }
+
+            let newCurrentDocId = '';
+            let newVersion = 0;
+
+            if (candidateDoc) {
+              await updateDoc(candidateDoc.ref, {
+                isCurrent: true,
+                status: 'active'
+              });
+              newCurrentDocId = candidateDoc.id;
+              newVersion = maxVersion;
+              console.log(`removeUnifiedFile: Promoted version ${maxVersion} (id: ${candidateDoc.id}) of type ${documentType} to current.`);
+            }
+
+            // Update linkedDocuments on tasks
+            const tasksQuery = query(collection(db, 'tasks'), where('customerId', '==', targetCustomerId));
+            const tasksSnap = await getDocs(tasksQuery);
+
+            for (const taskDoc of tasksSnap.docs) {
+              const taskData = taskDoc.data();
+              if (taskData.status === 'completion') {
+                continue;
+              }
+              const linkedDocs = taskData.linkedDocuments || {};
+
+              if (linkedDocs[documentType] && linkedDocs[documentType].customerDocumentId === docSnap.id) {
+                const updatedLinked = { ...linkedDocs };
+                if (newCurrentDocId) {
+                  updatedLinked[documentType] = {
+                    customerDocumentId: newCurrentDocId,
+                    version: newVersion,
+                    linkedAt: new Date().toISOString()
+                  };
+                } else {
+                  delete updatedLinked[documentType];
+                }
+                await updateDoc(taskDoc.ref, { linkedDocuments: updatedLinked });
+              }
             }
           }
         }
+      } catch (err) {
+        console.warn('removeUnifiedFile: error cleaning customer_documents', err);
       }
     }
 

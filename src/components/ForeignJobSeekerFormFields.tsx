@@ -83,6 +83,7 @@ interface ForeignJobSeekerFormFieldsProps {
   // Existing Files (Edit Mode)
   existingFiles: any[];
   handleDeleteSingleFile: (fileRecord: any) => void;
+  deletingFileId?: string | null;
 
   // Drive/Sync States
   isDriveConnected?: boolean;
@@ -117,6 +118,7 @@ export default function ForeignJobSeekerFormFields({
 
   existingFiles,
   handleDeleteSingleFile,
+  deletingFileId,
 
   isDriveConnected,
   isSyncingDrive = false,
@@ -1494,10 +1496,15 @@ export default function ForeignJobSeekerFormFields({
                         <button
                           type="button"
                           onClick={() => handleDeleteSingleFile(existing)}
-                          className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                          disabled={deletingFileId === (existing.id || existing.driveFileId)}
+                          className="p-1 text-neutral-400 hover:text-red-500 rounded disabled:opacity-50"
                           title="삭제(휴지통)"
                         >
-                          <Trash2 size={14} />
+                          {deletingFileId === (existing.id || existing.driveFileId) ? (
+                            <Loader2 size={14} className="animate-spin text-red-500" />
+                          ) : (
+                            <Trash2 size={14} />
+                          )}
                         </button>
                       )}
                     </div>
@@ -1577,10 +1584,15 @@ export default function ForeignJobSeekerFormFields({
                         <button
                           type="button"
                           onClick={() => handleDeleteSingleFile(existing)}
-                          className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                          disabled={deletingFileId === (existing.id || existing.driveFileId)}
+                          className="p-1 text-neutral-400 hover:text-red-500 rounded disabled:opacity-50"
                           title="삭제(휴지통)"
                         >
-                          <Trash2 size={14} />
+                          {deletingFileId === (existing.id || existing.driveFileId) ? (
+                            <Loader2 size={14} className="animate-spin text-red-500" />
+                          ) : (
+                            <Trash2 size={14} />
+                          )}
                         </button>
                       )}
                     </div>
@@ -1660,10 +1672,15 @@ export default function ForeignJobSeekerFormFields({
                         <button
                           type="button"
                           onClick={() => handleDeleteSingleFile(existing)}
-                          className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                          disabled={deletingFileId === (existing.id || existing.driveFileId)}
+                          className="p-1 text-neutral-400 hover:text-red-500 rounded disabled:opacity-50"
                           title="삭제(휴지통)"
                         >
-                          <Trash2 size={14} />
+                          {deletingFileId === (existing.id || existing.driveFileId) ? (
+                            <Loader2 size={14} className="animate-spin text-red-500" />
+                          ) : (
+                            <Trash2 size={14} />
+                          )}
                         </button>
                       )}
                     </div>
@@ -1743,10 +1760,15 @@ export default function ForeignJobSeekerFormFields({
                         <button
                           type="button"
                           onClick={() => handleDeleteSingleFile(existing)}
-                          className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                          disabled={deletingFileId === (existing.id || existing.driveFileId)}
+                          className="p-1 text-neutral-400 hover:text-red-500 rounded disabled:opacity-50"
                           title="삭제(휴지통)"
                         >
-                          <Trash2 size={14} />
+                          {deletingFileId === (existing.id || existing.driveFileId) ? (
+                            <Loader2 size={14} className="animate-spin text-red-500" />
+                          ) : (
+                            <Trash2 size={14} />
+                          )}
                         </button>
                       )}
                     </div>
@@ -1838,10 +1860,15 @@ export default function ForeignJobSeekerFormFields({
                         <button
                           type="button"
                           onClick={() => handleDeleteSingleFile(fileItem)}
-                          className="p-1 text-neutral-400 hover:text-red-500 rounded"
+                          disabled={deletingFileId === (fileItem.id || fileItem.driveFileId)}
+                          className="p-1 text-neutral-400 hover:text-red-500 rounded disabled:opacity-50"
                           title="삭제(휴지통)"
                         >
-                          <Trash2 size={13} />
+                          {deletingFileId === (fileItem.id || fileItem.driveFileId) ? (
+                            <Loader2 size={13} className="animate-spin text-red-500" />
+                          ) : (
+                            <Trash2 size={13} />
+                          )}
                         </button>
                       )}
                     </div>

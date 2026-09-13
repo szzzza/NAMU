@@ -1900,7 +1900,12 @@ export default function TaskList({
     setIsDeleting(true);
     try {
       if (fileId) {
+        // Optimistic local update
+        setTaskFiles((prev) => prev.filter((f) => f.id !== fileId && f.driveFileId !== fileId));
         await removeUnifiedFile(fileId);
+        if (formData.customerId) {
+          await fetchCustomerDocuments(formData.customerId);
+        }
         setToast({ message: "파일이 삭제되었습니다.", type: "success" });
       } else if (index !== undefined) {
         const fileToDel = pendingFiles[index];
@@ -9186,10 +9191,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   >
                                     <Download size={14} />
                                   </button>
-                                  {!isReadOnly && !file.isCommonDoc && (
+                                  {!isReadOnly && (
                                     <button
                                       type="button"
-                                      onClick={() => handleFileDelete(file.id)}
+                                      onClick={() => handleFileDelete(file.id || file.driveFileId)}
                                       className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-500 transition-all"
                                       title="삭제"
                                     >

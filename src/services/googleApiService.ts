@@ -680,17 +680,29 @@ export const ensureJobSeekerFolder = async (
   }
 };
 
-export const trashDriveFile = async (fileId: string): Promise<boolean> => {
+export type TrashDriveFileResult = 'SUCCESS' | 'NOT_FOUND' | 'ERROR';
+
+export const trashDriveFile = async (fileId: string): Promise<TrashDriveFileResult> => {
   try {
     const res = await fetch('/api/drive-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'TRASH', fileId }),
     });
-    return res.ok;
+    if (res.ok) {
+      const data = await res.json().catch(() => ({}));
+      if (data.message && typeof data.message === 'string' && data.message.includes('already not found')) {
+        return 'NOT_FOUND';
+      }
+      return 'SUCCESS';
+    }
+    if (res.status === 404) {
+      return 'NOT_FOUND';
+    }
+    return 'ERROR';
   } catch (error) {
     console.error('trashDriveFile failed:', error);
-    return false;
+    return 'ERROR';
   }
 };
 
