@@ -9,6 +9,7 @@ import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTempla
 import { findExistingCustomer, mergeCustomerPayload } from "../utils/customerMatcher";
 import { parseBilingualName } from "../utils/checklistOcrMapper";
 import { saveOrUpdateJobSeeker } from "../services/jobSeekerRegistrationService";
+import { isFileDirty } from "../utils/fileDirtyUtils";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
 import DriveSyncStatusBadge from "./DriveSyncStatusBadge";
 import { WorkChecklistUploadOcrModal } from "./document-ocr/WorkChecklistUploadOcrModal";
@@ -3243,6 +3244,15 @@ export default function TaskList({
         checklistProgress: updatedChecklistProgress,
       }));
 
+      // Check if any file modifications exist
+      const taskHasFileChanges = isFileDirty({
+        pendingFiles,
+        passportFile,
+        arcFile,
+        commonFiles,
+        additionalFiles,
+      });
+
       // 1. Save or Update Task
       let taskId = selectedTask?.id;
       let savedData: any;
@@ -3325,12 +3335,12 @@ export default function TaskList({
           handleFirestoreError(err, OperationType.CREATE, "tasks");
         }
 
-        // Create the task-specific subfolder in Google Drive
+        // Create the task-specific subfolder in Google Drive (only if files have changed)
         let taskDriveFolderId = "";
         let taskDriveFolderWebViewLink = "";
         let taskDriveFolderName = "";
 
-        if (taskId) {
+        if (taskId && taskHasFileChanges) {
           try {
             const taskFolderRes = await ensureTaskFolderInDrive({
               customerId: formData.customerId || "",
@@ -3549,8 +3559,8 @@ export default function TaskList({
             }
           }
 
-          // Ensure Google Drive customer folder structure exists under "고객문서"
-          if (matchedCustomerId) {
+          // Ensure Google Drive customer folder structure exists under "고객문서" (only if files have changed)
+          if (matchedCustomerId && taskHasFileChanges) {
             try {
               const custName = customerData.nameKor || customerData.name || "고객";
               console.log(`Ensuring Google Drive folder structure for customer ${custName} (${matchedCustomerId})`);

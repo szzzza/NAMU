@@ -21,6 +21,7 @@ import { prepareImageForOcr } from '../utils/ocrImageResizer';
 import { saveOrUpdateJobSeeker, generateJobSeekerManagementNo } from '../services/jobSeekerRegistrationService';
 import { getJobSeekerTypes, JobSeekerTypeItem } from '../services/jobSeekerStatusMappingService';
 import ForeignJobSeekerFormFields from './ForeignJobSeekerFormFields';
+import { PhotoPreviewModal } from './PhotoPreviewModal';
 
 registerLocale('ko', ko);
 
@@ -559,6 +560,29 @@ export default function ImmigrationTasksForeigners() {
   const [isChecklistOcrModalOpen, setIsChecklistOcrModalOpen] = useState(false);
   const [isDriveConnected, setIsDriveConnected] = useState<boolean>(false);
   const [isSyncingDrive, setIsSyncingDrive] = useState(false);
+
+  // 프로필 사진 라이트박스 모달 및 파일 매핑
+  const [previewPhotoData, setPreviewPhotoData] = useState<{ url: string; title?: string; subtitle?: string } | null>(null);
+  const [photoErrorIds, setPhotoErrorIds] = useState<Set<string>>(new Set());
+  const [profileFilePhotos, setProfileFilePhotos] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    const q = query(collection(db, 'task_files'), where('category', '==', '프로필사진'));
+    const unsub = onSnapshot(q, (snap) => {
+      const map: Record<string, string> = {};
+      snap.docs.forEach((docSnap) => {
+        const d = docSnap.data();
+        const photo = d.webViewLink || (d.driveFileId ? `/api/drive-action?action=GET_IMAGE&fileId=${d.driveFileId}` : '') || d.data;
+        if (photo) {
+          if (d.customerId) map[d.customerId] = photo;
+          if (d.jobSeekerId) map[d.jobSeekerId] = photo;
+          if (d.managementNo) map[d.managementNo] = photo;
+        }
+      });
+      setProfileFilePhotos(map);
+    });
+    return () => unsub();
+  }, []);
 
   const handleDriveSync = async () => {
     if (isSyncingDrive) return;
@@ -1610,10 +1634,11 @@ export default function ImmigrationTasksForeigners() {
       const yy = String(year).slice(2);
       const mm = String(now.getMonth() + 1).padStart(2, "0");
       const dd = String(now.getDate()).padStart(2, "0");
-      const todayPrefix = `${yy}${mm}${dd}_1`;
+      const todayPrefixHyphen = `${yy}${mm}${dd}-1`;
+      const todayPrefixUnderscore = `${yy}${mm}${dd}_1`;
 
       if (!seekerId) {
-        if (!finalManagementNo || finalManagementNo.startsWith(todayPrefix)) {
+        if (!finalManagementNo || finalManagementNo.startsWith(todayPrefixHyphen) || finalManagementNo.startsWith(todayPrefixUnderscore)) {
           finalManagementNo = await generateJobSeekerManagementNo(false);
         }
       }
@@ -2377,11 +2402,67 @@ export default function ImmigrationTasksForeigners() {
               }}
               className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-4 md:p-5 hover:shadow-md transition-all grid grid-cols-1 md:grid-cols-12 items-center gap-4 cursor-pointer"
             >
-              {/* 1. 좌측: 아이콘 + 인적사항/기본정보 (3컬럼) */}
+              {/* 1. 좌측: 프로필사진/아이콘 + 인적사항/기본정보 (3컬럼) */}
               <div className="md:col-span-3 flex items-start gap-3 min-w-0">
-                <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-lg hidden sm:block shrink-0 mt-0.5">
-                  <Users size={20} />
-                </div>
+                {(() => {
+                  const matchedCustomer = (customers || []).find(
+                    (c: any) =>
+                      c.id === seeker.customerId ||
+                      (seeker.name && c.name?.trim() === seeker.name.trim()) ||
+                      (seeker.registrationNumber && c.registrationNumber === seeker.registrationNumber)
+                  );
+                  const matchedTaskWithPhoto = (allContextTasks || []).find(
+                    (t: any) =>
+                      (t.jobSeekerId === seeker.id || t.customerId === seeker.customerId || (seeker.managementNo && t.managementNo === seeker.managementNo)) &&
+                      (t.customerPhotoUrl || t.photoUrl)
+                  ) as any;
+
+                  const candidatePhotoUrl =
+                    seeker.photoUrl ||
+                    matchedCustomer?.photoUrl ||
+                    (seeker.customerId && profileFilePhotos[seeker.customerId]) ||
+                    (seeker.id && profileFilePhotos[seeker.id]) ||
+                    (seeker.managementNo && profileFilePhotos[seeker.managementNo]) ||
+                    matchedTaskWithPhoto?.customerPhotoUrl ||
+                    matchedTaskWithPhoto?.photoUrl ||
+                    '';
+
+                  const hasValidPhoto = !!candidatePhotoUrl && !photoErrorIds.has(seeker.id);
+
+                  if (hasValidPhoto) {
+                    return (
+                      <div
+                        className="w-11 h-11 rounded-lg overflow-hidden shrink-0 mt-0.5 border border-neutral-200 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 cursor-zoom-in shadow-sm hover:opacity-90 transition-opacity flex items-center justify-center group/photo"
+                        onClick={(e) => {
+                          e.preventDefault();
+                          e.stopPropagation();
+                          setPreviewPhotoData({
+                            url: candidatePhotoUrl,
+                            title: seeker.nameKor || seeker.name || '구직자 프로필 사진',
+                            subtitle: `${seeker.nationality || ''} ${seeker.visaType ? `(${seeker.visaType})` : ''}`.trim()
+                          });
+                        }}
+                        title="사진 크게 보기"
+                      >
+                        <img
+                          src={candidatePhotoUrl}
+                          alt={seeker.nameKor || seeker.name || '프로필 사진'}
+                          referrerPolicy="no-referrer"
+                          className="w-full h-full object-cover select-none"
+                          onError={() => {
+                            setPhotoErrorIds((prev) => new Set(prev).add(seeker.id));
+                          }}
+                        />
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-lg hidden sm:block shrink-0 mt-0.5">
+                      <Users size={20} />
+                    </div>
+                  );
+                })()}
                 <div className="flex flex-col gap-0.5 min-w-0 flex-1">
                   {/* 1. 관리번호 + 상태 뱃지 */}
                   <div className="flex items-center gap-2">
@@ -2716,6 +2797,14 @@ export default function ImmigrationTasksForeigners() {
           }
         } as any}
         onApply={handleChecklistOcrApply}
+      />
+
+      <PhotoPreviewModal
+        isOpen={!!previewPhotoData}
+        onClose={() => setPreviewPhotoData(null)}
+        photoUrl={previewPhotoData?.url || ''}
+        title={previewPhotoData?.title}
+        subtitle={previewPhotoData?.subtitle}
       />
 
     </div>

@@ -449,10 +449,10 @@ export default function ForeignJobSeekerFormFields({
         </div>
         <div>
           <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">관리번호</label>
-          <input type="text" name="managementNo" placeholder="예: 260904_101" value={formData.managementNo || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono font-medium" />
+          <input type="text" name="managementNo" placeholder="예: 260904-101" value={formData.managementNo || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono font-medium" />
         </div>
         <div>
-          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">신장 (cm)</label>
+          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">키 (cm)</label>
           <input type="text" name="height" placeholder="예: 165" value={formData.height || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
         </div>
         <div>

@@ -30,6 +30,7 @@ import {
   getUploadFileScopeAndKey 
 } from './unifiedFileService';
 import { format } from 'date-fns';
+import { isFileDirty } from '../utils/fileDirtyUtils';
 
 // 1. Sequence generators
 export const generateJobSeekerManagementNo = async (peek: boolean = false): Promise<string> => {
@@ -73,7 +74,7 @@ export const generateJobSeekerManagementNo = async (peek: boolean = false): Prom
   }
 
   const seqStr = String(sequence).padStart(2, "0");
-  return `${dateStr}_1${seqStr}`;
+  return `${dateStr}-1${seqStr}`;
 };
 
 export const generateSerialNumber = async (type: string = "출입국(VISA)"): Promise<string> => {
@@ -157,7 +158,20 @@ export const saveOrUpdateJobSeeker = async (
 ) => {
   const isEditMode = !!formData.id;
   const seekerId = formData.id;
-  
+
+  // Determine if any file modifications exist before triggering Drive operations
+  const hasFileChanges = isFileDirty({
+    profilePhotoFile: files.profilePhotoFile,
+    passportFile: files.passportFile,
+    arcFrontFile: files.arcFrontFile,
+    arcBackFile: files.arcBackFile,
+    arcFile: files.arcFile,
+    checklistFile: files.checklistFile,
+    commonFiles: files.commonFiles,
+    additionalFiles: files.additionalFiles,
+    profilePhotoChanged: !!files.profilePhotoFile,
+  });
+
   // 1. Find or Link Customer
   let finalCustomerId = formData.customerId;
   const customerCandidate = {
@@ -230,10 +244,11 @@ export const saveOrUpdateJobSeeker = async (
 
   // 2. Generate management number
   let finalManagementNo = (formData.managementNo || '').trim();
-  const todayPrefix = `${format(new Date(), 'yyMMdd')}_1`;
+  const todayPrefixHyphen = `${format(new Date(), 'yyMMdd')}-1`;
+  const todayPrefixUnderscore = `${format(new Date(), 'yyMMdd')}_1`;
 
   if (!isEditMode) {
-    if (!finalManagementNo || finalManagementNo.startsWith(todayPrefix)) {
+    if (!finalManagementNo || finalManagementNo.startsWith(todayPrefixHyphen) || finalManagementNo.startsWith(todayPrefixUnderscore)) {
       if (onProgress) onProgress('구직자 관리번호 발급 중...');
       finalManagementNo = await generateJobSeekerManagementNo(false);
     }
@@ -268,8 +283,7 @@ export const saveOrUpdateJobSeeker = async (
     savedSeekerId = newSeekerRef.id;
   }
 
-  // 4. Ensure Customer and Seeker Google Drive Folders
-  if (onProgress) onProgress('구글 드라이브 구직자 폴더 생성 및 동기화 중...');
+  // 4. Ensure Customer and Seeker Google Drive Folders (only if files have changed)
   let driveFolderInfo: {
     driveFolderId?: string;
     driveFolderName?: string;
@@ -280,7 +294,8 @@ export const saveOrUpdateJobSeeker = async (
     driveFolderWebViewLink: formData.driveFolderWebViewLink || '',
   };
 
-  if (finalCustomerId && finalManagementNo) {
+  if (hasFileChanges && finalCustomerId && finalManagementNo) {
+    if (onProgress) onProgress('구글 드라이브 구직자 폴더 생성 및 동기화 중...');
     try {
       const folderRes = await ensureJobSeekerFolder(
         finalCustomerId,
@@ -397,30 +412,32 @@ export const saveOrUpdateJobSeeker = async (
       const docRef = await addDoc(collection(db, 'tasks'), removeUndefinedDeep(newTaskData));
       const createdTaskId = docRef.id;
 
-      // Auto create folder for task in Google Drive
+      // Auto create folder for task in Google Drive (only if files have changed)
       let taskDriveFolderId = '';
       let taskDriveFolderWebViewLink = '';
       let taskDriveFolderName = '';
 
-      try {
-        const taskFolderRes = await ensureTaskFolderInDrive({
-          customerId: finalCustomerId,
-          taskId: createdTaskId,
-          serialNumber: createdTaskSerial,
-          taskContent: mainContent,
-          customerName: formData.name,
-        });
-        taskDriveFolderId = taskFolderRes.driveFolderId;
-        taskDriveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
-        taskDriveFolderName = taskFolderRes.driveFolderName;
+      if (hasFileChanges) {
+        try {
+          const taskFolderRes = await ensureTaskFolderInDrive({
+            customerId: finalCustomerId,
+            taskId: createdTaskId,
+            serialNumber: createdTaskSerial,
+            taskContent: mainContent,
+            customerName: formData.name,
+          });
+          taskDriveFolderId = taskFolderRes.driveFolderId;
+          taskDriveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
+          taskDriveFolderName = taskFolderRes.driveFolderName;
 
-        await updateDoc(doc(db, "tasks", createdTaskId), {
-          driveFolderId: taskDriveFolderId,
-          driveFolderWebViewLink: taskDriveFolderWebViewLink,
-          driveFolderName: taskDriveFolderName,
-        });
-      } catch (folderErr) {
-        console.error(`Failed to create drive folder for auto-task ${mainContent}:`, folderErr);
+          await updateDoc(doc(db, "tasks", createdTaskId), {
+            driveFolderId: taskDriveFolderId,
+            driveFolderWebViewLink: taskDriveFolderWebViewLink,
+            driveFolderName: taskDriveFolderName,
+          });
+        } catch (folderErr) {
+          console.error(`Failed to create drive folder for auto-task ${mainContent}:`, folderErr);
+        }
       }
 
       createdTasks.push({
@@ -580,196 +597,198 @@ export const saveOrUpdateJobSeeker = async (
     console.error('Cross-entity synchronization failed:', syncErr);
   }
 
-  // 6. Handle File Uploads & Replacements
-  const nowIso = new Date().toISOString();
-  let commonFolderId = '';
-  if (finalCustomerId) {
-    try {
-      const custFolderRes = await ensureCustomerFolder(finalCustomerId, formData.name.trim());
-      commonFolderId = custFolderRes?.subfolders?.common || custFolderRes?.folderId || '';
-    } catch (commonErr) {
-      console.error('Failed to resolve common folder ID:', commonErr);
-    }
-  }
-
-  const uploadOrReplaceStandardFile = async (
-    file: File,
-    category: '프로필사진' | '여권' | '외국인등록증_앞면' | '외국인등록증_뒷면' | '외국인등록증' | '체크리스트',
-    targetFolderId: string,
-    nameSuffix: string
-  ) => {
-    if (!targetFolderId) return null;
-
-    // Remove old category files
-    const oldFiles = existingFiles.filter(f => {
-      if (category === '외국인등록증') {
-        return f.category === '외국인등록증' || f.category === '외국인등록증_앞면' || f.category === '외국인등록증_뒷면';
+  // 6. Handle File Uploads & Replacements (only if files have changed)
+  if (hasFileChanges) {
+    const nowIso = new Date().toISOString();
+    let commonFolderId = '';
+    if (finalCustomerId) {
+      try {
+        const custFolderRes = await ensureCustomerFolder(finalCustomerId, formData.name.trim());
+        commonFolderId = custFolderRes?.subfolders?.common || custFolderRes?.folderId || '';
+      } catch (commonErr) {
+        console.error('Failed to resolve common folder ID:', commonErr);
       }
-      return f.category === category;
-    });
+    }
 
-    for (const oldFile of oldFiles) {
-      if (oldFile && oldFile.id) {
-        try {
-          await removeUnifiedFile(oldFile.id);
-        } catch (trashErr) {
-          console.warn(`Failed to trash previous ${category} file:`, trashErr);
+    const uploadOrReplaceStandardFile = async (
+      file: File,
+      category: '프로필사진' | '여권' | '외국인등록증_앞면' | '외국인등록증_뒷면' | '외국인등록증' | '체크리스트',
+      targetFolderId: string,
+      nameSuffix: string
+    ) => {
+      if (!targetFolderId) return null;
+
+      // Remove old category files
+      const oldFiles = existingFiles.filter(f => {
+        if (category === '외국인등록증') {
+          return f.category === '외국인등록증' || f.category === '외국인등록증_앞면' || f.category === '외국인등록증_뒷면';
+        }
+        return f.category === category;
+      });
+
+      for (const oldFile of oldFiles) {
+        if (oldFile && oldFile.id) {
+          try {
+            await removeUnifiedFile(oldFile.id);
+          } catch (trashErr) {
+            console.warn(`Failed to trash previous ${category} file:`, trashErr);
+          }
         }
       }
-    }
 
-    const ext = file.name.includes('.') ? file.name.split('.').pop() : '';
-    const customFileName = ext ? `${formData.name.trim()}_${nameSuffix}.${ext}` : `${formData.name.trim()}_${nameSuffix}`;
-    const renamedFile = new File([file], customFileName, { type: file.type });
+      const ext = file.name.includes('.') ? file.name.split('.').pop() : '';
+      const customFileName = ext ? `${formData.name.trim()}_${nameSuffix}.${ext}` : `${formData.name.trim()}_${nameSuffix}`;
+      const renamedFile = new File([file], customFileName, { type: file.type });
 
-    const driveResult = await uploadFileToDrive(
-      renamedFile,
-      category === '외국인등록증' || category === '프로필사진' || category === '여권' ? '공통서류' : category,
-      formData.name.trim(),
-      undefined,
-      undefined,
-      undefined,
-      targetFolderId
-    );
+      const driveResult = await uploadFileToDrive(
+        renamedFile,
+        category === '외국인등록증' || category === '프로필사진' || category === '여권' ? '공통서류' : category,
+        formData.name.trim(),
+        undefined,
+        undefined,
+        undefined,
+        targetFolderId
+      );
 
-    const { fileScope, scopeKey } = getUploadFileScopeAndKey(
-      category,
-      renamedFile.name,
-      { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: mainTaskId }
-    );
+      const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+        category,
+        renamedFile.name,
+        { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: mainTaskId }
+      );
 
-    await addUnifiedFile({
-      customerId: finalCustomerId,
-      taskId: mainTaskId,
-      managementNo: finalManagementNo,
-      jobSeekerId: savedSeekerId,
-      driveFileId: driveResult.id,
-      driveFolderId: targetFolderId,
-      webViewLink: driveResult.webViewLink || '',
-      data: driveResult.webViewLink || '',
-      category,
-      name: renamedFile.name,
-      size: renamedFile.size,
-      type: renamedFile.type,
-      uploadedById: currentUserId,
-      uploadedByName: currentUserName,
-      uploadedAt: nowIso,
-      fileScope,
-      scopeKey
-    }, {
-      uid: currentUserId,
-      displayName: currentUserName
-    });
+      await addUnifiedFile({
+        customerId: finalCustomerId,
+        taskId: mainTaskId,
+        managementNo: finalManagementNo,
+        jobSeekerId: savedSeekerId,
+        driveFileId: driveResult.id,
+        driveFolderId: targetFolderId,
+        webViewLink: driveResult.webViewLink || '',
+        data: driveResult.webViewLink || '',
+        category,
+        name: renamedFile.name,
+        size: renamedFile.size,
+        type: renamedFile.type,
+        uploadedById: currentUserId,
+        uploadedByName: currentUserName,
+        uploadedAt: nowIso,
+        fileScope,
+        scopeKey
+      }, {
+        uid: currentUserId,
+        displayName: currentUserName
+      });
 
-    return driveResult;
-  };
+      return driveResult;
+    };
 
-  if (driveFolderInfo.driveFolderId) {
-    if (files.profilePhotoFile) {
-      if (onProgress) onProgress('프로필 사진 파일 업로드 중...');
-      const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId;
-      const result = await uploadOrReplaceStandardFile(files.profilePhotoFile, '프로필사진', uploadFolderId, '프로필사진');
-      const uploadedUrl = result?.webViewLink;
-      if (uploadedUrl) {
-        await updateDoc(doc(db, 'customers', finalCustomerId), { photoUrl: uploadedUrl });
-        await updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), { photoUrl: uploadedUrl });
-        if (mainTaskId) {
-          await updateDoc(doc(db, 'tasks', mainTaskId), {
-            customerPhotoUrl: uploadedUrl,
-            photoUrl: uploadedUrl
+    if (driveFolderInfo.driveFolderId || commonFolderId) {
+      if (files.profilePhotoFile) {
+        if (onProgress) onProgress('프로필 사진 파일 업로드 중...');
+        const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId || '';
+        const result = await uploadOrReplaceStandardFile(files.profilePhotoFile, '프로필사진', uploadFolderId, '프로필사진');
+        const uploadedUrl = result?.webViewLink;
+        if (uploadedUrl) {
+          await updateDoc(doc(db, 'customers', finalCustomerId), { photoUrl: uploadedUrl });
+          await updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), { photoUrl: uploadedUrl });
+          if (mainTaskId) {
+            await updateDoc(doc(db, 'tasks', mainTaskId), {
+              customerPhotoUrl: uploadedUrl,
+              photoUrl: uploadedUrl
+            });
+          }
+        }
+      }
+
+      if (files.passportFile) {
+        if (onProgress) onProgress('여권 서류 업로드 중...');
+        const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId || '';
+        await uploadOrReplaceStandardFile(files.passportFile, '여권', uploadFolderId, '여권');
+      }
+
+      if (files.arcFrontFile) {
+        if (onProgress) onProgress('외국인등록증 앞면 업로드 중...');
+        const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId || '';
+        await uploadOrReplaceStandardFile(files.arcFrontFile, '외국인등록증_앞면', uploadFolderId, '외국인등록증_앞면');
+      }
+
+      if (files.arcBackFile) {
+        if (onProgress) onProgress('외국인등록증 뒷면 업로드 중...');
+        const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId || '';
+        await uploadOrReplaceStandardFile(files.arcBackFile, '외국인등록증_뒷면', uploadFolderId, '외국인등록증_뒷면');
+      }
+
+      if (files.arcFile) {
+        if (onProgress) onProgress('외국인등록증 전체 업로드 중...');
+        const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId || '';
+        await uploadOrReplaceStandardFile(files.arcFile, '외국인등록증', uploadFolderId, '외국인등록증');
+      }
+
+      if (files.checklistFile && driveFolderInfo.driveFolderId) {
+        if (onProgress) onProgress('체크리스트 업로드 중...');
+        await uploadOrReplaceStandardFile(files.checklistFile, '체크리스트', driveFolderInfo.driveFolderId, '구직자_체크리스트');
+      }
+
+      // Common and Additional files
+      if (files.commonFiles && files.commonFiles.length > 0) {
+        if (onProgress) onProgress('공통 서류 업로드 중...');
+        const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId || '';
+        for (const f of files.commonFiles) {
+          const driveResult = await uploadFileToDrive(f, '공통서류', formData.name.trim(), undefined, undefined, undefined, uploadFolderId);
+          const { fileScope, scopeKey } = getUploadFileScopeAndKey('공통서류', f.name, { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: mainTaskId });
+          await addUnifiedFile({
+            customerId: finalCustomerId,
+            taskId: mainTaskId,
+            managementNo: finalManagementNo,
+            jobSeekerId: savedSeekerId,
+            driveFileId: driveResult.id,
+            driveFolderId: uploadFolderId,
+            webViewLink: driveResult.webViewLink || '',
+            data: driveResult.webViewLink || '',
+            category: '공통서류',
+            name: f.name,
+            size: f.size,
+            type: f.type,
+            uploadedById: currentUserId,
+            uploadedByName: currentUserName,
+            uploadedAt: nowIso,
+            fileScope,
+            scopeKey
+          }, {
+            uid: currentUserId,
+            displayName: currentUserName
           });
         }
       }
-    }
 
-    if (files.passportFile) {
-      if (onProgress) onProgress('여권 서류 업로드 중...');
-      const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId;
-      await uploadOrReplaceStandardFile(files.passportFile, '여권', uploadFolderId, '여권');
-    }
-
-    if (files.arcFrontFile) {
-      if (onProgress) onProgress('외국인등록증 앞면 업로드 중...');
-      const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId;
-      await uploadOrReplaceStandardFile(files.arcFrontFile, '외국인등록증_앞면', uploadFolderId, '외국인등록증_앞면');
-    }
-
-    if (files.arcBackFile) {
-      if (onProgress) onProgress('외국인등록증 뒷면 업로드 중...');
-      const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId;
-      await uploadOrReplaceStandardFile(files.arcBackFile, '외국인등록증_뒷면', uploadFolderId, '외국인등록증_뒷면');
-    }
-
-    if (files.arcFile) {
-      if (onProgress) onProgress('외국인등록증 전체 업로드 중...');
-      const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId;
-      await uploadOrReplaceStandardFile(files.arcFile, '외국인등록증', uploadFolderId, '외국인등록증');
-    }
-
-    if (files.checklistFile) {
-      if (onProgress) onProgress('체크리스트 업로드 중...');
-      await uploadOrReplaceStandardFile(files.checklistFile, '체크리스트', driveFolderInfo.driveFolderId, '구직자_체크리스트');
-    }
-
-    // Common and Additional files
-    if (files.commonFiles && files.commonFiles.length > 0) {
-      if (onProgress) onProgress('공통 서류 업로드 중...');
-      const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId;
-      for (const f of files.commonFiles) {
-        const driveResult = await uploadFileToDrive(f, '공통서류', formData.name.trim(), undefined, undefined, undefined, uploadFolderId);
-        const { fileScope, scopeKey } = getUploadFileScopeAndKey('공통서류', f.name, { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: mainTaskId });
-        await addUnifiedFile({
-          customerId: finalCustomerId,
-          taskId: mainTaskId,
-          managementNo: finalManagementNo,
-          jobSeekerId: savedSeekerId,
-          driveFileId: driveResult.id,
-          driveFolderId: uploadFolderId,
-          webViewLink: driveResult.webViewLink || '',
-          data: driveResult.webViewLink || '',
-          category: '공통서류',
-          name: f.name,
-          size: f.size,
-          type: f.type,
-          uploadedById: currentUserId,
-          uploadedByName: currentUserName,
-          uploadedAt: nowIso,
-          fileScope,
-          scopeKey
-        }, {
-          uid: currentUserId,
-          displayName: currentUserName
-        });
-      }
-    }
-
-    if (files.additionalFiles && files.additionalFiles.length > 0) {
-      if (onProgress) onProgress('추가 첨부 파일 업로드 중...');
-      for (const item of files.additionalFiles) {
-        const driveResult = await uploadFileToDrive(item.file, '기타', formData.name.trim(), undefined, undefined, undefined, driveFolderInfo.driveFolderId);
-        const { fileScope, scopeKey } = getUploadFileScopeAndKey('추가첨부파일', item.name, { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: mainTaskId });
-        await addUnifiedFile({
-          customerId: finalCustomerId,
-          taskId: mainTaskId,
-          managementNo: finalManagementNo,
-          jobSeekerId: savedSeekerId,
-          driveFileId: driveResult.id,
-          driveFolderId: driveFolderInfo.driveFolderId,
-          webViewLink: driveResult.webViewLink || '',
-          data: driveResult.webViewLink || '',
-          category: '추가첨부파일',
-          name: item.name,
-          size: item.file.size,
-          type: item.file.type,
-          uploadedById: currentUserId,
-          uploadedByName: currentUserName,
-          uploadedAt: nowIso,
-          fileScope,
-          scopeKey
-        }, {
-          uid: currentUserId,
-          displayName: currentUserName
-        });
+      if (files.additionalFiles && files.additionalFiles.length > 0 && driveFolderInfo.driveFolderId) {
+        if (onProgress) onProgress('추가 첨부 파일 업로드 중...');
+        for (const item of files.additionalFiles) {
+          const driveResult = await uploadFileToDrive(item.file, '기타', formData.name.trim(), undefined, undefined, undefined, driveFolderInfo.driveFolderId);
+          const { fileScope, scopeKey } = getUploadFileScopeAndKey('추가첨부파일', item.name, { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: mainTaskId });
+          await addUnifiedFile({
+            customerId: finalCustomerId,
+            taskId: mainTaskId,
+            managementNo: finalManagementNo,
+            jobSeekerId: savedSeekerId,
+            driveFileId: driveResult.id,
+            driveFolderId: driveFolderInfo.driveFolderId,
+            webViewLink: driveResult.webViewLink || '',
+            data: driveResult.webViewLink || '',
+            category: '추가첨부파일',
+            name: item.name,
+            size: item.file.size,
+            type: item.file.type,
+            uploadedById: currentUserId,
+            uploadedByName: currentUserName,
+            uploadedAt: nowIso,
+            fileScope,
+            scopeKey
+          }, {
+            uid: currentUserId,
+            displayName: currentUserName
+          });
+        }
       }
     }
   }

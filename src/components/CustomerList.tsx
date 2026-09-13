@@ -46,7 +46,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import remarkBreaks from 'remark-breaks';
-import DaumPostcodeEmbed from 'react-daum-postcode';
+import { PhotoPreviewModal } from './PhotoPreviewModal';
 import * as XLSX from 'xlsx';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import { format } from 'date-fns';
@@ -2051,37 +2051,12 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         )}
       </AnimatePresence>
 
-      <AnimatePresence>
-        {zoomedPhotoUrl && (
-          <motion.div 
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            style={{ zIndex: 9999 }}
-            className="fixed inset-0 flex items-center justify-center p-4 bg-black/80"
-            onClick={() => setZoomedPhotoUrl(null)}
-          >
-            <motion.img 
-              initial={{ scale: 0.9 }}
-              animate={{ scale: 1 }}
-              exit={{ scale: 0.9 }}
-              src={zoomedPhotoUrl} 
-              alt="확대된 사진" 
-              referrerPolicy="no-referrer"
-              className="max-w-full max-h-full object-contain rounded-xl shadow-2xl relative"
-              style={{ zIndex: 10000 }}
-              onClick={(e) => e.stopPropagation()}
-            />
-            <button 
-              className="absolute top-4 right-4 p-2 bg-black/50 text-white rounded-full hover:bg-black/70 transition-colors"
-              onClick={() => setZoomedPhotoUrl(null)}
-              style={{ zIndex: 10001 }}
-            >
-              <X size={24} />
-            </button>
-          </motion.div>
-        )}
-      </AnimatePresence>
+      <PhotoPreviewModal
+        isOpen={!!zoomedPhotoUrl}
+        onClose={() => setZoomedPhotoUrl(null)}
+        photoUrl={zoomedPhotoUrl || ''}
+        title="고객 프로필 사진 확대"
+      />
     </div>
   );
 }

@@ -84,7 +84,7 @@ export interface TaskFormFieldDefinition {
 export const TASK_FORM_FIELDS: TaskFormFieldDefinition[] = [
   // 1. 상단 관리 및 신체조건 (header)
   { key: "fillDate", label: "작성일자", category: "header", type: "date", defaultMode: "text", description: "구직자 체크리스트 작성일자 (예: 2026.08.12)" },
-  { key: "bodyHeight", label: "키 (신장)", category: "header", type: "text", defaultMode: "text", description: "신장 (예: 165 cm)" },
+  { key: "bodyHeight", label: "키", category: "header", type: "text", defaultMode: "text", description: "키 (예: 165 cm)" },
   { key: "bodyWeight", label: "체중 (몸무게)", category: "header", type: "text", defaultMode: "text", description: "체중 (예: 76 kg)" },
   { key: "managementNo", label: "관리번호", category: "header", type: "text", defaultMode: "text", description: "구직자 관리번호 (예: 260812-102)" },
 
@@ -145,7 +145,7 @@ export const TASK_FORM_FIELDS: TaskFormFieldDefinition[] = [
 export const DEFAULT_CHECKLIST_REGIONS: Record<string, OcrRegionNormalized> = {
   // 1. 상단 관리 및 신체조건
   fillDate: { x: 0.095, y: 0.086, w: 0.125, h: 0.024, type: "date", recognitionMode: "text", label: "작성일자" },
-  bodyHeight: { x: 0.285, y: 0.078, w: 0.100, h: 0.030, type: "text", recognitionMode: "text", label: "키 (신장)" },
+  bodyHeight: { x: 0.285, y: 0.078, w: 0.100, h: 0.030, type: "text", recognitionMode: "text", label: "키" },
   bodyWeight: { x: 0.385, y: 0.078, w: 0.100, h: 0.030, type: "text", recognitionMode: "text", label: "체중 (몸무게)" },
   managementNo: { x: 0.770, y: 0.084, w: 0.150, h: 0.026, type: "text", recognitionMode: "text", label: "관리번호" },
 
