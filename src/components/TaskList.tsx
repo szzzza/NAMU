@@ -830,54 +830,30 @@ export default function TaskList({
         try {
           const custFolders = await ensureCustomerFolder(customerId, selectedTask.customerName || formData.customerName || "고객");
           if (custFolders?.subfolders) {
-            if (custFolders.subfolders.passport) {
-              const res = await reconcileDriveFolder(
-                custFolders.subfolders.passport,
-                "CUSTOMER",
-                context,
-                "여권"
-              );
-              addedFiles.push(...res.added);
-              deletedFiles.push(...res.deleted);
-              renamedFiles.push(...res.renamed);
-              errorMsgs.push(...res.errors);
+            const syncedFolderIds = new Set<string>();
+            const subfolderEntries: Array<{ id: string; category: string }> = [
+              { id: custFolders.subfolders.common, category: "공통서류" },
+              { id: custFolders.subfolders.passport, category: "여권" },
+              { id: custFolders.subfolders.alien_registration_card, category: "외국인등록증" },
+              { id: custFolders.subfolders.etc, category: "기타" },
+            ];
+
+            for (const item of subfolderEntries) {
+              if (item.id && !syncedFolderIds.has(item.id)) {
+                syncedFolderIds.add(item.id);
+                const res = await reconcileDriveFolder(
+                  item.id,
+                  "CUSTOMER",
+                  context,
+                  item.category
+                );
+                addedFiles.push(...res.added);
+                deletedFiles.push(...res.deleted);
+                renamedFiles.push(...res.renamed);
+                errorMsgs.push(...res.errors);
+              }
             }
-            if (custFolders.subfolders.alien_registration_card) {
-              const res = await reconcileDriveFolder(
-                custFolders.subfolders.alien_registration_card,
-                "CUSTOMER",
-                context,
-                "외국인등록증"
-              );
-              addedFiles.push(...res.added);
-              deletedFiles.push(...res.deleted);
-              renamedFiles.push(...res.renamed);
-              errorMsgs.push(...res.errors);
-            }
-            if (custFolders.subfolders.common) {
-              const res = await reconcileDriveFolder(
-                custFolders.subfolders.common,
-                "CUSTOMER",
-                context,
-                "공통서류"
-              );
-              addedFiles.push(...res.added);
-              deletedFiles.push(...res.deleted);
-              renamedFiles.push(...res.renamed);
-              errorMsgs.push(...res.errors);
-            }
-            if (custFolders.subfolders.etc) {
-              const res = await reconcileDriveFolder(
-                custFolders.subfolders.etc,
-                "CUSTOMER",
-                context,
-                "기타"
-              );
-              addedFiles.push(...res.added);
-              deletedFiles.push(...res.deleted);
-              renamedFiles.push(...res.renamed);
-              errorMsgs.push(...res.errors);
-            }
+            successCount++;
           }
         } catch (err: any) {
           console.error("Customer folders drive sync error:", err);
@@ -2612,11 +2588,7 @@ export default function TaskList({
 
       // 1. Ensure the customer folder structure in Google Drive
       const folderResult = await ensureCustomerFolder(customerId, customerName);
-      const targetFolderId = documentType === "passport" 
-        ? folderResult?.subfolders?.passport 
-        : documentType === "profile_image"
-          ? folderResult?.subfolders?.common
-          : (folderResult?.subfolders?.alien_registration_card || folderResult?.folderId);
+      const targetFolderId = folderResult?.subfolders?.common || folderResult?.folderId;
 
       // 2. Prepare file with custom filename
       const kstTime = getKSTFormattedDateTime();
@@ -2839,16 +2811,7 @@ export default function TaskList({
         if (fileScope === "CUSTOMER") {
           try {
             const folderResult = await ensureCustomerFolder(customerIdVal, formData.customerName || "알수없음");
-            const lowerName = uploadFileObj.name.toLowerCase();
-            if (lowerName.includes("여권") || lowerName.includes("passport")) {
-              targetFolderId = folderResult.subfolders.passport;
-            } else if (lowerName.includes("등록증") || lowerName.includes("arc") || lowerName.includes("외국인")) {
-              targetFolderId = folderResult.subfolders.alien_registration_card;
-            } else if (lowerName.includes("사진") || lowerName.includes("photo") || lowerName.includes("프로필")) {
-              targetFolderId = folderResult.subfolders.common;
-            } else {
-              targetFolderId = folderResult.subfolders.common || folderResult.subfolders.etc;
-            }
+            targetFolderId = folderResult.subfolders.common || folderResult.folderId;
           } catch (err) {
             console.error("Failed to ensure customer folder for customer scope file:", err);
           }

@@ -678,10 +678,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // Branch B: CUSTOMER
-    const passportFolder = await getFolderId(drive, customerFolder, "여권", userEmail);
-    const arcFolder = await getFolderId(drive, customerFolder, "외국인등록증", userEmail);
+    // Only ensure "공통서류" subfolder (do not create 여권/외국인등록증/기타)
     const commonFolder = await getFolderId(drive, customerFolder, "공통서류", userEmail);
-    const etcFolder = await getFolderId(drive, customerFolder, "기타", userEmail);
 
     res.statusCode = 200;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -693,10 +691,10 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         driveFolderId: customerFolder,
         driveFolderName: customerFolderName,
         subfolders: {
-          passport: passportFolder,
-          alien_registration_card: arcFolder,
+          passport: commonFolder,
+          alien_registration_card: commonFolder,
           common: commonFolder,
-          etc: etcFolder,
+          etc: commonFolder,
         },
       })
     );

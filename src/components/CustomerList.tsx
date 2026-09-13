@@ -269,11 +269,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       const customerName = selectedCustomer.name || '고객';
       
       const folderResult = await ensureCustomerFolder(customerId, customerName);
-      const targetFolderId = category.includes('여권')
-        ? folderResult?.subfolders?.passport
-        : category.includes('사진')
-          ? folderResult?.subfolders?.common
-          : (folderResult?.subfolders?.alien_registration_card || folderResult?.folderId);
+      const targetFolderId = folderResult?.subfolders?.common || folderResult?.folderId;
 
       const driveFile = await uploadFileToDrive(
         file,
@@ -320,11 +316,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       const category = oldFile.category || '공통서류';
 
       const folderResult = await ensureCustomerFolder(customerId, customerName);
-      const targetFolderId = category.includes('여권')
-        ? folderResult?.subfolders?.passport
-        : category.includes('사진')
-          ? folderResult?.subfolders?.common
-          : (folderResult?.subfolders?.alien_registration_card || folderResult?.folderId);
+      const targetFolderId = folderResult?.subfolders?.common || folderResult?.folderId;
 
       const driveFile = await uploadFileToDrive(
         newFile,

@@ -1549,19 +1549,16 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         }
       }
 
-      // 3. Ensure subfolders: "여권", "외국인등록증", "공통서류", "기타" (4 core folders)
-      const passportFolder = await getFolderId(drive, customerFolder, "여권", userEmail);
-      const arcFolder = await getFolderId(drive, customerFolder, "외국인등록증", userEmail);
+      // 3. Ensure subfolder: only "공통서류" (do not create 여권/외국인등록증/기타)
       const commonFolder = await getFolderId(drive, customerFolder, "공통서류", userEmail);
-      const etcFolder = await getFolderId(drive, customerFolder, "기타", userEmail);
 
       res.json({
         folderId: customerFolder,
         subfolders: {
-          passport: passportFolder,
-          alien_registration_card: arcFolder,
+          passport: commonFolder,
+          alien_registration_card: commonFolder,
           common: commonFolder,
-          etc: etcFolder,
+          etc: commonFolder,
         }
       });
     } catch (error: any) {
