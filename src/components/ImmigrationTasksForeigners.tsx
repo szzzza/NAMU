@@ -2180,6 +2180,7 @@ export default function ImmigrationTasksForeigners() {
       s.name?.toLowerCase().includes(queryLower) ||
       s.nameKor?.toLowerCase().includes(queryLower) ||
       s.managementNo?.toLowerCase().includes(queryLower) ||
+      s.desiredJobNotes?.toLowerCase().includes(queryLower) ||
       s.desiredJob1?.toLowerCase().includes(queryLower) ||
       s.desiredLocation?.toLowerCase().includes(queryLower) ||
       s.nationality?.toLowerCase().includes(queryLower) ||
@@ -2440,12 +2441,12 @@ export default function ImmigrationTasksForeigners() {
                 )}
               </div>
 
-              {/* 3. 희망직무 (넉넉하게 분리된 영역, 4컬럼) */}
+              {/* 3. 희망 직무/조건 특이사항 (넉넉하게 분리된 영역, 4컬럼) */}
               <div className="md:col-span-4 flex items-center justify-start min-w-0">
                 <div className="flex items-center gap-2 min-w-0 max-w-full text-sm">
                   <Briefcase size={16} className="text-neutral-400 shrink-0" />
                   <strong className="text-neutral-900 dark:text-neutral-200 truncate">
-                    {seeker.desiredJob1 || '미지정'}
+                    {seeker.desiredJobNotes || '미지정'}
                   </strong>
                 </div>
               </div>
@@ -2709,7 +2710,7 @@ export default function ImmigrationTasksForeigners() {
         }}
         jobSearchInfo={{
           desiredJobConditions: {
-            desiredJobType: formData.desiredJob1,
+            desiredJobType: formData.desiredJobNotes || formData.desiredJob1,
             desiredWorkArea: formData.desiredLocation,
             desiredSalary: formData.desiredSalary,
           }

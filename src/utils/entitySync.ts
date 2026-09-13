@@ -390,7 +390,15 @@ export async function syncFromTask(taskData: {
         }
         if (taskData.nationality !== undefined) updates.nationality = taskData.nationality;
         if (taskData.workplace !== undefined) updates.currentWorkplace = taskData.workplace;
-        if (taskData.job !== undefined) updates.desiredJob1 = taskData.job;
+        if (taskData.job !== undefined) {
+          if (taskData.job && !existingSeekerData?.currentJobDescription) {
+            updates.currentJobDescription = taskData.job;
+          }
+        }
+        if (taskData.jobSearchInfo?.desiredJobConditions?.desiredJobType) {
+          updates.desiredJobNotes = taskData.jobSearchInfo.desiredJobConditions.desiredJobType;
+          updates.desiredJob1 = taskData.jobSearchInfo.desiredJobConditions.desiredJobType;
+        }
         if (taskId) updates.taskId = taskId;
         if (taskData.serialNumber) updates.taskSerialNumber = taskData.serialNumber;
         if (customerId) updates.customerId = customerId;
@@ -460,7 +468,9 @@ export async function syncFromTask(taskData: {
           jobSeekExpiryDate: jobSeekExpDate,
           nationality: taskData.nationality || '',
           currentWorkplace: taskData.workplace || '',
-          desiredJob1: taskData.job || '',
+          currentJobDescription: taskData.job || '',
+          desiredJobNotes: taskData.jobSearchInfo?.desiredJobConditions?.desiredJobType || '',
+          desiredJob1: taskData.jobSearchInfo?.desiredJobConditions?.desiredJobType || '',
           taskId: taskId || '',
           taskSerialNumber: taskData.serialNumber || '',
           customerId: customerId || '',
@@ -587,7 +597,7 @@ export async function syncFromCustomer(customerData: {
           visaType: customerData.visaType || '',
           nationality: customerData.nationality || '',
           currentWorkplace: customerData.workplace || '',
-          desiredJob1: customerData.job || '',
+          currentJobDescription: customerData.job || sData?.currentJobDescription || '',
           customerId: customerId,
           updatedAt: serverTimestamp(),
         };

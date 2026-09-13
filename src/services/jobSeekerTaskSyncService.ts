@@ -91,7 +91,7 @@ export function getSharedJobSeekerTaskFields(
   // Build desiredJobConditions
   const desiredJobConditions = {
     ...(existingJobSearchInfo.desiredJobConditions || {}),
-    desiredJobType: applyIfValid(seekerData.desiredJob1, existingJobSearchInfo.desiredJobConditions?.desiredJobType) || '',
+    desiredJobType: applyIfValid(seekerData.desiredJobNotes || seekerData.desiredJob1, existingJobSearchInfo.desiredJobConditions?.desiredJobType) || '',
     desiredWorkArea: applyIfValid(seekerData.desiredLocation, existingJobSearchInfo.desiredJobConditions?.desiredWorkArea) || '',
     desiredSalary: applyIfValid(seekerData.desiredSalary, existingJobSearchInfo.desiredJobConditions?.desiredSalary) || '',
     desiredBonus: applyIfValid(seekerData.desiredBonus, existingJobSearchInfo.desiredJobConditions?.desiredBonus) || '',
@@ -290,9 +290,11 @@ export function extractCommonFieldsFromTask(
     if (pw1.period) commonUpdates.workPeriod = pw1.period;
   }
 
-  // 12. 직종
+  // 12. 직종 (taskData.job은 현재 직업/직무이므로 desiredJob이 아닌 currentJobDescription에 반영)
   if (taskData.job !== undefined) {
-    commonUpdates.desiredJob1 = applyIfValid(taskData.job, existingSeekerData?.desiredJob1);
+    if (taskData.job && !existingSeekerData?.currentJobDescription) {
+      commonUpdates.currentJobDescription = taskData.job;
+    }
   }
 
   // 13. 한국어 수준
@@ -327,10 +329,13 @@ export function extractCommonFieldsFromTask(
     commonUpdates.schoolName = applyIfValid(taskData.schoolName || taskJobSearchInfo.finalSchoolName, existingSeekerData?.schoolName);
   }
 
-  // 16. 희망 구직조건 (희망지역, 급여, 직종, 교대근무 등)
+  // 16. 희망 구직조건 (희망 직무/조건 특이사항, 희망지역, 급여, 직종, 교대근무 등)
   if (taskJobSearchInfo.desiredJobConditions) {
     const dc = taskJobSearchInfo.desiredJobConditions;
-    if (dc.desiredJobType) commonUpdates.desiredJob1 = dc.desiredJobType;
+    if (dc.desiredJobType) {
+      commonUpdates.desiredJobNotes = dc.desiredJobType;
+      commonUpdates.desiredJob1 = dc.desiredJobType;
+    }
     if (dc.desiredWorkArea) commonUpdates.desiredLocation = dc.desiredWorkArea;
     if (dc.desiredSalary) commonUpdates.desiredSalary = dc.desiredSalary;
     if (dc.desiredBonus) commonUpdates.desiredBonus = dc.desiredBonus;
