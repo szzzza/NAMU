@@ -24,6 +24,7 @@ import {
   Sparkles
 } from 'lucide-react';
 import { WorkChecklistUploadOcrModal } from './document-ocr/WorkChecklistUploadOcrModal';
+import PeriodPickerField from './PeriodPickerField';
 
 interface JobSearchInfoSectionProps {
   jobSearchInfo: JobSearchInfo | undefined;
@@ -399,13 +400,13 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
           {/* Residence Period (국내 체류기간) */}
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">국내 체류기간</label>
-            <input
-              type="text"
-              disabled={isReadOnly}
-              placeholder="예: 2021.03 ~ 현재"
-              className={inputClass}
+            <PeriodPickerField
+              id="field-jobsearch-residence-period"
               value={info.residencePeriod || ''}
-              onChange={(e) => updateInfo({ residencePeriod: e.target.value })}
+              onChange={(val) => updateInfo({ residencePeriod: val })}
+              disabled={isReadOnly}
+              startPlaceholder="시작일자"
+              endPlaceholder="종료일자"
             />
           </div>
 

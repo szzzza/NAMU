@@ -301,6 +301,20 @@ body.modal-open [data-messenger-container] {
   padding-left: 2.5rem !important;
 }
 
+/* Specific padding for dual half-split period pickers */
+.job-seeker-form-theme .relative input.period-picker-input {
+  padding-left: 2.125rem !important;
+  padding-right: 0.375rem !important;
+}
+
+.job-seeker-form-theme .relative input.period-picker-input-compact {
+  padding-left: 1.85rem !important;
+  padding-right: 0.25rem !important;
+  padding-top: 0.375rem !important;
+  padding-bottom: 0.375rem !important;
+  font-size: 0.75rem !important;
+}
+
 /* Custom top highlight bar background */
 .job-seeker-form-theme .bg-purple-50\/50,
 .job-seeker-form-theme .bg-blue-50\/50 {
