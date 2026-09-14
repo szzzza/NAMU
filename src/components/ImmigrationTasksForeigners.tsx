@@ -2047,100 +2047,104 @@ export default function ImmigrationTasksForeigners() {
 
         // 5-5. 추가 첨부파일 업로드 (구직자 관리번호 폴더에 저장, 기존 목록 뒤에 추가)
         if (additionalFiles.length > 0) {
-          setUploadStatusMsg('추가 첨부파일 업로드 중...');
-          for (const af of additionalFiles) {
-            const finalFileName = af.name || af.file.name;
-            const renamedFile = new File([af.file], finalFileName, { type: af.file.type });
+          setUploadStatusMsg('추가 첨부파일 동시 업로드 중...');
+          await Promise.all(
+            additionalFiles.map(async (af) => {
+              const finalFileName = af.name || af.file.name;
+              const renamedFile = new File([af.file], finalFileName, { type: af.file.type });
 
-            const driveResult = await uploadFileToDrive(
-              renamedFile,
-              '기타',
-              formData.name.trim(),
-              undefined,
-              undefined,
-              undefined,
-              driveFolderInfo.driveFolderId
-            );
+              const driveResult = await uploadFileToDrive(
+                renamedFile,
+                '기타',
+                formData.name.trim(),
+                undefined,
+                undefined,
+                undefined,
+                driveFolderInfo.driveFolderId
+              );
 
-            const { fileScope, scopeKey } = getUploadFileScopeAndKey(
-              '기타',
-              renamedFile.name,
-              { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: currentTaskId }
-            );
+              const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+                '기타',
+                renamedFile.name,
+                { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: currentTaskId }
+              );
 
-            await addUnifiedFile({
-              customerId: finalCustomerId,
-              taskId: currentTaskId,
-              managementNo: finalManagementNo,
-              jobSeekerId: savedSeekerId,
-              driveFileId: driveResult.id,
-              driveFolderId: driveFolderInfo.driveFolderId,
-              webViewLink: driveResult.webViewLink || '',
-              data: driveResult.webViewLink || '',
-              category: '기타',
-              name: renamedFile.name,
-              size: renamedFile.size,
-              type: renamedFile.type,
-              uploadedById: uploaderUid,
-              uploadedByName: uploaderName,
-              uploadedAt: nowIso,
-              fileScope,
-              scopeKey
-            }, {
-              uid: uploaderUid,
-              displayName: uploaderName
-            });
-          }
+              await addUnifiedFile({
+                customerId: finalCustomerId,
+                taskId: currentTaskId,
+                managementNo: finalManagementNo,
+                jobSeekerId: savedSeekerId,
+                driveFileId: driveResult.id,
+                driveFolderId: driveFolderInfo.driveFolderId,
+                webViewLink: driveResult.webViewLink || '',
+                data: driveResult.webViewLink || '',
+                category: '기타',
+                name: renamedFile.name,
+                size: renamedFile.size,
+                type: renamedFile.type,
+                uploadedById: uploaderUid,
+                uploadedByName: uploaderName,
+                uploadedAt: nowIso,
+                fileScope,
+                scopeKey
+              }, {
+                uid: uploaderUid,
+                displayName: uploaderName
+              });
+            })
+          );
         }
       }
 
       // 5-6. 공통서류 업로드 (고객 폴더의 '공통서류' 하위 폴더에 저장)
       if (commonFiles.length > 0 && finalCustomerId) {
-        setUploadStatusMsg('고객 공통서류 업로드 중...');
+        setUploadStatusMsg('고객 공통서류 동시 업로드 중...');
         try {
           const custFolderRes = await ensureCustomerFolder(finalCustomerId, formData.name.trim());
           const commonFolderId = custFolderRes?.subfolders?.common || custFolderRes?.folderId;
 
-          for (const cFile of commonFiles) {
-            const driveResult = await uploadFileToDrive(
-              cFile,
-              '공통서류',
-              formData.name.trim(),
-              undefined,
-              undefined,
-              undefined,
-              commonFolderId
-            );
+          await Promise.all(
+            commonFiles.map(async (cFile) => {
+              const driveResult = await uploadFileToDrive(
+                cFile,
+                '공통서류',
+                formData.name.trim(),
+                undefined,
+                undefined,
+                undefined,
+                commonFolderId
+              );
 
-            const { fileScope, scopeKey } = getUploadFileScopeAndKey(
-              '공통서류',
-              cFile.name,
-              { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: currentTaskId }
-            );
+              const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+                '공통서류',
+                cFile.name,
+                { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: currentTaskId }
+              );
 
-            await addUnifiedFile({
-              customerId: finalCustomerId,
-              taskId: currentTaskId,
-              managementNo: finalManagementNo,
-              jobSeekerId: savedSeekerId,
-              driveFileId: driveResult.id,
-              driveFolderId: commonFolderId,
-              webViewLink: driveResult.webViewLink || '',
-              data: driveResult.webViewLink || '',
-              category: '공통서류',
-              name: cFile.name,
-              size: cFile.size,
-              type: cFile.type,
-              uploadedById: uploaderUid,
-              uploadedByName: uploaderName,
-              uploadedAt: nowIso,
-              fileScope,
-              scopeKey
-            }, {
-              uid: uploaderUid,
-              displayName: uploaderName
-            });
-          }
+              await addUnifiedFile({
+                customerId: finalCustomerId,
+                taskId: currentTaskId,
+                managementNo: finalManagementNo,
+                jobSeekerId: savedSeekerId,
+                driveFileId: driveResult.id,
+                driveFolderId: commonFolderId,
+                webViewLink: driveResult.webViewLink || '',
+                data: driveResult.webViewLink || '',
+                category: '공통서류',
+                name: cFile.name,
+                size: cFile.size,
+                type: cFile.type,
+                uploadedById: uploaderUid,
+                uploadedByName: uploaderName,
+                uploadedAt: nowIso,
+                fileScope,
+                scopeKey
+              }, {
+                uid: uploaderUid,
+                displayName: uploaderName
+              });
+            })
+          );
         } catch (cErr) {
           console.error('Failed to upload common documents:', cErr);
         }
