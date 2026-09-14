@@ -66,10 +66,13 @@ html, body {
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
-  scrollbar-gutter: stable;
   scrollbar-width: thin;
   scrollbar-color: transparent transparent;
   transition: scrollbar-color 0.3s ease;
+}
+
+.sidebar-scroll-container.is-expanded {
+  scrollbar-gutter: stable;
 }
 
 .sidebar-scroll-container::-webkit-scrollbar {

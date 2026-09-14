@@ -859,7 +859,10 @@ export default function App() {
         className="bg-white dark:bg-neutral-900 border-r border-neutral-200 dark:border-neutral-800 flex flex-col z-50 h-full"
       >
         {/* Sidebar Header (Fixed) */}
-        <div className={cn("p-6 flex items-center justify-between shrink-0 transition-all duration-300 border-b border-transparent", !isSidebarOpen && "px-0 justify-center h-20")}>
+        <div className={cn(
+          "flex items-center shrink-0 transition-all duration-300 border-b border-transparent w-full",
+          isSidebarOpen ? "p-6 justify-between h-20" : "h-16 justify-center px-0"
+        )}>
           {isSidebarOpen && (
             <motion.div 
               initial={{ opacity: 0 }}
@@ -874,12 +877,13 @@ export default function App() {
           )}
           <button 
             onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+            title={isSidebarOpen ? "사이드바 접기" : "사이드바 펼치기"}
             className={cn(
-              "w-10 h-10 flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-all dark:text-neutral-400 cursor-pointer",
-              !isSidebarOpen && "mt-2"
+              "flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-all dark:text-neutral-400 cursor-pointer shrink-0",
+              isSidebarOpen ? "w-10 h-10" : "w-12 h-12 mx-auto"
             )}
           >
-            {isSidebarOpen ? <X size={22} /> : <Menu size={24} />}
+            {isSidebarOpen ? <X size={24} /> : <Menu size={24} />}
           </button>
         </div>
 
@@ -887,11 +891,12 @@ export default function App() {
         <div 
           onScroll={handleSidebarScroll}
           className={cn(
-            "flex-1 min-h-0 px-4 py-2 space-y-2 sidebar-scroll-container",
+            "flex-1 min-h-0 py-2 space-y-2 sidebar-scroll-container",
+            isSidebarOpen ? "px-4 is-expanded" : "px-0 flex flex-col items-center w-full",
             isSidebarScrolling && "is-scrolling"
           )}
         >
-          <nav className="space-y-2">
+          <nav className={cn("space-y-2", !isSidebarOpen && "w-full flex flex-col items-center")}>
             {navItems.map((item) => {
               const Icon = item.icon;
               const hasSubItems = !!item.subItems;
@@ -913,7 +918,7 @@ export default function App() {
               
               if (hasSubItems) {
                 return (
-                  <div key={item.id} className="space-y-1">
+                  <div key={item.id} className={cn("space-y-1", !isSidebarOpen && "w-full flex flex-col items-center")}>
                     <button
                       onClick={() => {
                         toggleOpen();
@@ -922,18 +927,20 @@ export default function App() {
                           setActiveNav(item.subItems[0].id as NavItem);
                         }
                       }}
+                      title={item.label}
                       className={cn(
-                        "w-full flex items-center gap-4 p-3 rounded-xl transition-all group cursor-pointer",
+                        "transition-all group cursor-pointer flex items-center justify-center rounded-xl shrink-0",
+                        isSidebarOpen ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto",
                         isActive 
                           ? "bg-blue-50 dark:bg-blue-900/20 text-neutral-900 dark:text-neutral-50 font-semibold" 
                           : "text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-100"
                       )}
                     >
-                      <Icon size={22} className={cn(isActive ? "text-blue-600 dark:text-blue-400" : "text-neutral-400 dark:text-neutral-500 group-hover:text-neutral-900 dark:group-hover:text-neutral-100")} />
+                      <Icon size={24} className={cn("shrink-0", isActive ? "text-blue-600 dark:text-blue-400" : "text-neutral-400 dark:text-neutral-500 group-hover:text-neutral-900 dark:group-hover:text-neutral-100")} />
                       {isSidebarOpen && (
                         <>
                           <span className="truncate flex-1 text-left">{item.label}</span>
-                          <ChevronDown size={16} className={cn("transition-transform", isOpen && "rotate-180")} />
+                          <ChevronDown size={16} className={cn("transition-transform shrink-0", isOpen && "rotate-180")} />
                         </>
                       )}
                     </button>
@@ -1002,15 +1009,17 @@ export default function App() {
                 <button
                   key={item.id}
                   onClick={() => setActiveNav(item.id as NavItem)}
+                  title={item.label}
                   className={cn(
-                    "w-full flex items-center gap-4 p-3 rounded-xl transition-all group cursor-pointer",
+                    "transition-all group cursor-pointer flex items-center justify-center rounded-xl shrink-0",
+                    isSidebarOpen ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto",
                     isActive 
                       ? "bg-blue-50 dark:bg-blue-900/20 text-neutral-900 dark:text-neutral-50 font-semibold shadow-sm" 
                       : "text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-100"
                   )}
                 >
-                  <Icon size={22} className={cn(isActive ? "text-blue-600 dark:text-blue-400" : "text-neutral-400 dark:text-neutral-500 group-hover:text-neutral-900 dark:group-hover:text-neutral-100")} />
-                  {isSidebarOpen && <span className="truncate">{item.label}</span>}
+                  <Icon size={24} className={cn("shrink-0", isActive ? "text-blue-600 dark:text-blue-400" : "text-neutral-400 dark:text-neutral-500 group-hover:text-neutral-900 dark:group-hover:text-neutral-100")} />
+                  {isSidebarOpen && <span className="truncate flex-1 text-left">{item.label}</span>}
                   {isActive && isSidebarOpen && (
                     <motion.div layoutId="activeNav" className="ml-auto w-1.5 h-1.5 bg-blue-600 dark:bg-blue-400 rounded-full" />
                   )}
@@ -1021,10 +1030,17 @@ export default function App() {
         </div>
 
         {/* Sidebar Footer (Fixed) */}
-        <div className="p-4 border-t border-neutral-100 dark:border-neutral-800 shrink-0 bg-white dark:bg-neutral-900">
+        <div className={cn(
+          "border-t border-neutral-100 dark:border-neutral-800 shrink-0 bg-white dark:bg-neutral-900 transition-all w-full flex flex-col items-center",
+          isSidebarOpen ? "p-4 space-y-2 items-stretch" : "py-4 px-0 space-y-2"
+        )}>
           <button 
             onClick={() => setIsProfileSettingsOpen(true)}
-            className={cn("w-full flex items-center gap-3 p-2 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-xl transition-all cursor-pointer", !isSidebarOpen && "justify-center")}
+            title={profile?.displayName || "프로필 설정"}
+            className={cn(
+              "flex items-center justify-center hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-xl transition-all cursor-pointer shrink-0",
+              isSidebarOpen ? "w-full gap-3 p-2 justify-start" : "w-12 h-12 mx-auto p-0"
+            )}
           >
             <div className="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center text-blue-600 dark:text-blue-400 font-bold shrink-0 overflow-hidden">
               {profile?.photoURL ? (
@@ -1041,12 +1057,13 @@ export default function App() {
           </button>
           <button 
             onClick={() => setLogoutConfirm(true)}
+            title="로그아웃"
             className={cn(
-              "w-full mt-2 flex items-center gap-4 p-3 text-neutral-500 dark:text-neutral-400 hover:bg-red-50 dark:hover:bg-red-900/10 hover:text-red-600 dark:hover:text-red-400 rounded-xl transition-all cursor-pointer",
-              !isSidebarOpen && "justify-center"
+              "flex items-center justify-center text-neutral-500 dark:text-neutral-400 hover:bg-red-50 dark:hover:bg-red-900/10 hover:text-red-600 dark:hover:text-red-400 rounded-xl transition-all cursor-pointer shrink-0",
+              isSidebarOpen ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto"
             )}
           >
-            <LogOut size={20} />
+            <LogOut size={24} className="shrink-0" />
             {isSidebarOpen && <span className="text-sm">로그아웃</span>}
           </button>
         </div>
