@@ -135,19 +135,21 @@ export default function ForeignJobSeekerFormFields({
   const [driveCheckConnected, setDriveCheckConnected] = React.useState<boolean | null>(null);
 
   const handlePreviewFileItem = (fileItem: any) => {
-    if (!onOpenFilePreview || !fileItem) return;
-    onOpenFilePreview(fileItem);
+    if (!fileItem) return;
+    const driveUrl = fileItem.webViewLink || (fileItem.driveFileId ? `https://drive.google.com/file/d/${fileItem.driveFileId}/view` : null);
+    if (driveUrl && (driveUrl.startsWith('http') || driveUrl.includes('drive.google.com'))) {
+      window.open(driveUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    if (onOpenFilePreview) {
+      onOpenFilePreview(fileItem);
+    }
   };
 
   const handlePreviewLocalFile = (file: File) => {
-    if (!onOpenFilePreview || !file) return;
+    if (!file) return;
     const url = URL.createObjectURL(file);
-    onOpenFilePreview({
-      name: file.name,
-      webViewLink: url,
-      data: url,
-      type: file.type
-    });
+    window.open(url, '_blank', 'noopener,noreferrer');
   };
 
   React.useEffect(() => {

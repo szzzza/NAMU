@@ -593,7 +593,16 @@ export default function ImmigrationTasksForeigners() {
 
   const handleOpenFilePreview = (fileItem: any) => {
     if (!fileItem) return;
-    const webViewLink = fileItem.webViewLink || fileItem.data || (fileItem.driveFileId ? `https://drive.google.com/file/d/${fileItem.driveFileId}/view` : '');
+    const driveUrl = fileItem.webViewLink || (fileItem.driveFileId ? `https://drive.google.com/file/d/${fileItem.driveFileId}/view` : null);
+    if (driveUrl && (driveUrl.startsWith('http') || driveUrl.includes('drive.google.com'))) {
+      window.open(driveUrl, '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const webViewLink = fileItem.webViewLink || fileItem.data || '';
+    if (webViewLink && (webViewLink.startsWith('http') || webViewLink.startsWith('blob:') || webViewLink.startsWith('data:'))) {
+      window.open(webViewLink, '_blank', 'noopener,noreferrer');
+      return;
+    }
     const formatted = {
       id: fileItem.id || fileItem.driveFileId,
       name: fileItem.name || '첨부파일 미리보기',

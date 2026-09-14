@@ -1,6 +1,6 @@
 import { db } from '../firebase';
 import { collection, query, where, getDocs, doc, getDoc, addDoc, deleteDoc, onSnapshot, updateDoc, writeBatch, setDoc } from 'firebase/firestore';
-import { trashDriveFile, listDriveFolder, DriveFileInfo } from './googleApiService';
+import { trashDriveFile, listDriveFolder, uploadFileToDrive, DriveFileInfo } from './googleApiService';
 
 export interface UnifiedFileRecord {
   id: string;
@@ -1257,9 +1257,10 @@ export async function reconcileDriveFolder(
           result.renamed.push(driveFile.name);
         } else {
           // Normal synced file
-          if (fsFile.syncStatus !== 'SYNCED') {
+          if (fsFile.syncStatus !== 'SYNCED' || fsFile.isDriveMissing) {
             await updateDoc(doc(db, 'task_files', fsFile.id), {
               syncStatus: 'SYNCED',
+              isDriveMissing: false,
               lastSyncError: '',
               lastSyncAttemptAt: new Date().toISOString()
             });
@@ -1268,13 +1269,72 @@ export async function reconcileDriveFolder(
         }
       } else {
         // Exists in Firestore but NOT in Drive: Drive file was deleted or moved
-        // Update syncStatus to ERROR / MISSING
-        await updateDoc(doc(db, 'task_files', fsFile.id), {
-          syncStatus: 'ERROR',
-          lastSyncError: 'File deleted or moved out of folder on Google Drive',
-          lastSyncAttemptAt: new Date().toISOString()
-        });
-        result.deleted.push(fsFile.name);
+        let restored = false;
+
+        // Auto Re-upload: If Firestore has saved data (base64 data URL or HTTP URL), re-upload to Google Drive folder!
+        if (fsFile.data && typeof fsFile.data === 'string' && (fsFile.data.startsWith('data:') || fsFile.data.startsWith('http'))) {
+          try {
+            console.log(`[reconcileDriveFolder] Auto re-uploading missing file '${fsFile.name}' to Drive folder ${folderId}...`);
+            let fileToUpload: File | null = null;
+
+            if (fsFile.data.startsWith('data:')) {
+              const parts = fsFile.data.split(',');
+              const mime = parts[0].match(/:(.*?);/)?.[1] || fsFile.type || 'application/octet-stream';
+              const bstr = atob(parts[1]);
+              let n = bstr.length;
+              const u8arr = new Uint8Array(n);
+              while (n--) {
+                u8arr[n] = bstr.charCodeAt(n);
+              }
+              fileToUpload = new File([u8arr], fsFile.name, { type: mime });
+            } else if (fsFile.data.startsWith('http')) {
+              const res = await fetch(fsFile.data);
+              if (res.ok) {
+                const blob = await res.blob();
+                fileToUpload = new File([blob], fsFile.name, { type: fsFile.type || blob.type || 'application/octet-stream' });
+              }
+            }
+
+            if (fileToUpload) {
+              const driveRes = await uploadFileToDrive(
+                fileToUpload,
+                fsFile.category || '기타',
+                context.customerId || '고객',
+                undefined,
+                undefined,
+                undefined,
+                folderId
+              );
+
+              if (driveRes && driveRes.id) {
+                await updateDoc(doc(db, 'task_files', fsFile.id), {
+                  driveFileId: driveRes.id,
+                  driveFolderId: folderId,
+                  webViewLink: driveRes.webViewLink,
+                  syncStatus: 'SYNCED',
+                  isDriveMissing: false,
+                  lastSyncError: '',
+                  lastSyncAttemptAt: new Date().toISOString()
+                });
+                restored = true;
+                result.synced++;
+              }
+            }
+          } catch (reUploadErr: any) {
+            console.warn(`[reconcileDriveFolder] Auto re-upload failed for '${fsFile.name}':`, reUploadErr);
+          }
+        }
+
+        if (!restored) {
+          // Update syncStatus to ERROR / MISSING
+          await updateDoc(doc(db, 'task_files', fsFile.id), {
+            syncStatus: 'ERROR',
+            isDriveMissing: true,
+            lastSyncError: 'File deleted or moved out of folder on Google Drive',
+            lastSyncAttemptAt: new Date().toISOString()
+          });
+          result.deleted.push(fsFile.name);
+        }
       }
     }
 
