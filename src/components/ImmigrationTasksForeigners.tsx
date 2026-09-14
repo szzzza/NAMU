@@ -23,6 +23,7 @@ import { getJobSeekerTypes, JobSeekerTypeItem } from '../services/jobSeekerStatu
 import ForeignJobSeekerFormFields from './ForeignJobSeekerFormFields';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
 import DocumentViewerModal from './DocumentViewerModal';
+import Toast from './Toast';
 
 registerLocale('ko', ko);
 
@@ -262,6 +263,7 @@ export default function ImmigrationTasksForeigners() {
     return ['전체', ...currentStatusOptions];
   }, [currentStatusOptions]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [toast, setToast] = useState<{ message: string; type?: 'success' | 'error' | 'info' } | null>(null);
 
   const generateSerialNumber = async (type: string = "출입국(VISA)") => {
     const typeChar = "0"; // 출입국(VISA)
@@ -1511,21 +1513,6 @@ export default function ImmigrationTasksForeigners() {
         (msg) => setUploadStatusMsg(msg)
       );
 
-      const hasCurrentVisa = !!formData.visaType?.trim();
-      const hasDesiredVisa = !!formData.desiredVisaType?.trim();
-
-      if ((formData as any).id) {
-        alert('구직 외국인 정보 및 파일이 성공적으로 저장/업데이트되었습니다.');
-      } else {
-        if (hasCurrentVisa && hasDesiredVisa) {
-          alert(`구직 외국인이 등록되었습니다.\n고객카드, 전용 Drive 폴더, 첨부파일 및 주업무 '체류자격 변경허가' (추가업무 '근무처 추가·변경') 업무가 자동 연동되었습니다.`);
-        } else if (hasCurrentVisa) {
-          alert(`구직 외국인이 등록되었습니다.\n고객카드, 전용 Drive 폴더, 첨부파일 및 '근무처 추가·변경' 업무가 자동 연동되었습니다.`);
-        } else {
-          alert('구직 외국인 정보와 첨부파일이 등록되었습니다.');
-        }
-      }
-
       setIsModalOpen(false);
       setFormData(initialFormState);
       setProfilePhotoFile(null);
@@ -1540,10 +1527,18 @@ export default function ImmigrationTasksForeigners() {
       setUploadStatusMsg('');
       fetchSeekers();
       fetchCustomers();
+
+      setToast({
+        message: "새로운 구직자 등록이 완료되었습니다.",
+        type: "success"
+      });
     } catch (error: any) {
       console.error('Error adding/saving job seeker:', error);
       const errMsg = error?.message || '알 수 없는 오류가 발생했습니다.';
-      alert(`저장 중 오류가 발생했습니다.\n\n원인: ${errMsg}`);
+      setToast({
+        message: `저장 중 오류가 발생했습니다: ${errMsg}`,
+        type: "error"
+      });
     } finally {
       setSubmitting(false);
       setUploadStatusMsg('');
@@ -2151,16 +2146,6 @@ export default function ImmigrationTasksForeigners() {
         }
       }
 
-      if (seekerId) {
-        alert('구직 외국인 정보 및 파일이 성공적으로 저장/업데이트되었습니다.');
-      } else {
-        if (autoTaskContent) {
-          alert(`구직 외국인이 등록되었습니다.\n고객카드, 전용 Drive 폴더, 첨부파일 및 '${autoTaskContent}' 업무가 자동 연동되었습니다.`);
-        } else {
-          alert('구직 외국인 정보와 첨부파일이 등록되었습니다.');
-        }
-      }
-
       setIsModalOpen(false);
       setFormData(initialFormState);
       setProfilePhotoFile(null);
@@ -2175,10 +2160,18 @@ export default function ImmigrationTasksForeigners() {
       setUploadStatusMsg('');
       fetchSeekers();
       fetchCustomers();
+
+      setToast({
+        message: "새로운 구직자 등록이 완료되었습니다.",
+        type: "success"
+      });
     } catch (error: any) {
       console.error('Error adding/saving job seeker:', error);
       const errMsg = error?.message || '알 수 없는 오류가 발생했습니다.';
-      alert(`저장 중 오류가 발생했습니다.\n\n원인: ${errMsg}`);
+      setToast({
+        message: `저장 중 오류가 발생했습니다: ${errMsg}`,
+        type: "error"
+      });
     } finally {
       setSubmitting(false);
       setUploadStatusMsg('');
@@ -2850,6 +2843,14 @@ export default function ImmigrationTasksForeigners() {
         onClose={() => setPreviewViewerFiles(null)}
         files={previewViewerFiles || []}
       />
+
+      {toast && (
+        <Toast
+          message={toast.message}
+          type={toast.type}
+          onClose={() => setToast(null)}
+        />
+      )}
 
     </div>
   );
