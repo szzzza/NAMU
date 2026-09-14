@@ -477,7 +477,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     try {
       setToast({ message: 'Google Drive 폴더를 확인하고 있습니다...', type: 'info' });
       const displayName = getCustomerDisplayName(customer) || customer.name;
-      const res = await ensureCustomerFolder(customer.id, displayName);
+      const res = await ensureCustomerFolder(customer.id, customer);
       const folderId = res?.folderId || (res as any)?.driveFolderId;
       if (folderId) {
         targetFolderId = folderId;
@@ -554,7 +554,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         }
 
         try {
-          const folderResult = await ensureCustomerFolder(selectedCustomer.id, getCustomerDisplayName(data) || data.name);
+          const folderResult = await ensureCustomerFolder(selectedCustomer.id, data);
           if (folderResult && folderResult.folderId) {
             await updateDoc(doc(db, 'customers', selectedCustomer.id), {
               driveFolderId: folderResult.folderId
@@ -607,7 +607,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           }
 
           try {
-            const folderResult = await ensureCustomerFolder(docRef.id, getCustomerDisplayName(data) || data.name);
+            const folderResult = await ensureCustomerFolder(docRef.id, data);
             let finalFolderId = "";
             if (folderResult && folderResult.folderId) {
               finalFolderId = folderResult.folderId;

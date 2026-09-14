@@ -654,6 +654,22 @@ export default function ImmigrationTasksForeigners() {
         managementNo
       };
 
+      // 0. Ensure & Update Job Seeker Folder Name
+      if (customerId || managementNo) {
+        try {
+          const jsRes = await ensureJobSeekerFolder(customerId, managementNo, {
+            name: formData.name,
+            nameKor: formData.nameKor,
+            contact: formData.contact,
+          });
+          if (jsRes?.driveFolderId) {
+            formData.driveFolderId = jsRes.driveFolderId;
+          }
+        } catch (e) {
+          console.warn('ensureJobSeekerFolder sync failed:', e);
+        }
+      }
+
       // 1. Sync Job Seeker Folder
       if (formData.driveFolderId) {
         try {
@@ -676,7 +692,11 @@ export default function ImmigrationTasksForeigners() {
       // 2. Sync Customer Common Folders (if customerId is present)
       if (customerId) {
         try {
-          const custFolders = await ensureCustomerFolder(customerId, formData.name || '');
+          const custFolders = await ensureCustomerFolder(customerId, {
+            name: formData.name,
+            nameKor: formData.nameKor,
+            contact: formData.contact,
+          });
           if (custFolders?.subfolders) {
             const syncedFolderIds = new Set<string>();
             const subfolderEntries: Array<{ id: string; category: string }> = [
@@ -1820,7 +1840,11 @@ export default function ImmigrationTasksForeigners() {
           const folderRes = await ensureJobSeekerFolder(
             finalCustomerId,
             finalManagementNo,
-            formData.name
+            {
+              name: formData.name,
+              nameKor: formData.nameKor,
+              contact: formData.contact,
+            }
           );
           if (folderRes && folderRes.driveFolderId) {
             driveFolderInfo = {
@@ -1906,7 +1930,11 @@ export default function ImmigrationTasksForeigners() {
       let commonFolderId = '';
       if (finalCustomerId) {
         try {
-          const custFolderRes = await ensureCustomerFolder(finalCustomerId, formData.name.trim());
+          const custFolderRes = await ensureCustomerFolder(finalCustomerId, {
+            name: formData.name,
+            nameKor: formData.nameKor,
+            contact: formData.contact,
+          });
           commonFolderId = custFolderRes?.subfolders?.common || custFolderRes?.folderId || '';
         } catch (commonErr) {
           console.error('Failed to resolve common folder ID:', commonErr);
@@ -2109,7 +2137,11 @@ export default function ImmigrationTasksForeigners() {
       if (commonFiles.length > 0 && finalCustomerId) {
         setUploadStatusMsg('고객 공통서류 동시 업로드 중...');
         try {
-          const custFolderRes = await ensureCustomerFolder(finalCustomerId, formData.name.trim());
+          const custFolderRes = await ensureCustomerFolder(finalCustomerId, {
+            name: formData.name,
+            nameKor: formData.nameKor,
+            contact: formData.contact,
+          });
           const commonFolderId = custFolderRes?.subfolders?.common || custFolderRes?.folderId;
 
           await Promise.all(

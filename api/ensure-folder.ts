@@ -142,7 +142,7 @@ export function buildJobSeekerFolderName(
 ): string {
   const { eng, kor, contact } = parseCustomerNameAndContact(data);
   const cleanMgmtNo = (managementNo || "").trim();
-  const repName = eng || kor || contact || "구직자";
+  const repName = (eng && kor) ? `${eng}_${kor}` : (eng || kor || contact || "구직자");
 
   if (cleanMgmtNo) {
     return `${cleanMgmtNo}_${repName}`;

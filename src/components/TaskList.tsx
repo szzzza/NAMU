@@ -882,6 +882,7 @@ export default function TaskList({
   const handleDriveSync = async () => {
     if (isSyncingDrive || !selectedTask) return;
     setIsSyncingDrive(true);
+    let successCount = 0;
     let addedFiles: string[] = [];
     let deletedFiles: string[] = [];
     let renamedFiles: string[] = [];

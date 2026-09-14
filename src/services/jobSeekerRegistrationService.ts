@@ -300,7 +300,11 @@ export const saveOrUpdateJobSeeker = async (
       const folderRes = await ensureJobSeekerFolder(
         finalCustomerId,
         finalManagementNo,
-        formData.name
+        {
+          name: formData.name,
+          nameKor: formData.nameKor,
+          contact: formData.contact,
+        }
       );
       if (folderRes && folderRes.driveFolderId) {
         driveFolderInfo = {
@@ -603,7 +607,11 @@ export const saveOrUpdateJobSeeker = async (
     let commonFolderId = '';
     if (finalCustomerId) {
       try {
-        const custFolderRes = await ensureCustomerFolder(finalCustomerId, formData.name.trim());
+        const custFolderRes = await ensureCustomerFolder(finalCustomerId, {
+          name: formData.name,
+          nameKor: formData.nameKor,
+          contact: formData.contact,
+        });
         commonFolderId = custFolderRes?.subfolders?.common || custFolderRes?.folderId || '';
       } catch (commonErr) {
         console.error('Failed to resolve common folder ID:', commonErr);
