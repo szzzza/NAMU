@@ -458,23 +458,122 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             console.error("[ensure-folder] Failed to reset stale customer driveFolderId in Firestore:", dbErr);
           }
         }
+      } else {
+        // Existing folder is valid on Drive! Ensure folder name matches updated customerFolderName
+        try {
+          const fileMeta = await drive.files.get({
+            fileId: customerFolder,
+            fields: "id, name",
+            supportsAllDrives: true,
+          });
+          if (fileMeta.data && fileMeta.data.name !== customerFolderName) {
+            await drive.files.update({
+              fileId: customerFolder,
+              requestBody: { name: customerFolderName },
+              supportsAllDrives: true,
+            });
+            console.log(`[ensure-folder] Renamed existing customer folder ${customerFolder} from '${fileMeta.data.name}' to '${customerFolderName}'`);
+          }
+        } catch (rErr) {
+          console.warn(`[ensure-folder] Could not update customer folder name on Drive:`, rErr);
+        }
       }
     }
 
     if (!customerFolder) {
+      // Step 1: Search exact match
       const searchRes = await drive.files.list({
         q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName.replace(/'/g, "\\'")}' and '${customerDocsFolder}' in parents and trashed=false`,
-        fields: "files(id, webViewLink)",
+        fields: "files(id, name, webViewLink)",
         includeItemsFromAllDrives: true,
         supportsAllDrives: true,
         corpora: "allDrives",
       });
 
+      let foundFolders: any[] = searchRes.data.files || [];
+
+      // Step 2: Fallback search if exact match returned nothing (search by eng/kor name or contact)
+      if (foundFolders.length === 0) {
+        const { eng, kor, contact } = parseCustomerNameAndContact(mergedData);
+        const searchTerms = [eng, kor, contact].filter(Boolean);
+
+        for (const term of searchTerms) {
+          if (!term || term.length < 2) continue;
+          try {
+            const fbRes = await drive.files.list({
+              q: `mimeType='application/vnd.google-apps.folder' and (name='${term.replace(/'/g, "\\'")}' or name contains '${term.replace(/'/g, "\\'")}') and '${customerDocsFolder}' in parents and trashed=false`,
+              fields: "files(id, name, webViewLink)",
+              includeItemsFromAllDrives: true,
+              supportsAllDrives: true,
+              corpora: "allDrives",
+            });
+            if (fbRes.data.files && fbRes.data.files.length > 0) {
+              foundFolders = fbRes.data.files;
+              break;
+            }
+          } catch (fbErr) {
+            console.warn(`[ensure-folder] Fallback search error for term '${term}':`, fbErr);
+          }
+        }
+      }
+
       let customerWebViewLink: string | null = null;
-      if (searchRes.data.files && searchRes.data.files.length > 0) {
-        customerFolder = searchRes.data.files[0].id!;
-        customerWebViewLink = searchRes.data.files[0].webViewLink || `https://drive.google.com/drive/folders/${customerFolder}`;
+
+      if (foundFolders.length > 0) {
+        // Reuse the first/best matched folder
+        const primaryFolder = foundFolders.find((f: any) => f.name === customerFolderName) || foundFolders[0];
+        customerFolder = primaryFolder.id;
+        customerWebViewLink = primaryFolder.webViewLink || `https://drive.google.com/drive/folders/${customerFolder}`;
+
+        // Ensure primary folder name on Drive is updated to customerFolderName
+        if (primaryFolder.name !== customerFolderName) {
+          try {
+            await drive.files.update({
+              fileId: customerFolder,
+              requestBody: { name: customerFolderName },
+              supportsAllDrives: true,
+            });
+            console.log(`[ensure-folder] Updated found folder ${customerFolder} name from '${primaryFolder.name}' to '${customerFolderName}'`);
+          } catch (rErr) {
+            console.warn(`[ensure-folder] Failed to rename found folder ${customerFolder}:`, rErr);
+          }
+        }
+
+        // Auto-merge duplicate folders if multiple folders exist for this customer
+        if (foundFolders.length > 1) {
+          for (const dup of foundFolders) {
+            if (dup.id !== customerFolder) {
+              try {
+                // Move files from duplicate folder to primary folder
+                const dupContent = await drive.files.list({
+                  q: `'${dup.id}' in parents and trashed=false`,
+                  fields: "files(id, name)",
+                  supportsAllDrives: true,
+                  includeItemsFromAllDrives: true,
+                });
+                for (const item of (dupContent.data.files || [])) {
+                  await drive.files.update({
+                    fileId: item.id,
+                    addParents: customerFolder,
+                    removeParents: dup.id,
+                    supportsAllDrives: true,
+                  });
+                }
+                // Trash duplicate folder
+                await drive.files.update({
+                  fileId: dup.id,
+                  requestBody: { trashed: true },
+                  supportsAllDrives: true,
+                });
+                console.log(`[ensure-folder] Merged duplicate folder '${dup.name}' (${dup.id}) into '${customerFolderName}' (${customerFolder})`);
+              } catch (mErr) {
+                console.warn(`[ensure-folder] Warning merging duplicate folder ${dup.id}:`, mErr);
+              }
+            }
+          }
+        }
       } else {
+        // Step 3: Create new folder
         const folder = await drive.files.create({
           requestBody: {
             name: customerFolderName,
@@ -497,7 +596,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
 
       // customers 문서가 실제로 Firestore에 존재하는 경우에만 driveFolderId를 update.
-      // 문서가 없으면 빈 고객 문서를 신규 생성하지 않고 Drive 폴더 결과만 반환.
       if (db && customerFolder && customerDocExists) {
         try {
           await db.collection("customers").doc(customerId).update({
@@ -525,18 +623,31 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       let jobseekerWebViewLink: string | null = null;
 
       const searchJobseekerRes = await drive.files.list({
-        q: `mimeType='application/vnd.google-apps.folder' and name='${jobseekerFolderName.replace(/'/g, "\\'")}' and '${customerFolder}' in parents and trashed=false`,
+        q: `mimeType='application/vnd.google-apps.folder' and (name='${jobseekerFolderName.replace(/'/g, "\\'")}' or name contains '${managementNo.replace(/'/g, "\\'")}') and '${customerFolder}' in parents and trashed=false`,
         fields: "files(id, name, webViewLink)",
         includeItemsFromAllDrives: true,
         supportsAllDrives: true,
         corpora: "allDrives",
       });
 
-      if (searchJobseekerRes.data.files && searchJobseekerRes.data.files.length > 0) {
-        jobseekerFolderId = searchJobseekerRes.data.files[0].id!;
+      const matchedJsFolders = searchJobseekerRes.data.files || [];
+
+      if (matchedJsFolders.length > 0) {
+        const primaryFolder = matchedJsFolders.find((f: any) => f.name === jobseekerFolderName) || matchedJsFolders[0];
+        jobseekerFolderId = primaryFolder.id!;
         jobseekerWebViewLink =
-          searchJobseekerRes.data.files[0].webViewLink ||
+          primaryFolder.webViewLink ||
           `https://drive.google.com/drive/folders/${jobseekerFolderId}`;
+
+        if (primaryFolder.name !== jobseekerFolderName) {
+          try {
+            await drive.files.update({
+              fileId: jobseekerFolderId,
+              requestBody: { name: jobseekerFolderName },
+              supportsAllDrives: true,
+            });
+          } catch (e) {}
+        }
       } else {
         const createdFolder = await drive.files.create({
           requestBody: {
@@ -601,18 +712,31 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       let taskFolderWebViewLink: string | null = null;
 
       const searchTaskFolderRes = await drive.files.list({
-        q: `mimeType='application/vnd.google-apps.folder' and name='${cleanFolderName.replace(/'/g, "\\'")}' and '${customerFolder}' in parents and trashed=false`,
+        q: `mimeType='application/vnd.google-apps.folder' and (name='${cleanFolderName.replace(/'/g, "\\'")}' or name contains '${serialNumber.replace(/'/g, "\\'")}') and '${customerFolder}' in parents and trashed=false`,
         fields: "files(id, name, webViewLink)",
         includeItemsFromAllDrives: true,
         supportsAllDrives: true,
         corpora: "allDrives",
       });
 
-      if (searchTaskFolderRes.data.files && searchTaskFolderRes.data.files.length > 0) {
-        taskFolderId = searchTaskFolderRes.data.files[0].id!;
+      const matchedTaskFolders = searchTaskFolderRes.data.files || [];
+
+      if (matchedTaskFolders.length > 0) {
+        const primaryFolder = matchedTaskFolders.find((f: any) => f.name === cleanFolderName) || matchedTaskFolders[0];
+        taskFolderId = primaryFolder.id!;
         taskFolderWebViewLink =
-          searchTaskFolderRes.data.files[0].webViewLink ||
+          primaryFolder.webViewLink ||
           `https://drive.google.com/drive/folders/${taskFolderId}`;
+
+        if (primaryFolder.name !== cleanFolderName) {
+          try {
+            await drive.files.update({
+              fileId: taskFolderId,
+              requestBody: { name: cleanFolderName },
+              supportsAllDrives: true,
+            });
+          } catch (e) {}
+        }
       } else {
         const createdFolder = await drive.files.create({
           requestBody: {
