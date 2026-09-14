@@ -22,6 +22,7 @@ import { saveOrUpdateJobSeeker, generateJobSeekerManagementNo } from '../service
 import { getJobSeekerTypes, JobSeekerTypeItem } from '../services/jobSeekerStatusMappingService';
 import ForeignJobSeekerFormFields from './ForeignJobSeekerFormFields';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
+import DocumentViewerModal from './DocumentViewerModal';
 
 registerLocale('ko', ko);
 
@@ -565,6 +566,42 @@ export default function ImmigrationTasksForeigners() {
   const [previewPhotoData, setPreviewPhotoData] = useState<{ url: string; title?: string; subtitle?: string } | null>(null);
   const [photoErrorIds, setPhotoErrorIds] = useState<Set<string>>(new Set());
   const [profileFilePhotos, setProfileFilePhotos] = useState<Record<string, string>>({});
+
+  // 첨부파일 문서 미리보기 모달 및 전체 구직자 파일 매핑 State
+  const [previewViewerFiles, setPreviewViewerFiles] = useState<any[] | null>(null);
+  const [allSeekerFilesMap, setAllSeekerFilesMap] = useState<Record<string, any[]>>({});
+
+  useEffect(() => {
+    const unsub = onSnapshot(collection(db, 'task_files'), (snap) => {
+      const fileMap: Record<string, any[]> = {};
+      snap.docs.forEach((docSnap) => {
+        const d = { id: docSnap.id, ...docSnap.data() } as any;
+        const keys = [d.jobSeekerId, d.managementNo, d.customerId].filter(Boolean);
+        keys.forEach((k) => {
+          if (!fileMap[k]) fileMap[k] = [];
+          if (!fileMap[k].some((item) => item.id === d.id || (item.driveFileId && item.driveFileId === d.driveFileId))) {
+            fileMap[k].push(d);
+          }
+        });
+      });
+      setAllSeekerFilesMap(fileMap);
+    });
+    return () => unsub();
+  }, []);
+
+  const handleOpenFilePreview = (fileItem: any) => {
+    if (!fileItem) return;
+    const webViewLink = fileItem.webViewLink || fileItem.data || (fileItem.driveFileId ? `https://drive.google.com/file/d/${fileItem.driveFileId}/view` : '');
+    const formatted = {
+      id: fileItem.id || fileItem.driveFileId,
+      name: fileItem.name || '첨부파일 미리보기',
+      webViewLink: webViewLink,
+      driveFileId: fileItem.driveFileId,
+      data: fileItem.data || webViewLink,
+      type: fileItem.type || fileItem.mimeType || ''
+    };
+    setPreviewViewerFiles([formatted]);
+  };
 
   useEffect(() => {
     const q = query(collection(db, 'task_files'), where('category', '==', '프로필사진'));
@@ -2695,6 +2732,7 @@ export default function ImmigrationTasksForeigners() {
                     uploadStatusMsg={uploadStatusMsg}
                     onOpenPostcode={handleOpenPostcode}
                     onOpenChecklistOcr={() => setIsChecklistOcrModalOpen(true)}
+                    onOpenFilePreview={handleOpenFilePreview}
                   />
                 </form>
               </div>
@@ -2805,6 +2843,12 @@ export default function ImmigrationTasksForeigners() {
         photoUrl={previewPhotoData?.url || ''}
         title={previewPhotoData?.title}
         subtitle={previewPhotoData?.subtitle}
+      />
+
+      <DocumentViewerModal
+        isOpen={!!previewViewerFiles}
+        onClose={() => setPreviewViewerFiles(null)}
+        files={previewViewerFiles || []}
       />
 
     </div>

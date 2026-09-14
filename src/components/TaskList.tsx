@@ -13,6 +13,7 @@ import { isFileDirty } from "../utils/fileDirtyUtils";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
 import DriveSyncStatusBadge from "./DriveSyncStatusBadge";
 import { WorkChecklistUploadOcrModal } from "./document-ocr/WorkChecklistUploadOcrModal";
+import { PhotoPreviewModal } from "./PhotoPreviewModal";
 import React, { useState, useEffect, useRef } from "react";
 import {
   uploadFileToDrive,
@@ -772,7 +773,98 @@ export default function TaskList({
   const [currentApplicationTask, setCurrentApplicationTask] =
     useState<Task | null>(null);
   const [isDocumentViewerOpen, setIsDocumentViewerOpen] = useState(false);
+  const [previewPhotoData, setPreviewPhotoData] = useState<{ url: string; title?: string; subtitle?: string } | null>(null);
   const uploadAbortControllerRef = useRef<AbortController | null>(null);
+
+  const handleOpenTaskPhotoPreview = async (task: Task) => {
+    let photoUrl = (task as any).customerPhotoUrl || (task as any).photoUrl || "";
+
+    if (!photoUrl && customers.length > 0) {
+      const matched = customers.find(c =>
+        (task.customerId && c.id === task.customerId) ||
+        (task.customerName && c.name === task.customerName) ||
+        (task.customerNameKor && (c.nameKor === task.customerNameKor || c.name === task.customerNameKor))
+      );
+      if (matched?.photoUrl) {
+        photoUrl = matched.photoUrl;
+      }
+    }
+
+    if (!photoUrl) {
+      try {
+        const seekerId = (task as any).foreignJobSeekerId || task.jobSeekerId;
+        if (seekerId) {
+          const sDoc = await getDoc(doc(db, "foreign_job_seekers", seekerId));
+          if (sDoc.exists() && sDoc.data()?.photoUrl) {
+            photoUrl = sDoc.data()?.photoUrl;
+          }
+        }
+        if (!photoUrl && task.customerId) {
+          const qC = query(collection(db, "foreign_job_seekers"), where("customerId", "==", task.customerId));
+          const snap = await getDocs(qC);
+          if (!snap.empty && snap.docs[0].data()?.photoUrl) {
+            photoUrl = snap.docs[0].data().photoUrl;
+          }
+        }
+        if (!photoUrl && task.customerName) {
+          const qN = query(collection(db, "foreign_job_seekers"), where("name", "==", task.customerName.trim()));
+          const snap = await getDocs(qN);
+          if (!snap.empty && snap.docs[0].data()?.photoUrl) {
+            photoUrl = snap.docs[0].data().photoUrl;
+          }
+        }
+      } catch (err) {
+        console.warn("Failed to fetch job seeker photoUrl:", err);
+      }
+    }
+
+    // Search task_files for profile photo file (표준규격사진, 프로필사진, 증명사진, 여권사진)
+    if (!photoUrl && (task.id || task.customerId)) {
+      try {
+        const qFiles = query(
+          collection(db, "task_files"),
+          where("taskId", "==", task.id)
+        );
+        const snap = await getDocs(qFiles);
+        snap.forEach(fDoc => {
+          const data = fDoc.data();
+          const fname = data.name || data.fileName || "";
+          const cat = data.category || "";
+          const isPhoto =
+            cat === "프로필사진" ||
+            cat === "표준규격사진" ||
+            fname.includes("표준규격사진") ||
+            fname.includes("프로필") ||
+            fname.includes("증명사진") ||
+            fname.includes("여권 사진") ||
+            fname.includes("여권사진");
+          
+          if (isPhoto && (data.driveFileId || data.webViewLink || data.url)) {
+            photoUrl = data.driveFileId
+              ? `/api/drive-action?action=GET_IMAGE&fileId=${data.driveFileId}`
+              : data.webViewLink || data.url;
+          }
+        });
+      } catch (err) {
+        console.warn("Failed to fetch profile photo file:", err);
+      }
+    }
+
+    const displayName = getTaskCustomerDisplayName(task, customers);
+    const subtitle = task.customerName && task.customerNameKor && task.customerName !== task.customerNameKor
+      ? `${displayName} (${task.customerName})`
+      : displayName;
+
+    if (photoUrl) {
+      setPreviewPhotoData({
+        url: photoUrl,
+        title: `${displayName} 프로필 사진`,
+        subtitle: subtitle !== displayName ? subtitle : undefined,
+      });
+    } else {
+      setToast({ message: "등록된 프로필 사진이 없습니다.", type: "info" });
+    }
+  };
 
   const cancelUpload = () => {
     if (uploadAbortControllerRef.current) {
@@ -6071,14 +6163,21 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   )}
                 </h3>
                 <div className="flex flex-col gap-1 mt-1">
-                  <p className="text-sm text-neutral-700 dark:text-neutral-300 font-bold flex items-center gap-2">
+                  <p
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleOpenTaskPhotoPreview(task);
+                    }}
+                    className="text-sm text-neutral-700 dark:text-neutral-300 font-bold flex items-center gap-2 cursor-pointer hover:text-black dark:hover:text-white hover:font-black transition-all group/name w-fit"
+                    title="프로필 사진 미리보기"
+                  >
                     <User
                       size={14}
-                      className="text-neutral-400 dark:text-neutral-500"
+                      className="text-neutral-400 dark:text-neutral-500 group-hover/name:text-black dark:group-hover/name:text-white transition-colors"
                     />{" "}
-                    <span>{getTaskCustomerDisplayName(task, customers)}</span>
+                    <span className="group-hover/name:font-black transition-all">{getTaskCustomerDisplayName(task, customers)}</span>
                     {task.customerNameKor && task.customerName && task.customerName !== task.customerNameKor && (
-                      <span className="text-xs font-normal text-neutral-400 dark:text-neutral-500">
+                      <span className="text-xs font-normal text-neutral-400 dark:text-neutral-500 group-hover/name:text-neutral-900 dark:group-hover/name:text-neutral-200">
                         ({task.customerName})
                       </span>
                     )}
@@ -10039,6 +10138,15 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
           />
         )}
       </AnimatePresence>
+
+      {/* Photo Preview Modal */}
+      <PhotoPreviewModal
+        isOpen={!!previewPhotoData}
+        onClose={() => setPreviewPhotoData(null)}
+        photoUrl={previewPhotoData?.url || ""}
+        title={previewPhotoData?.title}
+        subtitle={previewPhotoData?.subtitle}
+      />
 
       {/* Document Viewer Modal */}
       <AnimatePresence>

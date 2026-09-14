@@ -94,6 +94,7 @@ interface ForeignJobSeekerFormFieldsProps {
   // Postcode/OCR Triggers
   onOpenPostcode: (target: { type: 'residence' | 'currentWorkplace' | 'prevWorkplace'; index?: number }) => void;
   onOpenChecklistOcr: () => void;
+  onOpenFilePreview?: (file: any) => void;
 }
 
 export default function ForeignJobSeekerFormFields({
@@ -126,11 +127,28 @@ export default function ForeignJobSeekerFormFields({
   uploadStatusMsg,
 
   onOpenPostcode,
-  onOpenChecklistOcr
+  onOpenChecklistOcr,
+  onOpenFilePreview
 }: ForeignJobSeekerFormFieldsProps) {
   const { nationalities = [], visaTypes = [], tasks = [] } = useData();
   const driveSyncState = useDriveSyncState();
   const [driveCheckConnected, setDriveCheckConnected] = React.useState<boolean | null>(null);
+
+  const handlePreviewFileItem = (fileItem: any) => {
+    if (!onOpenFilePreview || !fileItem) return;
+    onOpenFilePreview(fileItem);
+  };
+
+  const handlePreviewLocalFile = (file: File) => {
+    if (!onOpenFilePreview || !file) return;
+    const url = URL.createObjectURL(file);
+    onOpenFilePreview({
+      name: file.name,
+      webViewLink: url,
+      data: url,
+      type: file.type
+    });
+  };
 
   React.useEffect(() => {
     let isMounted = true;
@@ -1475,27 +1493,20 @@ export default function ForeignJobSeekerFormFields({
                 </div>
 
                 {existing && !profilePhotoFile && (
-                  <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
-                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                  <div 
+                    className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700 cursor-pointer group hover:bg-neutral-100/80 dark:hover:bg-neutral-800 transition-colors"
+                    onClick={() => handlePreviewFileItem(existing)}
+                    title="클릭하여 미리보기"
+                  >
+                    <div className="min-w-0 flex-1 cursor-pointer">
+                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">{existing.name}</p>
+                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨 (클릭 시 미리보기)</p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      {existing.webViewLink && (
-                        <a
-                          href={existing.webViewLink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
-                          title="보기"
-                        >
-                          <Eye size={14} />
-                        </a>
-                      )}
                       {!isViewMode && (
                         <button
                           type="button"
-                          onClick={() => handleDeleteSingleFile(existing)}
+                          onClick={(e) => { e.stopPropagation(); handleDeleteSingleFile(existing); }}
                           disabled={deletingFileId === (existing.id || existing.driveFileId)}
                           className="p-1 text-neutral-400 hover:text-red-500 rounded disabled:opacity-50"
                           title="삭제(휴지통)"
@@ -1512,19 +1523,25 @@ export default function ForeignJobSeekerFormFields({
                 )}
 
                 {profilePhotoFile && (
-                  <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {profilePhotoFile.name}</p>
-                      <p className="text-[10px] text-blue-500">{(profilePhotoFile.size / 1024).toFixed(1)} KB (저장 시 교체 업로드)</p>
+                  <div 
+                    className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
+                    onClick={() => handlePreviewLocalFile(profilePhotoFile)}
+                    title="클릭하여 미리보기"
+                  >
+                    <div className="min-w-0 flex-1 cursor-pointer">
+                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">신규: {profilePhotoFile.name}</p>
+                      <p className="text-[10px] text-blue-500">{(profilePhotoFile.size / 1024).toFixed(1)} KB (클릭 시 미리보기)</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setProfilePhotoFile(null)}
-                      className="p-1 text-blue-400 hover:text-red-500"
-                      title="취소"
-                    >
-                      <X size={14} />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setProfilePhotoFile(null); }}
+                        className="p-1 text-blue-400 hover:text-red-500"
+                        title="취소"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1563,27 +1580,20 @@ export default function ForeignJobSeekerFormFields({
                 </div>
 
                 {existing && !checklistFile && (
-                  <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
-                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                  <div 
+                    className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700 cursor-pointer group hover:bg-neutral-100/80 dark:hover:bg-neutral-800 transition-colors"
+                    onClick={() => handlePreviewFileItem(existing)}
+                    title="클릭하여 미리보기"
+                  >
+                    <div className="min-w-0 flex-1 cursor-pointer">
+                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">{existing.name}</p>
+                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨 (클릭 시 미리보기)</p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      {existing.webViewLink && (
-                        <a
-                          href={existing.webViewLink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
-                          title="보기"
-                        >
-                          <Eye size={14} />
-                        </a>
-                      )}
                       {!isViewMode && (
                         <button
                           type="button"
-                          onClick={() => handleDeleteSingleFile(existing)}
+                          onClick={(e) => { e.stopPropagation(); handleDeleteSingleFile(existing); }}
                           disabled={deletingFileId === (existing.id || existing.driveFileId)}
                           className="p-1 text-neutral-400 hover:text-red-500 rounded disabled:opacity-50"
                           title="삭제(휴지통)"
@@ -1600,19 +1610,25 @@ export default function ForeignJobSeekerFormFields({
                 )}
 
                 {checklistFile && (
-                  <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {checklistFile.name}</p>
-                      <p className="text-[10px] text-blue-500">{(checklistFile.size / 1024).toFixed(1)} KB (저장 시 업로드)</p>
+                  <div 
+                    className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
+                    onClick={() => handlePreviewLocalFile(checklistFile)}
+                    title="클릭하여 미리보기"
+                  >
+                    <div className="min-w-0 flex-1 cursor-pointer">
+                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">신규: {checklistFile.name}</p>
+                      <p className="text-[10px] text-blue-500">{(checklistFile.size / 1024).toFixed(1)} KB (클릭 시 미리보기)</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setChecklistFile(null)}
-                      className="p-1 text-blue-400 hover:text-red-500"
-                      title="취소"
-                    >
-                      <X size={14} />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setChecklistFile(null); }}
+                        className="p-1 text-blue-400 hover:text-red-500"
+                        title="취소"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1651,27 +1667,20 @@ export default function ForeignJobSeekerFormFields({
                 </div>
 
                 {existing && !arcFile && (
-                  <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
-                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                  <div 
+                    className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700 cursor-pointer group hover:bg-neutral-100/80 dark:hover:bg-neutral-800 transition-colors"
+                    onClick={() => handlePreviewFileItem(existing)}
+                    title="클릭하여 미리보기"
+                  >
+                    <div className="min-w-0 flex-1 cursor-pointer">
+                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">{existing.name}</p>
+                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨 (클릭 시 미리보기)</p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      {existing.webViewLink && (
-                        <a
-                          href={existing.webViewLink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
-                          title="보기"
-                        >
-                          <Eye size={14} />
-                        </a>
-                      )}
                       {!isViewMode && (
                         <button
                           type="button"
-                          onClick={() => handleDeleteSingleFile(existing)}
+                          onClick={(e) => { e.stopPropagation(); handleDeleteSingleFile(existing); }}
                           disabled={deletingFileId === (existing.id || existing.driveFileId)}
                           className="p-1 text-neutral-400 hover:text-red-500 rounded disabled:opacity-50"
                           title="삭제(휴지통)"
@@ -1688,19 +1697,25 @@ export default function ForeignJobSeekerFormFields({
                 )}
 
                 {arcFile && (
-                  <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {arcFile.name}</p>
-                      <p className="text-[10px] text-blue-500">{(arcFile.size / 1024).toFixed(1)} KB (저장 시 교체 업로드)</p>
+                  <div 
+                    className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
+                    onClick={() => handlePreviewLocalFile(arcFile)}
+                    title="클릭하여 미리보기"
+                  >
+                    <div className="min-w-0 flex-1 cursor-pointer">
+                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">신규: {arcFile.name}</p>
+                      <p className="text-[10px] text-blue-500">{(arcFile.size / 1024).toFixed(1)} KB (클릭 시 미리보기)</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setArcFile(null)}
-                      className="p-1 text-blue-400 hover:text-red-500"
-                      title="취소"
-                    >
-                      <X size={14} />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setArcFile(null); }}
+                        className="p-1 text-blue-400 hover:text-red-500"
+                        title="취소"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1739,27 +1754,20 @@ export default function ForeignJobSeekerFormFields({
                 </div>
 
                 {existing && !passportFile && (
-                  <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">{existing.name}</p>
-                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨</p>
+                  <div 
+                    className="p-2.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 border border-neutral-200 dark:border-neutral-700 cursor-pointer group hover:bg-neutral-100/80 dark:hover:bg-neutral-800 transition-colors"
+                    onClick={() => handlePreviewFileItem(existing)}
+                    title="클릭하여 미리보기"
+                  >
+                    <div className="min-w-0 flex-1 cursor-pointer">
+                      <p className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">{existing.name}</p>
+                      <p className="text-[10px] text-neutral-400">{(existing.size / 1024).toFixed(1)} KB • 드라이브 저장됨 (클릭 시 미리보기)</p>
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      {existing.webViewLink && (
-                        <a
-                          href={existing.webViewLink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
-                          title="보기"
-                        >
-                          <Eye size={14} />
-                        </a>
-                      )}
                       {!isViewMode && (
                         <button
                           type="button"
-                          onClick={() => handleDeleteSingleFile(existing)}
+                          onClick={(e) => { e.stopPropagation(); handleDeleteSingleFile(existing); }}
                           disabled={deletingFileId === (existing.id || existing.driveFileId)}
                           className="p-1 text-neutral-400 hover:text-red-500 rounded disabled:opacity-50"
                           title="삭제(휴지통)"
@@ -1776,19 +1784,25 @@ export default function ForeignJobSeekerFormFields({
                 )}
 
                 {passportFile && (
-                  <div className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800">
-                    <div className="min-w-0 flex-1">
-                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate">신규: {passportFile.name}</p>
-                      <p className="text-[10px] text-blue-500">{(passportFile.size / 1024).toFixed(1)} KB (저장 시 교체 업로드)</p>
+                  <div 
+                    className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
+                    onClick={() => handlePreviewLocalFile(passportFile)}
+                    title="클릭하여 미리보기"
+                  >
+                    <div className="min-w-0 flex-1 cursor-pointer">
+                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">신규: {passportFile.name}</p>
+                      <p className="text-[10px] text-blue-500">{(passportFile.size / 1024).toFixed(1)} KB (클릭 시 미리보기)</p>
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setPassportFile(null)}
-                      className="p-1 text-blue-400 hover:text-red-500"
-                      title="취소"
-                    >
-                      <X size={14} />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setPassportFile(null); }}
+                        className="p-1 text-blue-400 hover:text-red-500"
+                        title="취소"
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
                   </div>
                 )}
 
@@ -1830,9 +1844,14 @@ export default function ForeignJobSeekerFormFields({
             {existingFiles.filter(f => !['프로필사진', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '여권', '체크리스트', '공통서류'].includes(f.category)).length > 0 && (
               <div className="space-y-1.5">
                 {existingFiles.filter(f => !['프로필사진', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '여권', '체크리스트', '공통서류'].includes(f.category)).map((fileItem, fIdx) => (
-                  <div key={`${fileItem.id || fileItem.driveFileId || 'file'}-${fIdx}`} className="p-2 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 text-xs border border-neutral-200 dark:border-neutral-700">
-                    <div className="flex items-center gap-1.5 truncate">
-                      <span className="truncate font-medium text-neutral-700 dark:text-neutral-300">{fileItem.name}</span>
+                  <div 
+                    key={`${fileItem.id || fileItem.driveFileId || 'file'}-${fIdx}`} 
+                    className="p-2 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 text-xs border border-neutral-200 dark:border-neutral-700 cursor-pointer group hover:bg-neutral-100/80 dark:hover:bg-neutral-800 transition-colors"
+                    onClick={() => handlePreviewFileItem(fileItem)}
+                    title="클릭하여 미리보기"
+                  >
+                    <div className="flex items-center gap-1.5 truncate cursor-pointer flex-1 min-w-0">
+                      <span className="truncate font-medium text-neutral-700 dark:text-neutral-300 group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">{fileItem.name}</span>
                       {(fileItem.syncStatus === 'MISSING' || fileItem.isDriveMissing) && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 font-bold shrink-0">
                           Drive에서 삭제됨
@@ -1845,21 +1864,10 @@ export default function ForeignJobSeekerFormFields({
                       )}
                     </div>
                     <div className="flex items-center gap-1 shrink-0">
-                      {fileItem.webViewLink && (
-                        <a
-                          href={fileItem.webViewLink}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded"
-                          title="보기"
-                        >
-                          <Eye size={13} />
-                        </a>
-                      )}
                       {!isViewMode && (
                         <button
                           type="button"
-                          onClick={() => handleDeleteSingleFile(fileItem)}
+                          onClick={(e) => { e.stopPropagation(); handleDeleteSingleFile(fileItem); }}
                           disabled={deletingFileId === (fileItem.id || fileItem.driveFileId)}
                           className="p-1 text-neutral-400 hover:text-red-500 rounded disabled:opacity-50"
                           title="삭제(휴지통)"
@@ -1881,28 +1889,36 @@ export default function ForeignJobSeekerFormFields({
             {additionalFiles.length > 0 && (
               <div className="space-y-2">
                 {additionalFiles.map((af, idx) => (
-                  <div key={idx} className="p-2 bg-blue-50/60 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 text-xs border border-blue-200 dark:border-blue-800">
-                    <div className="flex-1 min-w-0 flex items-center gap-2">
-                      <span className="shrink-0 text-blue-700 dark:text-blue-300 font-semibold">파일명:</span>
+                  <div 
+                    key={idx} 
+                    className="p-2 bg-blue-50/60 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 text-xs border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
+                    onClick={() => handlePreviewLocalFile(af.file)}
+                    title="클릭하여 미리보기"
+                  >
+                    <div className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer">
+                      <span className="shrink-0 text-blue-700 dark:text-blue-300 font-semibold cursor-pointer">파일명:</span>
                       <input
                         type="text"
                         value={af.name}
+                        onClick={(e) => e.stopPropagation()}
                         onChange={(e) => {
                           const newName = e.target.value;
                           setAdditionalFiles(prev => prev.map((item, i) => i === idx ? { ...item, name: newName } : item));
                         }}
-                        className="w-full px-2 py-1 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 rounded text-xs text-neutral-800 dark:text-neutral-100 outline-none focus:ring-1 focus:ring-blue-500"
+                        className="w-full px-2 py-1 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 rounded text-xs text-neutral-800 dark:text-neutral-100 outline-none focus:ring-1 focus:ring-blue-500 group-hover:font-bold group-hover:text-black dark:group-hover:text-white"
                         placeholder="저장할 파일명 입력"
                       />
                     </div>
-                    <button
-                      type="button"
-                      onClick={() => setAdditionalFiles(prev => prev.filter((_, i) => i !== idx))}
-                      className="p-1 text-blue-500 hover:text-red-500 shrink-0"
-                      title="삭제"
-                    >
-                      <X size={13} />
-                    </button>
+                    <div className="flex items-center gap-1 shrink-0">
+                      <button
+                        type="button"
+                        onClick={(e) => { e.stopPropagation(); setAdditionalFiles(prev => prev.filter((_, i) => i !== idx)); }}
+                        className="p-1 text-blue-500 hover:text-red-500 shrink-0"
+                        title="삭제"
+                      >
+                        <X size={13} />
+                      </button>
+                    </div>
                   </div>
                 ))}
               </div>
