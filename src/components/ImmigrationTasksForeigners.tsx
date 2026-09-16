@@ -2645,18 +2645,19 @@ export default function ImmigrationTasksForeigners() {
               isMaximized ? "p-0" : "px-4 py-8"
             )}
           >
+            {/* Backdrop: 외부 클릭 시 모달이 닫히지 않도록 onClick 제거 (우측 상단 X 버튼으로만 닫힘) */}
             <motion.div 
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
               exit={{ opacity: 0 }}
               className="absolute inset-0 bg-black/40 backdrop-blur-sm"
-              onClick={() => setIsModalOpen(false)}
             />
             
             <motion.div 
               initial={{ opacity: 0, scale: 0.95, y: 20 }}
               animate={{ opacity: 1, scale: 1, y: 0 }}
               exit={{ opacity: 0, scale: 0.95, y: 20 }}
+              onClick={(e) => e.stopPropagation()}
               className={cn(
                 "relative w-full bg-white dark:bg-neutral-900 shadow-xl flex flex-col overflow-hidden transition-all duration-200",
                 isMaximized

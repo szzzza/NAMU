@@ -312,11 +312,30 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     const syncData = syncDocSnap.data() || {};
     const previousPageToken = syncData.pageToken as string;
+    const now = Date.now();
+
+    // Rate-limit cooldown check: prevent hitting Google during active backoff
+    if (syncData.cooldownUntil) {
+      const cooldownEnd = new Date(syncData.cooldownUntil).getTime();
+      if (now < cooldownEnd) {
+        const remainingSec = Math.ceil((cooldownEnd - now) / 1000);
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            success: true,
+            skipped: true,
+            reason: "RATE_LIMIT_COOLDOWN",
+            message: `Rate limit cooldown active. Resuming in ${remainingSec}s.`,
+            remainingSec,
+          })
+        );
+        return;
+      }
+    }
 
     // Concurrency lock check: prevent simultaneous executions
     const currentSyncStatus = syncData.syncStatus;
     const lockStartedAt = syncData.startedAt;
-    const now = Date.now();
     const LOCK_TIMEOUT_MS = 5 * 60 * 1000; // 5 minutes timeout safety
 
     if (currentSyncStatus === "RUNNING") {
@@ -480,11 +499,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     // Firestore FieldValue helper
     const { FieldValue } = await import("firebase-admin/firestore");
 
+    // Cache for unmanaged folder IDs to avoid redundant recursive drive.files.get calls
+    const unmanagedFolderIds = new Set<string>();
+
     // Helper: resolve folder management status (handles subfolders like 여권, 외국인등록증, etc.)
-    const resolveManagedFolder = async (folderId: string): Promise<ManagedFolderInfo | null> => {
-      if (!folderId) return null;
+    const resolveManagedFolder = async (folderId: string, depth = 0): Promise<ManagedFolderInfo | null> => {
+      if (!folderId || depth > 3) return null;
       if (managedFolderMap.has(folderId)) {
         return managedFolderMap.get(folderId)!;
+      }
+      if (unmanagedFolderIds.has(folderId)) {
+        return null;
       }
 
       try {
@@ -498,7 +523,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           const parentId = parents[0];
           const parentManaged = managedFolderMap.has(parentId)
             ? managedFolderMap.get(parentId)!
-            : await resolveManagedFolder(parentId);
+            : await resolveManagedFolder(parentId, depth + 1);
 
           if (parentManaged) {
             const subfolderInfo: ManagedFolderInfo = { ...parentManaged };
@@ -506,10 +531,16 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             return subfolderInfo;
           }
         }
-      } catch (err) {
+      } catch (err: any) {
+        // If Google Drive API returns 429/403 or rate limits, rethrow to abort loop
+        if (err?.response?.status === 429 || err?.response?.status === 403) {
+          throw err;
+        }
         // Folder deleted or inaccessible
       }
 
+      // Negative cache: remember this folder is not managed so we don't query it again
+      unmanagedFolderIds.add(folderId);
       return null;
     };
 
@@ -901,31 +932,62 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       })
     );
   } catch (error: any) {
-    console.error("[drive-changes-sync] Error:", error?.response?.data || error?.message || error);
-    const message =
-      error?.response?.data?.error_description ||
-      error?.response?.data?.error?.message ||
-      (typeof error?.response?.data?.error === "string"
-        ? `${error.response.data.error}: ${error.response.data.error_description || "Unauthorized"}`
-        : null) ||
-      error?.message ||
-      "Unknown error";
+    const rawData = error?.response?.data;
+    const isHtmlError =
+      typeof rawData === "string" &&
+      (rawData.includes("<html>") ||
+        rawData.includes("automated queries") ||
+        rawData.includes("Sorry..."));
+    const isRateLimit =
+      error?.response?.status === 429 ||
+      error?.response?.status === 503 ||
+      isHtmlError ||
+      error?.message?.includes("rateLimitExceeded") ||
+      error?.message?.includes("userRateLimitExceeded") ||
+      error?.message?.includes("automated queries");
 
-    // Release lock with ERROR status, DO NOT advance pageToken
+    if (isRateLimit) {
+      console.warn(
+        `[drive-changes-sync] Google Drive API rate-limit/bot-detection triggered (HTTP ${
+          error?.response?.status || 429
+        }). Applying 5-minute cooldown.`
+      );
+    } else {
+      console.error(
+        "[drive-changes-sync] Error:",
+        isHtmlError ? "HTML rate-limit response from Google" : (rawData || error?.message || error)
+      );
+    }
+
+    const message = isRateLimit
+      ? "Google Drive API 요청 한도 초과 또는 일시적 제한이 감지되었습니다. 5분 후 자동으로 재개됩니다."
+      : error?.response?.data?.error_description ||
+        error?.response?.data?.error?.message ||
+        (typeof error?.response?.data?.error === "string"
+          ? `${error.response.data.error}: ${error.response.data.error_description || "Unauthorized"}`
+          : null) ||
+        error?.message ||
+        "Unknown error";
+
+    // Release lock with IDLE/ERROR status, DO NOT advance pageToken
     try {
       const db = await getLocalAdminDb();
       if (db) {
-        await db.collection("system_settings").doc("drive_sync").update({
-          syncStatus: "ERROR",
+        const updatePayload: any = {
+          syncStatus: isRateLimit ? "IDLE" : "ERROR",
           lastSyncError: message,
           errorAt: new Date().toISOString(),
-        });
+        };
+        if (isRateLimit) {
+          updatePayload.cooldownUntil = new Date(Date.now() + 5 * 60 * 1000).toISOString();
+        }
+        await db.collection("system_settings").doc("drive_sync").update(updatePayload);
       }
     } catch (releaseErr) {
       console.error("[drive-changes-sync] Failed to release lock on error:", releaseErr);
     }
 
-    res.statusCode = error?.response?.status || 500;
-    res.end(JSON.stringify({ success: false, error: message }));
+    res.statusCode = isRateLimit ? 429 : error?.response?.status || 500;
+    res.end(JSON.stringify({ success: false, error: message, isRateLimit }));
   }
 }

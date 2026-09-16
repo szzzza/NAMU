@@ -64,7 +64,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
 import { cn, formatCurrency, formatDate } from './lib/utils';
 import { retryPendingOrphanUploads } from './services/unifiedFileService';
-import { runDriveAutoSync, getLastSuccessfulSyncAt } from './services/driveAutoSyncService';
+import { runDriveAutoSync, getLastSuccessfulSyncAt, getLastSyncAttemptAt } from './services/driveAutoSyncService';
 import { 
   UserProfile, 
   Customer, 
@@ -376,15 +376,15 @@ export default function App() {
       runDriveAutoSync(user);
     }, 5 * 60 * 1000);
 
-    // 탭 복귀 감지 핸들러
+    // 탭 복귀 감지 핸들러: 마지막 동기화 시도 후 2분(120초) 이상 지났을 때만 실행
     const handleTabReturn = () => {
       if (document.visibilityState !== 'visible') return;
 
-      const lastSuccess = getLastSuccessfulSyncAt();
-      const elapsed = lastSuccess ? Date.now() - lastSuccess : Infinity;
+      const lastAttempt = getLastSyncAttemptAt();
+      const elapsed = lastAttempt ? Date.now() - lastAttempt : Infinity;
 
-      // 마지막 정상 동기화 후 1분(60초) 이상 지났으면 실행
-      if (elapsed >= 60 * 1000) {
+      // 마지막 동기화 시도 후 2분(120초) 이상 지났으면 실행 (과도한 API 호출 방지)
+      if (elapsed >= 120 * 1000) {
         runDriveAutoSync(user);
       }
     };

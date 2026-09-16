@@ -357,11 +357,17 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const client = getOAuth2Client(google);
     const drive = google.drive({ version: "v3", auth: client });
 
+    // Cache for unmanaged folder IDs to avoid redundant recursive drive.files.get calls
+    const unmanagedFolderIds = new Set<string>();
+
     // Helper: resolve folder management status
-    const resolveManagedFolder = async (folderId: string): Promise<ManagedFolderInfo | null> => {
-      if (!folderId) return null;
+    const resolveManagedFolder = async (folderId: string, depth = 0): Promise<ManagedFolderInfo | null> => {
+      if (!folderId || depth > 3) return null;
       if (managedFolderMap.has(folderId)) {
         return managedFolderMap.get(folderId)!;
+      }
+      if (unmanagedFolderIds.has(folderId)) {
+        return null;
       }
 
       try {
@@ -375,7 +381,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           const parentId = parents[0];
           const parentManaged = managedFolderMap.has(parentId)
             ? managedFolderMap.get(parentId)!
-            : await resolveManagedFolder(parentId);
+            : await resolveManagedFolder(parentId, depth + 1);
 
           if (parentManaged) {
             const subfolderInfo: ManagedFolderInfo = { ...parentManaged };
@@ -383,10 +389,14 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
             return subfolderInfo;
           }
         }
-      } catch (err) {
+      } catch (err: any) {
+        if (err?.response?.status === 429 || err?.response?.status === 403) {
+          throw err;
+        }
         // Folder deleted or inaccessible
       }
 
+      unmanagedFolderIds.add(folderId);
       return null;
     };
 
@@ -541,12 +551,37 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       })
     );
   } catch (error: any) {
-    console.error(
-      "[drive-changes-tools] Error:",
-      error?.response?.data || error?.message || error
-    );
-    const message = error?.response?.data?.error?.message || error?.message || "Unknown error";
-    res.statusCode = error?.response?.status || 500;
-    res.end(JSON.stringify({ error: message }));
+    const rawData = error?.response?.data;
+    const isHtmlError =
+      typeof rawData === "string" &&
+      (rawData.includes("<html>") ||
+        rawData.includes("automated queries") ||
+        rawData.includes("Sorry..."));
+    const isRateLimit =
+      error?.response?.status === 429 ||
+      error?.response?.status === 503 ||
+      isHtmlError ||
+      error?.message?.includes("rateLimitExceeded") ||
+      error?.message?.includes("userRateLimitExceeded") ||
+      error?.message?.includes("automated queries");
+
+    if (isRateLimit) {
+      console.warn(
+        `[drive-changes-tools] Google Drive API rate-limit/bot-detection triggered (HTTP ${
+          error?.response?.status || 429
+        }).`
+      );
+    } else {
+      console.error(
+        "[drive-changes-tools] Error:",
+        isHtmlError ? "HTML rate-limit response from Google" : (rawData || error?.message || error)
+      );
+    }
+
+    const message = isRateLimit
+      ? "Google Drive API 요청 한도 초과 또는 일시적 제한이 감지되었습니다. 잠시 후 다시 시도해주세요."
+      : error?.response?.data?.error?.message || error?.message || "Unknown error";
+    res.statusCode = isRateLimit ? 429 : error?.response?.status || 500;
+    res.end(JSON.stringify({ error: message, isRateLimit }));
   }
 }

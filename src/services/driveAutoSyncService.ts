@@ -19,6 +19,8 @@ export interface DriveAutoSyncResult {
 const LOCAL_STORAGE_KEY = 'namu_last_drive_sync_at';
 
 let lastAutoSyncTimestamp = 0;
+let lastAttemptTimestamp = 0;
+let cooldownUntilTimestamp = 0;
 let isAutoSyncInProgress = false;
 
 let lastSyncAt: number | null = (() => {
@@ -64,6 +66,13 @@ export function getLastSuccessfulSyncAt(): number | null {
 }
 
 /**
+ * 마지막 동기화 시도 타임스탬프 반환 (밀리초)
+ */
+export function getLastSyncAttemptAt(): number {
+  return lastAttemptTimestamp;
+}
+
+/**
  * 동기화 상태 변경 리스너 등록
  */
 export function subscribeDriveSyncState(listener: () => void): () => void {
@@ -92,12 +101,22 @@ export function useDriveSyncState(): DriveSyncState {
 /**
  * Google Drive 자동 동기화 단일 실행기 (3단계-D-5-B)
  * - 마지막 sync 후 30초 이내면 재호출 skip
+ * - 429 Rate Limit / Cooldown 시 5분 백오프 적용
  * - 서버에서 409 (RUNNING) 응답 시 "이미 동기화 중"으로 조용히 skip
  * - 네트워크 오류 및 예외 발생 시에도 앱 동작에 영향 없도록 catch 후 조용히 처리
  * - lastSyncAt, lastSyncStatus, lastSyncError 상태 관리
  */
 export async function runDriveAutoSync(user?: FirebaseUser | null): Promise<DriveAutoSyncResult> {
   const now = Date.now();
+
+  // 쿨다운 대기 중인 경우 호출 스킵
+  if (now < cooldownUntilTimestamp) {
+    return {
+      success: true,
+      skipped: true,
+      reason: 'RATE_LIMIT_COOLDOWN',
+    };
+  }
 
   // 중복 호출 방지: 마지막 자동 sync 후 30초 이내면 재호출 skip
   if (now - lastAutoSyncTimestamp < 30 * 1000) {
@@ -116,6 +135,7 @@ export async function runDriveAutoSync(user?: FirebaseUser | null): Promise<Driv
     };
   }
 
+  lastAttemptTimestamp = now;
   isAutoSyncInProgress = true;
   lastSyncStatus = 'RUNNING';
   notifyStateChange();
@@ -141,6 +161,21 @@ export async function runDriveAutoSync(user?: FirebaseUser | null): Promise<Driv
       headers,
     });
 
+    // 구글 API Rate Limit(429) 또는 서버 일시 대기(503) 시 5분 쿨다운 적용
+    if (res.status === 429 || res.status === 503) {
+      cooldownUntilTimestamp = Date.now() + 5 * 60 * 1000;
+      lastAutoSyncTimestamp = cooldownUntilTimestamp;
+      lastSyncStatus = lastSyncAt ? 'SUCCESS' : 'IDLE';
+      lastSyncError = '구글 드라이브 요청 한도로 인해 일시 대기 중입니다 (5분 후 자동 재개).';
+      notifyStateChange();
+      console.warn('[DriveAutoSync] Google Drive API 429/503 감지 - 5분 쿨다운 적용');
+      return {
+        success: true,
+        skipped: true,
+        reason: 'RATE_LIMITED_429',
+      };
+    }
+
     // 서버에서 409 RUNNING 응답이 오면 오류로 표시하지 말고 "이미 동기화 중"으로 조용히 skip
     if (res.status === 409) {
       lastAutoSyncTimestamp = Date.now();
@@ -155,11 +190,12 @@ export async function runDriveAutoSync(user?: FirebaseUser | null): Promise<Driv
     }
 
     if (!res.ok) {
-      lastAutoSyncTimestamp = Date.now();
+      // 일반 오류 발생 시 최소 2분간 재시도 유예
+      lastAutoSyncTimestamp = Date.now() + 2 * 60 * 1000;
       lastSyncStatus = 'ERROR';
       lastSyncError = `HTTP ${res.status}`;
       notifyStateChange();
-      console.warn(`[DriveAutoSync] 동기화 요청 실패 (HTTP ${res.status})`);
+      console.warn(`[DriveAutoSync] 동기화 요청 실패 (HTTP ${res.status}) - 2분 유예 적용`);
       return {
         success: false,
         reason: `HTTP_${res.status}`,
@@ -167,6 +203,21 @@ export async function runDriveAutoSync(user?: FirebaseUser | null): Promise<Driv
     }
 
     const data = await res.json();
+
+    // 서버 측에서 RATE_LIMIT_COOLDOWN 반환한 경우
+    if (data.skipped && data.reason === 'RATE_LIMIT_COOLDOWN') {
+      const remainingSec = Number(data.remainingSec) || 300;
+      cooldownUntilTimestamp = Date.now() + remainingSec * 1000;
+      lastAutoSyncTimestamp = cooldownUntilTimestamp;
+      lastSyncStatus = lastSyncAt ? 'SUCCESS' : 'IDLE';
+      notifyStateChange();
+      return {
+        success: true,
+        skipped: true,
+        reason: 'RATE_LIMIT_COOLDOWN',
+      };
+    }
+
     const completionTime = Date.now();
     lastAutoSyncTimestamp = completionTime;
     lastSyncAt = completionTime;
@@ -186,6 +237,7 @@ export async function runDriveAutoSync(user?: FirebaseUser | null): Promise<Driv
     };
   } catch (error) {
     // sync 실패해도 앱 전체가 멈추지 않게 함
+    lastAutoSyncTimestamp = Date.now() + 2 * 60 * 1000;
     lastSyncStatus = 'ERROR';
     lastSyncError = error instanceof Error ? error.message : '동기화 중 오류가 발생했습니다.';
     notifyStateChange();
