@@ -2478,7 +2478,7 @@ export default function ImmigrationTasksForeigners() {
               className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-4 md:p-5 hover:shadow-md transition-all grid grid-cols-1 md:grid-cols-12 items-center gap-4 cursor-pointer"
             >
               {/* 1. 좌측: 프로필사진/아이콘 + 인적사항/기본정보 (3컬럼) */}
-              <div className="md:col-span-3 flex items-start gap-3 min-w-0">
+              <div className="md:col-span-3 flex items-center gap-3 min-w-0">
                 {(() => {
                   const matchedCustomer = (customers || []).find(
                     (c: any) =>
@@ -2507,7 +2507,7 @@ export default function ImmigrationTasksForeigners() {
                   if (hasValidPhoto) {
                     return (
                       <div
-                        className="w-11 h-11 rounded-lg overflow-hidden shrink-0 mt-0.5 border border-neutral-200 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 cursor-zoom-in shadow-sm hover:opacity-90 transition-opacity flex items-center justify-center group/photo"
+                        className="w-11 h-11 rounded-lg overflow-hidden shrink-0 border border-neutral-200 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 cursor-zoom-in shadow-sm hover:opacity-90 transition-opacity flex items-center justify-center group/photo"
                         onClick={(e) => {
                           e.preventDefault();
                           e.stopPropagation();
@@ -2533,7 +2533,7 @@ export default function ImmigrationTasksForeigners() {
                   }
 
                   return (
-                    <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-lg hidden sm:block shrink-0 mt-0.5">
+                    <div className="p-3 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-lg hidden sm:block shrink-0">
                       <Users size={20} />
                     </div>
                   );
@@ -2597,11 +2597,14 @@ export default function ImmigrationTasksForeigners() {
                 )}
               </div>
 
-              {/* 3. 희망 직무/조건 특이사항 (넉넉하게 분리된 영역, 4컬럼) */}
+              {/* 3. 희망 직무/조건 특이사항 (줄바꿈 최대 2줄 + 가방 아이콘 높이 중앙 정렬) */}
               <div className="md:col-span-4 flex items-center justify-start min-w-0">
-                <div className="flex items-center gap-2 min-w-0 max-w-full text-sm">
-                  <Briefcase size={16} className="text-neutral-400 shrink-0" />
-                  <strong className="text-neutral-900 dark:text-neutral-200 truncate">
+                <div className="flex items-center gap-2.5 min-w-0 max-w-full text-sm">
+                  <Briefcase size={16} className="text-neutral-400 shrink-0 self-center" />
+                  <strong 
+                    className="text-neutral-900 dark:text-neutral-200 line-clamp-2 break-keep leading-snug"
+                    title={seeker.desiredJobNotes || '미지정'}
+                  >
                     {seeker.desiredJobNotes || '미지정'}
                   </strong>
                 </div>
