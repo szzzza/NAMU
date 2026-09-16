@@ -700,7 +700,7 @@ export const saveOrUpdateJobSeeker = async (
     };
 
     if (driveFolderInfo.driveFolderId || commonFolderId) {
-      if (onProgress) onProgress('서류 동시 업로드 중...');
+      if (onProgress) onProgress('파일 업로드 중');
       const standardUploadTasks: Promise<any>[] = [];
       const commonOrDriveFolder = commonFolderId || driveFolderInfo.driveFolderId || '';
 
@@ -759,7 +759,7 @@ export const saveOrUpdateJobSeeker = async (
 
       // Common and Additional files (Parallel Upload)
       if (files.commonFiles && files.commonFiles.length > 0) {
-        if (onProgress) onProgress('공통 서류 동시 업로드 중...');
+        if (onProgress) onProgress('파일 업로드 중');
         const uploadFolderId = commonFolderId || driveFolderInfo.driveFolderId || '';
         await Promise.all(
           files.commonFiles.map(async (f) => {
@@ -792,7 +792,7 @@ export const saveOrUpdateJobSeeker = async (
       }
 
       if (files.additionalFiles && files.additionalFiles.length > 0 && driveFolderInfo.driveFolderId) {
-        if (onProgress) onProgress('추가 첨부 파일 동시 업로드 중...');
+        if (onProgress) onProgress('파일 업로드 중');
         await Promise.all(
           files.additionalFiles.map(async (item) => {
             const driveResult = await uploadFileToDrive(item.file, '기타', formData.name.trim(), undefined, undefined, undefined, driveFolderInfo.driveFolderId);

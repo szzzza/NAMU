@@ -1655,7 +1655,18 @@ export default function ImmigrationTasksForeigners() {
         (allContextCustomers && allContextCustomers.length > 0) ? allContextCustomers : customers,
         uploaderUid, // default staffId
         uploaderName, // default staffName
-        () => {}
+        (progressMessage: string) => {
+          if (
+            progressMessage.includes('파일 업로드') ||
+            progressMessage.includes('업로드') ||
+            progressMessage.includes('파일') ||
+            progressMessage.includes('서류')
+          ) {
+            setUploadStatusMsg('파일 업로드 중');
+          } else {
+            setUploadStatusMsg(isEdit ? '수정 중' : '등록 중');
+          }
+        }
       );
 
       setIsModalOpen(false);
@@ -2950,7 +2961,7 @@ export default function ImmigrationTasksForeigners() {
                       {submitting && <Loader2 size={16} className="animate-spin" />}
                       <span>
                         {submitting
-                          ? ((formData as any).id ? '수정 중' : '등록 중')
+                          ? (uploadStatusMsg || ((formData as any).id ? '수정 중' : '등록 중'))
                           : ((formData as any).id ? '저장' : '등록')}
                       </span>
                     </button>
