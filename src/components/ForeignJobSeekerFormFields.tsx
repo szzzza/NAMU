@@ -22,7 +22,9 @@ import {
   Briefcase,
   CheckCircle2,
   ExternalLink,
-  Loader2
+  Loader2,
+  Film,
+  File
 } from 'lucide-react';
 import DatePicker from 'react-datepicker';
 import { format } from 'date-fns';
@@ -234,6 +236,43 @@ export default function ForeignJobSeekerFormFields({
     (hasFileStatusError ? '일부 서류 파일의 Drive 상태(오류/누락/확인필요)가 감지되었습니다.' : undefined) ||
     (isConnectionFailed ? 'Google Drive가 연결되지 않았거나 인증에 실패했습니다.' : undefined) ||
     'Drive 동기화 오류';
+
+  // 파일 확장자별 아이콘 헬퍼
+  const getFileIcon = (fileName?: string) => {
+    if (!fileName) return <File size={13} className="text-neutral-400 shrink-0" />;
+    const ext = fileName.split('.').pop()?.toLowerCase() || '';
+    if (['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'svg'].includes(ext)) {
+      return <Image size={13} className="text-emerald-500 shrink-0" />;
+    }
+    if (['mp4', 'mov', 'avi', 'mkv', 'webm', 'wmv'].includes(ext)) {
+      return <Film size={13} className="text-purple-500 shrink-0" />;
+    }
+    if (['pdf'].includes(ext)) {
+      return <FileText size={13} className="text-rose-500 shrink-0" />;
+    }
+    if (['hwp', 'hwpx', 'doc', 'docx', 'txt', 'rtf'].includes(ext)) {
+      return <FileText size={13} className="text-blue-500 shrink-0" />;
+    }
+    return <File size={13} className="text-neutral-400 shrink-0" />;
+  };
+
+  // 추가 첨부파일: 자연스러운 한국어/숫자 이름순(가나다, 숫자 오름차순) 정렬
+  const sortedAdditionalExistingFiles = React.useMemo(() => {
+    return (existingFiles || [])
+      .filter(
+        (f) =>
+          !['프로필사진', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '여권', '체크리스트', '공통서류'].includes(
+            f.category
+          )
+      )
+      .slice()
+      .sort((a, b) =>
+        (a.name || '').localeCompare(b.name || '', 'ko', {
+          numeric: true,
+          sensitivity: 'base',
+        })
+      );
+  }, [existingFiles]);
 
   const handleInputChange = (e: React.ChangeEvent<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
@@ -1828,7 +1867,7 @@ export default function ForeignJobSeekerFormFields({
             );
           })()}
 
-          {/* [3행] 추가 첨부파일 */}
+            {/* [3행] 추가 첨부파일 */}
           <div className="col-span-1 md:col-span-2 p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
@@ -1836,23 +1875,29 @@ export default function ForeignJobSeekerFormFields({
                 <span className="text-[11px] font-normal text-neutral-500 dark:text-neutral-400">
                   (자격증, 경력증명서 등)
                 </span>
+                {sortedAdditionalExistingFiles.length > 0 && (
+                  <span className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                    · {sortedAdditionalExistingFiles.length}개 (이름순)
+                  </span>
+                )}
               </span>
               <span className="text-[11px] px-1.5 py-0.5 rounded bg-purple-50 dark:bg-purple-950/40 text-purple-600 dark:text-purple-300 border border-purple-200 dark:border-purple-800 font-medium">
                 관리번호
               </span>
             </div>
 
-            {/* 기존 추가 첨부파일 목록 */}
-            {existingFiles.filter(f => !['프로필사진', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '여권', '체크리스트', '공통서류'].includes(f.category)).length > 0 && (
+            {/* 기존 추가 첨부파일 목록 (이름순/가나다·숫자순 정렬) */}
+            {sortedAdditionalExistingFiles.length > 0 && (
               <div className="space-y-1.5">
-                {existingFiles.filter(f => !['프로필사진', '외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '여권', '체크리스트', '공통서류'].includes(f.category)).map((fileItem, fIdx) => (
+                {sortedAdditionalExistingFiles.map((fileItem, fIdx) => (
                   <div 
-                    key={`${fileItem.id || fileItem.driveFileId || 'file'}-${fIdx}`} 
+                    key={`${fileItem.id || fileItem.driveFileId || 'file'}-${fileItem.name || fIdx}`} 
                     className="p-2 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 text-xs border border-neutral-200 dark:border-neutral-700 cursor-pointer group hover:bg-neutral-100/80 dark:hover:bg-neutral-800 transition-colors"
                     onClick={() => handlePreviewFileItem(fileItem)}
                     title="클릭하여 미리보기"
                   >
-                    <div className="flex items-center gap-1.5 truncate cursor-pointer flex-1 min-w-0">
+                    <div className="flex items-center gap-2 truncate cursor-pointer flex-1 min-w-0">
+                      {getFileIcon(fileItem.name)}
                       <span className="truncate font-medium text-neutral-700 dark:text-neutral-300 group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">{fileItem.name}</span>
                       {(fileItem.syncStatus === 'MISSING' || fileItem.isDriveMissing) && (
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border border-amber-200 dark:border-amber-800 font-bold shrink-0">
@@ -1898,6 +1943,7 @@ export default function ForeignJobSeekerFormFields({
                     title="클릭하여 미리보기"
                   >
                     <div className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer">
+                      {getFileIcon(af.name)}
                       <span className="shrink-0 text-blue-700 dark:text-blue-300 font-semibold cursor-pointer">파일명:</span>
                       <input
                         type="text"
@@ -1937,7 +1983,15 @@ export default function ForeignJobSeekerFormFields({
                   onChange={(e) => {
                     if (e.target.files) {
                       const newFiles = Array.from(e.target.files).map(f => ({ file: f, name: f.name }));
-                      setAdditionalFiles(prev => [...prev, ...newFiles]);
+                      setAdditionalFiles(prev => {
+                        const combined = [...prev, ...newFiles];
+                        return combined.sort((a, b) =>
+                          (a.name || '').localeCompare(b.name || '', 'ko', {
+                            numeric: true,
+                            sensitivity: 'base',
+                          })
+                        );
+                      });
                     }
                   }}
                 />
