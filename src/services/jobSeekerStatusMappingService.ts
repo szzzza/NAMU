@@ -401,25 +401,88 @@ export function isTaskConsultation(
 }
 
 /**
- * 특정 업무 상태에 매칭되는 기본 구직자 상태 반환 (첫 번째 매칭 상태)
+ * 특정 업무 상태에 매칭되는 기본 구직자 상태 반환
+ * - currentSeekerStatus가 이미 매칭 목록에 속해있다면 유지
+ * - 그렇지 않다면 매칭 규칙의 첫 번째 구직자 상태 반환
  */
 export function getMatchedSeekerStatus(
   taskStatusOrLabel: string,
-  mappings: StatusMappingItem[] = DEFAULT_STATUS_MAPPINGS
+  mappings: StatusMappingItem[] = DEFAULT_STATUS_MAPPINGS,
+  currentSeekerStatus?: string | null
 ): string | null {
   const norm = (taskStatusOrLabel || '').trim().toLowerCase();
   const matched = mappings.find(
     (m) =>
       (m.statusId && m.statusId.toLowerCase() === norm) ||
       (m.taskStatus && m.taskStatus.toLowerCase() === norm) ||
-      (m.taskStatusLabel && m.taskStatusLabel.toLowerCase() === norm)
+      (m.taskStatusLabel && m.taskStatusLabel.toLowerCase() === norm) ||
+      (m.taskStatus && normalizeTaskStatus(m.taskStatus) === normalizeTaskStatus(taskStatusOrLabel)) ||
+      (m.taskStatusLabel && normalizeTaskStatus(m.taskStatusLabel) === normalizeTaskStatus(taskStatusOrLabel))
   );
 
   if (matched && matched.seekerStatuses && matched.seekerStatuses.length > 0) {
+    if (currentSeekerStatus && matched.seekerStatuses.some(s => s.trim().toLowerCase() === currentSeekerStatus.trim().toLowerCase())) {
+      return currentSeekerStatus;
+    }
     return matched.seekerStatuses[0];
   }
 
+  // Fallback defaults if mapping is empty or custom
+  const normCanonical = normalizeTaskStatus(taskStatusOrLabel);
+  if (normCanonical === 'contract') return '진행';
+  if (normCanonical === 'consultation') return '등록';
+  if (['preparation', 'submission', 'supplement'].includes(normCanonical)) return '서류';
+  if (normCanonical === 'completion') return '완료(자사)';
+
   return null;
+}
+
+/**
+ * 구직자 상태(예: '진행', '면접', '등록', '보류', '서류', '완료(자사)' 등)에 매칭되는 업무 상태(TaskStatus) 반환
+ * 
+ * 1. mappings 설정에서 seekerStatuses 배열에 해당 seekerStatus가 포함된 규칙들을 조회
+ * 2. 만약 currentTaskStatus가 이미 해당 규칙들 중 하나에 부합한다면, 현재 업무 상태 유지
+ * 3. 부합하지 않는다면 첫 번째 매칭 규칙의 업무 상태(Canonical TaskStatus) 반환
+ */
+export function getMatchedTaskStatus(
+  seekerStatus: string | null | undefined,
+  mappings: StatusMappingItem[] = DEFAULT_STATUS_MAPPINGS,
+  taskStatuses: TaskStatusItem[] = DEFAULT_TASK_STATUSES,
+  currentTaskStatus?: string | null
+): TaskStatus | null {
+  if (!seekerStatus) return null;
+  const normSeeker = seekerStatus.trim().toLowerCase();
+
+  // Find all mapping rules that include this seeker status
+  const matchedRules = mappings.filter((m) =>
+    (m.seekerStatuses || []).some((s) => s.trim().toLowerCase() === normSeeker)
+  );
+
+  if (matchedRules.length === 0) {
+    // Fallback based on standard seeker status names if custom mappings don't include it
+    if (normSeeker === '진행' || normSeeker === '면접') return 'contract';
+    if (normSeeker === '등록' || normSeeker === '보류') return 'consultation';
+    if (normSeeker === '서류') return 'preparation';
+    if (normSeeker.startsWith('완료')) return 'completion';
+    return null;
+  }
+
+  // If current task status is already valid under one of the matched rules, keep it
+  if (currentTaskStatus) {
+    const normCurrent = normalizeTaskStatus(currentTaskStatus);
+    const isAlreadyMatched = matchedRules.some((m) => {
+      const ruleTaskStatus = normalizeTaskStatus(m.taskStatus || m.taskStatusLabel || m.statusId);
+      return ruleTaskStatus === normCurrent;
+    });
+    if (isAlreadyMatched) {
+      return normCurrent;
+    }
+  }
+
+  // Otherwise, select the primary matched rule's task status
+  const primaryRule = matchedRules[0];
+  const resolvedStatus = primaryRule.taskStatus || primaryRule.taskStatusLabel || primaryRule.statusId;
+  return normalizeTaskStatus(resolvedStatus);
 }
 
 /**

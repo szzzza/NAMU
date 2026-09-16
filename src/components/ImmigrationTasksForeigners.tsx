@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, ChevronDown, Edit2, Pencil, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2, ExternalLink, Folder, Upload, Image, FileCheck, AlertCircle, Paperclip, Eye, BookOpen, Coins, Link, RefreshCw } from 'lucide-react';
+import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, Edit2, Pencil, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2, ExternalLink, Folder, Upload, Image, FileCheck, AlertCircle, Paperclip, Eye, BookOpen, Coins, Link, RefreshCw } from 'lucide-react';
 import { cn, parseDate, formatDate, formatPhoneNumber, formatRegistrationNumber, getCustomerDisplayName, numberToKorean, removeUndefinedDeep } from '../lib/utils';
 import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, deleteDoc, runTransaction, onSnapshot } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
@@ -19,7 +19,14 @@ import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMat
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { prepareImageForOcr } from '../utils/ocrImageResizer';
 import { saveOrUpdateJobSeeker, generateJobSeekerManagementNo } from '../services/jobSeekerRegistrationService';
-import { getJobSeekerTypes, JobSeekerTypeItem } from '../services/jobSeekerStatusMappingService';
+import { 
+  getJobSeekerTypes, 
+  JobSeekerTypeItem, 
+  getFullStatusConfig, 
+  getMatchedTaskStatus, 
+  normalizeTaskStatus 
+} from '../services/jobSeekerStatusMappingService';
+import { syncJobSeekerStatusToTasks } from '../services/jobSeekerTaskSyncService';
 import ForeignJobSeekerFormFields from './ForeignJobSeekerFormFields';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
 import DocumentViewerModal from './DocumentViewerModal';
@@ -1255,6 +1262,94 @@ export default function ImmigrationTasksForeigners() {
     }
   };
 
+  // 구직자 상태 변경 및 연계 업무(Task) 상태 자동 동기화 핸들러
+  const handleSeekerStatusChange = async (seeker: any, newStatus: string) => {
+    if (!seeker || !newStatus) return;
+    const seekerId = seeker.id || (formData as any).id;
+    if (!seekerId) return;
+
+    // 1. 낙관적 UI 업데이트
+    setSeekers(prev => prev.map(s => s.id === seekerId ? { ...s, status: newStatus } : s));
+    if ((formData as any).id === seekerId) {
+      setFormData(prev => ({ ...prev, status: newStatus }));
+    }
+
+    try {
+      // 2. foreign_job_seekers 상태 업데이트
+      await updateDoc(doc(db, 'foreign_job_seekers', seekerId), {
+        status: newStatus,
+        updatedAt: new Date().toISOString()
+      });
+
+      // 3. 설정된 매핑 규칙에 따라 연계 업무(tasks) 상태 자동 업데이트
+      const seekerPayload = {
+        ...seeker,
+        id: seekerId,
+        status: newStatus,
+      };
+      const syncRes = await syncJobSeekerStatusToTasks(seekerPayload, newStatus);
+
+      if (syncRes.updatedCount > 0 && syncRes.targetTaskLabel) {
+        setToast({
+          message: `구직자 상태가 '${newStatus}'(으)로 변경되었습니다. (연계 업무: '${syncRes.targetTaskLabel}' 상태로 자동 변경됨)`,
+          type: 'success'
+        });
+      } else {
+        setToast({
+          message: `구직자 상태가 '${newStatus}'(으)로 변경되었습니다.`,
+          type: 'success'
+        });
+      }
+    } catch (err) {
+      console.error('Failed to change seeker status and sync tasks:', err);
+      setToast({
+        message: '구직자 상태 변경 및 연계 업무 동기화 중 오류가 발생했습니다.',
+        type: 'error'
+      });
+    }
+  };
+
+  // 기존 등록 데이터 중 구직자 상태와 연계 업무 상태가 불일치하는 항목 자동 조정 (최초 1회)
+  const hasAutoReconciled = React.useRef(false);
+  useEffect(() => {
+    if (hasAutoReconciled.current || !seekers.length || !allContextTasks?.length) return;
+    hasAutoReconciled.current = true;
+
+    const reconcileExistingStatuses = async () => {
+      try {
+        const config = await getFullStatusConfig();
+        for (const s of seekers) {
+          const sStatus = getSeekerStatus(s);
+          if (!sStatus) continue;
+
+          // 메모리 상의 연계 task 확인
+          const linkedTask = (allContextTasks || []).find(t => 
+            !t.isDeleted && (
+              (s.taskId && t.id === s.taskId) ||
+              (s.taskSerialNumber && t.serialNumber === s.taskSerialNumber) ||
+              (s.id && (t.jobSeekerId === s.id || t.foreignJobSeekerId === s.id)) ||
+              (s.managementNo && t.managementNo === s.managementNo) ||
+              (s.customerId && t.customerId === s.customerId)
+            )
+          );
+
+          if (linkedTask) {
+            const expectedStatus = getMatchedTaskStatus(sStatus, config.mappings, config.taskStatuses, linkedTask.status);
+            const currentNorm = normalizeTaskStatus(linkedTask.status);
+            if (expectedStatus && currentNorm !== expectedStatus) {
+              console.log(`[Auto-Reconcile] Seeker "${s.name}" (${sStatus}) -> updating task "${linkedTask.id}" (${currentNorm} -> ${expectedStatus})`);
+              await syncJobSeekerStatusToTasks(s, sStatus);
+            }
+          }
+        }
+      } catch (e) {
+        console.warn('Auto-reconciliation error:', e);
+      }
+    };
+
+    reconcileExistingStatuses();
+  }, [seekers, allContextTasks]);
+
   const visaOptions = React.useMemo(() => {
     return (visaTypes || []).map(v => ({
       value: v.code,
@@ -1734,11 +1829,18 @@ export default function ImmigrationTasksForeigners() {
             `- 성명: ${formData.name}`,
             `- 현재 체류자격: ${formData.visaType || '미입력'}`,
             hasDesiredVisa ? `- 희망 체류자격: ${formData.desiredVisaType}` : '',
-            formData.desiredJob1 ? `- 희망직무: ${formData.desiredJob1}` : '',
+            autoTaskContent ? `- 주업무: ${autoTaskContent}` : '',
+            hasDualTask ? `- 추가업무: ${secondaryTaskContent}` : '',
+            staffName ? `- 담당 직원: ${staffName}` : '',
+            formData.desiredJob1 ? `- 희망직종 1지망: ${formData.desiredJob1}` : '',
+            formData.desiredJob2 ? `- 희망직종 2지망: ${formData.desiredJob2}` : '',
             formData.desiredLocation ? `- 희망지역: ${formData.desiredLocation}` : '',
             formData.currentWorkplace ? `- 직전 근무처: ${formData.currentWorkplace}` : '',
             formData.notes ? `- 특이사항(비고): ${formData.notes}` : ''
           ].filter(Boolean).join('\n');
+
+          const statusConfig = await getFullStatusConfig();
+          const initialTaskStatus = getMatchedTaskStatus(formData.status, statusConfig.mappings, statusConfig.taskStatuses) || 'consultation';
 
           const newTaskData = {
             serialNumber: createdTaskSerial,
@@ -1763,7 +1865,7 @@ export default function ImmigrationTasksForeigners() {
 
             type: '출입국(VISA)' as const,
             taskContent: autoTaskContent,
-            status: 'consultation' as const,
+            status: initialTaskStatus as TaskStatus,
             contractDate: formData.consultationDate || todayStr,
             receptionDate: formData.consultationDate || todayStr,
             totalFee: formData.totalFee || 0,
@@ -1913,6 +2015,20 @@ export default function ImmigrationTasksForeigners() {
         });
       } catch (syncErr) {
         console.error('Cross-entity synchronization failed:', syncErr);
+      }
+
+      // 4.6 구직자 상태 변경 사항을 연계 업무 상태에 동기화
+      try {
+        await syncJobSeekerStatusToTasks({
+          ...dataToSave,
+          id: savedSeekerId,
+          customerId: finalCustomerId,
+          managementNo: finalManagementNo,
+          taskId: currentTaskId,
+          status: formData.status,
+        }, formData.status);
+      } catch (statusSyncErr) {
+        console.error('Job seeker status synchronization failed:', statusSyncErr);
       }
 
       // 5. 첨부파일 업로드 및 교체 처리
@@ -2539,14 +2655,14 @@ export default function ImmigrationTasksForeigners() {
                   );
                 })()}
                 <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  {/* 1. 관리번호 + 상태 뱃지 */}
+                  {/* 1. 관리번호 + 상태 뱃지 (목록 카드에서는 변경 불가, 뱃지로만 표시) */}
                   <div className="flex items-center gap-2">
                     <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
                       {seeker.managementNo || '관리번호 미발급'}
                     </span>
                     <span
                       className={cn(
-                        "text-[11px] font-bold px-2 py-0.5 rounded-md border",
+                        "text-[11px] font-bold px-2 py-0.5 rounded-md border inline-flex items-center shadow-xs select-none",
                         getSeekerStatusBadgeStyle(getSeekerStatus(seeker), seekerTypeItems)
                       )}
                     >
@@ -2677,25 +2793,15 @@ export default function ImmigrationTasksForeigners() {
                   {/* 상태 드롭다운 */}
                   <select
                     value={getSeekerStatus(formData as any)}
-                    onChange={async (e) => {
+                    onChange={(e) => {
                       const newStatus = e.target.value;
-                      setFormData(prev => ({ ...prev, status: newStatus }));
-                      if ((formData as any).id) {
-                        try {
-                          await updateDoc(doc(db, 'foreign_job_seekers', (formData as any).id), {
-                            status: newStatus,
-                            updatedAt: new Date().toISOString()
-                          });
-                          setSeekers(prev => prev.map(s => s.id === (formData as any).id ? { ...s, status: newStatus } : s));
-                        } catch (err) {
-                          console.error('Failed to update status in modal:', err);
-                        }
-                      }
+                      handleSeekerStatusChange(formData as any, newStatus);
                     }}
                     className={cn(
                       "text-xs font-bold px-3 py-2 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
                       getSeekerStatusBadgeStyle(getSeekerStatus(formData as any), seekerTypeItems)
                     )}
+                    title="구직자 상태 변경 (연계 업무 상태 자동 동기화)"
                   >
                     {currentStatusOptions.map(opt => (
                       <option key={opt} value={opt} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">

@@ -17,6 +17,7 @@ import {
   getSharedJobSeekerTaskFields, 
   syncJobSeekerToTasks 
 } from './jobSeekerTaskSyncService';
+import { getFullStatusConfig, getMatchedTaskStatus } from './jobSeekerStatusMappingService';
 import { removeUndefinedDeep } from '../lib/utils';
 import { 
   ensureJobSeekerFolder, 
@@ -494,6 +495,9 @@ export const saveOrUpdateJobSeeker = async (
         photoUrl: initialPhotoUrl,
       });
 
+      const statusConfig = await getFullStatusConfig();
+      const initialTaskStatus = getMatchedTaskStatus(formData.status, statusConfig.mappings, statusConfig.taskStatuses) || 'consultation';
+
       const newTaskData = {
         ...sharedFields2,
         serialNumber: createdTaskSerial,
@@ -506,7 +510,7 @@ export const saveOrUpdateJobSeeker = async (
 
         type: '출입국(VISA)' as const,
         taskContent: content,
-        status: 'consultation' as const,
+        status: initialTaskStatus as any,
         contractDate: formData.consultationDate || todayStr,
         receptionDate: formData.consultationDate || todayStr,
         totalFee: formData.totalFee || 0,

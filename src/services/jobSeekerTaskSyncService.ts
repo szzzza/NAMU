@@ -5,13 +5,23 @@ import {
   getDoc,
   getDocs,
   updateDoc,
+  addDoc,
   query,
   where,
   writeBatch,
   serverTimestamp,
 } from 'firebase/firestore';
-import { Task, JobSearchInfo } from '../types';
+import { Task, JobSearchInfo, TaskStatus } from '../types';
 import { removeUndefinedDeep } from '../lib/utils';
+import { generateSerialNumber } from './jobSeekerRegistrationService';
+import {
+  getFullStatusConfig,
+  getMatchedTaskStatus,
+  getMatchedSeekerStatus,
+  normalizeTaskStatus,
+  DEFAULT_TASK_STATUSES,
+  DEFAULT_STATUS_MAPPINGS,
+} from './jobSeekerStatusMappingService';
 
 export { removeUndefinedDeep } from '../lib/utils';
 
@@ -418,15 +428,364 @@ export async function loadJobSeekerCommonFieldsForTask(jobSeekerId: string): Pro
 }
 
 /**
- * Updates all active (non-completed) tasks linked to a given jobSeekerId.
- * Completes requirement:
- * "A. 구직자 등록/수정 -> foreign_job_seekers 저장 성공 -> 해당 jobSeekerId와 연결된 진행중 업무카드들의 공통 필드 업데이트"
- * "완료 업무(status === 'completion')는 과거 이력 보존을 위해 자동 수정 금지"
+ * Finds all tasks linked to a job seeker across all available linkages:
+ * 1. seeker.taskId
+ * 2. task.jobSeekerId === seeker.id
+ * 3. task.foreignJobSeekerId === seeker.id
+ * 4. task.managementNo === seeker.managementNo
+ * 5. task.serialNumber === seeker.taskSerialNumber
+ * 6. task.customerId === seeker.customerId
+ * 7. task.registrationNumber === seeker.registrationNumber
+ */
+export async function findLinkedTasksForSeeker(seekerData: {
+  id?: string;
+  taskId?: string;
+  taskSerialNumber?: string;
+  managementNo?: string;
+  customerId?: string;
+  registrationNumber?: string;
+  name?: string;
+  nameKor?: string;
+  [key: string]: any;
+}): Promise<Array<{ id: string; data: Task }>> {
+  const tasksMap = new Map<string, Task>();
+  const seekerId = seekerData.id;
+
+  // 1. Direct taskId if present
+  if (seekerData.taskId) {
+    try {
+      const tDoc = await getDoc(doc(db, 'tasks', seekerData.taskId));
+      if (tDoc.exists()) {
+        tasksMap.set(tDoc.id, { id: tDoc.id, ...tDoc.data() } as Task);
+      }
+    } catch (e) {
+      console.warn('Error fetching task by seeker.taskId:', e);
+    }
+  }
+
+  // 2. Query by jobSeekerId
+  if (seekerId) {
+    try {
+      const q1 = query(collection(db, 'tasks'), where('jobSeekerId', '==', seekerId));
+      const snap1 = await getDocs(q1);
+      snap1.forEach((d) => tasksMap.set(d.id, { id: d.id, ...d.data() } as Task));
+    } catch (e) {
+      console.warn('Error fetching task by jobSeekerId:', e);
+    }
+
+    // 3. Query by legacy foreignJobSeekerId
+    try {
+      const q2 = query(collection(db, 'tasks'), where('foreignJobSeekerId', '==', seekerId));
+      const snap2 = await getDocs(q2);
+      snap2.forEach((d) => tasksMap.set(d.id, { id: d.id, ...d.data() } as Task));
+    } catch (e) {
+      console.warn('Error fetching task by foreignJobSeekerId:', e);
+    }
+  }
+
+  // 4. Query by managementNo (crucial! e.g., 260719-101)
+  if (seekerData.managementNo && seekerData.managementNo.trim()) {
+    try {
+      const qM = query(collection(db, 'tasks'), where('managementNo', '==', seekerData.managementNo.trim()));
+      const snapM = await getDocs(qM);
+      snapM.forEach((d) => tasksMap.set(d.id, { id: d.id, ...d.data() } as Task));
+    } catch (e) {
+      console.warn('Error fetching task by managementNo:', e);
+    }
+  }
+
+  // 5. Query by taskSerialNumber if present
+  if (seekerData.taskSerialNumber && seekerData.taskSerialNumber.trim()) {
+    try {
+      const qS = query(collection(db, 'tasks'), where('serialNumber', '==', seekerData.taskSerialNumber.trim()));
+      const snapS = await getDocs(qS);
+      snapS.forEach((d) => tasksMap.set(d.id, { id: d.id, ...d.data() } as Task));
+    } catch (e) {
+      console.warn('Error fetching task by serialNumber:', e);
+    }
+  }
+
+  // 6. Query by customerId if present
+  if (seekerData.customerId && seekerData.customerId.trim()) {
+    try {
+      const qC = query(collection(db, 'tasks'), where('customerId', '==', seekerData.customerId.trim()));
+      const snapC = await getDocs(qC);
+      snapC.forEach((d) => tasksMap.set(d.id, { id: d.id, ...d.data() } as Task));
+    } catch (e) {
+      console.warn('Error fetching task by customerId:', e);
+    }
+  }
+
+  // 7. Query by registrationNumber if present
+  if (seekerData.registrationNumber && seekerData.registrationNumber.trim()) {
+    try {
+      const qR = query(collection(db, 'tasks'), where('registrationNumber', '==', seekerData.registrationNumber.trim()));
+      const snapR = await getDocs(qR);
+      snapR.forEach((d) => tasksMap.set(d.id, { id: d.id, ...d.data() } as Task));
+    } catch (e) {
+      console.warn('Error fetching task by registrationNumber:', e);
+    }
+  }
+
+  // 8. Fallback query by customerName / customerNameKor if still empty
+  if (tasksMap.size === 0) {
+    if (seekerData.name && seekerData.name.trim()) {
+      try {
+        const qN = query(collection(db, 'tasks'), where('customerName', '==', seekerData.name.trim()));
+        const snapN = await getDocs(qN);
+        snapN.forEach((d) => tasksMap.set(d.id, { id: d.id, ...d.data() } as Task));
+      } catch (e) {
+        console.warn('Error fetching task by customerName:', e);
+      }
+    }
+    if (seekerData.nameKor && seekerData.nameKor.trim()) {
+      try {
+        const qNK = query(collection(db, 'tasks'), where('customerNameKor', '==', seekerData.nameKor.trim()));
+        const snapNK = await getDocs(qNK);
+        snapNK.forEach((d) => tasksMap.set(d.id, { id: d.id, ...d.data() } as Task));
+      } catch (e) {
+        console.warn('Error fetching task by customerNameKor:', e);
+      }
+    }
+    if (seekerData.contact && seekerData.contact.trim()) {
+      try {
+        const qCt = query(collection(db, 'tasks'), where('customerContact', '==', seekerData.contact.trim()));
+        const snapCt = await getDocs(qCt);
+        snapCt.forEach((d) => tasksMap.set(d.id, { id: d.id, ...d.data() } as Task));
+      } catch (e) {
+        console.warn('Error fetching task by customerContact:', e);
+      }
+    }
+  }
+
+  return Array.from(tasksMap.entries()).map(([id, data]) => ({ id, data }));
+}
+
+/**
+ * Synchronizes a job seeker's status to all linked tasks according to the configured mapping rules.
+ * For example:
+ * Seeker status '진행' or '면접' -> Task status 'contract' ('계약')
+ * Seeker status '등록' or '보류' -> Task status 'consultation' ('상담')
+ * Seeker status '서류' -> Task status 'preparation' ('서류준비')
+ * Seeker status '완료(자사)' or '완료(타사)' -> Task status 'completion' ('완료')
+ */
+export async function syncJobSeekerStatusToTasks(
+  seekerData: {
+    id: string;
+    status?: string;
+    managementNo?: string;
+    customerId?: string;
+    taskId?: string;
+    taskSerialNumber?: string;
+    name?: string;
+    nameKor?: string;
+    registrationNumber?: string;
+    [key: string]: any;
+  },
+  newStatus?: string
+): Promise<{
+  updatedCount: number;
+  targetTaskStatus: TaskStatus | null;
+  targetTaskLabel: string | null;
+  linkedTasksCount: number;
+}> {
+  const targetSeekerStatus = newStatus || seekerData.status;
+  if (!targetSeekerStatus) {
+    return { updatedCount: 0, targetTaskStatus: null, targetTaskLabel: null, linkedTasksCount: 0 };
+  }
+
+  const config = await getFullStatusConfig();
+  const linkedTasks = await findLinkedTasksForSeeker(seekerData);
+
+  if (linkedTasks.length === 0) {
+    // If no linked tasks found, but we have a valid seeker record, auto-create a linked task
+    const matchedTaskStatus = getMatchedTaskStatus(
+      targetSeekerStatus,
+      config.mappings,
+      config.taskStatuses
+    ) || 'consultation';
+
+    const matchedStatusItem = config.taskStatuses.find(
+      (s) => normalizeTaskStatus(s.key || s.id || s.label) === matchedTaskStatus
+    );
+    const resolvedTaskLabel = matchedStatusItem?.label || matchedTaskStatus;
+
+    if (seekerData.id) {
+      try {
+        const serialNumber = await generateSerialNumber('출입국(VISA)');
+        const todayStr = new Date().toISOString().split('T')[0];
+        const newTask = {
+          serialNumber,
+          customerId: seekerData.customerId || '',
+          customerName: (seekerData.name || '').trim(),
+          customerNameKor: (seekerData.nameKor || '').trim(),
+          customerContact: seekerData.contact || '',
+          customerBirthDate: seekerData.birthDate || '',
+          customerGender: seekerData.gender === 'female' ? 'female' : 'male',
+          customerAddress: seekerData.residence || '',
+          customerAddressDetail: seekerData.detailedResidence || '',
+          customerType: 'foreigner',
+          registrationNumber: seekerData.registrationNumber || '',
+          visaType: seekerData.visaType || '',
+          targetVisaType: seekerData.desiredVisaType || '',
+          nationality: seekerData.nationality || '',
+          job: seekerData.desiredJob1 || '',
+          workplace: seekerData.currentWorkplace || '',
+          isJobSeeker: true,
+          jobSeekerId: seekerData.id,
+          foreignJobSeekerId: seekerData.id,
+          managementNo: seekerData.managementNo || '',
+          type: '출입국(VISA)',
+          taskContent: '근무처 추가·변경',
+          status: matchedTaskStatus,
+          contractDate: todayStr,
+          receptionDate: todayStr,
+          totalFee: seekerData.totalFee || 0,
+          downPayment: seekerData.downPayment || 0,
+          downPaymentDate: seekerData.downPaymentDate || '',
+          isDownPaymentPaid: !!seekerData.downPaymentDate,
+          balance: seekerData.balance || 0,
+          balanceDate: seekerData.balanceDate || '',
+          isBalancePaid: !!seekerData.balanceDate,
+          assignedStaffId: seekerData.assignedStaffId || '',
+          assignedStaffName: seekerData.assignedStaffName || '',
+          description: [`- 구직 연계 업무 자동 생성 (${todayStr})`, `- 성명: ${seekerData.name || ''}`],
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+          isDeleted: false,
+        };
+
+        const docRef = await addDoc(collection(db, 'tasks'), removeUndefinedDeep(newTask));
+        await updateDoc(doc(db, 'foreign_job_seekers', seekerData.id), {
+          taskId: docRef.id,
+          taskSerialNumber: serialNumber,
+          status: targetSeekerStatus,
+          updatedAt: new Date().toISOString(),
+        });
+
+        return {
+          updatedCount: 1,
+          targetTaskStatus: matchedTaskStatus,
+          targetTaskLabel: resolvedTaskLabel,
+          linkedTasksCount: 1,
+        };
+      } catch (err) {
+        console.error('Failed to auto-create linked task for seeker:', err);
+      }
+    }
+
+    return { updatedCount: 0, targetTaskStatus: null, targetTaskLabel: null, linkedTasksCount: 0 };
+  }
+
+  let updatedCount = 0;
+  let resolvedTaskStatus: TaskStatus | null = null;
+  let resolvedTaskLabel: string | null = null;
+
+  for (const { id: taskId, data: taskData } of linkedTasks) {
+    if (taskData.isDeleted) continue;
+
+    const matchedTaskStatus = getMatchedTaskStatus(
+      targetSeekerStatus,
+      config.mappings,
+      config.taskStatuses,
+      taskData.status
+    );
+
+    if (!matchedTaskStatus) continue;
+    resolvedTaskStatus = matchedTaskStatus;
+
+    // Find human-readable label
+    const matchedStatusItem = config.taskStatuses.find(
+      (s) => normalizeTaskStatus(s.key || s.id || s.label) === matchedTaskStatus
+    );
+    resolvedTaskLabel = matchedStatusItem?.label || matchedTaskStatus;
+
+    const currentNormalized = normalizeTaskStatus(taskData.status);
+    const statusNeedsUpdate = currentNormalized !== matchedTaskStatus;
+
+    const updates: Record<string, any> = {
+      updatedAt: new Date().toISOString(),
+    };
+
+    // Ensure connection keys are synced on the task
+    if (seekerData.id && (!taskData.jobSeekerId || !taskData.foreignJobSeekerId)) {
+      updates.jobSeekerId = seekerData.id;
+      updates.foreignJobSeekerId = seekerData.id;
+    }
+    if (seekerData.managementNo && !taskData.managementNo) {
+      updates.managementNo = seekerData.managementNo;
+    }
+    if (seekerData.customerId && !taskData.customerId) {
+      updates.customerId = seekerData.customerId;
+    }
+    if (!taskData.isJobSeeker) {
+      updates.isJobSeeker = true;
+    }
+
+    if (statusNeedsUpdate) {
+      updates.status = matchedTaskStatus;
+
+      // When moving to 'contract' (Active), ensure contractDate is set so it counts properly in revenue and stats
+      if (matchedTaskStatus === 'contract' && !taskData.contractDate) {
+        updates.contractDate = new Date().toISOString().split('T')[0];
+      }
+      // When moving to 'completion', set completedAt
+      if (matchedTaskStatus === 'completion' && !taskData.completedAt) {
+        updates.completedAt = new Date().toISOString().split('T')[0];
+      }
+    }
+
+    // Only update if there are meaningful field changes (more than just updatedAt)
+    const hasMeaningfulChanges = Object.keys(updates).some((k) => k !== 'updatedAt');
+    if (hasMeaningfulChanges) {
+      try {
+        await updateDoc(doc(db, 'tasks', taskId), updates);
+        updatedCount++;
+      } catch (err) {
+        console.error(`Failed to update linked task ${taskId} status:`, err);
+      }
+    }
+  }
+
+  // Also ensure seeker document has taskId linked if missing
+  if (seekerData.id && linkedTasks.length > 0) {
+    const primaryTask = linkedTasks[0];
+    const seekerDocUpdates: Record<string, any> = {};
+    if (!seekerData.taskId && primaryTask.id) {
+      seekerDocUpdates.taskId = primaryTask.id;
+    }
+    if (!seekerData.taskSerialNumber && primaryTask.data.serialNumber) {
+      seekerDocUpdates.taskSerialNumber = primaryTask.data.serialNumber;
+    }
+    if (targetSeekerStatus && seekerData.status !== targetSeekerStatus) {
+      seekerDocUpdates.status = targetSeekerStatus;
+      seekerDocUpdates.updatedAt = new Date().toISOString();
+    }
+    if (Object.keys(seekerDocUpdates).length > 0) {
+      try {
+        await updateDoc(doc(db, 'foreign_job_seekers', seekerData.id), seekerDocUpdates);
+      } catch (e) {
+        console.warn('Failed to backlink task to seeker doc:', e);
+      }
+    }
+  }
+
+  return {
+    updatedCount,
+    targetTaskStatus: resolvedTaskStatus,
+    targetTaskLabel: resolvedTaskLabel,
+    linkedTasksCount: linkedTasks.length,
+  };
+}
+
+/**
+ * Updates all active (non-completed) tasks linked to a given jobSeekerId or seekerData.
  */
 export async function updateLinkedActiveTasks(
   jobSeekerId: string,
   updates: Partial<Task>,
-  excludeTaskId?: string
+  excludeTaskId?: string,
+  seekerData?: Record<string, any>
 ): Promise<number> {
   if (!jobSeekerId) return 0;
 
@@ -451,6 +810,38 @@ export async function updateLinkedActiveTasks(
       }
     });
 
+    // 3. Query by managementNo if available
+    const managementNo = updates.managementNo || seekerData?.managementNo;
+    if (managementNo && managementNo.trim()) {
+      try {
+        const qM = query(collection(db, 'tasks'), where('managementNo', '==', managementNo.trim()));
+        const snapM = await getDocs(qM);
+        snapM.forEach((d) => {
+          if (d.id !== excludeTaskId) {
+            tasksToUpdate.set(d.id, d.data());
+          }
+        });
+      } catch (e) {
+        console.warn('Error fetching tasks by managementNo in updateLinkedActiveTasks:', e);
+      }
+    }
+
+    // 4. Query by customerId if available
+    const customerId = updates.customerId || seekerData?.customerId;
+    if (customerId && customerId.trim()) {
+      try {
+        const qC = query(collection(db, 'tasks'), where('customerId', '==', customerId.trim()));
+        const snapC = await getDocs(qC);
+        snapC.forEach((d) => {
+          if (d.id !== excludeTaskId) {
+            tasksToUpdate.set(d.id, d.data());
+          }
+        });
+      } catch (e) {
+        console.warn('Error fetching tasks by customerId in updateLinkedActiveTasks:', e);
+      }
+    }
+
     if (tasksToUpdate.size === 0) return 0;
 
     let updatedCount = 0;
@@ -471,11 +862,11 @@ export async function updateLinkedActiveTasks(
       // Ensure connection keys are intact
       sanitizedUpdates.jobSeekerId = jobSeekerId;
       sanitizedUpdates.foreignJobSeekerId = jobSeekerId;
-      if (updates.managementNo || taskData.managementNo) {
-        sanitizedUpdates.managementNo = updates.managementNo || taskData.managementNo;
+      if (updates.managementNo || taskData.managementNo || managementNo) {
+        sanitizedUpdates.managementNo = updates.managementNo || taskData.managementNo || managementNo;
       }
-      if (updates.customerId || taskData.customerId) {
-        sanitizedUpdates.customerId = updates.customerId || taskData.customerId;
+      if (updates.customerId || taskData.customerId || customerId) {
+        sanitizedUpdates.customerId = updates.customerId || taskData.customerId || customerId;
       }
 
       // Merge nested jobSearchInfo safely
@@ -525,7 +916,16 @@ export async function syncJobSeekerToTasks(
     }
 
     const taskUpdates = getSharedJobSeekerTaskFields(fullSeekerData);
-    const updatedCount = await updateLinkedActiveTasks(jobSeekerId, taskUpdates);
+    const updatedCount = await updateLinkedActiveTasks(jobSeekerId, taskUpdates, undefined, fullSeekerData);
+
+    // Synchronize status to linked tasks according to mapping rules
+    if (fullSeekerData.status) {
+      try {
+        await syncJobSeekerStatusToTasks({ ...fullSeekerData, id: fullSeekerData.id || jobSeekerId }, fullSeekerData.status);
+      } catch (stErr) {
+        console.warn('Failed to sync job seeker status to tasks:', stErr);
+      }
+    }
 
     // Also sync to customer document if customerId is present
     const customerId = fullSeekerData.customerId;
@@ -616,6 +1016,20 @@ export async function syncTaskToJobSeeker(taskData: {
           seekerId = snapR.docs[0].id;
         }
       }
+      if (!seekerId && taskData.serialNumber) {
+        const qS = query(collection(db, 'foreign_job_seekers'), where('taskSerialNumber', '==', taskData.serialNumber.trim()));
+        const snapS = await getDocs(qS);
+        if (!snapS.empty) {
+          seekerId = snapS.docs[0].id;
+        }
+      }
+      if (!seekerId) {
+        const qT = query(collection(db, 'foreign_job_seekers'), where('taskId', '==', taskId));
+        const snapT = await getDocs(qT);
+        if (!snapT.empty) {
+          seekerId = snapT.docs[0].id;
+        }
+      }
     }
 
     if (!seekerId) {
@@ -642,9 +1056,28 @@ export async function syncTaskToJobSeeker(taskData: {
       // 2. Extract shared fields from taskData
       const seekerUpdates = extractCommonFieldsFromTask(taskData, existingSeekerData);
 
+      // Map task status to job seeker status if task status is provided
+      if (taskData.status !== undefined) {
+        try {
+          const config = await getFullStatusConfig();
+          const matchedSeekerStatus = getMatchedSeekerStatus(
+            taskData.status,
+            config.mappings,
+            existingSeekerData?.status
+          );
+          if (matchedSeekerStatus && matchedSeekerStatus !== existingSeekerData?.status) {
+            seekerUpdates.status = matchedSeekerStatus;
+          }
+        } catch (mErr) {
+          console.warn('Failed to map task status to seeker status:', mErr);
+        }
+      }
+
       // Strict check: make sure connection keys are preserved
       if (!seekerUpdates.customerId && taskData.customerId) seekerUpdates.customerId = taskData.customerId;
       if (!seekerUpdates.managementNo && taskData.managementNo) seekerUpdates.managementNo = taskData.managementNo;
+      if (!seekerUpdates.taskId) seekerUpdates.taskId = taskId;
+      if (!seekerUpdates.taskSerialNumber && taskData.serialNumber) seekerUpdates.taskSerialNumber = taskData.serialNumber;
 
       // 3. Update foreign_job_seekers
       if (seekerDocSnap.exists()) {
@@ -713,4 +1146,60 @@ export async function syncTaskToJobSeeker(taskData: {
   } finally {
     activeSyncLocks.delete(taskLockKey);
   }
+}
+
+/**
+ * Scans all foreign job seekers and ensures their linked tasks exist and match the mapped status.
+ * Particularly ensures that active seekers ('진행', '면접', '서류' etc.) have tasks in active status ('contract', 'preparation' etc.).
+ */
+export async function reconcileAllJobSeekerTaskStatuses(): Promise<{ reconciledCount: number; createdCount: number }> {
+  let reconciledCount = 0;
+  let createdCount = 0;
+  try {
+    const config = await getFullStatusConfig();
+    const seekersSnap = await getDocs(collection(db, 'foreign_job_seekers'));
+    if (seekersSnap.empty) return { reconciledCount: 0, createdCount: 0 };
+
+    const tasksSnap = await getDocs(collection(db, 'tasks'));
+    const allTasks = tasksSnap.docs.map(d => ({ id: d.id, ...d.data() } as Task));
+
+    for (const sDoc of seekersSnap.docs) {
+      const s = { id: sDoc.id, ...sDoc.data() } as any;
+      const sStatus = s.status || '등록';
+
+      // Find linked task among allTasks
+      const linkedTask = allTasks.find(t =>
+        !t.isDeleted && (
+          (s.taskId && t.id === s.taskId) ||
+          (s.taskSerialNumber && t.serialNumber === s.taskSerialNumber) ||
+          (t.jobSeekerId && t.jobSeekerId === s.id) ||
+          (t.foreignJobSeekerId && t.foreignJobSeekerId === s.id) ||
+          (s.managementNo && t.managementNo === s.managementNo) ||
+          (s.customerId && t.customerId === s.customerId && t.isJobSeeker) ||
+          (s.registrationNumber && t.registrationNumber && t.registrationNumber.trim() === s.registrationNumber.trim())
+        )
+      );
+
+      const expectedTaskStatus = getMatchedTaskStatus(sStatus, config.mappings, config.taskStatuses, linkedTask?.status);
+
+      if (linkedTask) {
+        const currentNorm = normalizeTaskStatus(linkedTask.status);
+        if (expectedTaskStatus && currentNorm !== expectedTaskStatus) {
+          console.log(`[reconcileAll] Updating task ${linkedTask.id} from ${currentNorm} to ${expectedTaskStatus} (seeker ${s.name} is ${sStatus})`);
+          await syncJobSeekerStatusToTasks(s, sStatus);
+          reconciledCount++;
+        }
+      } else {
+        // If seeker is in an active state and has no task, create one!
+        if (sStatus === '진행' || sStatus === '면접' || sStatus === '서류') {
+          console.log(`[reconcileAll] Creating missing task for active seeker ${s.name} (${sStatus})`);
+          await syncJobSeekerStatusToTasks(s, sStatus);
+          createdCount++;
+        }
+      }
+    }
+  } catch (err) {
+    console.warn('[reconcileAllJobSeekerTaskStatuses] error:', err);
+  }
+  return { reconciledCount, createdCount };
 }

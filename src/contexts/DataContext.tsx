@@ -19,6 +19,7 @@ import {
   Announcement,
   SNSPost
 } from '../types';
+import { reconcileAllJobSeekerTaskStatuses } from '../services/jobSeekerTaskSyncService';
 
 interface DataContextType {
   users: UserProfile[];
@@ -306,6 +307,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       setCustomers(docs);
     }, (error) => {
       handleFirestoreError(error, OperationType.LIST, 'customers');
+    });
+
+    // Background reconciliation for job seeker and task status alignment
+    reconcileAllJobSeekerTaskStatuses().catch(e => {
+      console.warn('[DataContext] Background job seeker status reconciliation error:', e);
     });
 
     return () => {
