@@ -397,6 +397,51 @@ export default function ForeignJobSeekerFormFields({
     });
   };
 
+  const handleAddAccount = () => {
+    setFormData((prev: any) => {
+      const currentAccounts = Array.isArray(prev.accounts)
+        ? prev.accounts
+        : [{ id: 'acc-1', title: '', username: '', password: '' }];
+      const newAccount = {
+        id: `acc-${Date.now()}-${currentAccounts.length + 1}`,
+        title: '',
+        username: '',
+        password: ''
+      };
+      return {
+        ...prev,
+        accounts: [...currentAccounts, newAccount]
+      };
+    });
+  };
+
+  const handleAccountChange = (id: string, field: 'title' | 'username' | 'password', value: string) => {
+    setFormData((prev: any) => {
+      const currentAccounts = Array.isArray(prev.accounts)
+        ? prev.accounts
+        : [{ id: 'acc-1', title: '', username: '', password: '' }];
+      const updated = currentAccounts.map((acc: any) => {
+        if (acc.id === id) {
+          return { ...acc, [field]: value };
+        }
+        return acc;
+      });
+      return { ...prev, accounts: updated };
+    });
+  };
+
+  const handleRemoveAccount = (id: string) => {
+    setFormData((prev: any) => {
+      const currentAccounts = Array.isArray(prev.accounts)
+        ? prev.accounts
+        : [{ id: 'acc-1', title: '', username: '', password: '' }];
+      return {
+        ...prev,
+        accounts: currentAccounts.filter((acc: any) => acc.id !== id)
+      };
+    });
+  };
+
   const formatWithCommas = (num: number | undefined | null) => {
     if (num === undefined || num === null) return "";
     return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -1456,6 +1501,99 @@ export default function ForeignJobSeekerFormFields({
         </div>
       </section>
 
+      {/* 계정 정보 (EPS, 하이코리아 등) */}
+      <section className="space-y-4 pt-2">
+        <div className="flex items-center justify-between">
+          <h4 className="text-base sm:text-lg font-bold text-neutral-800 dark:text-white">
+            계정
+          </h4>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={handleAddAccount}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded-lg transition-colors"
+            >
+              <Plus size={14} />
+              <span>계정 추가</span>
+            </button>
+          )}
+        </div>
+
+        <div className="p-4 sm:p-5 bg-white dark:bg-neutral-900/50 border border-neutral-200 dark:border-neutral-700 rounded-2xl space-y-3">
+          {(() => {
+            const accountsList: { id: string; title?: string; username?: string; password?: string }[] =
+              formData.accounts !== undefined
+                ? (Array.isArray(formData.accounts) ? formData.accounts : [])
+                : [{ id: 'acc-1', title: '', username: '', password: '' }];
+
+            if (accountsList.length === 0) {
+              return (
+                <div className="py-6 text-center text-xs text-neutral-400 dark:text-neutral-500 font-medium">
+                  등록된 계정 정보가 없습니다. 우측 상단의 <strong>'+ 계정 추가'</strong> 버튼을 클릭하여 계정을 추가할 수 있습니다.
+                </div>
+              );
+            }
+
+            return accountsList.map((account, idx) => (
+              <div key={account.id || `acc-${idx}`} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+                <div className={cn("sm:col-span-4")}>
+                  <label className={cn("block text-xs font-semibold text-neutral-600 dark:text-neutral-300 mb-1.5", idx > 0 && "sm:sr-only")}>
+                    항목
+                  </label>
+                  <input
+                    type="text"
+                    disabled={isReadOnly}
+                    value={account.title || ''}
+                    onChange={(e) => handleAccountChange(account.id, 'title', e.target.value)}
+                    placeholder="예: EPS, 하이코리아"
+                    className="w-full px-3.5 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 dark:text-white placeholder-neutral-400"
+                  />
+                </div>
+                <div className={cn(isReadOnly ? "sm:col-span-4" : "sm:col-span-3")}>
+                  <label className={cn("block text-xs font-semibold text-neutral-600 dark:text-neutral-300 mb-1.5", idx > 0 && "sm:sr-only")}>
+                    아이디
+                  </label>
+                  <input
+                    type="text"
+                    disabled={isReadOnly}
+                    value={account.username || ''}
+                    onChange={(e) => handleAccountChange(account.id, 'username', e.target.value)}
+                    placeholder="아이디"
+                    className="w-full px-3.5 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 dark:text-white placeholder-neutral-400"
+                  />
+                </div>
+                <div className={cn(isReadOnly ? "sm:col-span-4" : "sm:col-span-4")}>
+                  <label className={cn("block text-xs font-semibold text-neutral-600 dark:text-neutral-300 mb-1.5", idx > 0 && "sm:sr-only")}>
+                    비밀번호
+                  </label>
+                  <input
+                    type="text"
+                    disabled={isReadOnly}
+                    value={account.password || ''}
+                    onChange={(e) => handleAccountChange(account.id, 'password', e.target.value)}
+                    placeholder="비밀번호"
+                    className="w-full px-3.5 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 dark:text-white placeholder-neutral-400"
+                  />
+                </div>
+                {!isReadOnly && (
+                  <div className="sm:col-span-1 flex items-end">
+                    <button
+                      type="button"
+                      onClick={() => handleRemoveAccount(account.id)}
+                      title="계정 삭제"
+                      aria-label="계정 삭제"
+                      className="w-full h-[42px] text-neutral-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/30 dark:hover:text-rose-400 border border-neutral-200 dark:border-neutral-700 hover:border-rose-200 dark:hover:border-rose-900/50 rounded-xl transition-all flex items-center justify-center shrink-0"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  </div>
+                )}
+              </div>
+            ));
+          })()}
+        </div>
+      </section>
+
       {/* 서류 및 첨부파일 (Google Drive 자동 연동) */}
       <section className="space-y-4 pt-2">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
@@ -1501,14 +1639,6 @@ export default function ForeignJobSeekerFormFields({
           </div>
         </div>
 
-        <div className="p-3 bg-blue-50/70 dark:bg-blue-950/20 border border-blue-200/70 dark:border-blue-900/40 rounded-xl text-xs text-blue-800 dark:text-blue-300 flex items-start gap-2">
-          <CheckCircle2 size={16} className="shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
-          <div>
-            <div>
-              <span className="font-bold">저장 규칙 안내:</span> 프로필 사진, 여권 및 외국인등록증은 고객의 <strong>공통서류</strong> 폴더에 안전하게 공유 저장되며, 그 외 모든 파일(체크리스트, 추가 첨부파일)은 구직자 전용 폴더 <strong>{formData.managementNo ? `${formData.managementNo}_${formData.name || '고객'}` : '{관리번호}_{고객이름}'}</strong>에 자동 저장됩니다. (파일 교체 시 기존 Drive 파일은 안전하게 휴지통으로 이동)
-            </div>
-          </div>
-        </div>
 
         {uploadStatusMsg && (
           <div className="p-2.5 bg-blue-50 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded-lg text-xs text-blue-700 dark:text-blue-300 flex items-center gap-2">

@@ -141,6 +141,8 @@ export function getSharedJobSeekerTaskFields(
     prevWorkplaces: seekerData.prevWorkplaces || existingJobSearchInfo.prevWorkplaces || [],
     koreanLevel,
     desiredJobConditions,
+    accounts: seekerData.accounts || seekerJobSearchInfo.accounts || existingJobSearchInfo.accounts || [],
+    consent: (seekerData.consent !== undefined) ? seekerData.consent : (seekerJobSearchInfo.consent !== undefined ? seekerJobSearchInfo.consent : existingJobSearchInfo.consent),
   };
 
   const validMaritalStatus = applyIfValid(seekerData.maritalStatus, existingJobSearchInfo.maritalStatus);
@@ -378,6 +380,12 @@ export function extractCommonFieldsFromTask(
   }
   if (taskJobSearchInfo.specialNotes !== undefined) {
     commonUpdates.notes = applyIfValid(taskJobSearchInfo.specialNotes, existingSeekerData?.notes);
+  }
+  if (taskJobSearchInfo.accounts !== undefined) {
+    commonUpdates.accounts = taskJobSearchInfo.accounts;
+  }
+  if (taskJobSearchInfo.consent !== undefined) {
+    commonUpdates.consent = taskJobSearchInfo.consent;
   }
 
   // Keep full jobSearchInfo object synchronized as well

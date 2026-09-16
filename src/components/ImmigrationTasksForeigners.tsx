@@ -174,6 +174,15 @@ interface JobSeeker {
   consultant?: string;
   notes?: string;
 
+  // 연동 계정 정보
+  accounts?: {
+    id: string;
+    title?: string;
+    username?: string;
+    password?: string;
+  }[];
+  consent?: boolean;
+
   // 연동 업무 정보
   taskId?: string;
   taskSerialNumber?: string;
@@ -406,6 +415,17 @@ export default function ImmigrationTasksForeigners() {
     consultationDate: '',
     consultant: '',
     notes: '',
+
+    // 계정 정보
+    accounts: [
+      {
+        id: 'acc-1',
+        title: '',
+        username: '',
+        password: '',
+      }
+    ] as { id: string; title?: string; username?: string; password?: string }[],
+    consent: false,
 
     driveFolderId: '',
     driveFolderName: '',
@@ -1590,7 +1610,8 @@ export default function ImmigrationTasksForeigners() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitting(true);
-    setUploadStatusMsg('구직자 정보 저장 중...');
+    const isEdit = !!(formData as any).id;
+    setUploadStatusMsg(isEdit ? '수정 중' : '등록 중');
     try {
       const currentUser = auth.currentUser;
       const userProfile = (users || []).find(u => u.uid === currentUser?.uid);
@@ -1634,7 +1655,7 @@ export default function ImmigrationTasksForeigners() {
         (allContextCustomers && allContextCustomers.length > 0) ? allContextCustomers : customers,
         uploaderUid, // default staffId
         uploaderName, // default staffName
-        (msg) => setUploadStatusMsg(msg)
+        () => {}
       );
 
       setIsModalOpen(false);
@@ -2559,6 +2580,14 @@ export default function ImmigrationTasksForeigners() {
                 const finalBalanceDate = (linkedTask?.balanceDate !== undefined) ? linkedTask.balanceDate : (seeker.balanceDate || '');
                 const finalItemizedFees = (linkedTask?.itemizedFees && linkedTask.itemizedFees.length > 0) ? linkedTask.itemizedFees : (seeker.itemizedFees || []);
 
+                const loadedAccounts = (seeker.accounts && seeker.accounts.length > 0)
+                  ? seeker.accounts
+                  : (seeker.jobSearchInfo?.accounts && seeker.jobSearchInfo.accounts.length > 0)
+                    ? seeker.jobSearchInfo.accounts
+                    : (linkedTask?.jobSearchInfo?.accounts && linkedTask.jobSearchInfo.accounts.length > 0)
+                      ? linkedTask.jobSearchInfo.accounts
+                      : [{ id: 'acc-1', title: '', username: '', password: '' }];
+
                 setFormData({
                   ...initialFormState,
                   ...seeker,
@@ -2575,7 +2604,9 @@ export default function ImmigrationTasksForeigners() {
                   contact: formatPhoneNumber(seeker.contact || ''),
                   currentWorkplaceContact: formatPhoneNumber(seeker.currentWorkplaceContact || ''),
                   prevWorkplaces: loadedPrevWorkplaces,
-                  manualExperience: manualExps
+                  manualExperience: manualExps,
+                  accounts: loadedAccounts,
+                  consent: seeker.consent ?? seeker.jobSearchInfo?.consent ?? linkedTask?.jobSearchInfo?.consent ?? false,
                 } as any);
                 setIsFeeEditing(false);
                 setProfilePhotoFile(null);
@@ -2917,7 +2948,11 @@ export default function ImmigrationTasksForeigners() {
                       className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium text-sm flex items-center gap-2 disabled:opacity-50 shadow-sm"
                     >
                       {submitting && <Loader2 size={16} className="animate-spin" />}
-                      <span>{submitting ? (uploadStatusMsg || '저장 중...') : '저장'}</span>
+                      <span>
+                        {submitting
+                          ? ((formData as any).id ? '수정 중' : '등록 중')
+                          : ((formData as any).id ? '저장' : '등록')}
+                      </span>
                     </button>
                   )}
                 </div>

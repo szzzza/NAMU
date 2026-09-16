@@ -610,6 +610,15 @@ export default function TaskList({
     holidays: '',
     consultant: '',
     notes: '',
+    accounts: [
+      {
+        id: 'acc-1',
+        title: '',
+        username: '',
+        password: '',
+      }
+    ],
+    consent: false,
     totalFee: 0,
     downPayment: 0,
     downPaymentDate: "",
@@ -3108,7 +3117,7 @@ export default function TaskList({
       if (isSaving) return;
       setIsSaving(true);
       try {
-        setToast({ message: "구직 외국인 정보 및 연동 업무 자동 등록 중...", type: "info" });
+        setToast({ message: "등록 중...", type: "info" });
         
         const compiledSeekerFormData = {
           ...seekerFormData,
@@ -3229,6 +3238,15 @@ export default function TaskList({
           holidays: '',
           consultant: '',
           notes: '',
+          accounts: [
+            {
+              id: 'acc-1',
+              title: '',
+              username: '',
+              password: '',
+            }
+          ],
+          consent: false,
           totalFee: 0,
           downPayment: 0,
           downPaymentDate: "",

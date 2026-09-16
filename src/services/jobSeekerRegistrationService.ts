@@ -256,6 +256,10 @@ export const saveOrUpdateJobSeeker = async (
   }
 
   // 3. Save Seeker doc first to get savedSeekerId
+  const cleanedAccounts = (formData.accounts || []).filter(
+    (a: any) => (a?.title && a.title.trim()) || (a?.username && a.username.trim()) || (a?.password && a.password.trim())
+  );
+
   const dataToSave = {
     ...formData,
     managementNo: finalManagementNo,
@@ -264,6 +268,7 @@ export const saveOrUpdateJobSeeker = async (
     experience: formData.experience || [],
     prevWorkplaces: formData.prevWorkplaces || [],
     manualExperience: formData.manualExperience || [],
+    accounts: cleanedAccounts,
   };
   delete dataToSave.id;
 
