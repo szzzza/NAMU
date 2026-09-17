@@ -175,6 +175,10 @@ export async function syncFromJobSeeker(seekerData: {
           updates.photoUrl = seekerData.photoUrl;
         }
 
+        if (seekerData.schedules !== undefined) {
+          updates.schedules = seekerData.schedules;
+        }
+
         batch.update(taskRef, removeUndefinedDeep(updates));
       }
       await batch.commit();
@@ -412,6 +416,10 @@ export async function syncFromTask(taskData: {
           updates.balanceDate = taskData.balanceDate || '';
           updates.isBalancePaid = !!taskData.balanceDate;
           updates.itemizedFees = taskData.itemizedFees || [];
+        }
+
+        if (taskData.schedules !== undefined) {
+          updates.schedules = taskData.schedules;
         }
 
         batch.update(seekerRef, updates);

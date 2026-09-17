@@ -4029,7 +4029,7 @@ export default function TaskList({
         topikLevel: topik || prev.topikLevel,
         kiipLevel: kiip || prev.kiipLevel,
         koreanEvaluation: kEval || prev.koreanEvaluation,
-        reasonForLeaving: rawOcrData.specialNotes || prev.reasonForLeaving,
+        reasonForLeaving: prev.reasonForLeaving,
         experience: experiences.length > 0 ? experiences : prev.experience,
 
         currentWorkplace: jobSearchInfoUpdates.prevWorkplace1?.companyName || rawOcrData.prevCompany1_name || prev.currentWorkplace,

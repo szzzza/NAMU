@@ -35,6 +35,16 @@ import DriveSyncStatusBadge from './DriveSyncStatusBadge';
 import { useData } from '../contexts/DataContext';
 import { useDriveSyncState } from '../services/driveAutoSyncService';
 import { checkDriveStatus } from '../services/googleApiService';
+import { auth } from '../firebase';
+import { TaskSchedule } from '../types';
+
+const SCHEDULE_TYPES = {
+  meeting: '미팅',
+  submission: '서류제출',
+  supplement: '서류보완',
+  deadline: '제출마감',
+  receipt: '서류수령',
+} as const;
 
 export interface ExperienceEntry {
   id?: string;
@@ -520,6 +530,44 @@ export default function ForeignJobSeekerFormFields({
         balance: Math.max(0, total - down - totalItemized),
       };
     });
+  };
+
+  const addSchedule = () => {
+    const newSchedule: TaskSchedule = {
+      id: crypto.randomUUID ? crypto.randomUUID() : `sched-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+      label: '',
+      date: format(new Date(), 'yyyy-MM-dd'),
+      isAllDay: true,
+      type: 'meeting',
+      memo: '',
+      createdById: auth.currentUser?.uid || '',
+      createdByName: auth.currentUser?.displayName || '담당자',
+      completed: false,
+    };
+    setFormData((prev: any) => ({
+      ...prev,
+      schedules: [...(prev.schedules || []), newSchedule],
+    }));
+  };
+
+  const removeSchedule = (id: string) => {
+    setFormData((prev: any) => ({
+      ...prev,
+      schedules: (prev.schedules || []).filter((s: any) => s.id !== id),
+    }));
+  };
+
+  const updateSchedule = (
+    id: string,
+    field: keyof TaskSchedule,
+    value: any,
+  ) => {
+    setFormData((prev: any) => ({
+      ...prev,
+      schedules: (prev.schedules || []).map((s: any) =>
+        s.id === id ? { ...s, [field]: value } : s,
+      ),
+    }));
   };
 
   const canEditFee = !isViewMode;
@@ -2458,6 +2506,173 @@ export default function ForeignJobSeekerFormFields({
           </section>
         );
       })()}
+
+      {/* 7. 주요 일정 */}
+      {!isEmbedded && (
+        <section className="space-y-4 pt-4 border-t border-neutral-100 dark:border-neutral-800">
+          <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-2">
+            <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
+              <Calendar className="text-blue-500" size={20} /> 주요 일정
+            </h4>
+            {!isReadOnly && !isViewMode && (
+              <button
+                type="button"
+                onClick={addSchedule}
+                className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-xs cursor-pointer"
+              >
+                <Plus size={14} /> 일정 추가
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-3">
+            {formData.schedules?.map((schedule: TaskSchedule, index: number) => (
+              <div
+                key={`${schedule.id}-${index}`}
+                className={cn(
+                  "bg-neutral-50 dark:bg-neutral-800/60 p-4 rounded-2xl border border-neutral-100 dark:border-neutral-700 space-y-3 transition-all",
+                  schedule.completed && "opacity-60 grayscale-[0.5]",
+                )}
+              >
+                <div className="flex items-center gap-3">
+                  <select
+                    disabled={schedule.completed || isReadOnly || isViewMode}
+                    className="w-32 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white"
+                    value={schedule.type || "meeting"}
+                    onChange={(e) =>
+                      updateSchedule(
+                        schedule.id,
+                        "type",
+                        e.target.value as any,
+                      )
+                    }
+                  >
+                    {Object.entries(SCHEDULE_TYPES).map(([val, label]) => (
+                      <option key={val} value={val}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    disabled={schedule.completed || isReadOnly || isViewMode}
+                    type="text"
+                    placeholder="일정 제목"
+                    className="flex-1 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white"
+                    value={schedule.label || ""}
+                    onChange={(e) =>
+                      updateSchedule(
+                        schedule.id,
+                        "label",
+                        e.target.value,
+                      )
+                    }
+                  />
+                  {!isReadOnly && !isViewMode && (
+                    <button
+                      type="button"
+                      onClick={() => removeSchedule(schedule.id)}
+                      className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg cursor-pointer transition-colors"
+                      title="일정 삭제"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-4">
+                  <div className="flex items-center gap-4 flex-1">
+                    <div className="flex items-center gap-2">
+                      <DatePicker
+                        selected={parseDate(schedule.date)}
+                        onChange={(date: Date | null) =>
+                          updateSchedule(
+                            schedule.id,
+                            "date",
+                            date ? format(date, "yyyy-MM-dd") : "",
+                          )
+                        }
+                        disabled={schedule.completed || isReadOnly || isViewMode}
+                        dateFormat="yyyy-MM-dd"
+                        locale="ko"
+                        className="w-32 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white"
+                      />
+                      {!schedule.isAllDay && (
+                        <DatePicker
+                          selected={schedule.time ? parseDate(`2000-01-01T${schedule.time}`) : null}
+                          onChange={(date: Date | null) =>
+                            updateSchedule(
+                              schedule.id,
+                              "time",
+                              date
+                                ? date
+                                    .toTimeString()
+                                    .split(" ")[0]
+                                    .substring(0, 5)
+                                : "",
+                            )
+                          }
+                          showTimeSelect
+                          showTimeSelectOnly
+                          timeIntervals={15}
+                          timeCaption="시간"
+                          dateFormat="HH:mm"
+                          disabled={schedule.completed || isReadOnly || isViewMode}
+                          locale="ko"
+                          className="w-24 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white"
+                        />
+                      )}
+                    </div>
+                    <label
+                      className={cn(
+                        "flex items-center gap-2 text-xs font-medium cursor-pointer text-neutral-500 dark:text-neutral-400",
+                        (schedule.completed || isReadOnly || isViewMode) && "pointer-events-none",
+                      )}
+                    >
+                      <input
+                        disabled={schedule.completed || isReadOnly || isViewMode}
+                        type="checkbox"
+                        checked={schedule.isAllDay}
+                        onChange={(e) =>
+                          updateSchedule(
+                            schedule.id,
+                            "isAllDay",
+                            e.target.checked,
+                          )
+                        }
+                        className="w-4 h-4 rounded border-neutral-300 text-blue-600"
+                      />
+                      종일
+                    </label>
+                  </div>
+                </div>
+
+                <textarea
+                  disabled={schedule.completed || isReadOnly || isViewMode}
+                  placeholder="메모를 입력하세요..."
+                  className={cn(
+                    "w-full bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-blue-500 min-h-[60px] resize-none disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white",
+                    schedule.completed &&
+                      "line-through text-neutral-400 dark:text-neutral-600",
+                  )}
+                  value={schedule.memo || ""}
+                  onChange={(e) =>
+                    updateSchedule(
+                      schedule.id,
+                      "memo",
+                      e.target.value,
+                    )
+                  }
+                />
+              </div>
+            ))}
+            {(!formData.schedules || formData.schedules.length === 0) && (
+              <p className="text-center py-4 text-sm text-neutral-400 italic">
+                추가된 일정이 없습니다.
+              </p>
+            )}
+          </div>
+        </section>
+      )}
 
     </fieldset>
   );

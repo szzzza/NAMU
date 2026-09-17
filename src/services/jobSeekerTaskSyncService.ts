@@ -205,6 +205,13 @@ export function getSharedJobSeekerTaskFields(
     sharedTaskUpdates.customerPhotoUrl = seekerData.photoUrl;
   }
 
+  // Major schedules (주요 일정)
+  if (seekerData.schedules !== undefined) {
+    sharedTaskUpdates.schedules = seekerData.schedules;
+  } else if (existingTaskData?.schedules !== undefined) {
+    sharedTaskUpdates.schedules = existingTaskData.schedules;
+  }
+
   return removeUndefinedDeep(sharedTaskUpdates);
 }
 
@@ -386,6 +393,11 @@ export function extractCommonFieldsFromTask(
   }
   if (taskJobSearchInfo.consent !== undefined) {
     commonUpdates.consent = taskJobSearchInfo.consent;
+  }
+
+  // Major schedules (주요 일정)
+  if (taskData.schedules !== undefined) {
+    commonUpdates.schedules = taskData.schedules;
   }
 
   // Keep full jobSearchInfo object synchronized as well
@@ -658,6 +670,7 @@ export async function syncJobSeekerStatusToTasks(
           assignedStaffId: seekerData.assignedStaffId || '',
           assignedStaffName: seekerData.assignedStaffName || '',
           description: [`- 구직 연계 업무 자동 생성 (${todayStr})`, `- 성명: ${seekerData.name || ''}`],
+          schedules: seekerData.schedules || [],
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
           isDeleted: false,

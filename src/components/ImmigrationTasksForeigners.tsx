@@ -5,7 +5,7 @@ import { cn, parseDate, formatDate, formatPhoneNumber, formatRegistrationNumber,
 import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, deleteDoc, runTransaction, onSnapshot } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import SearchableSelect from './SearchableSelect';
-import { Customer, JobSearchInfo } from '../types';
+import { Customer, JobSearchInfo, TaskSchedule } from '../types';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import DaumPostcodeEmbed from 'react-daum-postcode';
 import { format } from 'date-fns';
@@ -26,7 +26,7 @@ import {
   getMatchedTaskStatus, 
   normalizeTaskStatus 
 } from '../services/jobSeekerStatusMappingService';
-import { syncJobSeekerStatusToTasks } from '../services/jobSeekerTaskSyncService';
+import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks } from '../services/jobSeekerTaskSyncService';
 import ForeignJobSeekerFormFields from './ForeignJobSeekerFormFields';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
 import DocumentViewerModal from './DocumentViewerModal';
@@ -440,6 +440,9 @@ export default function ImmigrationTasksForeigners() {
     balanceDate: '',
     isBalancePaid: false,
     itemizedFees: [] as { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE'; paymentMethod?: string; memo?: string; }[],
+
+    // 주요 일정
+    schedules: [] as TaskSchedule[],
   };
 
   type PostcodeTarget =
@@ -1130,7 +1133,7 @@ export default function ImmigrationTasksForeigners() {
       topikLevel: topik || prev.topikLevel,
       kiipLevel: kiip || prev.kiipLevel,
       koreanEvaluation: kEval || prev.koreanEvaluation,
-      reasonForLeaving: rawOcrData.specialNotes || prev.reasonForLeaving,
+      reasonForLeaving: prev.reasonForLeaving,
       experience: experiences.length > 0 ? experiences : prev.experience,
 
       // 직전 근무처 (1)
@@ -2012,6 +2015,7 @@ export default function ImmigrationTasksForeigners() {
         prevWorkplace2Salary: firstPrev.salary || '',
         prevWorkplace2Address: firstPrev.address || '',
         prevWorkplace2DetailAddress: firstPrev.detailAddress || '',
+        schedules: formData.schedules || [],
         ...(createdTaskId ? {
           taskId: createdTaskId,
           taskSerialNumber: createdTaskSerial,
@@ -2047,6 +2051,18 @@ export default function ImmigrationTasksForeigners() {
         });
       } catch (syncErr) {
         console.error('Cross-entity synchronization failed:', syncErr);
+      }
+
+      try {
+        await syncJobSeekerToTasks(savedSeekerId, {
+          ...dataToSave,
+          id: savedSeekerId,
+          customerId: finalCustomerId,
+          managementNo: finalManagementNo,
+          taskId: currentTaskId,
+        });
+      } catch (syncTaskErr) {
+        console.warn('syncJobSeekerToTasks failed:', syncTaskErr);
       }
 
       // 4.6 구직자 상태 변경 사항을 연계 업무 상태에 동기화
@@ -2590,6 +2606,9 @@ export default function ImmigrationTasksForeigners() {
                 const finalBalance = (linkedTask?.balance !== undefined && linkedTask.balance !== null) ? linkedTask.balance : (seeker.balance ?? 0);
                 const finalBalanceDate = (linkedTask?.balanceDate !== undefined) ? linkedTask.balanceDate : (seeker.balanceDate || '');
                 const finalItemizedFees = (linkedTask?.itemizedFees && linkedTask.itemizedFees.length > 0) ? linkedTask.itemizedFees : (seeker.itemizedFees || []);
+                const finalSchedules = (linkedTask?.schedules && linkedTask.schedules.length > 0)
+                  ? linkedTask.schedules
+                  : (seeker.schedules || []);
 
                 const loadedAccounts = (seeker.accounts && seeker.accounts.length > 0)
                   ? seeker.accounts
@@ -2612,6 +2631,7 @@ export default function ImmigrationTasksForeigners() {
                   balanceDate: finalBalanceDate,
                   isBalancePaid: !!finalBalanceDate,
                   itemizedFees: finalItemizedFees,
+                  schedules: finalSchedules,
                   contact: formatPhoneNumber(seeker.contact || ''),
                   currentWorkplaceContact: formatPhoneNumber(seeker.currentWorkplaceContact || ''),
                   prevWorkplaces: loadedPrevWorkplaces,
