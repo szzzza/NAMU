@@ -269,10 +269,11 @@ export default function ImmigrationTasksForeigners() {
   const [seekerTypeItems, setSeekerTypeItems] = useState<JobSeekerTypeItem[]>([]);
 
   const currentStatusOptions = React.useMemo(() => {
-    if (seekerTypeItems.length > 0) {
-      return seekerTypeItems.map(t => t.name);
-    }
-    return JOB_SEEKER_STATUS_OPTIONS as readonly string[];
+    const rawList = seekerTypeItems.length > 0
+      ? seekerTypeItems.map(t => t.name)
+      : (JOB_SEEKER_STATUS_OPTIONS as readonly string[]);
+    const filtered = rawList.filter(name => name && name.trim() && name.trim() !== '전체');
+    return Array.from(new Set(filtered.map(name => name.trim())));
   }, [seekerTypeItems]);
 
   const currentStatusTabs = React.useMemo(() => {
@@ -1359,8 +1360,11 @@ export default function ImmigrationTasksForeigners() {
           if (linkedTask) {
             const expectedStatus = getMatchedTaskStatus(sStatus, config.mappings, config.taskStatuses, linkedTask.status);
             const currentNorm = normalizeTaskStatus(linkedTask.status);
-            if (expectedStatus && currentNorm !== expectedStatus) {
-              console.log(`[Auto-Reconcile] Seeker "${s.name}" (${sStatus}) -> updating task "${linkedTask.id}" (${currentNorm} -> ${expectedStatus})`);
+            const shouldReconcile = expectedStatus
+              ? (currentNorm !== expectedStatus)
+              : (currentNorm === 'completion');
+            if (shouldReconcile) {
+              console.log(`[Auto-Reconcile] Seeker "${s.name}" (${sStatus}) -> updating task "${linkedTask.id}" (${currentNorm} -> ${expectedStatus || 'consultation'})`);
               await syncJobSeekerStatusToTasks(s, sStatus);
             }
           }
@@ -2506,12 +2510,12 @@ export default function ImmigrationTasksForeigners() {
 
       {/* 2. 탭별 (구직자 목록 탭) */}
       <div className="flex items-center gap-1.5 overflow-x-auto p-1.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl shadow-xs no-scrollbar">
-        {currentStatusTabs.map((tab) => {
+        {currentStatusTabs.map((tab, tabIdx) => {
           const isActive = activeStatusTab === tab;
           const count = statusCounts[tab] || 0;
           return (
             <button
-              key={tab}
+              key={`tab-${tab}-${tabIdx}`}
               type="button"
               onClick={() => setActiveStatusTab(tab)}
               className={cn(
@@ -2606,7 +2610,7 @@ export default function ImmigrationTasksForeigners() {
                 const finalBalance = (linkedTask?.balance !== undefined && linkedTask.balance !== null) ? linkedTask.balance : (seeker.balance ?? 0);
                 const finalBalanceDate = (linkedTask?.balanceDate !== undefined) ? linkedTask.balanceDate : (seeker.balanceDate || '');
                 const finalItemizedFees = (linkedTask?.itemizedFees && linkedTask.itemizedFees.length > 0) ? linkedTask.itemizedFees : (seeker.itemizedFees || []);
-                const finalSchedules = (linkedTask?.schedules && linkedTask.schedules.length > 0)
+                const finalSchedules = (linkedTask?.schedules !== undefined)
                   ? linkedTask.schedules
                   : (seeker.schedules || []);
 
@@ -2865,8 +2869,8 @@ export default function ImmigrationTasksForeigners() {
                     )}
                     title="구직자 상태 변경 (연계 업무 상태 자동 동기화)"
                   >
-                    {currentStatusOptions.map(opt => (
-                      <option key={opt} value={opt} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
+                    {currentStatusOptions.map((opt, optIdx) => (
+                      <option key={`status-opt-${opt}-${optIdx}`} value={opt} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
                         {opt}
                       </option>
                     ))}

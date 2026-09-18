@@ -6039,8 +6039,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               onChange={(e) => setFilterType(e.target.value)}
             >
               <option value="all">전체 유형</option>
-              {TASK_TYPES.map((t) => (
-                <option key={t} value={t}>
+              {TASK_TYPES.map((t, tIdx) => (
+                <option key={`filter-type-${t}-${tIdx}`} value={t}>
                   {t}
                 </option>
               ))}
@@ -6057,8 +6057,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               onChange={(e) => setFilterStatus(e.target.value)}
             >
               <option value="all">전체 상태</option>
-              {STATUS_STEPS.map((s) => (
-                <option key={s} value={s}>
+              {STATUS_STEPS.map((s, sIdx) => (
+                <option key={`filter-status-${s}-${sIdx}`} value={s}>
                   {STATUS_LABELS[s]}
                 </option>
               ))}
@@ -6223,7 +6223,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   <div className="flex justify-between text-[10px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
                     {STATUS_STEPS.map((step, i) => (
                       <span
-                        key={step}
+                        key={`prog-step-${step}-${i}`}
                         className={cn(
                           STATUS_STEPS.indexOf(normalizeTaskStatus(task.status)) >= i
                             ? "text-blue-600 dark:text-blue-400"
@@ -6703,9 +6703,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               동일한 이름과 생년월일을 가진 고객이 {customerCandidates.length}명 검색되었습니다. 대상을 선택해 주세요:
                             </p>
                             <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
-                              {customerCandidates.map((cand) => (
+                              {customerCandidates.map((cand, candIdx) => (
                                 <button
-                                  key={cand.id}
+                                  key={cand.id ? `cand-${cand.id}-${candIdx}` : `cand-${candIdx}`}
                                   type="button"
                                   onClick={() => handleSelectCandidate(cand)}
                                   className="w-full flex items-center justify-between p-2.5 text-left text-xs rounded-xl bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-900/60 dark:hover:bg-neutral-900 border border-neutral-100 dark:border-neutral-800 transition-colors"
@@ -7900,8 +7900,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               })
                             }
                           >
-                            {STATUS_STEPS.map((s) => (
-                              <option key={s} value={s}>
+                            {STATUS_STEPS.map((s, sIdx) => (
+                              <option key={`form-status-${s}-${sIdx}`} value={s}>
                                 {STATUS_LABELS[s]}
                               </option>
                             ))}
@@ -8016,8 +8016,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               })
                             }
                           >
-                            {staff.map((s) => (
-                              <option key={s.uid} value={s.uid}>
+                            {staff.map((s, sIdx) => (
+                              <option key={`staff-${s.uid || sIdx}-${sIdx}`} value={s.uid}>
                                 {s.displayName}
                               </option>
                             ))}
@@ -8041,8 +8041,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   <option value="">이관할 직원 선택</option>
                                   {staff
                                     .filter((s) => s.uid !== profile.uid)
-                                    .map((s) => (
-                                      <option key={s.uid} value={s.uid}>
+                                    .map((s, sIdx) => (
+                                      <option key={`trans-staff-${s.uid || sIdx}-${sIdx}`} value={s.uid}>
                                         {s.displayName}
                                       </option>
                                     ))}
@@ -8113,8 +8113,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               });
                             }}
                           >
-                            {TASK_TYPES.map((type) => (
-                              <option key={type} value={type}>
+                            {TASK_TYPES.map((type, tIdx) => (
+                              <option key={`form-type-${type}-${tIdx}`} value={type}>
                                 {type}
                               </option>
                             ))}
@@ -8520,8 +8520,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       });
                                     }}
                                   >
-                                    {TASK_TYPES.map((type) => (
-                                      <option key={type} value={type}>
+                                    {TASK_TYPES.map((type, tIdx) => (
+                                      <option key={`subtask-type-${type}-${tIdx}`} value={type}>
                                         {type}
                                       </option>
                                     ))}
@@ -9709,8 +9709,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               }
                             >
                               {Object.entries(SCHEDULE_TYPES).map(
-                                ([val, label]) => (
-                                  <option key={val} value={val}>
+                                ([val, label], sIdx) => (
+                                  <option key={`sched-type-${val}-${sIdx}`} value={val}>
                                     {label}
                                   </option>
                                 ),
@@ -10322,7 +10322,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         
                       return (
                         <div
-                          key={doc.id}
+                          key={doc.id ? `doc-hist-${doc.id}-${idx}` : `doc-hist-${idx}`}
                           className={`p-4 border rounded-xl transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
                             isCurrent
                               ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50/10"

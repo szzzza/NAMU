@@ -283,7 +283,7 @@ export default function ImmigrationTaskGuide({
           {item.text
             .split(/\\n|\n/)
             .map((line: string, i: number, arr: string[]) => (
-              <React.Fragment key={i}>
+              <React.Fragment key={item.id ? `ln-${item.id}-${i}` : `ln-${i}`}>
                 {line}
                 {i < arr.length - 1 && <br />}
               </React.Fragment>
@@ -338,7 +338,7 @@ export default function ImmigrationTaskGuide({
                     const sortedRequirements = buildHierarchy(reqs || []);
                     return (
                       <>
-                        {sortedRequirements.map((req: any) => {
+                        {sortedRequirements.map((req: any, rIdx: number) => {
                           if (!req.isMandatory) return null;
                           if (!checkVisibility(req.requiredIfGroupId, activeGroupIds)) return null;
 
@@ -354,7 +354,7 @@ export default function ImmigrationTaskGuide({
                             const isExpanded = isAccordion ? (expandedReqGroups.has(req.groupId) || !isGroupChecked) : true;
                             return (
                               <li
-                                key={req.groupId}
+                                key={req.groupId ? `m-grp-req-${req.groupId}-${rIdx}` : `m-grp-req-${rIdx}`}
                                 className={cn(
                                   "p-2 rounded-lg border space-y-1.5",
                                   req.groupId?.startsWith("+")
@@ -380,9 +380,9 @@ export default function ImmigrationTaskGuide({
                                   )}
                                 </div>
                                 <div className="space-y-1.5">
-                                  {groupItems.filter(item => isExpanded || checkedReqIds.includes(item.id)).map((groupReq) => (
+                                  {groupItems.filter(item => isExpanded || checkedReqIds.includes(item.id)).map((groupReq, gIdx) => (
                                     <div
-                                      key={groupReq.id}
+                                      key={groupReq.id ? `m-greq-${groupReq.id}-${gIdx}` : `m-greq-${gIdx}`}
                                       className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
                                     >
                                       <input
@@ -408,7 +408,7 @@ export default function ImmigrationTaskGuide({
                               const pathText = getRequirementPath(req.requiredIfGroupId);
                               return (
                                 <li
-                                  key={req.id}
+                                  key={req.id ? `m-hdr-${req.id}-${rIdx}` : `m-hdr-${rIdx}`}
                                   className="w-full pt-4 pb-1.5 mt-3 border-b border-neutral-200/60 dark:border-neutral-800/60 list-none"
                                 >
                                   <div className="flex flex-col gap-0.5">
@@ -427,7 +427,7 @@ export default function ImmigrationTaskGuide({
                             }
                             return (
                               <li
-                                key={req.id}
+                                key={req.id ? `m-req-${req.id}-${rIdx}` : `m-req-${rIdx}`}
                                 className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
                               >
                                 <input
@@ -465,7 +465,7 @@ export default function ImmigrationTaskGuide({
                     const sortedRequirements = buildHierarchy(reqs || []);
                     return (
                       <>
-                        {sortedRequirements.map((req: any) => {
+                        {sortedRequirements.map((req: any, rIdx: number) => {
                           if (req.isMandatory) return null;
                           if (!checkVisibility(req.requiredIfGroupId, activeGroupIds)) return null;
 
@@ -481,7 +481,7 @@ export default function ImmigrationTaskGuide({
                             const isExpanded = isAccordion ? (expandedReqGroups.has(req.groupId) || !isGroupChecked) : true;
                             return (
                               <li
-                                key={req.groupId}
+                                key={req.groupId ? `o-grp-req-${req.groupId}-${rIdx}` : `o-grp-req-${rIdx}`}
                                 className={cn(
                                   "p-2 rounded-lg border space-y-1.5",
                                   req.groupId?.startsWith("+")
@@ -507,9 +507,9 @@ export default function ImmigrationTaskGuide({
                                   )}
                                 </div>
                                 <div className="space-y-1.5">
-                                  {groupItems.filter(item => isExpanded || checkedReqIds.includes(item.id)).map((groupReq) => (
+                                  {groupItems.filter(item => isExpanded || checkedReqIds.includes(item.id)).map((groupReq, gIdx) => (
                                     <div
-                                      key={groupReq.id}
+                                      key={groupReq.id ? `o-greq-${groupReq.id}-${gIdx}` : `o-greq-${gIdx}`}
                                       className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
                                     >
                                       <input
@@ -534,7 +534,7 @@ export default function ImmigrationTaskGuide({
                               const pathText = getRequirementPath(req.requiredIfGroupId);
                               return (
                                 <li
-                                  key={req.id}
+                                  key={req.id ? `o-hdr-${req.id}-${rIdx}` : `o-hdr-${rIdx}`}
                                   className="w-full pt-4 pb-1.5 mt-3 border-b border-neutral-200/60 dark:border-neutral-800/60 list-none"
                                 >
                                   <div className="flex flex-col gap-0.5">
@@ -553,7 +553,7 @@ export default function ImmigrationTaskGuide({
                             }
                             return (
                               <li
-                                key={req.id}
+                                key={req.id ? `o-req-${req.id}-${rIdx}` : `o-req-${rIdx}`}
                                 className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
                               >
                                 <input
@@ -703,7 +703,7 @@ export default function ImmigrationTaskGuide({
                     const sortedDocsList = buildHierarchy(docs || []);
                     return (
                       <>
-                        {sortedDocsList.map((docItem: any) => {
+                        {sortedDocsList.map((docItem: any, dIdx: number) => {
                           if (docItem.isMandatory) return null;
 
                           if (docItem.groupId) {
@@ -718,7 +718,7 @@ export default function ImmigrationTaskGuide({
                             const isExpanded = isAccordion ? (expandedReqGroups.has(docItem.groupId) || !isGroupChecked) : true;
                             return (
                               <li
-                                key={docItem.groupId}
+                                key={docItem.groupId ? `o-grp-doc-${docItem.groupId}-${dIdx}` : `o-grp-doc-${dIdx}`}
                                 className={cn(
                                   "p-2 rounded-lg border space-y-1.5",
                                   docItem.groupId?.startsWith("+")
@@ -744,9 +744,9 @@ export default function ImmigrationTaskGuide({
                                   )}
                                 </div>
                                 <div className="space-y-1.5">
-                                  {groupItems.filter(item => isExpanded || checkedDocIds.includes(item.id)).map((groupDoc) => (
+                                  {groupItems.filter(item => isExpanded || checkedDocIds.includes(item.id)).map((groupDoc, gIdx) => (
                                     <div
-                                      key={groupDoc.id}
+                                      key={groupDoc.id ? `o-gdoc-${groupDoc.id}-${gIdx}` : `o-gdoc-${gIdx}`}
                                       className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
                                     >
                                       <input
@@ -769,7 +769,7 @@ export default function ImmigrationTaskGuide({
                           } else {
                             return (
                               <li
-                                key={docItem.id}
+                                key={docItem.id ? `o-doc-${docItem.id}-${dIdx}` : `o-doc-${dIdx}`}
                                 className="flex items-center gap-2.5 text-xs text-neutral-600 dark:text-neutral-400"
                               >
                                 <input

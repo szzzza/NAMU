@@ -450,13 +450,13 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
                   />
                 </div>
                 <div className="flex-1 overflow-y-auto space-y-2 pr-2">
-                  {filteredCustomersForSearch.map(c => (
-                    <div key={c.id} className="p-4 bg-neutral-50 dark:bg-neutral-800 rounded-2xl space-y-2">
+                  {filteredCustomersForSearch.map((c, cIdx) => (
+                    <div key={c.id ? `c-${c.id}-${cIdx}` : `c-${cIdx}`} className="p-4 bg-neutral-50 dark:bg-neutral-800 rounded-2xl space-y-2">
                       <div className="font-bold dark:text-white">{c.name} ({c.contact})</div>
                       <div className="space-y-1">
-                        {tasks.filter(t => t.customerName === c.name && !t.isDeleted && t.status !== 'consultation').map(t => (
+                        {tasks.filter(t => t.customerName === c.name && !t.isDeleted && t.status !== 'consultation').map((t, tIdx) => (
                           <button
-                            key={t.id}
+                            key={t.id ? `t-${t.id}-${tIdx}` : `t-${tIdx}`}
                             type="button"
                             onClick={() => handleTaskSelect(t)}
                             className="w-full text-left p-3 bg-white dark:bg-neutral-900 border border-neutral-100 dark:border-neutral-700 rounded-xl text-sm hover:border-blue-500 transition-all flex justify-between items-center group"

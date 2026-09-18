@@ -133,9 +133,9 @@ export default function TaskTransferList({ profile, onTaskClick }: TaskTransferL
 
       <div className="grid grid-cols-1 gap-4">
         {requests.length > 0 ? (
-          requests.map(request => (
+          requests.map((request, rIdx) => (
             <motion.div 
-              key={request.id}
+              key={request.id ? `req-${request.id}-${rIdx}` : `req-${rIdx}`}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               onClick={() => onTaskClick?.(request.taskId)}

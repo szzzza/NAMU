@@ -6071,9 +6071,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-50 dark:divide-neutral-800">
-                {sortedUsers.map((user) => (
+                {sortedUsers.map((user, uIdx) => (
                   <tr
-                    key={user.uid}
+                    key={user.uid ? `usr-${user.uid}-${uIdx}` : `usr-${uIdx}`}
                     className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 transition-colors group"
                   >
                     <td className="py-4 px-4">
@@ -6175,9 +6175,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           </div>
 
           <div className="space-y-4">
-            {messages.map((msg) => (
+            {messages.map((msg, mIdx) => (
               <div
-                key={msg.id}
+                key={msg.id ? `msg-${msg.id}-${mIdx}` : `msg-${mIdx}`}
                 className="p-4 bg-neutral-50 dark:bg-neutral-800 rounded-2xl border border-neutral-100 dark:border-neutral-700"
               >
                 <div className="flex items-center justify-between mb-2">
@@ -6248,7 +6248,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
           <div className="space-y-4">
             {["출입국(VISA)", "인허가", "기업인증", "토지보상", "기타"].map(
-              (category) => {
+              (category, catIdx) => {
                 let categoryTemplates = allTemplatesList.filter((t) => {
                   if (category === "출입국(VISA)") {
                     return t.category === category || !t.category;
@@ -6283,7 +6283,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                 const isExpanded = expandedSections[`template_${category}`];
                 return (
                   <div
-                    key={category}
+                    key={`tmpl-cat-${category}-${catIdx}`}
                     className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden"
                   >
                     <button
@@ -6628,7 +6628,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                       {dashboardSettings.hikoreaShortcuts.map(
                         (shortcut: any, index: number) => (
                           <div
-                            key={shortcut.id}
+                            key={shortcut.id ? `hk-sc-${shortcut.id}-${index}` : `hk-sc-${index}`}
                             draggable
                             onDragStart={(e) => handleDragStart(e, index)}
                             onDragOver={(e) => handleDragOver(e, index)}
@@ -6713,9 +6713,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       {activeTab === "visa" && (
         <div className="space-y-6">
           {["출입국(VISA)", "인허가", "기업인증", "토지보상", "기타"].map(
-            (mainCategory) => (
+            (mainCategory, mIdx) => (
               <div
-                key={mainCategory}
+                key={`main-cat-${mainCategory}-${mIdx}`}
                 className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden"
               >
                 <button
@@ -6829,9 +6829,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-neutral-50 dark:divide-neutral-800">
-                                    {visaTypes.map((visa) => (
+                                    {visaTypes.map((visa, vIdx) => (
                                       <tr
-                                        key={visa.id}
+                                        key={visa.id ? `visa-${visa.id}-${vIdx}` : `visa-${vIdx}`}
                                         className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 transition-colors group"
                                       >
                                         <td className="py-5 px-4 whitespace-nowrap text-center">
@@ -6992,9 +6992,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                     </tr>
                                   </thead>
                                   <tbody className="divide-y divide-neutral-50 dark:divide-neutral-800">
-                                    {nationalities.map((nationality) => (
+                                    {nationalities.map((nationality, nIdx) => (
                                       <tr
-                                        key={nationality.id}
+                                        key={nationality.id ? `nat-all-${nationality.id}-${nIdx}` : `nat-all-${nIdx}`}
                                         className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 transition-colors group"
                                       >
                                         <td className="py-5 px-4 text-sm font-medium dark:text-white whitespace-nowrap">
@@ -7152,9 +7152,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                   <tbody className="divide-y divide-neutral-200 dark:divide-neutral-800">
                                     {nationalities
                                       .filter((n) => n.isHighRisk)
-                                      .map((nationality) => (
+                                      .map((nationality, nIdx) => (
                                         <tr
-                                          key={nationality.id}
+                                          key={nationality.id ? `nat-hr-${nationality.id}-${nIdx}` : `nat-hr-${nIdx}`}
                                           className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 transition-colors"
                                         >
                                           <td className="py-4 px-4 font-bold text-neutral-900 dark:text-white min-w-[150px]">
@@ -7311,9 +7311,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                   <tbody className="divide-y divide-neutral-200 dark:divide-neutral-800">
                                     {nationalities
                                       .filter((n) => n.isTuberculosisRisk)
-                                      .map((nationality) => (
+                                      .map((nationality, nIdx) => (
                                         <tr
-                                          key={nationality.id}
+                                          key={nationality.id ? `nat-tb-${nationality.id}-${nIdx}` : `nat-tb-${nIdx}`}
                                           className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 transition-colors"
                                         >
                                           <td className="py-4 px-4 font-bold text-neutral-900 dark:text-white min-w-[150px]">
@@ -7461,9 +7461,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                   <tbody className="divide-y divide-neutral-200 dark:divide-neutral-800">
                                     {nationalities
                                       .filter((n) => n.isApostille)
-                                      .map((nationality) => (
+                                      .map((nationality, nIdx) => (
                                         <tr
-                                          key={nationality.id}
+                                          key={nationality.id ? `nat-apo-${nationality.id}-${nIdx}` : `nat-apo-${nIdx}`}
                                           className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 transition-colors"
                                         >
                                           <td className="py-4 px-4 font-bold text-neutral-900 dark:text-white min-w-[150px]">
@@ -7840,7 +7840,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                   ),
                                 )
                                   .sort()
-                                  .map((category: string) => {
+                                  .map((category: string, catIdx: number) => {
                                     const allTaskContents = Array.from(
                                       new Set(
                                         taskChecklists
@@ -7871,7 +7871,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
                                     return (
                                       <div
-                                        key={category}
+                                        key={`chk-cat-${category}-${catIdx}`}
                                         className="border border-neutral-200 dark:border-neutral-700 rounded-2xl overflow-hidden"
                                       >
                                         <button
@@ -7932,9 +7932,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                               >
                                                 {sortedTaskContents
                                                   .filter(Boolean)
-                                                  .map((taskContent) => (
+                                                  .map((taskContent, tcIdx) => (
                                                     <SortableTaskContentItem
-                                                      key={`${category}-${taskContent}`}
+                                                      key={`${category}-${taskContent}-${tcIdx}`}
                                                       taskContent={taskContent}
                                                       category={category}
                                                       taskChecklists={
@@ -8399,9 +8399,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                   </label>
                   <div className="flex gap-2">
                     {(["admin", "manager", "employee"] as UserRole[]).map(
-                      (role) => (
+                      (role, rIdx) => (
                         <button
-                          key={role}
+                          key={`role-btn-${role}-${rIdx}`}
                           type="button"
                           onClick={() =>
                             setFormData({
@@ -8489,9 +8489,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                     권한 (역할)
                   </label>
                   <div className="flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl">
-                    {["admin", "manager", "employee"].map((role) => (
+                    {["admin", "manager", "employee"].map((role, rIdx) => (
                       <button
-                        key={role}
+                        key={`role-set-btn-${role}-${rIdx}`}
                         type="button"
                         onClick={() =>
                           setSelectedRoleSetting(
@@ -8624,8 +8624,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           { id: "notification-settings", label: "알림 설정" },
                         ],
                       },
-                    ].map((menu) => (
-                      <div key={menu.id} className="space-y-1">
+                    ].map((menu, mIdx) => (
+                      <div key={`menu-perm-${menu.id}-${mIdx}`} className="space-y-1">
                         <label className="flex items-center gap-2 p-2 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg cursor-pointer">
                           <input
                             type="checkbox"
@@ -8658,9 +8658,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                         </label>
                         {menu.subItems && (
                           <div className="pl-6 flex flex-col gap-1">
-                            {menu.subItems.map((sub) => (
+                            {menu.subItems.map((sub, sIdx) => (
                               <label
-                                key={sub.id}
+                                key={`sub-perm-${sub.id}-${sIdx}`}
                                 className="flex items-center gap-2 p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg cursor-pointer"
                               >
                                 <input
@@ -8711,8 +8711,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                       { id: "completedTasks", label: "월간 완료 업무" },
                       { id: "revenue", label: "월간 총 수임료" },
                       { id: "expectedSalary", label: "예상 급여액" }
-                    ].map((card) => (
-                      <label key={card.id} className="flex items-center gap-2 p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg cursor-pointer">
+                    ].map((card, cIdx) => (
+                      <label key={`card-perm-${card.id}-${cIdx}`} className="flex items-center gap-2 p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg cursor-pointer">
                         <input
                           type="checkbox"
                           checked={roleSettingsFormData.dashboardCards?.[card.id] ?? false}
@@ -9306,14 +9306,14 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           label: "4. 작성용 PDF",
                           accept: ".pdf",
                         },
-                      ].map((cat) => {
+                      ].map((cat, cIdx) => {
                         const fileForCat = templateFormData.files.find(
                           (f) => f.fileCategory === cat.id,
                         );
 
                         return (
                           <div
-                            key={cat.id}
+                            key={`file-cat-${cat.id}-${cIdx}`}
                             className="border border-neutral-200 dark:border-neutral-700 rounded-xl p-4"
                           >
                             <div className="flex justify-between items-start mb-3">
@@ -9684,9 +9684,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                         다음 행들은 MRZ 코드 형식 오류가 있어서, 국적명은 저장하고 MRZ 코드는 수동 보정을 위해 공란 처리했습니다. 추후 확인 후 추가해 주세요.
                       </p>
                       <div className="flex flex-wrap gap-1.5 pt-1 max-h-[80px] overflow-y-auto">
-                        {importResult.manualCorrectionRows.map((rowNum) => (
+                        {importResult.manualCorrectionRows.map((rowNum, rIdx) => (
                           <span
-                            key={rowNum}
+                            key={`mcr-row-${rowNum}-${rIdx}`}
                             className="bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 px-2 py-0.5 rounded-lg text-xs font-mono font-bold border border-amber-200 dark:border-amber-900/50"
                           >
                             행 {rowNum}
@@ -9704,7 +9704,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                       </div>
                       <div className="divide-y divide-red-100/50 dark:divide-red-950/30">
                         {importResult.failures.map((fail, i) => (
-                          <div key={i} className="py-2 text-[11px] text-neutral-600 dark:text-neutral-400">
+                          <div key={`fail-row-${fail.rowNumber || i}-${i}`} className="py-2 text-[11px] text-neutral-600 dark:text-neutral-400">
                             <span className="font-bold text-red-600 mr-2">행 {fail.rowNumber}:</span>
                             {fail.error}
                           </div>
@@ -9841,8 +9841,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               if (previewFilter === "all") return true;
                               return row.status === previewFilter;
                             })
-                            .map((row) => (
-                              <tr key={row.rowNumber} className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 transition-colors">
+                            .map((row, rIdx) => (
+                              <tr key={row.rowNumber ? `prev-row-${row.rowNumber}-${rIdx}` : `prev-row-${rIdx}`} className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 transition-colors">
                                 <td className="py-3 px-4 text-neutral-500 font-medium">{row.rowNumber}</td>
                                 <td className="py-3 px-4 font-bold dark:text-white">
                                   {row.name || <span className="text-red-500 font-bold bg-red-100 dark:bg-red-900/30 px-1.5 py-0.5 rounded">비어 있음</span>}
@@ -9998,8 +9998,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">선택하세요</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-code-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10020,8 +10020,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">선택하세요</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-cat-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10044,8 +10044,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">선택하세요 (기본: 장기)</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-stay-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10066,8 +10066,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">선택하세요</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-name-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10088,8 +10088,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">선택하세요</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-period-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10111,8 +10111,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             }
                           >
                             <option value="">선택하세요</option>
-                            {importColumns.map((col) => (
-                              <option key={col} value={col}>
+                            {importColumns.map((col, idx) => (
+                              <option key={`import-col-desc-${idx}-${col}`} value={col}>
                                 {col}
                               </option>
                             ))}
@@ -10138,8 +10138,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             }
                           >
                             <option value="">선택하세요</option>
-                            {importColumns.map((col) => (
-                              <option key={col} value={col}>
+                            {importColumns.map((col, idx) => (
+                              <option key={`import-col-natname-${idx}-${col}`} value={col}>
                                 {col}
                               </option>
                             ))}
@@ -10160,8 +10160,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             }
                           >
                             <option value="">매핑 안 함</option>
-                            {importColumns.map((col) => (
-                              <option key={col} value={col}>
+                            {importColumns.map((col, idx) => (
+                              <option key={`import-col-nateng-${idx}-${col}`} value={col}>
                                 {col}
                               </option>
                             ))}
@@ -10182,8 +10182,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             }
                           >
                             <option value="">매핑 안 함</option>
-                            {importColumns.map((col) => (
-                              <option key={col} value={col}>
+                            {importColumns.map((col, idx) => (
+                              <option key={`import-col-natmrz-${idx}-${col}`} value={col}>
                                 {col}
                               </option>
                             ))}
@@ -10214,8 +10214,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           }
                         >
                           <option value="">선택하세요</option>
-                          {importColumns.map((col) => (
-                            <option key={col} value={col}>
+                          {importColumns.map((col, idx) => (
+                            <option key={`import-col-visacontent-${idx}-${col}`} value={col}>
                               {col}
                             </option>
                           ))}
@@ -10241,8 +10241,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">매핑 안 함</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-checktask-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10263,8 +10263,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">매핑 안 함</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-checkvisa-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10287,8 +10287,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">매핑 안 함</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-checkcat-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10309,8 +10309,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">매핑 안 함</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-checkfee-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10333,8 +10333,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">매핑 안 함</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-checkreq-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10355,8 +10355,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               }
                             >
                               <option value="">매핑 안 함</option>
-                              {importColumns.map((col) => (
-                                <option key={col} value={col}>
+                              {importColumns.map((col, idx) => (
+                                <option key={`import-col-checkdoc-${idx}-${col}`} value={col}>
                                   {col}
                                 </option>
                               ))}
@@ -10378,8 +10378,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             }
                           >
                             <option value="">매핑 안 함</option>
-                            {importColumns.map((col) => (
-                              <option key={col} value={col}>
+                            {importColumns.map((col, idx) => (
+                              <option key={`import-col-checkext-${idx}-${col}`} value={col}>
                                 {col}
                               </option>
                             ))}
@@ -11341,12 +11341,12 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             className="w-full text-xs font-semibold bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg p-2 focus:ring-2 focus:ring-blue-500 outline-none text-neutral-800 dark:text-neutral-100 cursor-pointer"
                           >
                             <option value="all">전체보기</option>
-                            {sortRequirementsTree(reqsArrayGlobal).map((req) => {
+                            {sortRequirementsTree(reqsArrayGlobal).map((req, rIdx) => {
                               const parent = normalizeGroupIdPath(req.requiredIfGroupId || "");
                               const depth = parent ? parent.split("@")[0].split("&").filter(Boolean).length : 0;
                               const indent = "\u00A0\u00A0\u00A0\u00A0".repeat(depth);
                               return (
-                                <option key={req.id} value={req.id}>
+                                <option key={req.id ? `req-opt-${req.id}-${rIdx}` : `req-opt-${rIdx}`} value={req.id}>
                                   {indent}{req.isHeader ? "📁 [구분] " : "📄 "}{req.text}
                                 </option>
                               );

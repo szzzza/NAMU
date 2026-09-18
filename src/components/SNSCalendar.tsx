@@ -241,7 +241,7 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
         <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden">
           <div className="grid grid-cols-7 border-b border-neutral-100 dark:border-neutral-800">
             {['일', '월', '화', '수', '목', '금', '토'].map((day, i) => (
-              <div key={day} className={cn(
+              <div key={`day-hdr-${day}-${i}`} className={cn(
                 "py-4 text-center text-xs font-bold uppercase tracking-widest",
                 i === 0 ? "text-red-500" : i === 6 ? "text-blue-500" : "text-neutral-400 dark:text-neutral-500"
               )}>
@@ -266,7 +266,7 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
 
               return (
                 <div 
-                  key={day.toString()} 
+                  key={`cal-day-${day.toISOString()}-${i}`} 
                   className={cn(
                     "min-h-[140px] p-2 border-r border-b border-neutral-50 dark:border-neutral-800/50 transition-colors hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 group cursor-pointer",
                     !isCurrentMonth && "bg-neutral-50/30 dark:bg-neutral-900/30 opacity-40"
@@ -282,11 +282,11 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
                     </span>
                   </div>
                   <div className="space-y-1">
-                    {dayPosts.map(post => {
+                    {dayPosts.map((post, pIdx) => {
                       const Icon = CHANNEL_ICONS[post.channel];
                       return (
                         <div 
-                          key={post.id}
+                          key={post.id ? `p-${post.id}-${pIdx}` : `p-${pIdx}`}
                           onClick={(e) => { e.stopPropagation(); handleOpenModal(post); }}
                           className={cn(
                             "p-1.5 rounded-lg border text-[10px] font-bold truncate flex items-center gap-1 transition-all hover:scale-105 active:scale-95",
@@ -339,10 +339,10 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
               } catch (e) {
                 return false;
               }
-            }).map((post) => {
+            }).map((post, pIdx) => {
               const Icon = CHANNEL_ICONS[post.channel];
               return (
-                <div key={post.id} className="p-4 rounded-2xl border border-neutral-100 dark:border-neutral-800 hover:border-blue-200 dark:hover:border-blue-800 transition-colors group relative">
+                <div key={post.id ? `sns-list-${post.id}-${pIdx}` : `sns-list-${pIdx}`} className="p-4 rounded-2xl border border-neutral-100 dark:border-neutral-800 hover:border-blue-200 dark:hover:border-blue-800 transition-colors group relative">
                   <div className="absolute top-4 right-4 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                     <button 
                       onClick={async (e) => {
@@ -418,11 +418,11 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300">채널 선택</label>
                   <div className="flex gap-2">
-                    {(['blog', 'youtube', 'instagram'] as SNSChannel[]).map((ch) => {
+                    {(['blog', 'youtube', 'instagram'] as SNSChannel[]).map((ch, chIdx) => {
                       const Icon = CHANNEL_ICONS[ch];
                       return (
                         <button
-                          key={ch}
+                          key={`ch-${ch}-${chIdx}`}
                           type="button"
                           onClick={() => setFormData({ ...formData, channel: ch })}
                           className={cn(
@@ -478,8 +478,8 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
                       value={formData.status || 'idea'}
                       onChange={(e) => setFormData({ ...formData, status: e.target.value as SNSPostStatus })}
                     >
-                      {Object.entries(STATUS_LABELS).map(([key, label]) => (
-                        <option key={key} value={key}>{label}</option>
+                      {Object.entries(STATUS_LABELS).map(([key, label], idx) => (
+                        <option key={`stat-${key}-${idx}`} value={key}>{label}</option>
                       ))}
                     </select>
                   </div>

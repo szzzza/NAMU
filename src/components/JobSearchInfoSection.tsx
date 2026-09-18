@@ -445,9 +445,9 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">결혼 여부</label>
             <div className="flex gap-2">
-              {(['single', 'married'] as const).map((status) => (
+              {(['single', 'married'] as const).map((status, sIdx) => (
                 <button
-                  key={status}
+                  key={`marital-${status}-${sIdx}`}
                   type="button"
                   disabled={isReadOnly}
                   onClick={() => updateInfo({ maritalStatus: status })}
@@ -468,9 +468,9 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">국내 운전면허</label>
             <div className="flex gap-2">
-              {(['yes', 'no'] as const).map((has) => (
+              {(['yes', 'no'] as const).map((has, hIdx) => (
                 <button
-                  key={has}
+                  key={`driver-${has}-${hIdx}`}
                   type="button"
                   disabled={isReadOnly}
                   onClick={() => updateInfo({ hasDriverLicense: has })}
@@ -575,9 +575,9 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
             <div className="space-y-1.5">
               <label className="text-[10px] font-semibold text-neutral-500 dark:text-neutral-400 ml-1">회화 능력</label>
               <div className="flex gap-1.5">
-                {(['high', 'mid', 'low'] as const).map((lvl) => (
+                {(['high', 'mid', 'low'] as const).map((lvl, lIdx) => (
                   <button
-                    key={lvl}
+                    key={`korean-lvl-${lvl}-${lIdx}`}
                     type="button"
                     disabled={isReadOnly}
                     onClick={() => updateKorean({ general: lvl })}
@@ -1089,9 +1089,9 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 ml-1">주간 / 야간</label>
             <div className="flex gap-2">
-              {(['day', 'night', 'none'] as const).map((mode) => (
+              {(['day', 'night', 'none'] as const).map((mode, mIdx) => (
                 <button
-                  key={mode}
+                  key={`shift-mode-${mode}-${mIdx}`}
                   type="button"
                   disabled={isReadOnly}
                   onClick={() => updateDesired({ dayNightShift: mode })}
@@ -1112,9 +1112,9 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
           <div className="space-y-1.5">
             <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 ml-1">교대근무</label>
             <div className="flex gap-2">
-              {(['possible', 'impossible'] as const).map((opt) => (
+              {(['possible', 'impossible'] as const).map((opt, oIdx) => (
                 <button
-                  key={opt}
+                  key={`rot-shift-${opt}-${oIdx}`}
                   type="button"
                   disabled={isReadOnly}
                   onClick={() => updateDesired({ rotationShift: opt })}
@@ -1138,9 +1138,9 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
               식사 제공 여부
             </label>
             <div className="grid grid-cols-3 gap-2 p-3.5 bg-white dark:bg-neutral-800/50 rounded-2xl border border-amber-100 dark:border-amber-800/40">
-              {(['breakfast', 'lunch', 'dinner'] as const).map((meal) => (
+              {(['breakfast', 'lunch', 'dinner'] as const).map((meal, mIdx) => (
                 <label 
-                  key={meal} 
+                  key={`meal-opt-${meal}-${mIdx}`} 
                   className="flex items-center justify-center gap-2 py-2 px-3 rounded-xl border border-transparent hover:bg-amber-50/30 dark:hover:bg-neutral-800 cursor-pointer select-none font-bold text-xs text-neutral-600 dark:text-neutral-400"
                 >
                   <input
@@ -1163,9 +1163,9 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
               기숙사 희망 여부
             </label>
             <div className="grid grid-cols-3 gap-2">
-              {(['yes', 'no', 'none'] as const).map((dorm) => (
+              {(['yes', 'no', 'none'] as const).map((dorm, dIdx) => (
                 <button
-                  key={dorm}
+                  key={`dorm-stat-${dorm}-${dIdx}`}
                   type="button"
                   disabled={isReadOnly}
                   onClick={() => updateDesired({ dormitoryStatus: dorm })}
@@ -1246,9 +1246,9 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
 
                   {holidays.holiday && (
                     <div className="flex gap-1.5 pl-6">
-                      {(['paid', 'unpaid'] as const).map((type) => (
+                      {(['paid', 'unpaid'] as const).map((type, tIdx) => (
                         <button
-                          key={type}
+                          key={`holiday-type-${type}-${tIdx}`}
                           type="button"
                           disabled={isReadOnly}
                           onClick={() => updateHolidays({ holidayType: type })}

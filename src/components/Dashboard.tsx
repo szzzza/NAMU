@@ -57,6 +57,9 @@ import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
 import {
   getTaskStatuses,
+  getFullStatusConfig,
+  FullStatusConfig,
+  getStageType,
   TaskStatusItem,
   isTaskActive,
   isTaskCompleted,
@@ -79,6 +82,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     users, 
     tasks: allTasks, 
     customers, 
+    jobSeekers,
     announcements, 
     snsPosts 
   } = useData();
@@ -101,16 +105,18 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   const [upcomingSNS, setUpcomingSNS] = useState<SNSPost[]>([]);
   const [taskStatusData, setTaskStatusData] = useState<any[]>([]);
   const [taskStatuses, setTaskStatuses] = useState<TaskStatusItem[]>([]);
+  const [statusConfig, setStatusConfig] = useState<FullStatusConfig | null>(null);
 
   useEffect(() => {
     const loadTaskStatuses = async () => {
       try {
-        const statuses = await getTaskStatuses();
-        if (Array.isArray(statuses) && statuses.length > 0) {
-          setTaskStatuses(statuses);
+        const config = await getFullStatusConfig();
+        setStatusConfig(config);
+        if (Array.isArray(config.taskStatuses) && config.taskStatuses.length > 0) {
+          setTaskStatuses(config.taskStatuses);
         }
       } catch (e) {
-        console.error('Failed to load task statuses in Dashboard:', e);
+        console.error('Failed to load status config in Dashboard:', e);
       }
     };
     loadTaskStatuses();
@@ -445,11 +451,62 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     // Helper to get completion date for monthly completed task counting
     const getTaskCompletionDate = (t: Task) => t.completedAt || t.contractDate || '';
 
-    // Calculate monthly stats based on selectedMonth
-    const completed = viewableTasks.filter(t => {
+    // "여기 설정에 없는 보류, 완료(자사) 건은 월간 완료 업무에 카운팅되지 않도록"
+    // Find the COMPLETED mapping rule in statusConfig (e.g. mapping_ts_completion)
+    const completionRule = statusConfig?.mappings?.find(m => {
+      const stage = getStageType(m.taskStatus || m.statusId, currentStatuses);
+      return stage === 'COMPLETED' || m.taskStatus === 'completion' || m.statusId === 'ts_completion';
+    });
+    // Allowed seeker statuses configured in this setting for completion (defaults to ['완료(자사)'])
+    const allowedCompletedSeekerStatuses = (completionRule?.seekerStatuses || ['완료(자사)'])
+      .map(s => s.trim().toLowerCase());
+
+    const isTaskAllowedAsCompleted = (t: Task) => {
       if (t.isDeleted) return false;
+
+      // Explicitly block '보류' (Hold) from ever being counted as completed
+      if (
+        (t.status as string) === '보류' ||
+        normalizeTaskStatus(t.status) === ('보류' as any) ||
+        (t as any).jobSeekerStatus === '보류' ||
+        (t as any).seekerStatus === '보류'
+      ) {
+        return false;
+      }
+
       const normStatus = normalizeTaskStatus(t.status);
       if (!isTaskCompleted(normStatus, currentStatuses)) return false;
+
+      // Find linked job seeker if any
+      const linkedSeeker = (jobSeekers || []).find((s: any) =>
+        (t.jobSeekerId && s.id === t.jobSeekerId) ||
+        (t.foreignJobSeekerId && s.id === t.foreignJobSeekerId) ||
+        (s.taskId && s.taskId === t.id) ||
+        (s.taskSerialNumber && s.taskSerialNumber === t.serialNumber) ||
+        (t.managementNo && s.managementNo === t.managementNo)
+      );
+
+      const rawSeekerStatus = (linkedSeeker?.status || (t as any).jobSeekerStatus || (t as any).seekerStatus || '').trim();
+      const normSeekerStatus = rawSeekerStatus.toLowerCase();
+
+      if (normSeekerStatus === '보류') {
+        return false;
+      }
+
+      // If this task is a job seeker task or linked to a job seeker:
+      if (linkedSeeker || rawSeekerStatus || t.isJobSeeker) {
+        // If there is no seeker status, or if the seeker status is NOT in the completion setting (e.g. '보류', '완료(타사)', etc.):
+        if (!normSeekerStatus || !allowedCompletedSeekerStatuses.includes(normSeekerStatus)) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    // Calculate monthly stats based on selectedMonth
+    const completed = viewableTasks.filter(t => {
+      if (!isTaskAllowedAsCompleted(t)) return false;
       const compDate = getTaskCompletionDate(t);
       return compDate && compDate.startsWith(selectedMonth);
     }).length;
@@ -477,9 +534,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
 
     const lastMonthCompleted = viewableTasks.filter(t => {
-      if (t.isDeleted) return false;
-      const normStatus = normalizeTaskStatus(t.status);
-      if (!isTaskCompleted(normStatus, currentStatuses)) return false;
+      if (!isTaskAllowedAsCompleted(t)) return false;
       const compDate = getTaskCompletionDate(t);
       return compDate && compDate.startsWith(lastMonthStr);
     }).length;
@@ -577,7 +632,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       name,
       value
     })));
-  }, [allTasks, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays, taskStatuses]);
+  }, [allTasks, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays, taskStatuses, jobSeekers, statusConfig]);
 
   useEffect(() => {
     // Upcoming SNS
@@ -972,9 +1027,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                             className="absolute right-0 mt-1.5 z-50 w-[260px] bg-white dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700/80 rounded-xl shadow-xl overflow-hidden"
                           >
                             <div className="p-1.5 space-y-0.5">
-                                {dashboardSettings.hikoreaShortcuts.map((shortcut) => (
+                                {dashboardSettings.hikoreaShortcuts.map((shortcut, sIdx) => (
                                   <a
-                                    key={shortcut.id}
+                                    key={shortcut.id ? `sc-${shortcut.id}-${sIdx}` : `sc-${sIdx}`}
                                     href={shortcut.url}
                                     target="_blank"
                                     rel="noopener noreferrer"
@@ -1085,9 +1140,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
           )}
           {announcements.length > 0 ? (
             <div className="space-y-3">
-              {announcements.map(ann => (
+              {announcements.map((ann, aIdx) => (
                 <div 
-                  key={ann.id} 
+                  key={ann.id ? `ann-${ann.id}-${aIdx}` : `ann-${aIdx}`} 
                   onClick={() => setViewingAnnouncement(ann)}
                   className="flex flex-col md:flex-row md:items-center justify-between gap-3 p-4 bg-neutral-50 dark:bg-neutral-800/20 hover:bg-neutral-100 dark:hover:bg-neutral-800/50 rounded-xl border border-neutral-200 dark:border-neutral-800/80 hover:border-blue-300 dark:hover:border-blue-700 hover:shadow-xs transition-all group cursor-pointer"
                 >

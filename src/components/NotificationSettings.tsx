@@ -287,9 +287,9 @@ export default function NotificationSettings({ profile }: NotificationSettingsPr
 
               {/* 빠른 프리셋 버튼 */}
               <div className="hidden sm:flex items-center gap-1">
-                {[20, 50, 80, 100].map((preset) => (
+                {[20, 50, 80, 100].map((preset, pIdx) => (
                   <button
-                    key={preset}
+                    key={`task-preset-${preset}-${pIdx}`}
                     type="button"
                     onClick={() => handleTaskVolumeChange(preset)}
                     className={cn(
@@ -400,9 +400,9 @@ export default function NotificationSettings({ profile }: NotificationSettingsPr
 
               {/* 빠른 프리셋 버튼 */}
               <div className="hidden sm:flex items-center gap-1">
-                {[20, 50, 80, 100].map((preset) => (
+                {[20, 50, 80, 100].map((preset, pIdx) => (
                   <button
-                    key={preset}
+                    key={`msg-preset-${preset}-${pIdx}`}
                     type="button"
                     onClick={() => handleMessageVolumeChange(preset)}
                     className={cn(

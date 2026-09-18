@@ -11,7 +11,7 @@ import {
   writeBatch,
   serverTimestamp,
 } from 'firebase/firestore';
-import { Task, JobSearchInfo, TaskStatus } from '../types';
+import { Task, JobSearchInfo, TaskStatus, TaskSchedule } from '../types';
 import { removeUndefinedDeep } from '../lib/utils';
 import { generateSerialNumber } from './jobSeekerRegistrationService';
 import {
@@ -712,17 +712,27 @@ export async function syncJobSeekerStatusToTasks(
       taskData.status
     );
 
-    if (!matchedTaskStatus) continue;
-    resolvedTaskStatus = matchedTaskStatus;
+    const currentNormalized = normalizeTaskStatus(taskData.status);
+
+    // If seeker status has no mapping (e.g. '보류' or '완료(타사)' not mapped to task status):
+    // If the task was previously set to 'completion', revert it away from completion to 'consultation'
+    let targetStatus = matchedTaskStatus;
+    if (!targetStatus) {
+      if (currentNormalized === 'completion') {
+        targetStatus = 'consultation';
+      } else {
+        continue;
+      }
+    }
+    resolvedTaskStatus = targetStatus;
 
     // Find human-readable label
     const matchedStatusItem = config.taskStatuses.find(
-      (s) => normalizeTaskStatus(s.key || s.id || s.label) === matchedTaskStatus
+      (s) => normalizeTaskStatus(s.key || s.id || s.label) === targetStatus
     );
-    resolvedTaskLabel = matchedStatusItem?.label || matchedTaskStatus;
+    resolvedTaskLabel = matchedStatusItem?.label || targetStatus;
 
-    const currentNormalized = normalizeTaskStatus(taskData.status);
-    const statusNeedsUpdate = currentNormalized !== matchedTaskStatus;
+    const statusNeedsUpdate = currentNormalized !== targetStatus;
 
     const updates: Record<string, any> = {
       updatedAt: new Date().toISOString(),
@@ -744,15 +754,19 @@ export async function syncJobSeekerStatusToTasks(
     }
 
     if (statusNeedsUpdate) {
-      updates.status = matchedTaskStatus;
+      updates.status = targetStatus;
 
       // When moving to 'contract' (Active), ensure contractDate is set so it counts properly in revenue and stats
-      if (matchedTaskStatus === 'contract' && !taskData.contractDate) {
+      if (targetStatus === 'contract' && !taskData.contractDate) {
         updates.contractDate = new Date().toISOString().split('T')[0];
       }
       // When moving to 'completion', set completedAt
-      if (matchedTaskStatus === 'completion' && !taskData.completedAt) {
+      if (targetStatus === 'completion' && !taskData.completedAt) {
         updates.completedAt = new Date().toISOString().split('T')[0];
+      }
+      // When moving away from 'completion', reset completedAt
+      if (targetStatus !== 'completion' && taskData.completedAt) {
+        updates.completedAt = '';
       }
     }
 
@@ -1205,8 +1219,11 @@ export async function reconcileAllJobSeekerTaskStatuses(): Promise<{ reconciledC
 
       if (linkedTask) {
         const currentNorm = normalizeTaskStatus(linkedTask.status);
-        if (expectedTaskStatus && currentNorm !== expectedTaskStatus) {
-          console.log(`[reconcileAll] Updating task ${linkedTask.id} from ${currentNorm} to ${expectedTaskStatus} (seeker ${s.name} is ${sStatus})`);
+        const shouldReconcile = expectedTaskStatus
+          ? (currentNorm !== expectedTaskStatus)
+          : (currentNorm === 'completion');
+        if (shouldReconcile) {
+          console.log(`[reconcileAll] Updating task ${linkedTask.id} from ${currentNorm} (seeker ${s.name} is ${sStatus})`);
           await syncJobSeekerStatusToTasks(s, sStatus);
           reconciledCount++;
         }
@@ -1224,3 +1241,350 @@ export async function reconcileAllJobSeekerTaskStatuses(): Promise<{ reconciledC
   }
   return { reconciledCount, createdCount };
 }
+
+/**
+ * Deletes a schedule from the target task AND all linked entities
+ * (foreign_job_seekers, other tasks sharing the same job seeker, customer, or managementNo,
+ * and any document that contains this schedule ID).
+ */
+export async function deleteScheduleAndSyncAcrossEntities(
+  scheduleId: string,
+  taskId?: string
+): Promise<{ tasksUpdated: number; seekersUpdated: number }> {
+  if (!scheduleId) return { tasksUpdated: 0, seekersUpdated: 0 };
+
+  let tasksUpdated = 0;
+  let seekersUpdated = 0;
+
+  try {
+    let jobSeekerId = '';
+    let managementNo = '';
+    let customerId = '';
+    let registrationNumber = '';
+    let serialNumber = '';
+
+    // 1. If taskId is provided, update the primary task and collect linkage keys
+    if (taskId) {
+      try {
+        const taskRef = doc(db, 'tasks', taskId);
+        const taskSnap = await getDoc(taskRef);
+        if (taskSnap.exists()) {
+          const taskData = taskSnap.data();
+          const currentSchedules: TaskSchedule[] = Array.isArray(taskData.schedules) ? taskData.schedules : [];
+          const filteredSchedules = currentSchedules.filter((s: any) => s.id !== scheduleId);
+          
+          await updateDoc(taskRef, {
+            schedules: filteredSchedules,
+            updatedAt: new Date().toISOString(),
+          });
+          tasksUpdated++;
+
+          jobSeekerId = taskData.jobSeekerId || taskData.foreignJobSeekerId || '';
+          managementNo = taskData.managementNo || '';
+          customerId = taskData.customerId || '';
+          registrationNumber = taskData.registrationNumber || '';
+          serialNumber = taskData.serialNumber || '';
+        }
+      } catch (tErr) {
+        console.warn(`[deleteScheduleSync] Error updating primary task ${taskId}:`, tErr);
+      }
+    }
+
+    // 2. Identify all foreign_job_seekers to update
+    const seekerIdsToUpdate = new Set<string>();
+    if (jobSeekerId) seekerIdsToUpdate.add(jobSeekerId);
+
+    // Collect by query matches
+    if (taskId) {
+      try {
+        const qTask = query(collection(db, 'foreign_job_seekers'), where('taskId', '==', taskId));
+        const snapTask = await getDocs(qTask);
+        snapTask.forEach(d => seekerIdsToUpdate.add(d.id));
+      } catch (e) {}
+    }
+    if (serialNumber) {
+      try {
+        const qSerial = query(collection(db, 'foreign_job_seekers'), where('taskSerialNumber', '==', serialNumber));
+        const snapSerial = await getDocs(qSerial);
+        snapSerial.forEach(d => seekerIdsToUpdate.add(d.id));
+      } catch (e) {}
+    }
+    if (managementNo) {
+      try {
+        const qMgmt = query(collection(db, 'foreign_job_seekers'), where('managementNo', '==', managementNo));
+        const snapMgmt = await getDocs(qMgmt);
+        snapMgmt.forEach(d => seekerIdsToUpdate.add(d.id));
+      } catch (e) {}
+    }
+    if (customerId) {
+      try {
+        const qCust = query(collection(db, 'foreign_job_seekers'), where('customerId', '==', customerId));
+        const snapCust = await getDocs(qCust);
+        snapCust.forEach(d => seekerIdsToUpdate.add(d.id));
+      } catch (e) {}
+    }
+    if (registrationNumber) {
+      try {
+        const qReg = query(collection(db, 'foreign_job_seekers'), where('registrationNumber', '==', registrationNumber));
+        const snapReg = await getDocs(qReg);
+        snapReg.forEach(d => seekerIdsToUpdate.add(d.id));
+      } catch (e) {}
+    }
+
+    // Also scan all foreign_job_seekers for any document whose schedules array contains scheduleId
+    try {
+      const allSeekersSnap = await getDocs(collection(db, 'foreign_job_seekers'));
+      allSeekersSnap.forEach(d => {
+        const sData = d.data();
+        if (Array.isArray(sData.schedules) && sData.schedules.some((s: any) => s.id === scheduleId)) {
+          seekerIdsToUpdate.add(d.id);
+        }
+      });
+    } catch (scanErr) {
+      console.warn('[deleteScheduleSync] Error scanning foreign_job_seekers for schedule:', scanErr);
+    }
+
+    // Update each identified foreign_job_seeker
+    for (const sId of seekerIdsToUpdate) {
+      try {
+        const sRef = doc(db, 'foreign_job_seekers', sId);
+        const sSnap = await getDoc(sRef);
+        if (sSnap.exists()) {
+          const sData = sSnap.data();
+          const curSchedules = Array.isArray(sData.schedules) ? sData.schedules : [];
+          const filtered = curSchedules.filter((s: any) => s.id !== scheduleId);
+          await updateDoc(sRef, {
+            schedules: filtered,
+            updatedAt: new Date().toISOString(),
+          });
+          seekersUpdated++;
+
+          if (!jobSeekerId) jobSeekerId = sId;
+          if (!managementNo && sData.managementNo) managementNo = sData.managementNo;
+          if (!customerId && sData.customerId) customerId = sData.customerId;
+          if (!registrationNumber && sData.registrationNumber) registrationNumber = sData.registrationNumber;
+        }
+      } catch (sErr) {
+        console.warn(`[deleteScheduleSync] Error updating foreign_job_seeker ${sId}:`, sErr);
+      }
+    }
+
+    // 3. Update all OTHER tasks that have this scheduleId OR are linked
+    const otherTaskIdsToUpdate = new Set<string>();
+    if (jobSeekerId) {
+      try {
+        const qT1 = query(collection(db, 'tasks'), where('jobSeekerId', '==', jobSeekerId));
+        const snapT1 = await getDocs(qT1);
+        snapT1.forEach(d => { if (d.id !== taskId) otherTaskIdsToUpdate.add(d.id); });
+        
+        const qT2 = query(collection(db, 'tasks'), where('foreignJobSeekerId', '==', jobSeekerId));
+        const snapT2 = await getDocs(qT2);
+        snapT2.forEach(d => { if (d.id !== taskId) otherTaskIdsToUpdate.add(d.id); });
+      } catch (e) {}
+    }
+    if (managementNo) {
+      try {
+        const qTM = query(collection(db, 'tasks'), where('managementNo', '==', managementNo));
+        const snapTM = await getDocs(qTM);
+        snapTM.forEach(d => { if (d.id !== taskId) otherTaskIdsToUpdate.add(d.id); });
+      } catch (e) {}
+    }
+
+    // Also scan all tasks for any task containing scheduleId
+    try {
+      const allTasksSnap = await getDocs(collection(db, 'tasks'));
+      allTasksSnap.forEach(d => {
+        if (d.id !== taskId) {
+          const tData = d.data();
+          if (Array.isArray(tData.schedules) && tData.schedules.some((s: any) => s.id === scheduleId)) {
+            otherTaskIdsToUpdate.add(d.id);
+          }
+        }
+      });
+    } catch (taskScanErr) {
+      console.warn('[deleteScheduleSync] Error scanning tasks for schedule:', taskScanErr);
+    }
+
+    for (const otherTId of otherTaskIdsToUpdate) {
+      try {
+        const oRef = doc(db, 'tasks', otherTId);
+        const oSnap = await getDoc(oRef);
+        if (oSnap.exists()) {
+          const oData = oSnap.data();
+          const curSchedules = Array.isArray(oData.schedules) ? oData.schedules : [];
+          const filtered = curSchedules.filter((s: any) => s.id !== scheduleId);
+          await updateDoc(oRef, {
+            schedules: filtered,
+            updatedAt: new Date().toISOString(),
+          });
+          tasksUpdated++;
+        }
+      } catch (oErr) {
+        console.warn(`[deleteScheduleSync] Error updating other task ${otherTId}:`, oErr);
+      }
+    }
+
+  } catch (err) {
+    console.error('[deleteScheduleAndSyncAcrossEntities] Unexpected error:', err);
+    throw err;
+  }
+
+  return { tasksUpdated, seekersUpdated };
+}
+
+/**
+ * Updates a schedule across the primary task and all synchronized entities (foreign_job_seekers, linked tasks).
+ */
+export async function updateScheduleAndSyncAcrossEntities(
+  updatedSchedule: TaskSchedule,
+  taskId?: string
+): Promise<{ tasksUpdated: number; seekersUpdated: number }> {
+  if (!updatedSchedule?.id) return { tasksUpdated: 0, seekersUpdated: 0 };
+  const scheduleId = updatedSchedule.id;
+
+  let tasksUpdated = 0;
+  let seekersUpdated = 0;
+
+  try {
+    let jobSeekerId = '';
+    let managementNo = '';
+    let customerId = '';
+    let registrationNumber = '';
+    let serialNumber = '';
+
+    // 1. Primary task
+    if (taskId) {
+      try {
+        const taskRef = doc(db, 'tasks', taskId);
+        const taskSnap = await getDoc(taskRef);
+        if (taskSnap.exists()) {
+          const taskData = taskSnap.data();
+          const curSchedules: TaskSchedule[] = Array.isArray(taskData.schedules) ? taskData.schedules : [];
+          const updatedList = curSchedules.some((s: any) => s.id === scheduleId)
+            ? curSchedules.map((s: any) => s.id === scheduleId ? { ...s, ...updatedSchedule } : s)
+            : [...curSchedules, updatedSchedule];
+
+          await updateDoc(taskRef, {
+            schedules: updatedList,
+            updatedAt: new Date().toISOString(),
+          });
+          tasksUpdated++;
+
+          jobSeekerId = taskData.jobSeekerId || taskData.foreignJobSeekerId || '';
+          managementNo = taskData.managementNo || '';
+          customerId = taskData.customerId || '';
+          registrationNumber = taskData.registrationNumber || '';
+          serialNumber = taskData.serialNumber || '';
+        }
+      } catch (tErr) {
+        console.warn(`[updateScheduleSync] Error updating primary task ${taskId}:`, tErr);
+      }
+    }
+
+    // 2. Foreign job seekers
+    const seekerIdsToUpdate = new Set<string>();
+    if (jobSeekerId) seekerIdsToUpdate.add(jobSeekerId);
+    if (taskId) {
+      try {
+        const qTask = query(collection(db, 'foreign_job_seekers'), where('taskId', '==', taskId));
+        const snapTask = await getDocs(qTask);
+        snapTask.forEach(d => seekerIdsToUpdate.add(d.id));
+      } catch (e) {}
+    }
+    // Also scan seekers that already have this scheduleId
+    try {
+      const allSeekersSnap = await getDocs(collection(db, 'foreign_job_seekers'));
+      allSeekersSnap.forEach(d => {
+        const sData = d.data();
+        if (Array.isArray(sData.schedules) && sData.schedules.some((s: any) => s.id === scheduleId)) {
+          seekerIdsToUpdate.add(d.id);
+        }
+      });
+    } catch (e) {}
+
+    for (const sId of seekerIdsToUpdate) {
+      try {
+        const sRef = doc(db, 'foreign_job_seekers', sId);
+        const sSnap = await getDoc(sRef);
+        if (sSnap.exists()) {
+          const sData = sSnap.data();
+          const curSchedules = Array.isArray(sData.schedules) ? sData.schedules : [];
+          const updatedList = curSchedules.some((s: any) => s.id === scheduleId)
+            ? curSchedules.map((s: any) => s.id === scheduleId ? { ...s, ...updatedSchedule } : s)
+            : [...curSchedules, updatedSchedule];
+
+          await updateDoc(sRef, {
+            schedules: updatedList,
+            updatedAt: new Date().toISOString(),
+          });
+          seekersUpdated++;
+
+          if (!jobSeekerId) jobSeekerId = sId;
+        }
+      } catch (sErr) {
+        console.warn(`[updateScheduleSync] Error updating seeker ${sId}:`, sErr);
+      }
+    }
+
+    // 3. Other linked tasks
+    const otherTaskIds = new Set<string>();
+    if (jobSeekerId) {
+      try {
+        const qT1 = query(collection(db, 'tasks'), where('jobSeekerId', '==', jobSeekerId));
+        const snapT1 = await getDocs(qT1);
+        snapT1.forEach(d => { if (d.id !== taskId) otherTaskIds.add(d.id); });
+      } catch (e) {}
+    }
+    try {
+      const allTasksSnap = await getDocs(collection(db, 'tasks'));
+      allTasksSnap.forEach(d => {
+        if (d.id !== taskId) {
+          const tData = d.data();
+          if (Array.isArray(tData.schedules) && tData.schedules.some((s: any) => s.id === scheduleId)) {
+            otherTaskIds.add(d.id);
+          }
+        }
+      });
+    } catch (e) {}
+
+    for (const oId of otherTaskIds) {
+      try {
+        const oRef = doc(db, 'tasks', oId);
+        const oSnap = await getDoc(oRef);
+        if (oSnap.exists()) {
+          const oData = oSnap.data();
+          const curSchedules = Array.isArray(oData.schedules) ? oData.schedules : [];
+          const updatedList = curSchedules.map((s: any) => s.id === scheduleId ? { ...s, ...updatedSchedule } : s);
+          await updateDoc(oRef, {
+            schedules: updatedList,
+            updatedAt: new Date().toISOString(),
+          });
+          tasksUpdated++;
+        }
+      } catch (oErr) {
+        console.warn(`[updateScheduleSync] Error updating other task ${oId}:`, oErr);
+      }
+    }
+
+  } catch (err) {
+    console.error('[updateScheduleAndSyncAcrossEntities] Unexpected error:', err);
+    throw err;
+  }
+
+  return { tasksUpdated, seekersUpdated };
+}
+
+/**
+ * Toggles a schedule completed state across the primary task and all synchronized entities.
+ */
+export async function toggleScheduleCompleteAndSyncAcrossEntities(
+  scheduleId: string,
+  taskId: string,
+  completed: boolean
+): Promise<{ tasksUpdated: number; seekersUpdated: number }> {
+  return updateScheduleAndSyncAcrossEntities(
+    { id: scheduleId, completed } as TaskSchedule,
+    taskId
+  );
+}
+

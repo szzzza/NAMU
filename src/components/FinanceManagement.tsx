@@ -800,8 +800,8 @@ export default function FinanceManagement({
               className="p-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white font-medium"
             >
               <option value="all">전체 카테고리</option>
-              {(currentTab === 'income' ? DEFAULT_INCOME_CATEGORIES : DEFAULT_EXPENSE_CATEGORIES).map(cat => (
-                <option key={cat} value={cat}>{cat}</option>
+              {(currentTab === 'income' ? DEFAULT_INCOME_CATEGORIES : DEFAULT_EXPENSE_CATEGORIES).map((cat, cIdx) => (
+                <option key={`fin-cat-flt-${cat}-${cIdx}`} value={cat}>{cat}</option>
               ))}
             </select>
           )}
@@ -859,8 +859,8 @@ export default function FinanceManagement({
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {filteredTransactions.map((tx) => (
-                  <tr key={tx.id} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                {filteredTransactions.map((tx, txIdx) => (
+                  <tr key={tx.id ? `tx-inc-${tx.id}-${txIdx}` : `tx-inc-${txIdx}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
                     <td className="py-3.5 px-4 font-mono font-medium text-neutral-700 dark:text-neutral-300">
                       {tx.date}
                     </td>
@@ -962,8 +962,8 @@ export default function FinanceManagement({
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {filteredTransactions.map((tx) => (
-                  <tr key={tx.id} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                {filteredTransactions.map((tx, txIdx) => (
+                  <tr key={tx.id ? `tx-exp-${tx.id}-${txIdx}` : `tx-exp-${txIdx}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
                     <td className="py-3.5 px-4 font-mono font-medium text-neutral-700 dark:text-neutral-300">
                       {tx.date}
                     </td>
@@ -1067,8 +1067,8 @@ export default function FinanceManagement({
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {receivablesData.map((item) => (
-                  <tr key={item.task.id} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                {receivablesData.map((item, iIdx) => (
+                  <tr key={item.task.id ? `rcv-${item.task.id}-${iIdx}` : `rcv-${iIdx}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
                     <td className="py-3.5 px-4 font-mono font-medium text-neutral-500">
                       {item.task.serialNumber || '-'}
                     </td>
@@ -1181,10 +1181,10 @@ export default function FinanceManagement({
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                    {settlementStats.monthlyData.map((m) => {
+                    {settlementStats.monthlyData.map((m, mIdx) => {
                       const margin = m.income > 0 ? ((m.net / m.income) * 100).toFixed(1) : '0';
                       return (
-                        <tr key={m.month} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                        <tr key={`m-stat-${m.month}-${mIdx}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
                           <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white font-mono">
                             {m.month}
                           </td>
@@ -1357,10 +1357,10 @@ export default function FinanceManagement({
                 카테고리별 수입 비중
               </h4>
               <div className="space-y-3">
-                {Object.entries(settlementStats.incomeByCategory).map(([cat, amt]) => {
+                {Object.entries(settlementStats.incomeByCategory).map(([cat, amt], cIdx) => {
                   const pct = settlementStats.inRangeIncome > 0 ? ((amt / settlementStats.inRangeIncome) * 100).toFixed(1) : '0';
                   return (
-                    <div key={cat} className="space-y-1">
+                    <div key={`inc-cat-${cat}-${cIdx}`} className="space-y-1">
                       <div className="flex justify-between text-xs font-bold">
                         <span className="text-neutral-700 dark:text-neutral-300">{cat}</span>
                         <span className="text-blue-600 dark:text-blue-400">{formatCurrency(amt)} ({pct}%)</span>
@@ -1384,10 +1384,10 @@ export default function FinanceManagement({
                 카테고리별 지출 비중
               </h4>
               <div className="space-y-3">
-                {Object.entries(settlementStats.expenseByCategory).map(([cat, amt]) => {
+                {Object.entries(settlementStats.expenseByCategory).map(([cat, amt], cIdx) => {
                   const pct = settlementStats.inRangeExpense > 0 ? ((amt / settlementStats.inRangeExpense) * 100).toFixed(1) : '0';
                   return (
-                    <div key={cat} className="space-y-1">
+                    <div key={`exp-cat-${cat}-${cIdx}`} className="space-y-1">
                       <div className="flex justify-between text-xs font-bold">
                         <span className="text-neutral-700 dark:text-neutral-300">{cat}</span>
                         <span className="text-rose-600 dark:text-rose-400">{formatCurrency(amt)} ({pct}%)</span>
@@ -1498,8 +1498,8 @@ export default function FinanceManagement({
                       onChange={(e) => setFormData({ ...formData, category: e.target.value })}
                       className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white font-medium"
                     >
-                      {(formData.type === 'income' ? DEFAULT_INCOME_CATEGORIES : DEFAULT_EXPENSE_CATEGORIES).map(cat => (
-                        <option key={cat} value={cat}>{cat}</option>
+                      {(formData.type === 'income' ? DEFAULT_INCOME_CATEGORIES : DEFAULT_EXPENSE_CATEGORIES).map((cat, cIdx) => (
+                        <option key={`form-fin-cat-${cat}-${cIdx}`} value={cat}>{cat}</option>
                       ))}
                     </select>
                   </div>
@@ -1552,8 +1552,8 @@ export default function FinanceManagement({
                     className="w-full p-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
                   >
                     <option value="">연동할 업무를 선택하세요</option>
-                    {tasks.map(t => (
-                      <option key={t.id} value={t.id}>
+                    {tasks.map((t, tIdx) => (
+                      <option key={t.id ? `fin-task-${t.id}-${tIdx}` : `fin-task-${tIdx}`} value={t.id}>
                         [{t.serialNumber || '번호없음'}] {t.customerName} - {t.taskContent || '업무'} (총 {formatCurrency(t.totalFee || 0)})
                       </option>
                     ))}

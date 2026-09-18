@@ -111,8 +111,8 @@ export const DEFAULT_STATUS_MAPPINGS: StatusMappingItem[] = [
     statusId: 'ts_completion',
     taskStatus: 'completion',
     taskStatusLabel: '완료',
-    seekerStatuses: ['완료(자사)', '완료(타사)', '보류'],
-    jobSeekerTypeIds: ['st_done_internal', 'st_done_external', 'st_hold'],
+    seekerStatuses: ['완료(자사)'],
+    jobSeekerTypeIds: ['st_done_internal'],
   },
 ];
 
@@ -459,11 +459,17 @@ export function getMatchedTaskStatus(
   );
 
   if (matchedRules.length === 0) {
-    // Fallback based on standard seeker status names if custom mappings don't include it
+    // Fallback based on standard seeker status names only if custom mappings don't include it
     if (normSeeker === '진행' || normSeeker === '면접') return 'contract';
     if (normSeeker === '등록' || normSeeker === '보류') return 'consultation';
     if (normSeeker === '서류') return 'preparation';
-    if (normSeeker.startsWith('완료')) return 'completion';
+    if (normSeeker === '완료(자사)') {
+      const compRule = mappings.find(m => m.taskStatus === 'completion' || m.statusId === 'ts_completion');
+      if (!compRule || compRule.seekerStatuses?.includes('완료(자사)')) {
+        return 'completion';
+      }
+    }
+    // Any status NOT in the setting (like '완료(타사)', '보류', etc.) MUST NEVER return 'completion'
     return null;
   }
 

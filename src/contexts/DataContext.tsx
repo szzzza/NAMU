@@ -30,6 +30,7 @@ interface DataContextType {
   templates: any[];
   tasks: Task[];
   customers: Customer[];
+  jobSeekers: any[];
   announcements: Announcement[];
   snsPosts: SNSPost[];
   categoryTaskOrder: Record<string, string[]>;
@@ -49,6 +50,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [templates, setTemplates] = useState<any[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
+  const [jobSeekers, setJobSeekers] = useState<any[]>([]);
   const [announcements, setAnnouncements] = useState<Announcement[]>([]);
   const [snsPosts, setSnsPosts] = useState<SNSPost[]>([]);
   const [categoryTaskOrder, setCategoryTaskOrder] = useState<Record<string, string[]>>({});
@@ -74,6 +76,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         setTemplates([]);
         setTasks([]);
         setCustomers([]);
+        setJobSeekers([]);
         setAnnouncements([]);
         setSnsPosts([]);
         setCategoryTaskOrder({});
@@ -309,6 +312,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
       handleFirestoreError(error, OperationType.LIST, 'customers');
     });
 
+    // 3. Job Seekers listener (realtime)
+    const unsubJobSeekers = onSnapshot(collection(db, 'foreign_job_seekers'), (snap) => {
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+      setJobSeekers(docs);
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
+    });
+
     // Background reconciliation for job seeker and task status alignment
     reconcileAllJobSeekerTaskStatuses().catch(e => {
       console.warn('[DataContext] Background job seeker status reconciliation error:', e);
@@ -317,6 +328,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return () => {
       unsubTasks();
       unsubCustomers();
+      unsubJobSeekers();
     };
   }, [currentUser]);
 
@@ -330,6 +342,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       templates,
       tasks,
       customers,
+      jobSeekers,
       announcements,
       snsPosts,
       categoryTaskOrder,

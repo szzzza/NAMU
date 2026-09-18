@@ -1583,7 +1583,7 @@ export default function ForeignJobSeekerFormFields({
             }
 
             return accountsList.map((account, idx) => (
-              <div key={account.id || `acc-${idx}`} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
+              <div key={account.id ? `${account.id}-${idx}` : `acc-${idx}`} className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-end">
                 <div className={cn("sm:col-span-4")}>
                   <label className={cn("block text-xs font-semibold text-neutral-600 dark:text-neutral-300 mb-1.5", idx > 0 && "sm:sr-only")}>
                     항목
@@ -2069,7 +2069,7 @@ export default function ForeignJobSeekerFormFields({
               <div className="space-y-1.5">
                 {sortedAdditionalExistingFiles.map((fileItem, fIdx) => (
                   <div 
-                    key={`${fileItem.id || fileItem.driveFileId || 'file'}-${fileItem.name || fIdx}`} 
+                    key={`${fileItem.id || fileItem.driveFileId || 'file'}-${fileItem.name || 'f'}-${fIdx}`} 
                     className="p-2 bg-neutral-50 dark:bg-neutral-800/60 rounded-lg flex items-center justify-between gap-2 text-xs border border-neutral-200 dark:border-neutral-700 cursor-pointer group hover:bg-neutral-100/80 dark:hover:bg-neutral-800 transition-colors"
                     onClick={() => handlePreviewFileItem(fileItem)}
                     title="클릭하여 미리보기"
@@ -2115,7 +2115,7 @@ export default function ForeignJobSeekerFormFields({
               <div className="space-y-2">
                 {additionalFiles.map((af, idx) => (
                   <div 
-                    key={idx} 
+                    key={`new-add-file-${af.name || idx}-${idx}`} 
                     className="p-2 bg-blue-50/60 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 text-xs border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
                     onClick={() => handlePreviewLocalFile(af.file)}
                     title="클릭하여 미리보기"
@@ -2547,8 +2547,8 @@ export default function ForeignJobSeekerFormFields({
                       )
                     }
                   >
-                    {Object.entries(SCHEDULE_TYPES).map(([val, label]) => (
-                      <option key={val} value={val}>
+                    {Object.entries(SCHEDULE_TYPES).map(([val, label], sIdx) => (
+                      <option key={`sched-type-${val}-${sIdx}`} value={val}>
                         {label}
                       </option>
                     ))}

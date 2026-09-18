@@ -451,8 +451,8 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
           className="px-4 py-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none transition-all dark:text-white shadow-sm font-bold min-w-[150px]"
         >
           <option value="all">전체 유형</option>
-          {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
-            <option key={key} value={key}>{label}</option>
+          {Object.entries(CATEGORY_LABELS).map(([key, label], idx) => (
+            <option key={`cat-opt-${key}-${idx}`} value={key}>{label}</option>
           ))}
         </select>
         <div className="relative flex-1">
@@ -469,9 +469,9 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
 
       <div className="grid grid-cols-1 gap-4">
         {filteredPosts.length > 0 ? (
-          filteredPosts.map(post => (
+          filteredPosts.map((post, pIdx) => (
             <motion.div 
-              key={post.id}
+              key={post.id ? `post-${post.id}-${pIdx}` : `post-${pIdx}`}
               initial={{ opacity: 0, y: 10 }}
               animate={{ opacity: 1, y: 0 }}
               className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:border-blue-300 dark:hover:border-blue-700 transition-all group cursor-pointer"
@@ -602,8 +602,8 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                           value={formData.category}
                           onChange={(e) => setFormData({ ...formData, category: e.target.value as any })}
                         >
-                          {Object.entries(CATEGORY_LABELS).map(([key, label]) => (
-                            <option key={key} value={key}>{label}</option>
+                          {Object.entries(CATEGORY_LABELS).map(([key, label], idx) => (
+                            <option key={`form-cat-${key}-${idx}`} value={key}>{label}</option>
                           ))}
                         </select>
                       </div>
@@ -839,8 +839,8 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                       </form>
 
                       <div className="space-y-4">
-                        {selectedPost?.comments?.map((comment) => (
-                          <div key={comment.id} className="flex gap-3 group">
+                        {selectedPost?.comments?.map((comment, cIdx) => (
+                          <div key={comment.id ? `com-${comment.id}-${cIdx}` : `com-${cIdx}`} className="flex gap-3 group">
                             {comment.authorPhoto ? (
                               <img src={comment.authorPhoto || undefined} alt="" className="w-8 h-8 rounded-full object-cover shrink-0" referrerPolicy="no-referrer" />
                             ) : (

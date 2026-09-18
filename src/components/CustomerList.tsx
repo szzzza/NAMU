@@ -1592,7 +1592,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                         </div>
                       ) : (
                         <div className="space-y-2 max-h-60 overflow-y-auto pr-1">
-                          {customerFiles.map((file) => {
+                          {customerFiles.map((file, fIdx) => {
                             const isPhoto = file.category === '프로필사진' || file.name.includes('프로필사진');
                             const isPassport = file.category?.includes('여권') || file.name.includes('여권');
                             const isArc = file.category?.includes('외국인등록증') || file.name.includes('외국인등록증');
@@ -1607,7 +1607,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
 
                             return (
                               <div
-                                key={file.id || file.driveFileId}
+                                key={file.id ? `cfile-${file.id}-${fIdx}` : file.driveFileId ? `cfile-${file.driveFileId}-${fIdx}` : `cfile-${fIdx}`}
                                 className="p-3 bg-neutral-50 dark:bg-neutral-800/60 rounded-xl border border-neutral-200 dark:border-neutral-700 flex items-center justify-between gap-3"
                               >
                                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
