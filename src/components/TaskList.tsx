@@ -76,6 +76,7 @@ import {
   History,
   RefreshCw,
   Loader2,
+  Paperclip,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import DaumPostcodeEmbed from "react-daum-postcode";
@@ -503,6 +504,12 @@ export default function TaskList({
     documentType: "passport" | "alien_registration_card" | "profile_image";
     docName?: string;
     existingDoc: CustomerDocument;
+  } | null>(null);
+
+  const [uploadRenameModal, setUploadRenameModal] = useState<{
+    file: File;
+    docName?: string;
+    customName: string;
   } | null>(null);
 
   const [dismissPassportAlert, setDismissPassportAlert] = useState(false);
@@ -2475,9 +2482,12 @@ export default function TaskList({
 
     const files = Array.from(e.dataTransfer.files) as File[];
     if (files.length > 0) {
-      // Process only the first file for now as per current handleFileUpload logic
+      // Process first file and prompt for renaming before upload
       const file = files[0];
-      await uploadFile(file);
+      setUploadRenameModal({
+        file,
+        customName: file.name,
+      });
     }
   };
 
@@ -3087,23 +3097,39 @@ export default function TaskList({
     await uploadAsTaskFileOnly(file, docName);
   };
 
-  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
-    await uploadFile(file);
+    setUploadRenameModal({
+      file,
+      customName: file.name,
+    });
     // Reset input value to allow uploading same file again
     e.target.value = "";
   };
 
-  const handleSpecificFileUpload = async (
+  const handleSpecificFileUpload = (
     e: React.ChangeEvent<HTMLInputElement>,
     docName: string,
   ) => {
     if (isUploading) return;
     const file = e.target.files?.[0];
     if (!file) return;
-    await uploadFile(file, docName);
+    setUploadRenameModal({
+      file,
+      docName,
+      customName: file.name,
+    });
     e.target.value = "";
+  };
+
+  const handleConfirmUploadRename = async () => {
+    if (!uploadRenameModal) return;
+    const { file, docName, customName } = uploadRenameModal;
+    const finalName = customName.trim() || file.name;
+    const renamedFile = new File([file], finalName, { type: file.type });
+    setUploadRenameModal(null);
+    await uploadFile(renamedFile, docName);
   };
 
   const handleSubmit = async (e?: React.FormEvent) => {
@@ -10197,6 +10223,94 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
       </AnimatePresence>
 
       {/* Upload Choice Modal */}
+      {/* Upload Rename Modal */}
+      <AnimatePresence>
+        {uploadRenameModal && (
+          <div className="fixed inset-0 z-[110] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 rounded-2xl shadow-2xl border border-neutral-200 dark:border-neutral-800 w-full max-w-md overflow-hidden"
+            >
+              <div className="p-5 border-b border-neutral-100 dark:border-neutral-800 flex justify-between items-center bg-neutral-50 dark:bg-neutral-900/50">
+                <h3 className="text-base font-bold text-neutral-950 dark:text-neutral-50 flex items-center gap-2">
+                  <Paperclip className="w-5 h-5 text-blue-500" />
+                  첨부 파일명 확인 및 수정
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setUploadRenameModal(null)}
+                  className="p-1 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                {uploadRenameModal.docName && (
+                  <div className="flex items-center gap-2 p-2.5 bg-blue-50/60 dark:bg-blue-950/30 rounded-xl border border-blue-200 dark:border-blue-900/50 text-xs text-blue-700 dark:text-blue-300">
+                    <FileText size={15} className="shrink-0 text-blue-500" />
+                    <div className="min-w-0 flex-1">
+                      <span className="font-medium text-neutral-500 dark:text-neutral-400">구분 항목: </span>
+                      <span className="font-bold">{uploadRenameModal.docName}</span>
+                    </div>
+                  </div>
+                )}
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                    저장할 파일명
+                  </label>
+                  <input
+                    type="text"
+                    value={uploadRenameModal.customName}
+                    onChange={(e) =>
+                      setUploadRenameModal((prev) =>
+                        prev ? { ...prev, customName: e.target.value } : null
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleConfirmUploadRename();
+                      } else if (e.key === "Escape") {
+                        setUploadRenameModal(null);
+                      }
+                    }}
+                    autoFocus
+                    className="w-full px-3 py-2 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 focus:border-blue-500 dark:focus:border-blue-500 focus:ring-1 focus:ring-blue-500 rounded-xl text-sm font-medium text-neutral-900 dark:text-neutral-100 outline-none transition"
+                    placeholder="저장할 파일명을 입력하세요"
+                  />
+                  <p className="text-[11px] text-neutral-400 dark:text-neutral-500 flex items-center justify-between">
+                    <span>원본: {uploadRenameModal.file.name}</span>
+                    <span>({(uploadRenameModal.file.size / 1024).toFixed(1)} KB)</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-4 bg-neutral-50 dark:bg-neutral-900/80 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUploadRenameModal(null)}
+                  className="px-4 py-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded-xl transition"
+                >
+                  취소 (Esc)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmUploadRename}
+                  className="px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition flex items-center gap-1.5"
+                >
+                  <Upload size={14} />
+                  첨부 및 등록 (Enter)
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
       <AnimatePresence>
         {uploadChoiceModal && (
           <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">

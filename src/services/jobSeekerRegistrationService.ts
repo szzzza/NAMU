@@ -654,7 +654,25 @@ export const saveOrUpdateJobSeeker = async (
       }
 
       const ext = file.name.includes('.') ? file.name.split('.').pop() : '';
-      const customFileName = ext ? `${formData.name.trim()}_${nameSuffix}.${ext}` : `${formData.name.trim()}_${nameSuffix}`;
+      const getPersonNameWithKor = (name?: string, nameKor?: string) => {
+        const eng = (name || '').trim();
+        const kor = (nameKor || '').trim();
+        if (eng && kor) return `${eng}(${kor})`;
+        if (eng) return eng;
+        if (kor) return kor;
+        return '외국인';
+      };
+
+      let docLabel = nameSuffix;
+      if (nameSuffix === '프로필사진' || nameSuffix === '프로필 사진') docLabel = '프로필 사진';
+      else if (nameSuffix === '구직자_체크리스트' || nameSuffix === '체크리스트') docLabel = '체크리스트';
+      else if (nameSuffix === '외국인등록증') docLabel = '외국인등록증';
+      else if (nameSuffix === '여권') docLabel = '여권';
+      else if (nameSuffix === '외국인등록증_앞면') docLabel = '외국인등록증_앞면';
+      else if (nameSuffix === '외국인등록증_뒷면') docLabel = '외국인등록증_뒷면';
+
+      const personName = getPersonNameWithKor(formData.name, (formData as any).nameKor);
+      const customFileName = ext ? `${personName}_${docLabel}.${ext}` : `${personName}_${docLabel}`;
       const renamedFile = new File([file], customFileName, { type: file.type });
 
       const driveResult = await uploadFileToDrive(
@@ -795,7 +813,9 @@ export const saveOrUpdateJobSeeker = async (
         if (onProgress) onProgress('파일 업로드 중');
         await Promise.all(
           files.additionalFiles.map(async (item) => {
-            const driveResult = await uploadFileToDrive(item.file, '기타', formData.name.trim(), undefined, undefined, undefined, driveFolderInfo.driveFolderId);
+            const finalFileName = item.name || item.file.name;
+            const renamedFile = new File([item.file], finalFileName, { type: item.file.type });
+            const driveResult = await uploadFileToDrive(renamedFile, '기타', formData.name.trim(), undefined, undefined, undefined, driveFolderInfo.driveFolderId);
             const { fileScope, scopeKey } = getUploadFileScopeAndKey('추가첨부파일', item.name, { customerId: finalCustomerId, jobSeekerId: savedSeekerId, taskId: mainTaskId });
             await addUnifiedFile({
               customerId: finalCustomerId,

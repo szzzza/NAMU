@@ -147,7 +147,14 @@ export function formatCurrency(amount: number) {
 
 export function parseDate(dateStr: string | null | undefined): Date | null {
   if (!dateStr || String(dateStr).trim() === '') return null;
-  const normalized = String(dateStr).trim().replace(/\./g, '-');
+  const s = String(dateStr).trim();
+  if (/^\d{8}$/.test(s)) {
+    const y = parseInt(s.substring(0, 4), 10);
+    const m = parseInt(s.substring(4, 6), 10) - 1;
+    const d = parseInt(s.substring(6, 8), 10);
+    return new Date(y, m, d);
+  }
+  const normalized = s.replace(/\s+/g, '').replace(/\.$/, '').replace(/[./]/g, '-');
   const d = new Date(normalized);
   if (isNaN(d.getTime())) return null;
   return d;
@@ -159,13 +166,30 @@ export function formatDate(date: any) {
     let d = date;
     if (typeof date?.toDate === 'function') {
       d = date.toDate();
-    } else if (typeof date === 'string' || typeof date === 'number') {
+    } else if (typeof date === 'string') {
+      const s = date.trim();
+      if (!s) return '-';
+      if (/^\d{8}$/.test(s)) {
+        return `${s.substring(0, 4)}.${s.substring(4, 6)}.${s.substring(6, 8)}`;
+      }
+      const match = s.replace(/\s+/g, '').replace(/\.$/, '').match(/^(\d{4})[./-](\d{1,2})[./-](\d{1,2})/);
+      if (match) {
+        const y = match[1];
+        const m = match[2].padStart(2, '0');
+        const day = match[3].padStart(2, '0');
+        return `${y}.${m}.${day}`;
+      }
+      d = new Date(s.replace(/\s+/g, '').replace(/\.$/, '').replace(/[./]/g, '-'));
+    } else if (typeof date === 'number') {
       d = new Date(date);
     } else if (!(date instanceof Date)) {
       d = new Date(date);
     }
     if (isNaN(d.getTime())) return '-';
-    return new Intl.DateTimeFormat('ko-KR', { dateStyle: 'medium' }).format(d);
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${year}.${month}.${day}`;
   } catch (e) {
     return '-';
   }
@@ -183,10 +207,12 @@ export function formatDateTime(date: any) {
       d = new Date(date);
     }
     if (isNaN(d.getTime())) return '-';
-    return new Intl.DateTimeFormat('ko-KR', { 
-      dateStyle: 'medium',
-      timeStyle: 'short'
-    }).format(d);
+    const year = d.getFullYear();
+    const month = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    const hours = String(d.getHours()).padStart(2, '0');
+    const minutes = String(d.getMinutes()).padStart(2, '0');
+    return `${year}.${month}.${day} ${hours}:${minutes}`;
   } catch (e) {
     return '-';
   }

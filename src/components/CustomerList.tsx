@@ -238,6 +238,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   const [customerFiles, setCustomerFiles] = useState<UnifiedFileRecord[]>([]);
   const [loadingFiles, setLoadingFiles] = useState(false);
   const [uploadingCategory, setUploadingCategory] = useState<string | null>(null);
+  const [uploadDocModal, setUploadDocModal] = useState<{
+    file: File;
+    category: string;
+    customName: string;
+  } | null>(null);
   const [replacingFileId, setReplacingFileId] = useState<string | null>(null);
   const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
 
@@ -260,6 +265,15 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     );
     return () => unsub();
   }, [isModalOpen, selectedCustomer?.id]);
+
+  const handleConfirmUploadDoc = async () => {
+    if (!uploadDocModal) return;
+    const { file, category, customName } = uploadDocModal;
+    const finalName = customName.trim() || file.name;
+    const renamedFile = new File([file], finalName, { type: file.type });
+    setUploadDocModal(null);
+    await handleUploadCustomerDoc(renamedFile, category);
+  };
 
   const handleUploadCustomerDoc = async (file: File, category: string) => {
     if (!selectedCustomer?.id) return;
@@ -1572,8 +1586,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                                 onChange={(e) => {
                                   const f = e.target.files?.[0];
                                   if (f) {
-                                    const cat = prompt("문서 카테고리를 입력하세요 (여권, 외국인등록증, 공통서류, 프로필사진 등):", "공통서류");
-                                    if (cat) handleUploadCustomerDoc(f, cat.trim());
+                                    setUploadDocModal({
+                                      file: f,
+                                      category: '공통서류',
+                                      customName: f.name,
+                                    });
                                   }
                                   e.target.value = '';
                                 }}
@@ -2045,6 +2062,105 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                     {escapeMarkdownLists(selectedDescriptionModal.content)}
                   </Markdown>
                 </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Customer Document Upload & Rename Modal */}
+      <AnimatePresence>
+        {uploadDocModal && (
+          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 rounded-2xl shadow-2xl border border-neutral-200 dark:border-neutral-800 w-full max-w-md overflow-hidden"
+            >
+              <div className="p-5 border-b border-neutral-100 dark:border-neutral-800 flex justify-between items-center bg-neutral-50 dark:bg-neutral-900/50">
+                <h3 className="text-base font-bold text-neutral-950 dark:text-neutral-50 flex items-center gap-2">
+                  <Paperclip className="w-5 h-5 text-blue-500" />
+                  고객 서류 파일명 확인 및 등록
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setUploadDocModal(null)}
+                  className="p-1 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 transition"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-4">
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                    문서 카테고리
+                  </label>
+                  <select
+                    value={uploadDocModal.category}
+                    onChange={(e) =>
+                      setUploadDocModal((prev) =>
+                        prev ? { ...prev, category: e.target.value } : null
+                      )
+                    }
+                    className="w-full px-3 py-2 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 rounded-xl text-sm font-medium text-neutral-900 dark:text-neutral-100 outline-none focus:ring-1 focus:ring-blue-500"
+                  >
+                    <option value="공통서류">공통서류</option>
+                    <option value="여권">여권</option>
+                    <option value="외국인등록증">외국인등록증</option>
+                    <option value="프로필사진">프로필사진</option>
+                    <option value="기타">기타</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                    저장할 파일명
+                  </label>
+                  <input
+                    type="text"
+                    value={uploadDocModal.customName}
+                    onChange={(e) =>
+                      setUploadDocModal((prev) =>
+                        prev ? { ...prev, customName: e.target.value } : null
+                      )
+                    }
+                    onKeyDown={(e) => {
+                      if (e.key === "Enter") {
+                        e.preventDefault();
+                        handleConfirmUploadDoc();
+                      } else if (e.key === "Escape") {
+                        setUploadDocModal(null);
+                      }
+                    }}
+                    autoFocus
+                    className="w-full px-3 py-2 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 focus:border-blue-500 dark:focus:border-blue-500 focus:ring-1 focus:ring-blue-500 rounded-xl text-sm font-medium text-neutral-900 dark:text-neutral-100 outline-none transition"
+                    placeholder="저장할 파일명을 입력하세요"
+                  />
+                  <p className="text-[11px] text-neutral-400 dark:text-neutral-500 flex items-center justify-between">
+                    <span>원본: {uploadDocModal.file.name}</span>
+                    <span>({(uploadDocModal.file.size / 1024).toFixed(1)} KB)</span>
+                  </p>
+                </div>
+              </div>
+
+              <div className="p-4 bg-neutral-50 dark:bg-neutral-900/80 border-t border-neutral-100 dark:border-neutral-800 flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setUploadDocModal(null)}
+                  className="px-4 py-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded-xl transition"
+                >
+                  취소 (Esc)
+                </button>
+                <button
+                  type="button"
+                  onClick={handleConfirmUploadDoc}
+                  className="px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition flex items-center gap-1.5"
+                >
+                  <Upload size={14} />
+                  등록 (Enter)
+                </button>
               </div>
             </motion.div>
           </div>

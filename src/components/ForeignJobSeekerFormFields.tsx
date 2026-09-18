@@ -1741,28 +1741,52 @@ export default function ForeignJobSeekerFormFields({
                   </div>
                 )}
 
-                {profilePhotoFile && (
-                  <div 
-                    className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
-                    onClick={() => handlePreviewLocalFile(profilePhotoFile)}
-                    title="클릭하여 미리보기"
-                  >
-                    <div className="min-w-0 flex-1 cursor-pointer">
-                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">신규: {profilePhotoFile.name}</p>
-                      <p className="text-[10px] text-blue-500">{(profilePhotoFile.size / 1024).toFixed(1)} KB (클릭 시 미리보기)</p>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setProfilePhotoFile(null); }}
-                        className="p-1 text-blue-400 hover:text-red-500"
-                        title="취소"
+                {profilePhotoFile && (() => {
+                  const ext = profilePhotoFile.name.includes('.') ? profilePhotoFile.name.split('.').pop() : '';
+                  const personName = (() => {
+                    const eng = (formData.name || '').trim();
+                    const kor = (formData.nameKor || '').trim();
+                    if (eng && kor) return `${eng}(${kor})`;
+                    if (eng) return eng;
+                    if (kor) return kor;
+                    return '외국인';
+                  })();
+                  const autoFileName = `${personName}_프로필 사진${ext ? '.' + ext : ''}`;
+
+                  return (
+                    <div 
+                      className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 transition-colors"
+                    >
+                      <div 
+                        className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer group hover:opacity-90"
+                        onClick={() => handlePreviewLocalFile(profilePhotoFile)}
+                        title="클릭하여 미리보기"
                       >
-                        <X size={14} />
-                      </button>
+                        <div className="p-1 rounded text-blue-600 dark:text-blue-400 bg-blue-100/60 dark:bg-blue-900/40 shrink-0">
+                          <Image size={16} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-blue-900 dark:text-blue-200 truncate">
+                            {autoFileName}
+                          </p>
+                          <p className="text-[10px] text-blue-500 dark:text-blue-400">
+                            {(profilePhotoFile.size / 1024).toFixed(1)} KB • 자동 고정 파일명 • 클릭 시 미리보기
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setProfilePhotoFile(null)}
+                          className="p-1 text-blue-400 hover:text-red-500 transition-colors"
+                          title="취소"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {!isViewMode && (
                   <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
@@ -1828,28 +1852,52 @@ export default function ForeignJobSeekerFormFields({
                   </div>
                 )}
 
-                {checklistFile && (
-                  <div 
-                    className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
-                    onClick={() => handlePreviewLocalFile(checklistFile)}
-                    title="클릭하여 미리보기"
-                  >
-                    <div className="min-w-0 flex-1 cursor-pointer">
-                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">신규: {checklistFile.name}</p>
-                      <p className="text-[10px] text-blue-500">{(checklistFile.size / 1024).toFixed(1)} KB (클릭 시 미리보기)</p>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setChecklistFile(null); }}
-                        className="p-1 text-blue-400 hover:text-red-500"
-                        title="취소"
+                {checklistFile && (() => {
+                  const ext = checklistFile.name.includes('.') ? checklistFile.name.split('.').pop() : '';
+                  const personName = (() => {
+                    const eng = (formData.name || '').trim();
+                    const kor = (formData.nameKor || '').trim();
+                    if (eng && kor) return `${eng}(${kor})`;
+                    if (eng) return eng;
+                    if (kor) return kor;
+                    return '외국인';
+                  })();
+                  const autoFileName = `${personName}_체크리스트${ext ? '.' + ext : ''}`;
+
+                  return (
+                    <div 
+                      className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 transition-colors"
+                    >
+                      <div 
+                        className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer group hover:opacity-90"
+                        onClick={() => handlePreviewLocalFile(checklistFile)}
+                        title="클릭하여 미리보기"
                       >
-                        <X size={14} />
-                      </button>
+                        <div className="p-1 rounded text-indigo-600 dark:text-indigo-400 bg-indigo-100/60 dark:bg-indigo-900/40 shrink-0">
+                          <FileText size={16} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-indigo-900 dark:text-indigo-200 truncate">
+                            {autoFileName}
+                          </p>
+                          <p className="text-[10px] text-indigo-500 dark:text-indigo-400">
+                            {(checklistFile.size / 1024).toFixed(1)} KB • 자동 고정 파일명 • 클릭 시 미리보기
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setChecklistFile(null)}
+                          className="p-1 text-indigo-400 hover:text-red-500 transition-colors"
+                          title="취소"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {!isViewMode && (
                   <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
@@ -1915,28 +1963,52 @@ export default function ForeignJobSeekerFormFields({
                   </div>
                 )}
 
-                {arcFile && (
-                  <div 
-                    className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
-                    onClick={() => handlePreviewLocalFile(arcFile)}
-                    title="클릭하여 미리보기"
-                  >
-                    <div className="min-w-0 flex-1 cursor-pointer">
-                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">신규: {arcFile.name}</p>
-                      <p className="text-[10px] text-blue-500">{(arcFile.size / 1024).toFixed(1)} KB (클릭 시 미리보기)</p>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setArcFile(null); }}
-                        className="p-1 text-blue-400 hover:text-red-500"
-                        title="취소"
+                {arcFile && (() => {
+                  const ext = arcFile.name.includes('.') ? arcFile.name.split('.').pop() : '';
+                  const personName = (() => {
+                    const eng = (formData.name || '').trim();
+                    const kor = (formData.nameKor || '').trim();
+                    if (eng && kor) return `${eng}(${kor})`;
+                    if (eng) return eng;
+                    if (kor) return kor;
+                    return '외국인';
+                  })();
+                  const autoFileName = `${personName}_외국인등록증${ext ? '.' + ext : ''}`;
+
+                  return (
+                    <div 
+                      className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 transition-colors"
+                    >
+                      <div 
+                        className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer group hover:opacity-90"
+                        onClick={() => handlePreviewLocalFile(arcFile)}
+                        title="클릭하여 미리보기"
                       >
-                        <X size={14} />
-                      </button>
+                        <div className="p-1 rounded text-emerald-600 dark:text-emerald-400 bg-emerald-100/60 dark:bg-emerald-900/40 shrink-0">
+                          <FileCheck size={16} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-emerald-900 dark:text-emerald-200 truncate">
+                            {autoFileName}
+                          </p>
+                          <p className="text-[10px] text-emerald-600 dark:text-emerald-400">
+                            {(arcFile.size / 1024).toFixed(1)} KB • 자동 고정 파일명 • 클릭 시 미리보기
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setArcFile(null)}
+                          className="p-1 text-emerald-400 hover:text-red-500 transition-colors"
+                          title="취소"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {!isViewMode && (
                   <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
@@ -2002,28 +2074,52 @@ export default function ForeignJobSeekerFormFields({
                   </div>
                 )}
 
-                {passportFile && (
-                  <div 
-                    className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
-                    onClick={() => handlePreviewLocalFile(passportFile)}
-                    title="클릭하여 미리보기"
-                  >
-                    <div className="min-w-0 flex-1 cursor-pointer">
-                      <p className="text-xs font-semibold text-blue-800 dark:text-blue-300 truncate group-hover:font-bold group-hover:text-black dark:group-hover:text-white cursor-pointer">신규: {passportFile.name}</p>
-                      <p className="text-[10px] text-blue-500">{(passportFile.size / 1024).toFixed(1)} KB (클릭 시 미리보기)</p>
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setPassportFile(null); }}
-                        className="p-1 text-blue-400 hover:text-red-500"
-                        title="취소"
+                {passportFile && (() => {
+                  const ext = passportFile.name.includes('.') ? passportFile.name.split('.').pop() : '';
+                  const personName = (() => {
+                    const eng = (formData.name || '').trim();
+                    const kor = (formData.nameKor || '').trim();
+                    if (eng && kor) return `${eng}(${kor})`;
+                    if (eng) return eng;
+                    if (kor) return kor;
+                    return '외국인';
+                  })();
+                  const autoFileName = `${personName}_여권${ext ? '.' + ext : ''}`;
+
+                  return (
+                    <div 
+                      className="p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 border border-blue-200 dark:border-blue-800 transition-colors"
+                    >
+                      <div 
+                        className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer group hover:opacity-90"
+                        onClick={() => handlePreviewLocalFile(passportFile)}
+                        title="클릭하여 미리보기"
                       >
-                        <X size={14} />
-                      </button>
+                        <div className="p-1 rounded text-blue-600 dark:text-blue-400 bg-blue-100/60 dark:bg-blue-900/40 shrink-0">
+                          <BookOpen size={16} />
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="text-xs font-bold text-blue-900 dark:text-blue-200 truncate">
+                            {autoFileName}
+                          </p>
+                          <p className="text-[10px] text-blue-500 dark:text-blue-400">
+                            {(passportFile.size / 1024).toFixed(1)} KB • 자동 고정 파일명 • 클릭 시 미리보기
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1 shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => setPassportFile(null)}
+                          className="p-1 text-blue-400 hover:text-red-500 transition-colors"
+                          title="취소"
+                        >
+                          <X size={14} />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                )}
+                  );
+                })()}
 
                 {!isViewMode && (
                   <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
