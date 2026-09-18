@@ -3722,14 +3722,9 @@ export function ResidenceCardUploadModal({
               const yy = parseInt(birthYYMMDD.slice(0, 2), 10);
               const mm = birthYYMMDD.slice(2, 4);
               const dd = birthYYMMDD.slice(4, 6);
-              const seventhDigit = parsedRegNum.charAt(7);
-              let century = 1900;
-              if (["1", "2", "5", "6"].includes(seventhDigit)) century = 1900;
-              else if (["3", "4", "7", "8"].includes(seventhDigit)) century = 2000;
-              else {
-                const currentYear = new Date().getFullYear();
-                century = yy <= currentYear % 100 ? 2000 : 1900;
-              }
+              const currentYear = new Date().getFullYear();
+              const currentYY = currentYear % 100;
+              const century = (yy >= 0 && yy <= currentYY) ? 2000 : 1900;
               return `${century + yy}-${mm}-${dd}`;
             })() : "",
             nationality: parsedNationality,
@@ -4040,13 +4035,20 @@ export function ResidenceCardUploadModal({
       let cleanBirth = (result.birthDate || "").replace(/[^0-9.-]/g, "").replace(/\./g, "-");
       if (/^\d{8}$/.test(cleanBirth)) {
         cleanBirth = `${cleanBirth.slice(0, 4)}-${cleanBirth.slice(4, 6)}-${cleanBirth.slice(6, 8)}`;
+      } else if (/^\d{6}$/.test(cleanBirth)) {
+        const yy = parseInt(cleanBirth.slice(0, 2), 10);
+        const currentYear = new Date().getFullYear();
+        const currentYY = currentYear % 100;
+        const century = (yy >= 0 && yy <= currentYY) ? "20" : "19";
+        cleanBirth = `${century}${cleanBirth.slice(0, 2)}-${cleanBirth.slice(2, 4)}-${cleanBirth.slice(4, 6)}`;
       } else if (!cleanBirth && /^\d{6}-\d{7}$/.test(cleanRegNum)) {
         const yymmdd = cleanRegNum.slice(0, 6);
         const yy = parseInt(yymmdd.slice(0, 2), 10);
         const mm = yymmdd.slice(2, 4);
         const dd = yymmdd.slice(4, 6);
-        const seventh = cleanRegNum.charAt(7);
-        const century = ["1", "2", "5", "6"].includes(seventh) ? "19" : "20";
+        const currentYear = new Date().getFullYear();
+        const currentYY = currentYear % 100;
+        const century = (yy >= 0 && yy <= currentYY) ? "20" : "19";
         cleanBirth = `${century}${yymmdd.slice(0, 2)}-${mm}-${dd}`;
       }
 

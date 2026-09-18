@@ -1053,15 +1053,9 @@ export default function ImmigrationTasksForeigners() {
         const yy = parseInt(regClean.substring(0, 2), 10);
         const mm = regClean.substring(2, 4);
         const dd = regClean.substring(4, 6);
-        const seventh = regClean.length >= 7 ? regClean.charAt(6) : '';
-        let fullYear = 1900 + yy;
-        if (['3', '4', '7', '8'].includes(seventh)) {
-          fullYear = 2000 + yy;
-        } else if (['1', '2', '5', '6'].includes(seventh)) {
-          fullYear = 1900 + yy;
-        } else {
-          fullYear = yy <= 40 ? 2000 + yy : 1900 + yy;
-        }
+        const currentYear = new Date().getFullYear();
+        const currentYY = currentYear % 100;
+        const fullYear = (yy >= 0 && yy <= currentYY) ? 2000 + yy : 1900 + yy;
         extractedBirthDate = `${fullYear}-${mm}-${dd}`;
       }
     }
@@ -2798,8 +2792,8 @@ export default function ImmigrationTasksForeigners() {
               }}
               className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-4 md:p-5 hover:shadow-md transition-all grid grid-cols-1 md:grid-cols-12 items-center gap-4 cursor-pointer"
             >
-              {/* 1. 좌측: 프로필사진/아이콘 + 인적사항/기본정보 (3컬럼) */}
-              <div className="md:col-span-3 flex items-center gap-3 min-w-0">
+              {/* 1. 좌측: 프로필사진/아이콘 + 인적사항/기본정보 (4컬럼으로 확보하여 영문명 잘림 방지) */}
+              <div className="md:col-span-4 flex items-center gap-3 min-w-0">
                 {(() => {
                   const matchedCustomer = (customers || []).find(
                     (c: any) =>
@@ -2875,21 +2869,24 @@ export default function ImmigrationTasksForeigners() {
                     </span>
                   </div>
 
-                  {/* 2. 이름: 프램(KHATRI PREM BAHADUR) */}
-                  <h3 className="text-base md:text-lg font-bold text-neutral-900 dark:text-white leading-snug truncate flex items-baseline flex-wrap">
-                    {seeker.nameKor ? (
-                      <>
-                        <span>{seeker.nameKor.trim()}</span>
-                        {seeker.name && seeker.name.trim() !== seeker.nameKor.trim() && (
-                          <span className="text-xs md:text-sm font-normal text-neutral-400 dark:text-neutral-500 ml-1">
-                            ({seeker.name.trim()})
-                          </span>
-                        )}
-                      </>
-                    ) : (
-                      <span>{seeker.name || '성명 미입력'}</span>
+                  {/* 2. 이름: 프램(KHATRI PREM BAHADUR) - truncate로 인한 잘림 방지 및 화면 크기 대응 반응형 래핑 */}
+                  <div 
+                    className="flex flex-wrap items-baseline gap-x-1.5 leading-snug min-w-0"
+                    title={
+                      seeker.nameKor && seeker.name && seeker.name.trim() !== seeker.nameKor.trim()
+                        ? `${seeker.nameKor.trim()} (${seeker.name.trim()})`
+                        : seeker.nameKor?.trim() || seeker.name || '성명 미입력'
+                    }
+                  >
+                    <h3 className="text-base md:text-lg font-bold text-neutral-900 dark:text-white shrink-0">
+                      {seeker.nameKor?.trim() || seeker.name || '성명 미입력'}
+                    </h3>
+                    {seeker.nameKor && seeker.name && seeker.name.trim() !== seeker.nameKor.trim() && (
+                      <span className="text-xs md:text-sm font-normal text-neutral-400 dark:text-neutral-500 break-words">
+                        ({seeker.name.trim()})
+                      </span>
                     )}
-                  </h3>
+                  </div>
 
                   {/* 3. 체류자격 변경허가 */}
                   <p className="text-xs text-neutral-500 dark:text-neutral-400">
@@ -2918,8 +2915,8 @@ export default function ImmigrationTasksForeigners() {
                 )}
               </div>
 
-              {/* 3. 희망 직무/조건 특이사항 (줄바꿈 최대 2줄 + 가방 아이콘 높이 중앙 정렬) */}
-              <div className="md:col-span-4 flex items-center justify-start min-w-0">
+              {/* 3. 희망 직무/조건 특이사항 (3컬럼, 줄바꿈 최대 2줄 + 가방 아이콘 높이 중앙 정렬) */}
+              <div className="md:col-span-3 flex items-center justify-start min-w-0">
                 <div className="flex items-center gap-2.5 min-w-0 max-w-full text-sm">
                   <Briefcase size={16} className="text-neutral-400 shrink-0 self-center" />
                   <strong 

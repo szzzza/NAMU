@@ -97,16 +97,9 @@ export async function processAlienCardOcr(
         ocrData.gender = "F";
       }
 
-      let century = 1900;
-      if (genderDigit === "1" || genderDigit === "2" || genderDigit === "5" || genderDigit === "6") {
-        century = 1900;
-      } else if (genderDigit === "3" || genderDigit === "4" || genderDigit === "7" || genderDigit === "8") {
-        century = 2000;
-      } else {
-        // Fallback standard heuristic
-        const currentYear = new Date().getFullYear();
-        century = yy <= currentYear % 100 ? 2000 : 1900;
-      }
+      const currentYear = new Date().getFullYear();
+      const currentYY = currentYear % 100;
+      const century = (yy >= 0 && yy <= currentYY) ? 2000 : 1900;
       ocrData.birthDate = `${century + yy}-${mm}-${dd}`;
     } else {
       validationErrors.push("외국인등록번호를 인식하지 못했습니다.");

@@ -2128,6 +2128,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                     }
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
+                        if (e.nativeEvent.isComposing) return;
                         e.preventDefault();
                         handleConfirmUploadDoc();
                       } else if (e.key === "Escape") {

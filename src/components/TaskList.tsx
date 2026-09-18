@@ -3910,15 +3910,9 @@ export default function TaskList({
         const yy = parseInt(regClean.substring(0, 2), 10);
         const mm = regClean.substring(2, 4);
         const dd = regClean.substring(4, 6);
-        const seventh = regClean.length >= 7 ? regClean.charAt(6) : '';
-        let fullYear = 1900 + yy;
-        if (['3', '4', '7', '8'].includes(seventh)) {
-          fullYear = 2000 + yy;
-        } else if (['1', '2', '5', '6'].includes(seventh)) {
-          fullYear = 1900 + yy;
-        } else {
-          fullYear = yy <= 40 ? 2000 + yy : 1900 + yy;
-        }
+        const currentYear = new Date().getFullYear();
+        const currentYY = currentYear % 100;
+        const fullYear = (yy >= 0 && yy <= currentYY) ? 2000 + yy : 1900 + yy;
         extractedBirthDate = `${fullYear}-${mm}-${dd}`;
       }
     }
@@ -9075,6 +9069,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           autoFocus
                                           onKeyDown={(e) => {
                                             if (e.key === "Enter") {
+                                              if (e.nativeEvent.isComposing) return;
                                               handleSaveRename(file, true, originalIndex);
                                             } else if (e.key === "Escape") {
                                               setEditingFileId(null);
@@ -9229,6 +9224,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         autoFocus
                                         onKeyDown={(e) => {
                                           if (e.key === "Enter") {
+                                            if (e.nativeEvent.isComposing) return;
                                             handleSaveRename(file, false);
                                           } else if (e.key === "Escape") {
                                             setEditingFileId(null);
@@ -10272,6 +10268,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     }
                     onKeyDown={(e) => {
                       if (e.key === "Enter") {
+                        if (e.nativeEvent.isComposing) return;
                         e.preventDefault();
                         handleConfirmUploadRename();
                       } else if (e.key === "Escape") {

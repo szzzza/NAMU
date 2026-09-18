@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   Calendar,
   User,
@@ -89,8 +89,8 @@ interface ForeignJobSeekerFormFieldsProps {
   setArcFile: (file: File | null) => void;
   checklistFile: File | null;
   setChecklistFile: (file: File | null) => void;
-  additionalFiles: { file: File; name: string }[];
-  setAdditionalFiles: React.Dispatch<React.SetStateAction<{ file: File; name: string }[]>>;
+  additionalFiles: { file: File; name: string; id?: string }[];
+  setAdditionalFiles: React.Dispatch<React.SetStateAction<{ file: File; name: string; id?: string }[]>>;
 
   // Existing Files (Edit Mode)
   existingFiles: any[];
@@ -108,6 +108,93 @@ interface ForeignJobSeekerFormFieldsProps {
   onOpenChecklistOcr: () => void;
   onOpenFilePreview?: (file: any) => void;
 }
+
+interface AdditionalFileItemProps {
+  af: { file: File; name: string; id?: string };
+  idx: number;
+  onRename: (newName: string) => void;
+  onRemove: () => void;
+  onPreview: () => void;
+  getFileIcon: (name: string) => React.ReactNode;
+}
+
+const AdditionalFileItem: React.FC<AdditionalFileItemProps> = ({
+  af,
+  onRename,
+  onRemove,
+  onPreview,
+  getFileIcon,
+}) => {
+  const [localName, setLocalName] = useState(af.name);
+
+  useEffect(() => {
+    setLocalName(af.name);
+  }, [af.name]);
+
+  const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const val = e.target.value;
+    setLocalName(val);
+    onRename(val);
+  };
+
+  const handleBlur = () => {
+    const trimmed = localName.trim();
+    if (!trimmed) {
+      setLocalName(af.file.name);
+      onRename(af.file.name);
+    } else if (trimmed !== localName) {
+      setLocalName(trimmed);
+      onRename(trimmed);
+    }
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      if (e.nativeEvent.isComposing) return;
+      e.currentTarget.blur();
+    }
+  };
+
+  return (
+    <div 
+      className="p-2 bg-blue-50/60 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 text-xs border border-blue-200 dark:border-blue-800 transition-colors"
+    >
+      <div className="flex-1 min-w-0 flex items-center gap-2">
+        <div 
+          className="flex items-center gap-1.5 cursor-pointer shrink-0 text-blue-700 dark:text-blue-300 hover:text-blue-900 dark:hover:text-blue-100"
+          onClick={onPreview}
+          title="클릭하여 미리보기"
+        >
+          {getFileIcon(localName)}
+          <span className="shrink-0 font-semibold select-none">파일명:</span>
+        </div>
+        <input
+          type="text"
+          value={localName}
+          onClick={(e) => e.stopPropagation()}
+          onChange={handleChange}
+          onBlur={handleBlur}
+          onKeyDown={handleKeyDown}
+          className="w-full px-2 py-1 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 rounded text-xs text-neutral-800 dark:text-neutral-100 outline-none focus:ring-1 focus:ring-blue-500 font-medium"
+          placeholder="저장할 파일명 입력"
+        />
+      </div>
+      <div className="flex items-center gap-1 shrink-0">
+        <button
+          type="button"
+          onClick={(e) => {
+            e.stopPropagation();
+            onRemove();
+          }}
+          className="p-1 text-blue-500 hover:text-red-500 shrink-0 transition-colors rounded"
+          title="삭제"
+        >
+          <X size={13} />
+        </button>
+      </div>
+    </div>
+  );
+};
 
 export default function ForeignJobSeekerFormFields({
   formData,
@@ -2210,38 +2297,19 @@ export default function ForeignJobSeekerFormFields({
             {additionalFiles.length > 0 && (
               <div className="space-y-2">
                 {additionalFiles.map((af, idx) => (
-                  <div 
-                    key={`new-add-file-${af.name || idx}-${idx}`} 
-                    className="p-2 bg-blue-50/60 dark:bg-blue-900/20 rounded-lg flex items-center justify-between gap-2 text-xs border border-blue-200 dark:border-blue-800 cursor-pointer group hover:bg-blue-100/50 dark:hover:bg-blue-900/40 transition-colors"
-                    onClick={() => handlePreviewLocalFile(af.file)}
-                    title="클릭하여 미리보기"
-                  >
-                    <div className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer">
-                      {getFileIcon(af.name)}
-                      <span className="shrink-0 text-blue-700 dark:text-blue-300 font-semibold cursor-pointer">파일명:</span>
-                      <input
-                        type="text"
-                        value={af.name}
-                        onClick={(e) => e.stopPropagation()}
-                        onChange={(e) => {
-                          const newName = e.target.value;
-                          setAdditionalFiles(prev => prev.map((item, i) => i === idx ? { ...item, name: newName } : item));
-                        }}
-                        className="w-full px-2 py-1 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 rounded text-xs text-neutral-800 dark:text-neutral-100 outline-none focus:ring-1 focus:ring-blue-500 group-hover:font-bold group-hover:text-black dark:group-hover:text-white"
-                        placeholder="저장할 파일명 입력"
-                      />
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={(e) => { e.stopPropagation(); setAdditionalFiles(prev => prev.filter((_, i) => i !== idx)); }}
-                        className="p-1 text-blue-500 hover:text-red-500 shrink-0"
-                        title="삭제"
-                      >
-                        <X size={13} />
-                      </button>
-                    </div>
-                  </div>
+                  <AdditionalFileItem
+                    key={af.id || `af-${af.file?.name}-${af.file?.size}-${idx}`}
+                    af={af}
+                    idx={idx}
+                    onRename={(newName) => {
+                      setAdditionalFiles(prev => prev.map((item, i) => i === idx ? { ...item, name: newName } : item));
+                    }}
+                    onRemove={() => {
+                      setAdditionalFiles(prev => prev.filter((_, i) => i !== idx));
+                    }}
+                    onPreview={() => handlePreviewLocalFile(af.file)}
+                    getFileIcon={getFileIcon}
+                  />
                 ))}
               </div>
             )}
@@ -2255,17 +2323,14 @@ export default function ForeignJobSeekerFormFields({
                   multiple
                   className="hidden"
                   onChange={(e) => {
-                    if (e.target.files) {
-                      const newFiles = Array.from(e.target.files).map(f => ({ file: f, name: f.name }));
-                      setAdditionalFiles(prev => {
-                        const combined = [...prev, ...newFiles];
-                        return combined.sort((a, b) =>
-                          (a.name || '').localeCompare(b.name || '', 'ko', {
-                            numeric: true,
-                            sensitivity: 'base',
-                          })
-                        );
-                      });
+                    if (e.target.files && e.target.files.length > 0) {
+                      const newFiles = Array.from(e.target.files).map(f => ({
+                        file: f,
+                        name: f.name,
+                        id: `af-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+                      }));
+                      setAdditionalFiles(prev => [...prev, ...newFiles]);
+                      e.target.value = '';
                     }
                   }}
                 />

@@ -297,14 +297,16 @@ export function normalizeBirthDate(dateStr: string | null | undefined): string {
   }
 
   const digits = dateStr.replace(/\D/g, "");
-  if (digits.length === 6) {
-    // 6-digit (YYMMDD) handling
+  if (digits.length === 6 || digits.length === 13) {
+    // 6-digit (YYMMDD) or 13-digit registration number handling
     const yy = parseInt(digits.slice(0, 2), 10);
     const month = parseInt(digits.slice(2, 4), 10);
     const day = parseInt(digits.slice(4, 6), 10);
     
-    // Assume if YY > 30, it is 1900s, else 2000s
-    const year = yy > 30 ? 1900 + yy : 2000 + yy;
+    // 00부터 올해까지는 20nn, 그 외에는 19nn
+    const currentYear = new Date().getFullYear();
+    const currentYY = currentYear % 100;
+    const year = (yy >= 0 && yy <= currentYY) ? 2000 + yy : 1900 + yy;
     
     if (month >= 1 && month <= 12) {
       const daysInMonth = new Date(year, month, 0).getDate();
