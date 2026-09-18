@@ -1111,14 +1111,14 @@ export default function ImmigrationTasksJobs() {
               {/* Badges row */}
               {(selectedJobCategories.length > 0 || selectedLocations.length > 0) && (
                 <div className="flex flex-wrap gap-2 pb-1">
-                  {selectedJobCategories.map(cat => (
-                    <span key={"cat-" + cat} className="inline-flex items-center gap-1 px-3 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-full text-xs font-medium">
+                  {selectedJobCategories.map((cat, cIdx) => (
+                    <span key={`cat-${cat}-${cIdx}`} className="inline-flex items-center gap-1 px-3 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-full text-xs font-medium">
                       {cat}
                       <button onClick={() => setSelectedJobCategories(prev => prev.filter(c => c !== cat))} className="hover:text-blue-900 dark:hover:text-blue-100 p-0.5 rounded-full hover:bg-blue-200 dark:hover:bg-blue-800 transition-colors"><X size={12} /></button>
                     </span>
                   ))}
-                  {selectedLocations.map(loc => (
-                    <span key={"loc-" + loc} className="inline-flex items-center gap-1 px-3 py-1 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-full text-xs font-medium">
+                  {selectedLocations.map((loc, lIdx) => (
+                    <span key={`loc-${loc}-${lIdx}`} className="inline-flex items-center gap-1 px-3 py-1 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-full text-xs font-medium">
                       {loc}
                       <button onClick={() => setSelectedLocations(prev => prev.filter(l => l !== loc))} className="hover:text-emerald-900 dark:hover:text-emerald-100 p-0.5 rounded-full hover:bg-emerald-200 dark:hover:bg-emerald-800 transition-colors"><X size={12} /></button>
                     </span>

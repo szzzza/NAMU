@@ -203,6 +203,9 @@ interface JobSeeker {
   isBalancePaid?: boolean;
   itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE'; paymentMethod?: string; memo?: string; }[];
 
+  statusUpdatedAt?: any;
+  statusDate?: string;
+  updatedAt?: any;
   createdAt: any;
 }
 
@@ -232,6 +235,113 @@ export const getSeekerStatus = (s?: Partial<JobSeeker> | null): string => {
   const st = (s.status || '').trim();
   if (!st || st === '진행 중') return st === '진행 중' ? '진행' : '등록';
   return st;
+};
+
+/**
+ * Format date value (ISO string, YYYY-MM-DD, Timestamp, YYMMDD) to "YY.MM.DD"
+ */
+export const formatToYYMMDD = (val: any): string => {
+  if (!val) return '';
+  try {
+    let d: Date | null = null;
+    if (val instanceof Date) {
+      d = val;
+    } else if (typeof val === 'object' && typeof val.seconds === 'number') {
+      d = new Date(val.seconds * 1000);
+    } else if (typeof val === 'object' && typeof val.toDate === 'function') {
+      d = val.toDate();
+    } else if (typeof val === 'string') {
+      const s = val.trim();
+      // YYYY-MM-DD or YYYY.MM.DD or YYYY/MM/DD
+      const matchFull = s.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/);
+      if (matchFull) {
+        const yy = matchFull[1].slice(2);
+        const mm = matchFull[2].padStart(2, '0');
+        const dd = matchFull[3].padStart(2, '0');
+        return `${yy}.${mm}.${dd}`;
+      }
+      // YY-MM-DD or YY.MM.DD or YYMMDD
+      const matchShort = s.match(/^(\d{2})[-./]?(\d{2})[-./]?(\d{2})/);
+      if (matchShort && s.length <= 10 && !s.includes('T')) {
+        return `${matchShort[1]}.${matchShort[2]}.${matchShort[3]}`;
+      }
+      const parsed = new Date(s);
+      if (!isNaN(parsed.getTime())) {
+        d = parsed;
+      }
+    } else if (typeof val === 'number') {
+      d = new Date(val);
+    }
+
+    if (d && !isNaN(d.getTime())) {
+      const yy = String(d.getFullYear()).slice(2);
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const dd = String(d.getDate()).padStart(2, '0');
+      return `${yy}.${mm}.${dd}`;
+    }
+  } catch (e) {
+    console.error('Failed to parse date to YY.MM.DD:', e);
+  }
+  return '';
+};
+
+/**
+ * Extract the last status change date for a job seeker in "YY.MM.DD" format.
+ */
+export const getSeekerStatusDate = (seeker: Partial<JobSeeker> | any): string => {
+  if (!seeker) return '';
+
+  // 1. Explicit status update timestamp
+  if (seeker.statusUpdatedAt) {
+    const formatted = formatToYYMMDD(seeker.statusUpdatedAt);
+    if (formatted) return formatted;
+  }
+  if (seeker.statusDate) {
+    const formatted = formatToYYMMDD(seeker.statusDate);
+    if (formatted) return formatted;
+  }
+
+  const st = getSeekerStatus(seeker);
+
+  // 2. If status is '등록' (or default initial state), check registrationDate / fillDate / createdAt
+  if (st === '등록') {
+    if (seeker.registrationDate) {
+      const formatted = formatToYYMMDD(seeker.registrationDate);
+      if (formatted) return formatted;
+    }
+    if (seeker.fillDate) {
+      const formatted = formatToYYMMDD(seeker.fillDate);
+      if (formatted) return formatted;
+    }
+    if (seeker.createdAt) {
+      const formatted = formatToYYMMDD(seeker.createdAt);
+      if (formatted) return formatted;
+    }
+  } else {
+    // Other statuses: if statusUpdatedAt was not tracked, fallback to updatedAt then registrationDate
+    if (seeker.updatedAt) {
+      const formatted = formatToYYMMDD(seeker.updatedAt);
+      if (formatted) return formatted;
+    }
+    if (seeker.registrationDate) {
+      const formatted = formatToYYMMDD(seeker.registrationDate);
+      if (formatted) return formatted;
+    }
+    if (seeker.createdAt) {
+      const formatted = formatToYYMMDD(seeker.createdAt);
+      if (formatted) return formatted;
+    }
+  }
+
+  // 3. Fallback: extract date from managementNo (e.g., "260806-101" -> "26.08.06")
+  if (typeof seeker.managementNo === 'string') {
+    const matchMgmt = seeker.managementNo.trim().match(/^(\d{2})(\d{2})(\d{2})/);
+    if (matchMgmt) {
+      return `${matchMgmt[1]}.${matchMgmt[2]}.${matchMgmt[3]}`;
+    }
+  }
+
+  return '';
 };
 
 export const getSeekerStatusBadgeStyle = (status: string, customTypes?: JobSeekerTypeItem[]) => {
@@ -323,6 +433,7 @@ export default function ImmigrationTasksForeigners() {
   const initialFormState = {
     customerId: '',
     status: '등록',
+    statusUpdatedAt: '',
     fillDate: '',
     height: '',
     weight: '',
@@ -1292,16 +1403,19 @@ export default function ImmigrationTasksForeigners() {
     const seekerId = seeker.id || (formData as any).id;
     if (!seekerId) return;
 
+    const nowIso = new Date().toISOString();
+
     // 1. 낙관적 UI 업데이트
-    setSeekers(prev => prev.map(s => s.id === seekerId ? { ...s, status: newStatus } : s));
+    setSeekers(prev => prev.map(s => s.id === seekerId ? { ...s, status: newStatus, statusUpdatedAt: nowIso } : s));
     if ((formData as any).id === seekerId) {
-      setFormData(prev => ({ ...prev, status: newStatus }));
+      setFormData(prev => ({ ...prev, status: newStatus, statusUpdatedAt: nowIso }));
     }
 
     try {
       // 2. foreign_job_seekers 상태 업데이트
       await updateDoc(doc(db, 'foreign_job_seekers', seekerId), {
         status: newStatus,
+        statusUpdatedAt: nowIso,
         updatedAt: new Date().toISOString()
       });
 
@@ -2000,8 +2114,15 @@ export default function ImmigrationTasksForeigners() {
       }
 
       // 4. 구직 외국인 데이터 저장 (foreign_job_seekers)
+      const originalSeeker = seekers.find(s => s.id === seekerId);
+      const isStatusChanged = !originalSeeker || originalSeeker.status !== formData.status;
+      const finalStatusUpdatedAt = isStatusChanged
+        ? new Date().toISOString()
+        : (formData.statusUpdatedAt || originalSeeker?.statusUpdatedAt || new Date().toISOString());
+
       const dataToSave = {
         ...formData,
+        statusUpdatedAt: finalStatusUpdatedAt,
         photoUrl: initialPhotoUrl || (formData as any).photoUrl || '',
         managementNo: finalManagementNo,
         customerId: finalCustomerId,
@@ -2856,25 +2977,36 @@ export default function ImmigrationTasksForeigners() {
                   {isViewMode ? '구직 외국인 상세정보' : ((formData as any).id ? '구직 외국인 정보 수정' : '신규 구직 외국인 등록')}
                 </h3>
                 <div className="flex items-center gap-2">
-                  {/* 상태 드롭다운 */}
-                  <select
-                    value={getSeekerStatus(formData as any)}
-                    onChange={(e) => {
-                      const newStatus = e.target.value;
-                      handleSeekerStatusChange(formData as any, newStatus);
-                    }}
-                    className={cn(
-                      "text-xs font-bold px-3 py-2 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
-                      getSeekerStatusBadgeStyle(getSeekerStatus(formData as any), seekerTypeItems)
-                    )}
-                    title="구직자 상태 변경 (연계 업무 상태 자동 동기화)"
-                  >
-                    {currentStatusOptions.map((opt, optIdx) => (
-                      <option key={`status-opt-${opt}-${optIdx}`} value={opt} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
-                        {opt}
-                      </option>
-                    ))}
-                  </select>
+                  {/* 마지막 상태 변경 일자 및 상태 드롭다운 (하단 정렬) */}
+                  <div className="flex items-end gap-1.5">
+                    {(() => {
+                      const statusDate = getSeekerStatusDate(formData as any);
+                      if (!statusDate) return null;
+                      return (
+                        <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 font-medium pb-1 select-none">
+                          {statusDate}
+                        </span>
+                      );
+                    })()}
+                    <select
+                      value={getSeekerStatus(formData as any)}
+                      onChange={(e) => {
+                        const newStatus = e.target.value;
+                        handleSeekerStatusChange(formData as any, newStatus);
+                      }}
+                      className={cn(
+                        "text-xs font-bold px-3 py-2 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
+                        getSeekerStatusBadgeStyle(getSeekerStatus(formData as any), seekerTypeItems)
+                      )}
+                      title="구직자 상태 변경 (연계 업무 상태 자동 동기화)"
+                    >
+                      {currentStatusOptions.map((opt, optIdx) => (
+                        <option key={`status-opt-${opt}-${optIdx}`} value={opt} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
 
                   {/* 수정하기 버튼 */}
                   {isViewMode && (

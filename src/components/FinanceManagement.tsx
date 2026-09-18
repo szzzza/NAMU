@@ -103,6 +103,7 @@ export default function FinanceManagement({
   const [currentTab, setCurrentTab] = useState<FinanceTab>(activeSubTab);
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [jobSeekers, setJobSeekers] = useState<any[]>([]);
   const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -191,7 +192,18 @@ export default function FinanceManagement({
       console.error('Error fetching tasks:', err);
     });
 
-    // 3. Customers subscription
+    // 3. Foreign Job Seekers subscription (for job seeker receivables)
+    const qJobSeekers = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
+    const unsubJobSeekers = onSnapshot(qJobSeekers, (snap) => {
+      const items = snap.docs
+        .map(doc => ({ id: doc.id, ...doc.data() } as any))
+        .filter(s => !s.isDeleted);
+      setJobSeekers(items);
+    }, (err) => {
+      console.error('Error fetching foreign_job_seekers:', err);
+    });
+
+    // 4. Customers subscription
     const qCust = query(collection(db, 'customers'), orderBy('name', 'asc'));
     const unsubCust = onSnapshot(qCust, (snap) => {
       const items = snap.docs
@@ -203,6 +215,7 @@ export default function FinanceManagement({
     return () => {
       unsubTx();
       unsubTasks();
+      unsubJobSeekers();
       unsubCust();
     };
   }, []);
@@ -390,61 +403,141 @@ export default function FinanceManagement({
     });
   }, [transactions, currentTab, startDate, endDate, selectedCategory, selectedPaymentMethod, searchTerm]);
 
-  // Receivables (미수금 목록) Calculation from Tasks
+  // Helper to determine if an itemizedFee item is a user-added receivable item
+  const isReceivableFeeItem = (it: any) => {
+    if (!it) return false;
+    if (it.feeType === 'RECEIVABLE' || it.isReceivable === true) return true;
+    if (typeof it.label === 'string' && it.label.trim().includes('미수금')) return true;
+    return false;
+  };
+
+  // Helper to check if a receivable fee item is unpaid
+  const isFeeItemUnpaid = (it: any) => {
+    if (!it) return false;
+    if (it.isPaid === true) return false;
+    return (Number(it.amount) || 0) > 0;
+  };
+
+  // Receivables (미수금 목록) Calculation: Only user-added receivable items from Tasks and Job Seekers
   const receivablesData = useMemo(() => {
-    return tasks
-      .filter(t => {
-        const total = t.totalFee || 0;
-        const downPaid = (t.isDownPaymentPaid || t.downPaymentDate) ? (t.downPayment || 0) : 0;
-        const balPaid = (t.isBalancePaid || t.balanceDate) ? (t.balance || 0) : 0;
-        const itemizedPaid = Array.isArray(t.itemizedFees)
-          ? t.itemizedFees.reduce((sum: number, it: any) => sum + ((it.isPaid || it.date) ? (it.amount || 0) : 0), 0)
-          : 0;
-        const paid = downPaid + balPaid + itemizedPaid;
-        const unpaid = Math.max(0, total - paid);
-        return unpaid > 0;
-      })
-      .map(t => {
-        const total = t.totalFee || 0;
-        const downPaid = (t.isDownPaymentPaid || t.downPaymentDate) ? (t.downPayment || 0) : 0;
-        const balPaid = (t.isBalancePaid || t.balanceDate) ? (t.balance || 0) : 0;
-        const itemizedPaid = Array.isArray(t.itemizedFees)
-          ? t.itemizedFees.reduce((sum: number, it: any) => sum + ((it.isPaid || it.date) ? (it.amount || 0) : 0), 0)
-          : 0;
-        const paid = downPaid + balPaid + itemizedPaid;
-        const unpaid = Math.max(0, total - paid);
+    const list: Array<{
+      id: string;
+      sourceType: 'task' | 'job_seeker';
+      sourceId: string;
+      serialNumber: string;
+      managementNo: string;
+      customerName: string;
+      taskContent: string;
+      feeLabel: string;
+      amount: number;
+      totalFee: number;
+      paidFee: number;
+      dueDate: string;
+      unpaidStatus: string;
+      contractDate: string;
+      staffName: string;
+      feeItem: any;
+      task?: Task;
+      seeker?: any;
+    }> = [];
+    const processedFeeIds = new Set<string>();
 
-        let unpaidStatus = '전액미납';
-        if (paid > 0 && paid < total) {
-          unpaidStatus = '일부미납';
-        } else if (downPaid > 0 && balPaid === 0) {
-          unpaidStatus = '잔금미납';
-        } else if (downPaid === 0 && balPaid > 0) {
-          unpaidStatus = '착수금미납';
-        }
+    // 1. Collect from Tasks
+    tasks.forEach(t => {
+      if (Array.isArray(t.itemizedFees)) {
+        t.itemizedFees.forEach((it: any, idx: number) => {
+          if (isReceivableFeeItem(it) && isFeeItemUnpaid(it)) {
+            const feeId = it.id || `task_${t.id}_item_${idx}`;
+            processedFeeIds.add(feeId);
 
-        return {
-          task: t,
-          total,
-          paid,
-          unpaid,
-          unpaidStatus,
-          contractDate: t.contractDate || t.receptionDate || '',
-          staffName: t.assignedStaffName || '미지정'
-        };
-      })
-      .filter(item => {
-        if (searchTerm.trim()) {
-          const q = searchTerm.toLowerCase().trim();
-          const matchName = (item.task.customerName || '').toLowerCase().includes(q);
-          const matchContent = (item.task.taskContent || '').toLowerCase().includes(q);
-          const matchSerial = (item.task.serialNumber || '').toLowerCase().includes(q);
-          const matchStaff = (item.staffName || '').toLowerCase().includes(q);
-          if (!matchName && !matchContent && !matchSerial && !matchStaff) return false;
+            const downPaid = (t.isDownPaymentPaid || t.downPaymentDate) ? (t.downPayment || 0) : 0;
+            const balPaid = (t.isBalancePaid || t.balanceDate) ? (t.balance || 0) : 0;
+            const otherPaid = t.itemizedFees
+              ?.filter((other: any) => other.id !== it.id && (other.isPaid || other.date))
+              .reduce((s: number, other: any) => s + (Number(other.amount) || 0), 0) || 0;
+            const paid = downPaid + balPaid + otherPaid;
+
+            list.push({
+              id: feeId,
+              sourceType: 'task',
+              sourceId: t.id,
+              serialNumber: t.serialNumber || '',
+              managementNo: t.managementNo || '',
+              customerName: t.customerName || '고객 미상',
+              taskContent: t.taskContent || t.category || '업무',
+              feeLabel: it.label || '미수금',
+              amount: Number(it.amount) || 0,
+              totalFee: t.totalFee || 0,
+              paidFee: paid,
+              dueDate: it.dueDate || it.date || '',
+              unpaidStatus: '미수금',
+              contractDate: t.contractDate || t.receptionDate || '',
+              staffName: t.assignedStaffName || '미지정',
+              feeItem: it,
+              task: t
+            });
+          }
+        });
+      }
+    });
+
+    // 2. Collect from Foreign Job Seekers
+    jobSeekers.forEach(s => {
+      if (Array.isArray(s.itemizedFees)) {
+        s.itemizedFees.forEach((it: any, idx: number) => {
+          const feeId = it.id || `seeker_${s.id}_item_${idx}`;
+          if (processedFeeIds.has(feeId)) return; // Prevent duplicate if already collected from task
+
+          if (isReceivableFeeItem(it) && isFeeItemUnpaid(it)) {
+            processedFeeIds.add(feeId);
+
+            const downPaid = (s.isDownPaymentPaid || s.downPaymentDate) ? (s.downPayment || 0) : 0;
+            const balPaid = (s.isBalancePaid || s.balanceDate) ? (s.balance || 0) : 0;
+            const otherPaid = s.itemizedFees
+              ?.filter((other: any) => other.id !== it.id && (other.isPaid || other.date))
+              .reduce((sum: number, other: any) => sum + (Number(other.amount) || 0), 0) || 0;
+            const paid = downPaid + balPaid + otherPaid;
+
+            list.push({
+              id: feeId,
+              sourceType: 'job_seeker',
+              sourceId: s.id,
+              serialNumber: s.serialNumber || '',
+              managementNo: s.managementNo || '',
+              customerName: s.name || s.nameKor || s.customerName || '구직자',
+              taskContent: s.desiredJob1 || s.desiredJob2 || '구직자 등록 관리',
+              feeLabel: it.label || '미수금',
+              amount: Number(it.amount) || 0,
+              totalFee: s.totalFee || 0,
+              paidFee: paid,
+              dueDate: it.dueDate || it.date || '',
+              unpaidStatus: '미수금',
+              contractDate: s.registrationDate || s.contractDate || '',
+              staffName: s.assignedStaffName || s.assignedStaff || '미지정',
+              feeItem: it,
+              seeker: s
+            });
+          }
+        });
+      }
+    });
+
+    return list.filter(item => {
+      if (searchTerm.trim()) {
+        const q = searchTerm.toLowerCase().trim();
+        const matchName = (item.customerName || '').toLowerCase().includes(q);
+        const matchContent = (item.taskContent || '').toLowerCase().includes(q);
+        const matchSerial = (item.serialNumber || '').toLowerCase().includes(q);
+        const matchMgmt = (item.managementNo || '').toLowerCase().includes(q);
+        const matchLabel = (item.feeLabel || '').toLowerCase().includes(q);
+        const matchStaff = (item.staffName || '').toLowerCase().includes(q);
+        if (!matchName && !matchContent && !matchSerial && !matchMgmt && !matchLabel && !matchStaff) {
+          return false;
         }
-        return true;
-      });
-  }, [tasks, searchTerm]);
+      }
+      return true;
+    });
+  }, [tasks, jobSeekers, searchTerm]);
 
   // Settlement (정산현황) Calculation
   const settlementStats = useMemo(() => {
@@ -462,17 +555,37 @@ export default function FinanceManagement({
     const netProfit = inRangeIncome - inRangeExpense;
     const profitMargin = inRangeIncome > 0 ? ((netProfit / inRangeIncome) * 100).toFixed(1) : '0';
 
-    // Total Uncollected Receivables overall
-    const totalReceivables = tasks.reduce((acc, t) => {
-      const total = t.totalFee || 0;
-      const downPaid = (t.isDownPaymentPaid || t.downPaymentDate) ? (t.downPayment || 0) : 0;
-      const balPaid = (t.isBalancePaid || t.balanceDate) ? (t.balance || 0) : 0;
-      const itemizedPaid = Array.isArray(t.itemizedFees)
-        ? t.itemizedFees.reduce((sum: number, it: any) => sum + ((it.isPaid || it.date) ? (it.amount || 0) : 0), 0)
-        : 0;
-      const paid = downPaid + balPaid + itemizedPaid;
-      return acc + Math.max(0, total - paid);
-    }, 0);
+    // Total Uncollected Receivables overall (Only sum user-added receivable fee items from Tasks and Job Seekers)
+    const processedFeeIds = new Set<string>();
+    let totalReceivables = 0;
+
+    tasks.forEach(t => {
+      if (Array.isArray(t.itemizedFees)) {
+        t.itemizedFees.forEach((it: any, idx: number) => {
+          if (isReceivableFeeItem(it) && isFeeItemUnpaid(it)) {
+            const feeId = it.id || `task_${t.id}_item_${idx}`;
+            if (!processedFeeIds.has(feeId)) {
+              processedFeeIds.add(feeId);
+              totalReceivables += (Number(it.amount) || 0);
+            }
+          }
+        });
+      }
+    });
+
+    jobSeekers.forEach(s => {
+      if (Array.isArray(s.itemizedFees)) {
+        s.itemizedFees.forEach((it: any, idx: number) => {
+          const feeId = it.id || `seeker_${s.id}_item_${idx}`;
+          if (!processedFeeIds.has(feeId)) {
+            if (isReceivableFeeItem(it) && isFeeItemUnpaid(it)) {
+              processedFeeIds.add(feeId);
+              totalReceivables += (Number(it.amount) || 0);
+            }
+          }
+        });
+      }
+    });
 
     // Monthly breakdown (Last 6 months)
     const monthlyData: { month: string; income: number; expense: number; net: number }[] = [];
@@ -523,7 +636,7 @@ export default function FinanceManagement({
       incomeByCategory,
       expenseByCategory
     };
-  }, [transactions, tasks, startDate, endDate]);
+  }, [transactions, tasks, jobSeekers, startDate, endDate]);
 
   // Export to Excel
   const handleExportExcel = () => {
@@ -545,14 +658,15 @@ export default function FinanceManagement({
       }));
     } else if (currentTab === 'receivables') {
       sheetData = receivablesData.map(r => ({
-        '일련번호': r.task.serialNumber || '',
-        '고객명': r.task.customerName || '',
-        '업무내용': r.task.taskContent || '',
-        '총수임료(원)': r.total,
-        '기납부액(원)': r.paid,
-        '미수금액(원)': r.unpaid,
-        '미수구분': r.unpaidStatus,
-        '계약/접수일': r.contractDate,
+        '구분': r.sourceType === 'task' ? '업무' : '구직자',
+        '일련/관리번호': r.serialNumber || r.managementNo || '',
+        '고객명': r.customerName || '',
+        '업무내용': r.taskContent || '',
+        '미수금항목': r.feeLabel,
+        '미수금액(원)': r.amount,
+        '총수임료(원)': r.totalFee,
+        '기납부액(원)': r.paidFee,
+        '예정/등록일': r.dueDate || r.contractDate,
         '담당자': r.staffName
       }));
     } else if (currentTab === 'settlement') {
@@ -570,9 +684,11 @@ export default function FinanceManagement({
     XLSX.writeFile(wb, fileName);
   };
 
-  // Quick mark receivable as collected (create income transaction & update task)
+  // Quick mark receivable item as collected (create income transaction & update itemizedFees in task / seeker)
   const handleCollectReceivable = async (item: typeof receivablesData[0]) => {
-    const confirmCollect = window.confirm(`[${item.task.customerName}] 고객의 미수금 ${formatCurrency(item.unpaid)}원을 수납 처리하시겠습니까?\n수입 내역에 자동으로 등록되고 업무의 결제 상태가 업데이트됩니다.`);
+    const confirmCollect = window.confirm(
+      `[${item.customerName}] 고객의 [${item.feeLabel}] 미수금 ${formatCurrency(item.amount)}원을 수납 처리하시겠습니까?\n수입 내역에 자동으로 등록되고 해당 카드의 미수금 항목이 수납 완료로 처리됩니다.`
+    );
     if (!confirmCollect) return;
 
     try {
@@ -581,16 +697,16 @@ export default function FinanceManagement({
       // 1. Add Income Transaction
       await addDoc(collection(db, 'financial_transactions'), {
         type: 'income',
-        category: item.unpaidStatus === '착수금미납' ? '업무 수임료 (착수금)' : '업무 수임료 (잔금)',
-        amount: item.unpaid,
+        category: item.sourceType === 'task' ? '업무 수임료 (미수금)' : '구직자 수임료 (미수금)',
+        amount: item.amount,
         date: today,
         paymentMethod: 'bank_transfer',
-        taskId: item.task.id,
-        taskSerialNumber: item.task.serialNumber || '',
-        taskContent: item.task.taskContent || '',
-        customerId: item.task.customerId || '',
-        customerName: item.task.customerName || '',
-        memo: `미수금관리 화면에서 빠른 수납 처리 (${item.unpaidStatus} 완납)`,
+        taskId: item.sourceType === 'task' ? item.sourceId : (item.seeker?.taskId || ''),
+        taskSerialNumber: item.serialNumber || '',
+        taskContent: item.taskContent || '',
+        customerId: item.task?.customerId || item.seeker?.customerId || '',
+        customerName: item.customerName || '',
+        memo: `미수금관리 화면에서 빠른 수납 처리 (${item.feeLabel} 수납 완료)`,
         status: 'completed',
         createdById: profile.uid,
         createdByName: profile.displayName || '관리자',
@@ -598,16 +714,79 @@ export default function FinanceManagement({
         isDeleted: false
       });
 
-      // 2. Update Task Payment Status
-      await updateDoc(doc(db, 'tasks', item.task.id), {
-        isDownPaymentPaid: true,
-        downPaymentDate: item.task.downPaymentDate || today,
-        isBalancePaid: true,
-        balanceDate: item.task.balanceDate || today,
-        updatedAt: new Date().toISOString()
-      });
+      // 2. Update itemizedFees in Task or ForeignJobSeeker
+      if (item.sourceType === 'task' && item.task) {
+        const updatedItemized = (item.task.itemizedFees || []).map((it: any) => {
+          if (it.id === item.feeItem?.id) {
+            return {
+              ...it,
+              isPaid: true,
+              date: it.date || today
+            };
+          }
+          return it;
+        });
 
-      alert('수납 처리가 완료되었습니다.');
+        await updateDoc(doc(db, 'tasks', item.sourceId), {
+          itemizedFees: updatedItemized,
+          updatedAt: new Date().toISOString()
+        });
+
+        // Sync with linked job seeker if exists
+        const seekerId = item.task.foreignJobSeekerId || item.task.jobSeekerId;
+        const matchedSeeker = jobSeekers.find(s => 
+          (seekerId && s.id === seekerId) || 
+          (item.task?.managementNo && s.managementNo === item.task.managementNo)
+        );
+        if (matchedSeeker) {
+          const updatedSeekerFees = (matchedSeeker.itemizedFees || []).map((it: any) => {
+            if (it.id === item.feeItem?.id) {
+              return { ...it, isPaid: true, date: it.date || today };
+            }
+            return it;
+          });
+          await updateDoc(doc(db, 'foreign_job_seekers', matchedSeeker.id), {
+            itemizedFees: updatedSeekerFees,
+            updatedAt: new Date().toISOString()
+          });
+        }
+      } else if (item.sourceType === 'job_seeker' && item.seeker) {
+        const updatedItemized = (item.seeker.itemizedFees || []).map((it: any) => {
+          if (it.id === item.feeItem?.id) {
+            return {
+              ...it,
+              isPaid: true,
+              date: it.date || today
+            };
+          }
+          return it;
+        });
+
+        await updateDoc(doc(db, 'foreign_job_seekers', item.sourceId), {
+          itemizedFees: updatedItemized,
+          updatedAt: new Date().toISOString()
+        });
+
+        // Sync with linked task if exists
+        const matchedTask = tasks.find(t => 
+          (item.seeker.taskId && t.id === item.seeker.taskId) ||
+          (item.seeker.managementNo && t.managementNo === item.seeker.managementNo)
+        );
+        if (matchedTask) {
+          const updatedTaskFees = (matchedTask.itemizedFees || []).map((it: any) => {
+            if (it.id === item.feeItem?.id) {
+              return { ...it, isPaid: true, date: it.date || today };
+            }
+            return it;
+          });
+          await updateDoc(doc(db, 'tasks', matchedTask.id), {
+            itemizedFees: updatedTaskFees,
+            updatedAt: new Date().toISOString()
+          });
+        }
+      }
+
+      alert('미수금 수납 처리가 완료되었습니다.');
     } catch (err) {
       console.error('Error collecting receivable:', err);
       alert('수납 처리 중 오류가 발생했습니다.');
@@ -1040,13 +1219,13 @@ export default function FinanceManagement({
             <div>
               <h3 className="text-lg font-bold dark:text-white">미수금 현황</h3>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                수임료 미납 및 잔금 미결제 업무 {receivablesData.length}건
+                업무 및 구직자 카드에서 추가된 미수금 항목 {receivablesData.length}건
               </p>
             </div>
             <div className="text-right">
               <span className="text-xs text-neutral-400 block">총 미수금액</span>
               <span className="text-lg font-extrabold text-amber-600 dark:text-amber-400">
-                {formatCurrency(receivablesData.reduce((acc, cur) => acc + cur.unpaid, 0))}
+                {formatCurrency(receivablesData.reduce((acc, cur) => acc + cur.amount, 0))}
               </span>
             </div>
           </div>
@@ -1055,12 +1234,13 @@ export default function FinanceManagement({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
-                  <th className="py-3 px-4">일련번호</th>
+                  <th className="py-3 px-4">구분</th>
+                  <th className="py-3 px-4">일련/관리번호</th>
                   <th className="py-3 px-4">고객명</th>
-                  <th className="py-3 px-4">업무 내용</th>
-                  <th className="py-3 px-4 text-right">총 수임료</th>
-                  <th className="py-3 px-4 text-right">기납부액</th>
+                  <th className="py-3 px-4">업무 내용 / 직종</th>
+                  <th className="py-3 px-4">미수금 항목</th>
                   <th className="py-3 px-4 text-right">미수금액</th>
+                  <th className="py-3 px-4 text-right">총 수임료</th>
                   <th className="py-3 px-4 text-center">상태</th>
                   <th className="py-3 px-4">담당 직원</th>
                   <th className="py-3 px-4 text-center">수납처리</th>
@@ -1068,37 +1248,52 @@ export default function FinanceManagement({
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
                 {receivablesData.map((item, iIdx) => (
-                  <tr key={item.task.id ? `rcv-${item.task.id}-${iIdx}` : `rcv-${iIdx}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                  <tr key={`rcv-${item.id}-${iIdx}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                    <td className="py-3.5 px-4">
+                      <span className={cn(
+                        "px-2 py-0.5 rounded-md font-bold text-[10px]",
+                        item.sourceType === 'task' 
+                          ? "bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400 border border-blue-200 dark:border-blue-900/50"
+                          : "bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400 border border-purple-200 dark:border-purple-900/50"
+                      )}>
+                        {item.sourceType === 'task' ? '업무' : '구직자'}
+                      </span>
+                    </td>
                     <td className="py-3.5 px-4 font-mono font-medium text-neutral-500">
-                      {item.task.serialNumber || '-'}
+                      {item.serialNumber || item.managementNo || '-'}
                     </td>
                     <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white">
-                      {item.task.customerName || '-'}
+                      {item.customerName || '-'}
                     </td>
                     <td className="py-3.5 px-4">
-                      <button
-                        onClick={() => onNavigateToTask && onNavigateToTask(item.task.id)}
-                        className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 font-medium"
-                      >
-                        <Briefcase size={13} />
-                        <span className="truncate max-w-[200px]">{item.task.taskContent || '업무 바로가기'}</span>
-                      </button>
+                      {item.sourceType === 'task' && item.task?.id ? (
+                        <button
+                          onClick={() => onNavigateToTask && onNavigateToTask(item.task!.id)}
+                          className="text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 font-medium text-left"
+                        >
+                          <Briefcase size={13} className="shrink-0" />
+                          <span className="truncate max-w-[180px]">{item.taskContent || '업무 바로가기'}</span>
+                        </button>
+                      ) : (
+                        <div className="flex items-center gap-1 text-neutral-700 dark:text-neutral-300">
+                          <Users size={13} className="shrink-0 text-neutral-400" />
+                          <span className="truncate max-w-[180px]">{item.taskContent || '-'}</span>
+                        </div>
+                      )}
                     </td>
-                    <td className="py-3.5 px-4 text-right font-mono font-bold text-neutral-700 dark:text-neutral-300">
-                      {formatCurrency(item.total)}
+                    <td className="py-3.5 px-4">
+                      <span className="font-semibold text-neutral-800 dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-800 px-2 py-0.5 rounded">
+                        {item.feeLabel || '미수금'}
+                      </span>
                     </td>
-                    <td className="py-3.5 px-4 text-right font-mono text-emerald-600 dark:text-emerald-400">
-                      {formatCurrency(item.paid)}
+                    <td className="py-3.5 px-4 text-right font-mono font-extrabold text-red-600 dark:text-red-400 text-sm">
+                      {formatCurrency(item.amount)}
                     </td>
-                    <td className="py-3.5 px-4 text-right font-mono font-extrabold text-amber-600 dark:text-amber-400 text-sm">
-                      {formatCurrency(item.unpaid)}
+                    <td className="py-3.5 px-4 text-right font-mono font-medium text-neutral-500 dark:text-neutral-400">
+                      {formatCurrency(item.totalFee)}
                     </td>
                     <td className="py-3.5 px-4 text-center">
-                      <span className={cn(
-                        "px-2 py-0.5 rounded-full font-bold text-[10px]",
-                        item.unpaidStatus === '전액미납' ? "bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400" :
-                        "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
-                      )}>
+                      <span className="px-2 py-0.5 rounded-full font-bold text-[10px] bg-red-100 text-red-700 dark:bg-red-900/30 dark:text-red-400 border border-red-200 dark:border-red-900/40">
                         {item.unpaidStatus}
                       </span>
                     </td>
@@ -1108,7 +1303,7 @@ export default function FinanceManagement({
                     <td className="py-3.5 px-4 text-center">
                       <button
                         onClick={() => handleCollectReceivable(item)}
-                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors shadow-sm cursor-pointer"
+                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors shadow-sm cursor-pointer whitespace-nowrap"
                       >
                         완납 수납
                       </button>
@@ -1117,8 +1312,8 @@ export default function FinanceManagement({
                 ))}
                 {receivablesData.length === 0 && (
                   <tr>
-                    <td colSpan={9} className="py-12 text-center text-neutral-400">
-                      현재 미수금 내역이 없습니다. (모든 수임료가 완납되었습니다)
+                    <td colSpan={10} className="py-12 text-center text-neutral-400">
+                      현재 등록된 미수금 항목이 없습니다. (업무카드 또는 구직자 등록카드에서 [+ 미수금] 버튼으로 추가한 항목만 표시됩니다)
                     </td>
                   </tr>
                 )}

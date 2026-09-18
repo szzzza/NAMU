@@ -796,78 +796,79 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       </div>
 
       {/* Stats Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
+      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 lg:gap-6">
         {visibleCards.map((card, i) => {
+          const renderTrendBadge = (currentVal: number, lastVal: number) => {
+            if (lastVal === 0) {
+              if (currentVal > 0) {
+                return (
+                  <span className="inline-flex items-center text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                    ▲ 100%
+                  </span>
+                );
+              }
+              return (
+                <span className="inline-flex items-center text-[11px] font-semibold text-neutral-400 dark:text-neutral-500 bg-neutral-100/80 dark:bg-neutral-800/60 border border-neutral-200/60 dark:border-neutral-700/60 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                  -
+                </span>
+              );
+            }
+            const diff = currentVal - lastVal;
+            const pct = (diff / lastVal) * 100;
+            const formattedPct = pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1);
+            if (diff > 0) {
+              return (
+                <span className="inline-flex items-center text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                  ▲ {formattedPct}%
+                </span>
+              );
+            } else if (diff < 0) {
+              const absPctStr = Math.abs(pct) % 1 === 0 ? Math.abs(pct).toFixed(0) : Math.abs(pct).toFixed(1);
+              return (
+                <span className="inline-flex items-center text-[11px] font-semibold text-blue-600 dark:text-blue-400 bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200/70 dark:border-blue-900/50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                  ▼ {absPctStr}%
+                </span>
+              );
+            }
+            return (
+              <span className="inline-flex items-center text-[11px] font-semibold text-neutral-400 dark:text-neutral-500 bg-neutral-100/80 dark:bg-neutral-800/60 border border-neutral-200/60 dark:border-neutral-700/60 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                -
+              </span>
+            );
+          };
+
           if (card.id === 'totalCustomers') {
             return (
-              <div key={i} className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-shadow relative group">
-                <div className="flex items-center justify-between mb-4">
-                  <div className={cn("p-3 rounded-xl", card.bg)}>
-                    <card.icon className={card.color} size={24} />
+              <div key={i} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
+                <div className="flex items-start justify-between gap-2 mb-3.5">
+                  <div className={cn("p-2.5 sm:p-3 rounded-xl shrink-0", card.bg)}>
+                    <card.icon className={card.color} size={22} />
                   </div>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
                     {expiringVisas.length > 0 && (
-                      <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-900/20 px-2.5 py-1 rounded-full flex items-center gap-1 animate-pulse">
-                        <AlertCircle size={12} /> 만료예정 {expiringVisas.length}
+                      <span 
+                        title={`만료예정 비자: ${expiringVisas.length}건`}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 animate-pulse"
+                      >
+                        <AlertCircle size={11} className="shrink-0" />
+                        <span>만료예정 {expiringVisas.length}</span>
                       </span>
                     )}
-                    {(() => {
-                      const currentVal = stats.monthlyCustomers;
-                      const lastVal = stats.lastMonthCustomers;
-                      if (lastVal === 0) {
-                        if (currentVal > 0) {
-                          return (
-                            <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded-full border border-rose-100 dark:border-rose-900">
-                              ▲ 100%
-                            </span>
-                          );
-                        } else {
-                          return (
-                            <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-900/20 px-2 py-1 rounded-full border border-neutral-100 dark:border-neutral-800">
-                              -
-                            </span>
-                          );
-                        }
-                      } else {
-                        const diff = currentVal - lastVal;
-                        const pct = (diff / lastVal) * 100;
-                        const formattedPct = pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1);
-                        if (diff > 0) {
-                          return (
-                            <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded-full border border-rose-100 dark:border-rose-900">
-                              ▲ {formattedPct}%
-                            </span>
-                          );
-                        } else if (diff < 0) {
-                          const absPctStr = Math.abs(pct) % 1 === 0 ? Math.abs(pct).toFixed(0) : Math.abs(pct).toFixed(1);
-                          return (
-                            <span className="text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 px-2 py-1 rounded-full border border-blue-100 dark:border-blue-900">
-                              ▼ {absPctStr}%
-                            </span>
-                          );
-                        } else {
-                          return (
-                            <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-900/20 px-2 py-1 rounded-full border border-neutral-100 dark:border-neutral-800">
-                              -
-                            </span>
-                          );
-                        }
-                      }
-                    })()}
+                    {renderTrendBadge(stats.monthlyCustomers, stats.lastMonthCustomers)}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-4 divide-x divide-neutral-200 dark:divide-neutral-800">
+                <div className="grid grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
                   {/* Left: 전체 고객 */}
-                  <div className="flex flex-col">
-                    <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">전체 고객</p>
-                    <h3 className="text-2xl font-bold mt-1 dark:text-white">{stats.totalCustomers}</h3>
+                  <div className="flex flex-col min-w-0 pr-2">
+                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">전체 고객</p>
+                    <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white truncate">{stats.totalCustomers}</h3>
                   </div>
 
                   {/* Right: 등록 고객 */}
-                  <div className="flex flex-col pl-4">
-                    <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">등록 고객</p>
-                    <h3 className="text-2xl font-bold mt-1 dark:text-white">{stats.monthlyCustomers}</h3>
+                  <div className="flex flex-col min-w-0 pl-3 sm:pl-4">
+                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">등록 고객</p>
+                    <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white truncate">{stats.monthlyCustomers}</h3>
                   </div>
                 </div>
               </div>
@@ -875,77 +876,46 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
           }
 
           return (
-            <div key={i} className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-shadow relative group">
+            <div key={i} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
               {card.label === '월간 예상 급여액' && (
                 <button 
                   onClick={toggleSalaryVisibility}
-                  className="absolute top-4 right-4 p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 transition-colors rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 focus:outline-none"
+                  className="absolute top-4 right-4 p-1.5 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 transition-colors rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 focus:outline-none"
+                  title={isSalaryHidden ? "급여액 숨김 해제" : "급여액 숨기기"}
                 >
                   {isSalaryHidden ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               )}
-              <div className="flex items-center justify-between mb-4">
-                <div className={cn("p-3 rounded-xl", card.bg)}>
-                  <card.icon className={card.color} size={24} />
+              <div className="flex items-start justify-between gap-2 mb-3.5">
+                <div className={cn("p-2.5 sm:p-3 rounded-xl shrink-0", card.bg)}>
+                  <card.icon className={card.color} size={22} />
                 </div>
-                {card.label !== '월간 예상 급여액' && (() => {
-                  let currentVal = 0;
-                  let lastVal = 0;
-                  
-                  if (card.id === 'activeTasks') {
-                    currentVal = stats.activeTasks;
-                    lastVal = stats.lastMonthActiveTasks;
-                  } else if (card.id === 'completedTasks') {
-                    currentVal = stats.completedTasks;
-                    lastVal = stats.lastMonthCompletedTasks;
-                  } else if (card.id === 'revenue') {
-                    currentVal = stats.revenue;
-                    lastVal = stats.lastMonthRevenue;
-                  }
-                  
-                  if (lastVal === 0) {
-                    if (currentVal > 0) {
-                      return (
-                        <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded-full border border-rose-100 dark:border-rose-900">
-                          ▲ 100%
-                        </span>
-                      );
-                    } else {
-                      return (
-                        <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-900/20 px-2 py-1 rounded-full border border-neutral-100 dark:border-neutral-800">
-                          -
-                        </span>
-                      );
-                    }
-                  } else {
-                    const diff = currentVal - lastVal;
-                    const pct = (diff / lastVal) * 100;
-                    const formattedPct = pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1);
-                    if (diff > 0) {
-                      return (
-                        <span className="text-xs font-bold text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/20 px-2 py-1 rounded-full border border-rose-100 dark:border-rose-900">
-                          ▲ {formattedPct}%
-                        </span>
-                      );
-                    } else if (diff < 0) {
-                      const absPctStr = Math.abs(pct) % 1 === 0 ? Math.abs(pct).toFixed(0) : Math.abs(pct).toFixed(1);
-                      return (
-                        <span className="text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 px-2 py-1 rounded-full border border-blue-100 dark:border-blue-900">
-                          ▼ {absPctStr}%
-                        </span>
-                      );
-                    } else {
-                      return (
-                        <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-900/20 px-2 py-1 rounded-full border border-neutral-100 dark:border-neutral-800">
-                          -
-                        </span>
-                      );
-                    }
-                  }
-                })()}
+                {card.label !== '월간 예상 급여액' && (
+                  <div className="flex items-center justify-end min-w-0">
+                    {(() => {
+                      let currentVal = 0;
+                      let lastVal = 0;
+                      
+                      if (card.id === 'activeTasks') {
+                        currentVal = stats.activeTasks;
+                        lastVal = stats.lastMonthActiveTasks;
+                      } else if (card.id === 'completedTasks') {
+                        currentVal = stats.completedTasks;
+                        lastVal = stats.lastMonthCompletedTasks;
+                      } else if (card.id === 'revenue') {
+                        currentVal = stats.revenue;
+                        lastVal = stats.lastMonthRevenue;
+                      }
+                      
+                      return renderTrendBadge(currentVal, lastVal);
+                    })()}
+                  </div>
+                )}
               </div>
-              <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">{card.label}</p>
-              <h3 className="text-2xl font-bold mt-1 dark:text-white">{card.value}</h3>
+              <div className="min-w-0 pt-1">
+                <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">{card.label}</p>
+                <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white truncate">{card.value}</h3>
+              </div>
             </div>
           );
         })}

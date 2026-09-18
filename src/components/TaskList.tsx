@@ -4317,8 +4317,8 @@ export default function TaskList({
       // Cross-entity sync fee to foreign_job_seekers and customer
       try {
         const syncPayload = {
-          id: selectedTask.id,
           ...selectedTask,
+          id: selectedTask.id,
           ...formData,
           ...feeUpdates,
           jobSeekerId: (selectedTask as any)?.jobSeekerId || (selectedTask as any)?.foreignJobSeekerId || formData.jobSeekerId,
@@ -4784,7 +4784,7 @@ export default function TaskList({
                                 const isExpanded = isAccordion ? (expandedReqGroups.has(req.groupId) || !isGroupChecked) : true;
                                 return (
                                   <li
-                                    key={req.groupId ? `group-req-${req.groupId}` : `req-man-${req.id || reqIdx}`}
+                                    key={req.groupId ? `group-req-${req.groupId}-${reqIdx}` : `req-man-${req.id || reqIdx}-${reqIdx}`}
                                     className={cn(
                                       "p-2 rounded-lg border space-y-1.5",
                                       req.groupId?.startsWith("+")
@@ -5030,7 +5030,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 const isExpanded = isAccordion ? (expandedReqGroups.has(req.groupId) || !isGroupChecked) : true;
                                 return (
                                   <li
-                                    key={req.groupId ? `group-req-opt-${req.groupId}` : `req-opt-${req.id || reqIdx}`}
+                                    key={req.groupId ? `group-req-opt-${req.groupId}-${reqIdx}` : `req-opt-${req.id || reqIdx}-${reqIdx}`}
                                     className={cn(
                                       "p-2 rounded-lg border space-y-1.5",
                                       req.groupId?.startsWith("+")
@@ -5293,7 +5293,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 const isExpanded = isAccordion ? (expandedReqGroups.has(docItem.groupId) || !isGroupChecked) : true;
                                 return (
                                   <li
-                                    key={docItem.groupId ? `gdoc-man-${docItem.groupId}` : `doc-man-${docItem.id || docIdx}`}
+                                    key={docItem.groupId ? `gdoc-man-${docItem.groupId}-${docIdx}` : `doc-man-${docItem.id || docIdx}-${docIdx}`}
                                     className={cn(
                                       "p-2 rounded-lg border space-y-1.5",
                                       docItem.groupId?.startsWith("+")
@@ -5671,7 +5671,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 const isExpanded = isAccordion ? (expandedReqGroups.has(docItem.groupId) || !isGroupChecked) : true;
                                 return (
                                   <li
-                                    key={docItem.groupId ? `gdoc-opt-${docItem.groupId}` : `doc-opt-${docItem.id || docIdx}`}
+                                    key={docItem.groupId ? `gdoc-opt-${docItem.groupId}-${docIdx}` : `doc-opt-${docItem.id || docIdx}-${docIdx}`}
                                     className={cn(
                                       "p-2 rounded-lg border space-y-1.5",
                                       docItem.groupId?.startsWith("+")

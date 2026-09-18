@@ -599,7 +599,7 @@ export default function ImmigrationTaskGuide({
                     const sortedDocsList = buildHierarchy(docs || []);
                     return (
                       <>
-                        {sortedDocsList.map((docItem: any) => {
+                        {sortedDocsList.map((docItem: any, dIdx: number) => {
                           if (!docItem.isMandatory) return null;
 
                           if (docItem.groupId) {
@@ -614,7 +614,7 @@ export default function ImmigrationTaskGuide({
                             const isExpanded = isAccordion ? (expandedReqGroups.has(docItem.groupId) || !isGroupChecked) : true;
                             return (
                               <li
-                                key={docItem.groupId}
+                                key={docItem.groupId ? `m-grp-doc-${docItem.groupId}-${dIdx}` : `m-grp-doc-${dIdx}`}
                                 className={cn(
                                   "p-2 rounded-lg border space-y-1.5",
                                   docItem.groupId?.startsWith("+")
@@ -640,9 +640,9 @@ export default function ImmigrationTaskGuide({
                                   )}
                                 </div>
                                 <div className="space-y-1.5">
-                                  {groupItems.filter(item => isExpanded || checkedDocIds.includes(item.id)).map((groupDoc) => (
+                                  {groupItems.filter(item => isExpanded || checkedDocIds.includes(item.id)).map((groupDoc, gIdx) => (
                                     <div
-                                      key={groupDoc.id}
+                                      key={groupDoc.id ? `m-gdoc-${groupDoc.id}-${gIdx}` : `m-gdoc-${gIdx}`}
                                       className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
                                     >
                                       <input
@@ -665,7 +665,7 @@ export default function ImmigrationTaskGuide({
                           } else {
                             return (
                               <li
-                                key={docItem.id}
+                                key={docItem.id ? `m-doc-${docItem.id}-${dIdx}` : `m-doc-${dIdx}`}
                                 className="flex items-center gap-2.5 text-xs text-neutral-700 dark:text-neutral-300"
                               >
                                 <input
