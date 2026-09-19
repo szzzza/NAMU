@@ -763,20 +763,58 @@ export const saveOrUpdateJobSeeker = async (
   }
 
   // Cross-entity synchronization
-  const mainTaskId = createdTasks[0]?.id || formData.taskId || '';
-  const mainTaskContent = createdTasks[0]?.content || formData.taskContent || '';
-  const mainTaskSerial = createdTasks[0]?.serialNumber || formData.taskSerialNumber || '';
+  let mainTaskId = createdTasks[0]?.id || formData.taskId || '';
+  let mainTaskContent = createdTasks[0]?.content || formData.taskContent || '';
+  let mainTaskSerial = createdTasks[0]?.serialNumber || formData.taskSerialNumber || '';
+
+  if (!mainTaskId) {
+    try {
+      const qT = query(collection(db, 'tasks'), where('jobSeekerId', '==', savedSeekerId));
+      const snapT = await getDocs(qT);
+      if (!snapT.empty) {
+        mainTaskId = snapT.docs[0].id;
+        mainTaskContent = snapT.docs[0].data().content || '';
+        mainTaskSerial = snapT.docs[0].data().serialNumber || '';
+      } else if (finalManagementNo) {
+        const qM = query(collection(db, 'tasks'), where('managementNo', '==', finalManagementNo));
+        const snapM = await getDocs(qM);
+        if (!snapM.empty) {
+          mainTaskId = snapM.docs[0].id;
+          mainTaskContent = snapM.docs[0].data().content || '';
+          mainTaskSerial = snapM.docs[0].data().serialNumber || '';
+        }
+      }
+    } catch (findErr) {
+      console.warn('Error finding linked task in saveOrUpdateJobSeeker:', findErr);
+    }
+  }
+
+  const syncPayload = {
+    ...dataToSave,
+    id: savedSeekerId,
+    customerId: finalCustomerId,
+    managementNo: finalManagementNo,
+    taskId: mainTaskId,
+    taskSerialNumber: mainTaskSerial,
+    taskContent: mainTaskContent,
+    name: formData.name,
+    totalFee: formData.totalFee || 0,
+    downPayment: formData.downPayment || 0,
+    downPaymentDate: formData.downPaymentDate || '',
+    isDownPaymentPaid: !!formData.downPaymentDate,
+    balance: formData.balance || 0,
+    balanceDate: formData.balanceDate || '',
+    isBalancePaid: !!formData.balanceDate,
+    itemizedFees: formData.itemizedFees || [],
+    schedules: formData.schedules || [],
+  };
 
   try {
-    await syncJobSeekerToTasks(savedSeekerId, {
-      ...dataToSave,
-      id: savedSeekerId,
-      customerId: finalCustomerId,
-      managementNo: finalManagementNo,
-      taskId: mainTaskId,
-    });
-    // Update the record with linked main task info if newly created
-    if (createdTasks.length > 0) {
+    await syncJobSeekerToTasks(savedSeekerId, syncPayload);
+    await syncFromJobSeeker(syncPayload);
+
+    // Update the record with linked main task info if newly created or newly discovered
+    if (mainTaskId && !formData.taskId) {
       await updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), {
         taskId: mainTaskId,
         taskSerialNumber: mainTaskSerial,

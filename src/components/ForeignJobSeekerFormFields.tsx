@@ -24,20 +24,28 @@ import {
   ExternalLink,
   Loader2,
   Film,
-  File
+  File,
+  AlertCircle
 } from 'lucide-react';
 import DatePicker from 'react-datepicker';
 import { format } from 'date-fns';
 import PeriodPickerField, { parsePeriodString } from './PeriodPickerField';
-import { cn, parseDate, formatPhoneNumber, formatRegistrationNumber, numberToKorean } from '../lib/utils';
+import { cn, parseDate, formatPhoneNumber, formatRegistrationNumber, numberToKorean, normalizeBirthDate } from '../lib/utils';
 import SearchableSelect from './SearchableSelect';
 import DriveSyncStatusBadge from './DriveSyncStatusBadge';
 import { useData } from '../contexts/DataContext';
 import { useDriveSyncState } from '../services/driveAutoSyncService';
 import { checkDriveStatus } from '../services/googleApiService';
 import { auth } from '../firebase';
-import { TaskSchedule } from '../types';
+import { TaskSchedule, Customer } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
+import {
+  findAllMatchingCustomers,
+  CustomerMatchCandidate,
+  cleanDigits,
+  cleanAlphaNum,
+  compactName
+} from '../utils/customerMatcher';
 
 const SCHEDULE_TYPES = {
   meeting: '미팅',
@@ -233,6 +241,154 @@ export default function ForeignJobSeekerFormFields({
   const { nationalities = [], visaTypes = [], tasks = [] } = useData();
   const driveSyncState = useDriveSyncState();
   const [driveCheckConnected, setDriveCheckConnected] = React.useState<boolean | null>(null);
+
+  const [customerCandidates, setCustomerCandidates] = useState<Customer[]>([]);
+  const [matchedCustomerInfo, setMatchedCustomerInfo] = useState<Customer | null>(null);
+  const [isNewCustomerSelected, setIsNewCustomerSelected] = useState<boolean>(false);
+  const prevInputRef = React.useRef({ name: formData.name, nameKor: formData.nameKor, contact: formData.contact });
+
+  // Initial sync with existing customer if formData.customerId is already set
+  useEffect(() => {
+    if (formData.customerId && customers.length > 0) {
+      const existing = customers.find(c => c.id === formData.customerId);
+      if (existing) {
+        setMatchedCustomerInfo(existing);
+      }
+    } else if (!formData.customerId) {
+      setMatchedCustomerInfo(null);
+    }
+  }, [formData.customerId, customers]);
+
+  // Reset isNewCustomerSelected when user changes name or contact
+  useEffect(() => {
+    if (
+      prevInputRef.current.name !== formData.name ||
+      prevInputRef.current.nameKor !== formData.nameKor ||
+      prevInputRef.current.contact !== formData.contact
+    ) {
+      setIsNewCustomerSelected(false);
+      prevInputRef.current = { name: formData.name, nameKor: formData.nameKor, contact: formData.contact };
+    }
+  }, [formData.name, formData.nameKor, formData.contact]);
+
+  const applyMatchedCustomer = (cust: Customer) => {
+    setFormData((prev: any) => ({
+      ...prev,
+      customerId: cust.id,
+      name: cust.name || prev.name,
+      nameKor: cust.nameKor || prev.nameKor,
+      nationality: cust.nationality || prev.nationality,
+      visaType: cust.visaType || prev.visaType,
+      registrationNumber: cust.registrationNumber ? formatRegistrationNumber(cust.registrationNumber) : prev.registrationNumber,
+      contact: cust.contact ? formatPhoneNumber(cust.contact) : prev.contact,
+      birthDate: cust.birthDate || prev.birthDate,
+      gender: cust.gender === 'female' ? 'female' : (cust.gender === 'male' ? 'male' : prev.gender),
+      residence: cust.address || prev.residence,
+      detailedResidence: cust.detailedAddress || prev.detailedResidence,
+      postalCode: cust.zipCode || prev.postalCode,
+      passportNumber: cust.passportNumber || prev.passportNumber,
+      passportIssueDate: cust.passportIssueDate || prev.passportIssueDate,
+      passportExpiryDate: cust.passportExpiryDate || prev.passportExpiryDate,
+      visaExpiryDate: cust.visaExpiryDate || prev.visaExpiryDate,
+      stayStartDate: cust.stayStartDate || prev.stayStartDate,
+      currentWorkplace: cust.workplace || prev.currentWorkplace,
+      bankName: cust.bankName || prev.bankName,
+      accountNumber: cust.accountNumber || prev.accountNumber,
+      email: cust.email || prev.email,
+      schoolName: cust.schoolName || prev.schoolName,
+      photoUrl: prev.photoUrl || cust.photoUrl || '',
+    }));
+    setMatchedCustomerInfo(cust);
+    setCustomerCandidates([]);
+    setIsNewCustomerSelected(false);
+    if (onCustomerSelect) {
+      onCustomerSelect(cust.id);
+    }
+  };
+
+  const handleUnlinkCustomer = () => {
+    setFormData((prev: any) => ({
+      ...prev,
+      customerId: '',
+    }));
+    setMatchedCustomerInfo(null);
+    setCustomerCandidates([]);
+    setIsNewCustomerSelected(true);
+    if (onCustomerSelect) {
+      onCustomerSelect('');
+    }
+  };
+
+  // Auto-fill customer info when Name (English or Korean) + Contact match
+  useEffect(() => {
+    if (isViewMode || isReadOnly) return;
+    if (isNewCustomerSelected) return;
+
+    // If already confirmed with this customer
+    if (formData.customerId && matchedCustomerInfo?.id === formData.customerId) {
+      return;
+    }
+
+    const candName = formData.name?.trim();
+    const candNameKor = formData.nameKor?.trim();
+    const candContact = formData.contact?.trim();
+    const cleanCandContactDigits = cleanDigits(candContact);
+
+    const hasName = !!(candName && candName.length >= 2) || !!(candNameKor && candNameKor.length >= 1) || !!(candName && /[가-힣]/.test(candName) && candName.length >= 1);
+    const hasContact = cleanCandContactDigits.length >= 8;
+    const hasBirthDate = !!formData.birthDate && !!normalizeBirthDate(formData.birthDate);
+    const hasRegNo = cleanAlphaNum(formData.registrationNumber).length >= 7;
+    const hasPassport = cleanAlphaNum(formData.passportNumber).length >= 6;
+
+    const canMatch = (hasName && hasContact) || (hasName && hasBirthDate) || hasRegNo || hasPassport;
+
+    if (!canMatch) {
+      setCustomerCandidates([]);
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      const candidate: CustomerMatchCandidate = {
+        name: candName,
+        nameKor: candNameKor,
+        contact: candContact,
+        birthDate: formData.birthDate,
+        registrationNumber: formData.registrationNumber,
+        passportNumber: formData.passportNumber,
+      };
+
+      const matches = findAllMatchingCustomers(candidate, customers || []);
+
+      if (matches.length === 0) {
+        setCustomerCandidates([]);
+      } else if (matches.length === 1) {
+        const matched = matches[0];
+        if (formData.customerId !== matched.id) {
+          applyMatchedCustomer(matched);
+        } else {
+          setMatchedCustomerInfo(matched);
+          setCustomerCandidates([]);
+        }
+      } else {
+        setCustomerCandidates(matches);
+      }
+    }, 300);
+
+    return () => clearTimeout(timer);
+  }, [
+    formData.name,
+    formData.nameKor,
+    formData.contact,
+    formData.birthDate,
+    formData.registrationNumber,
+    formData.passportNumber,
+    customers,
+    isViewMode,
+    isReadOnly,
+    formData.customerId,
+    matchedCustomerInfo,
+    isNewCustomerSelected
+  ]);
 
   const handlePreviewFileItem = (fileItem: any) => {
     if (!fileItem) return;
@@ -688,11 +844,18 @@ export default function ForeignJobSeekerFormFields({
           <SearchableSelect disabled={isFormDisabled}
             options={[{ value: '', label: '직접 입력하기' }, ...customers.map(c => ({
               value: c.id,
-              label: c.name,
+              label: c.name + (c.nameKor ? ` (${c.nameKor})` : ''),
               description: c.contact
             }))]}
-            value={formData.customerId}
-            onChange={onCustomerSelect}
+            value={formData.customerId || ''}
+            onChange={(val) => {
+              if (val) {
+                const found = customers.find(c => c.id === val);
+                if (found) applyMatchedCustomer(found);
+              } else {
+                handleUnlinkCustomer();
+              }
+            }}
             placeholder="고객 검색..."
             inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
           />
@@ -742,6 +905,70 @@ export default function ForeignJobSeekerFormFields({
             </button>
           )}
         </div>
+
+        {matchedCustomerInfo && (
+          <div className="flex items-center justify-between p-3 bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl text-xs text-blue-800 dark:text-blue-200">
+            <div className="flex items-center gap-2">
+              <CheckCircle2 size={16} className="text-blue-600 dark:text-blue-400 shrink-0" />
+              <span>
+                기존 등록 고객 <strong>{matchedCustomerInfo.name}{matchedCustomerInfo.nameKor ? ` (${matchedCustomerInfo.nameKor})` : ''}</strong>
+                {matchedCustomerInfo.contact ? ` [${matchedCustomerInfo.contact}]` : ''} 정보가 자동으로 연결되었습니다.
+              </span>
+            </div>
+            {!isViewMode && !isReadOnly && (
+              <button
+                type="button"
+                onClick={handleUnlinkCustomer}
+                className="text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-neutral-200 text-[11px] underline ml-2 font-medium cursor-pointer"
+              >
+                고객 연결 해제
+              </button>
+            )}
+          </div>
+        )}
+
+        {customerCandidates.length > 1 && !isNewCustomerSelected && (
+          <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl space-y-2.5">
+            <p className="text-xs font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
+              <AlertCircle size={15} className="shrink-0 text-amber-600" />
+              일치하는 기존 고객이 {customerCandidates.length}명 검색되었습니다. 대상을 선택해 주세요:
+            </p>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-48 overflow-y-auto pr-1">
+              {customerCandidates.map((cand, idx) => (
+                <button
+                  key={cand.id || idx}
+                  type="button"
+                  onClick={() => applyMatchedCustomer(cand)}
+                  className="flex items-center justify-between p-2.5 text-left rounded-lg bg-white dark:bg-neutral-900 border border-amber-200 dark:border-neutral-800 hover:border-blue-500 dark:hover:border-blue-500 transition-all text-xs group cursor-pointer"
+                >
+                  <div>
+                    <span className="font-bold text-neutral-800 dark:text-neutral-200">
+                      {cand.name} {cand.nameKor ? `(${cand.nameKor})` : ''}
+                    </span>
+                    <div className="text-[11px] text-neutral-500 mt-0.5">
+                      {cand.contact || '연락처 없음'} {cand.nationality ? `• ${cand.nationality}` : ''}
+                    </div>
+                  </div>
+                  <span className="text-[11px] text-blue-600 dark:text-blue-400 font-bold group-hover:underline">
+                    연결하기 →
+                  </span>
+                </button>
+              ))}
+            </div>
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setCustomerCandidates([]);
+                  setIsNewCustomerSelected(true);
+                }}
+                className="px-2.5 py-1 text-xs font-semibold text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-200 cursor-pointer"
+              >
+                신규 고객으로 직접 입력
+              </button>
+            </div>
+          </div>
+        )}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-x-5 gap-y-4">
           {/* 1행: 성명(영문), 성명(한글), 성별, 생년월일 */}
           <div className="md:col-span-3">
@@ -2468,7 +2695,7 @@ export default function ForeignJobSeekerFormFields({
                       onChange={(e) => {
                         const val = parseCommas(e.target.value);
                         if (isNaN(val)) return;
-                        const cappedVal = Math.min(val, formData.totalFee || 0);
+                        const cappedVal = (formData.totalFee && formData.totalFee > 0) ? Math.min(val, formData.totalFee) : val;
                         const currentItemized = formData.itemizedFees || [];
                         const sumItemized = currentItemized.reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
                         setFormData({

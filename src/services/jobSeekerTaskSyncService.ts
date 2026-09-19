@@ -212,6 +212,26 @@ export function getSharedJobSeekerTaskFields(
     sharedTaskUpdates.schedules = existingTaskData.schedules;
   }
 
+  // Fee information sync (구직 외국인 <-> 업무카드 연동)
+  if (
+    seekerData.totalFee !== undefined ||
+    seekerData.downPayment !== undefined ||
+    seekerData.balance !== undefined ||
+    seekerData.itemizedFees !== undefined
+  ) {
+    sharedTaskUpdates.totalFee = seekerData.totalFee ?? 0;
+    sharedTaskUpdates.downPayment = seekerData.downPayment ?? 0;
+    sharedTaskUpdates.downPaymentDate = seekerData.downPaymentDate || '';
+    sharedTaskUpdates.isDownPaymentPaid = !!seekerData.downPaymentDate;
+    sharedTaskUpdates.balance = seekerData.balance ?? 0;
+    sharedTaskUpdates.balanceDate = seekerData.balanceDate || '';
+    sharedTaskUpdates.isBalancePaid = !!seekerData.balanceDate;
+    sharedTaskUpdates.itemizedFees = seekerData.itemizedFees || [];
+    if (seekerData.downPaymentDate) {
+      sharedTaskUpdates.contractDate = seekerData.downPaymentDate;
+    }
+  }
+
   return removeUndefinedDeep(sharedTaskUpdates);
 }
 
@@ -422,6 +442,23 @@ export function extractCommonFieldsFromTask(
   const photo = taskData.photoUrl || taskData.customerPhotoUrl;
   if (photo) {
     commonUpdates.photoUrl = photo;
+  }
+
+  // 14. Fee information sync (업무카드 -> 구직 외국인 연동)
+  if (
+    taskData.totalFee !== undefined ||
+    taskData.downPayment !== undefined ||
+    taskData.balance !== undefined ||
+    taskData.itemizedFees !== undefined
+  ) {
+    commonUpdates.totalFee = taskData.totalFee ?? 0;
+    commonUpdates.downPayment = taskData.downPayment ?? 0;
+    commonUpdates.downPaymentDate = taskData.downPaymentDate || '';
+    commonUpdates.isDownPaymentPaid = !!taskData.downPaymentDate;
+    commonUpdates.balance = taskData.balance ?? 0;
+    commonUpdates.balanceDate = taskData.balanceDate || '';
+    commonUpdates.isBalancePaid = !!taskData.balanceDate;
+    commonUpdates.itemizedFees = taskData.itemizedFees || [];
   }
 
   // Clean undefined keys recursively
@@ -877,6 +914,50 @@ export async function updateLinkedActiveTasks(
       }
     }
 
+    // 5. Query by explicit taskId if provided
+    const directTaskId = seekerData?.taskId || (updates as any)?.taskId;
+    if (directTaskId && directTaskId !== excludeTaskId && !tasksToUpdate.has(directTaskId)) {
+      try {
+        const tDoc = await getDoc(doc(db, 'tasks', directTaskId));
+        if (tDoc.exists()) {
+          tasksToUpdate.set(tDoc.id, tDoc.data());
+        }
+      } catch (e) {
+        console.warn('Error fetching direct taskId in updateLinkedActiveTasks:', e);
+      }
+    }
+
+    // 6. Query by serialNumber if available
+    const taskSerial = seekerData?.taskSerialNumber || (updates as any)?.taskSerialNumber;
+    if (taskSerial && taskSerial.trim()) {
+      try {
+        const qS = query(collection(db, 'tasks'), where('serialNumber', '==', taskSerial.trim()));
+        const snapS = await getDocs(qS);
+        snapS.forEach((d) => {
+          if (d.id !== excludeTaskId) {
+            tasksToUpdate.set(d.id, d.data());
+          }
+        });
+      } catch (e) {
+        console.warn('Error fetching tasks by serialNumber in updateLinkedActiveTasks:', e);
+      }
+    }
+
+    // 7. Fallback lookup by customerName if still not found
+    if (tasksToUpdate.size === 0 && seekerData?.name) {
+      try {
+        const qN = query(collection(db, 'tasks'), where('customerName', '==', seekerData.name.trim()));
+        const snapN = await getDocs(qN);
+        snapN.forEach((d) => {
+          if (d.id !== excludeTaskId) {
+            tasksToUpdate.set(d.id, d.data());
+          }
+        });
+      } catch (e) {
+        console.warn('Error fetching tasks by name in updateLinkedActiveTasks:', e);
+      }
+    }
+
     if (tasksToUpdate.size === 0) return 0;
 
     let updatedCount = 0;
@@ -910,6 +991,34 @@ export async function updateLinkedActiveTasks(
           ...(taskData.jobSearchInfo || {}),
           ...(updates.jobSearchInfo || {}),
         };
+      }
+
+      // Fee information sync (구직 외국인 <-> 업무카드 연동)
+      if (
+        seekerData &&
+        (seekerData.totalFee !== undefined ||
+          seekerData.downPayment !== undefined ||
+          seekerData.balance !== undefined ||
+          seekerData.itemizedFees !== undefined)
+      ) {
+        sanitizedUpdates.totalFee = seekerData.totalFee ?? 0;
+        sanitizedUpdates.downPayment = seekerData.downPayment ?? 0;
+        sanitizedUpdates.downPaymentDate = seekerData.downPaymentDate || '';
+        sanitizedUpdates.isDownPaymentPaid = !!seekerData.downPaymentDate;
+        sanitizedUpdates.balance = seekerData.balance ?? 0;
+        sanitizedUpdates.balanceDate = seekerData.balanceDate || '';
+        sanitizedUpdates.isBalancePaid = !!seekerData.balanceDate;
+        sanitizedUpdates.itemizedFees = seekerData.itemizedFees || [];
+        if (seekerData.downPaymentDate) {
+          sanitizedUpdates.contractDate = seekerData.downPaymentDate;
+          if (taskData.status === 'consultation' || taskData.status === 'reception' || taskData.status === '접수') {
+            sanitizedUpdates.status = 'contract';
+          }
+        }
+      }
+
+      if (seekerData && seekerData.schedules !== undefined) {
+        sanitizedUpdates.schedules = seekerData.schedules;
       }
 
       batch.update(taskRef, removeUndefinedDeep(sanitizedUpdates));

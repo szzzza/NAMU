@@ -1731,21 +1731,31 @@ export default function ImmigrationTasksForeigners() {
       setFormData(prev => ({
         ...prev,
         customerId: customer.id,
-        name: customer.name || '',
-        nationality: customer.nationality || '',
-        visaType: customer.visaType || '',
+        name: customer.name || prev.name || '',
+        nameKor: customer.nameKor || prev.nameKor || '',
+        nationality: customer.nationality || prev.nationality || '',
+        visaType: customer.visaType || prev.visaType || '',
         registrationNumber: customer.registrationNumber ? formatRegistrationNumber(customer.registrationNumber) : (prev.registrationNumber || ''),
-        contact: formatPhoneNumber(customer.contact || ''),
-        birthDate: customer.birthDate || '',
-        gender: customer.gender === 'female' ? 'female' : 'male',
-        residence: customer.address || '',
-        visaExpiryDate: customer.visaExpiryDate || '',
-        currentWorkplace: customer.workplace || ''
+        contact: customer.contact ? formatPhoneNumber(customer.contact) : (prev.contact || ''),
+        birthDate: customer.birthDate || prev.birthDate || '',
+        gender: customer.gender === 'female' ? 'female' : (customer.gender === 'male' ? 'male' : (prev.gender || 'male')),
+        residence: customer.address || prev.residence || '',
+        detailedResidence: customer.detailedAddress || prev.detailedResidence || '',
+        postalCode: customer.zipCode || prev.postalCode || '',
+        passportNumber: customer.passportNumber || prev.passportNumber || '',
+        passportIssueDate: customer.passportIssueDate || prev.passportIssueDate || '',
+        passportExpiryDate: customer.passportExpiryDate || prev.passportExpiryDate || '',
+        visaExpiryDate: customer.visaExpiryDate || prev.visaExpiryDate || '',
+        stayStartDate: customer.stayStartDate || prev.stayStartDate || '',
+        currentWorkplace: customer.workplace || prev.currentWorkplace || '',
+        bankName: customer.bankName || prev.bankName || '',
+        accountNumber: customer.accountNumber || prev.accountNumber || '',
+        email: customer.email || prev.email || '',
+        schoolName: customer.schoolName || prev.schoolName || '',
       }));
     } else {
       setFormData(prev => ({
         ...prev,
-        ...initialFormState,
         customerId: ''
       }));
     }
@@ -2151,6 +2161,19 @@ export default function ImmigrationTasksForeigners() {
         ? new Date().toISOString()
         : (formData.statusUpdatedAt || originalSeeker?.statusUpdatedAt || new Date().toISOString());
 
+      // Resolve linked task across available identifiers
+      const matchedLinkedTask = (allContextTasks || []).find(t => 
+        (createdTaskId && t.id === createdTaskId) ||
+        ((formData as any).taskId && t.id === (formData as any).taskId) ||
+        (finalManagementNo && t.managementNo === finalManagementNo) ||
+        (seekerId && (t.foreignJobSeekerId === seekerId || t.jobSeekerId === seekerId)) ||
+        (finalCustomerId && t.customerId === finalCustomerId) ||
+        (formData.name && t.customerName && t.customerName.trim() === formData.name.trim())
+      );
+      const currentTaskId = createdTaskId || (formData as any).taskId || matchedLinkedTask?.id || '';
+      const currentTaskSerial = createdTaskSerial || (formData as any).taskSerialNumber || matchedLinkedTask?.serialNumber || '';
+      const currentTaskContent = (createdTaskId ? autoTaskContent : '') || (formData as any).taskContent || matchedLinkedTask?.taskContent || '';
+
       const dataToSave = {
         ...formData,
         statusUpdatedAt: finalStatusUpdatedAt,
@@ -2172,10 +2195,18 @@ export default function ImmigrationTasksForeigners() {
         prevWorkplace2Address: firstPrev.address || '',
         prevWorkplace2DetailAddress: firstPrev.detailAddress || '',
         schedules: formData.schedules || [],
-        ...(createdTaskId ? {
-          taskId: createdTaskId,
-          taskSerialNumber: createdTaskSerial,
-          taskContent: autoTaskContent
+        totalFee: formData.totalFee || 0,
+        downPayment: formData.downPayment || 0,
+        downPaymentDate: formData.downPaymentDate || '',
+        isDownPaymentPaid: !!formData.downPaymentDate,
+        balance: formData.balance || 0,
+        balanceDate: formData.balanceDate || '',
+        isBalancePaid: !!formData.balanceDate,
+        itemizedFees: formData.itemizedFees || [],
+        ...(currentTaskId ? {
+          taskId: currentTaskId,
+          taskSerialNumber: currentTaskSerial,
+          taskContent: currentTaskContent
         } : {})
       };
       delete (dataToSave as any).id;
@@ -2196,29 +2227,62 @@ export default function ImmigrationTasksForeigners() {
       }
 
       // 4.5 연동 업무 및 고객 카드와 정보 양방향 동기화
-      const currentTaskId = createdTaskId || (formData as any).taskId || '';
+      const syncPayload = {
+        ...dataToSave,
+        id: savedSeekerId,
+        customerId: finalCustomerId,
+        managementNo: finalManagementNo,
+        taskId: currentTaskId,
+        taskSerialNumber: currentTaskSerial,
+        totalFee: formData.totalFee || 0,
+        downPayment: formData.downPayment || 0,
+        downPaymentDate: formData.downPaymentDate || '',
+        isDownPaymentPaid: !!formData.downPaymentDate,
+        balance: formData.balance || 0,
+        balanceDate: formData.balanceDate || '',
+        isBalancePaid: !!formData.balanceDate,
+        itemizedFees: formData.itemizedFees || [],
+      };
+
       try {
-        await syncFromJobSeeker({
-          ...dataToSave,
-          id: savedSeekerId,
-          customerId: finalCustomerId,
-          managementNo: finalManagementNo,
-          taskId: currentTaskId,
-        });
+        await syncFromJobSeeker(syncPayload);
       } catch (syncErr) {
         console.error('Cross-entity synchronization failed:', syncErr);
       }
 
       try {
-        await syncJobSeekerToTasks(savedSeekerId, {
-          ...dataToSave,
-          id: savedSeekerId,
-          customerId: finalCustomerId,
-          managementNo: finalManagementNo,
-          taskId: currentTaskId,
-        });
+        await syncJobSeekerToTasks(savedSeekerId, syncPayload);
       } catch (syncTaskErr) {
         console.warn('syncJobSeekerToTasks failed:', syncTaskErr);
+      }
+
+      // 연동 업무 카드가 확인된 경우, 해당 업무 카드의 수임료 정보를 직접 업데이트하여 즉각 연동 보장
+      if (currentTaskId) {
+        try {
+          await updateDoc(doc(db, 'tasks', currentTaskId), removeUndefinedDeep({
+            totalFee: formData.totalFee || 0,
+            downPayment: formData.downPayment || 0,
+            downPaymentDate: formData.downPaymentDate || '',
+            isDownPaymentPaid: !!formData.downPaymentDate,
+            balance: formData.balance || 0,
+            balanceDate: formData.balanceDate || '',
+            isBalancePaid: !!formData.balanceDate,
+            itemizedFees: formData.itemizedFees || [],
+            jobSeekerId: savedSeekerId,
+            foreignJobSeekerId: savedSeekerId,
+            managementNo: finalManagementNo,
+            customerId: finalCustomerId,
+            ...(formData.downPaymentDate ? {
+              contractDate: formData.downPaymentDate,
+              ...(matchedLinkedTask?.status === 'consultation' || matchedLinkedTask?.status === 'reception' || matchedLinkedTask?.status === '접수'
+                ? { status: 'contract' }
+                : {})
+            } : {}),
+            updatedAt: new Date().toISOString(),
+          }));
+        } catch (directTaskErr) {
+          console.warn('Direct task fee update failed:', directTaskErr);
+        }
       }
 
       // 4.6 구직자 상태 변경 사항을 연계 업무 상태에 동기화
@@ -2774,13 +2838,24 @@ export default function ImmigrationTasksForeigners() {
                   (seeker.name && t.customerName && t.customerName.trim() === seeker.name.trim())
                 );
 
-                const finalTotalFee = (linkedTask?.totalFee !== undefined && linkedTask.totalFee !== null) ? linkedTask.totalFee : (seeker.totalFee ?? 0);
-                const finalDownPayment = (linkedTask?.downPayment !== undefined && linkedTask.downPayment !== null) ? linkedTask.downPayment : (seeker.downPayment ?? 0);
-                const finalDownPaymentDate = (linkedTask?.downPaymentDate !== undefined) ? linkedTask.downPaymentDate : (seeker.downPaymentDate || '');
-                const finalBalance = (linkedTask?.balance !== undefined && linkedTask.balance !== null) ? linkedTask.balance : (seeker.balance ?? 0);
-                const finalBalanceDate = (linkedTask?.balanceDate !== undefined) ? linkedTask.balanceDate : (seeker.balanceDate || '');
-                const finalItemizedFees = (linkedTask?.itemizedFees && linkedTask.itemizedFees.length > 0) ? linkedTask.itemizedFees : (seeker.itemizedFees || []);
-                const finalSchedules = (linkedTask?.schedules !== undefined)
+                // Safe fee resolution: Prefer positive non-zero fee from either source so values are never reset to 0
+                const resolveFeeNumber = (val1?: number | null, val2?: number | null) => {
+                  if (val1 !== undefined && val1 !== null && val1 > 0) return val1;
+                  if (val2 !== undefined && val2 !== null && val2 > 0) return val2;
+                  if (val1 !== undefined && val1 !== null) return val1;
+                  if (val2 !== undefined && val2 !== null) return val2;
+                  return 0;
+                };
+                const resolveFeeString = (s1?: string, s2?: string) => (s1 && s1.trim()) ? s1 : (s2 || '');
+                const resolveFeeArray = (a1?: any[], a2?: any[]) => (a1 && a1.length > 0) ? a1 : (a2 && a2.length > 0) ? a2 : [];
+
+                const finalTotalFee = resolveFeeNumber(seeker.totalFee, linkedTask?.totalFee);
+                const finalDownPayment = resolveFeeNumber(seeker.downPayment, linkedTask?.downPayment);
+                const finalDownPaymentDate = resolveFeeString(seeker.downPaymentDate, linkedTask?.downPaymentDate);
+                const finalBalance = resolveFeeNumber(seeker.balance, linkedTask?.balance);
+                const finalBalanceDate = resolveFeeString(seeker.balanceDate, linkedTask?.balanceDate);
+                const finalItemizedFees = resolveFeeArray(seeker.itemizedFees, linkedTask?.itemizedFees);
+                const finalSchedules = (linkedTask?.schedules !== undefined && linkedTask.schedules.length > 0)
                   ? linkedTask.schedules
                   : (seeker.schedules || []);
 

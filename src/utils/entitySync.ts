@@ -51,7 +51,24 @@ export async function syncFromJobSeeker(seekerData: {
     const tasksToUpdate = new Map<string, any>();
 
     if (taskId) {
-      tasksToUpdate.set(taskId, true);
+      try {
+        const tSnap = await getDoc(doc(db, 'tasks', taskId));
+        if (tSnap.exists()) {
+          tasksToUpdate.set(taskId, tSnap.data());
+        }
+      } catch (tErr) {
+        console.warn('Error fetching task by taskId in syncFromJobSeeker:', tErr);
+      }
+    }
+
+    if (seekerData.taskSerialNumber) {
+      try {
+        const qS = query(collection(db, 'tasks'), where('serialNumber', '==', seekerData.taskSerialNumber.trim()));
+        const snapS = await getDocs(qS);
+        snapS.forEach(d => tasksToUpdate.set(d.id, d.data()));
+      } catch (sErr) {
+        console.warn('Error fetching tasks by serialNumber in syncFromJobSeeker:', sErr);
+      }
     }
 
     if (seekerId) {
@@ -293,7 +310,14 @@ export async function syncFromTask(taskData: {
     const seekersToUpdate = new Map<string, any>();
 
     if (seekerId) {
-      seekersToUpdate.set(seekerId, true);
+      try {
+        const sSnap = await getDoc(doc(db, 'foreign_job_seekers', seekerId));
+        if (sSnap.exists()) {
+          seekersToUpdate.set(seekerId, sSnap.data());
+        }
+      } catch (sErr) {
+        console.warn('Error fetching seeker by seekerId in syncFromTask:', sErr);
+      }
     }
 
     if (taskId) {

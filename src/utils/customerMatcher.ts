@@ -37,6 +37,199 @@ export function compactName(name: string | null | undefined): string {
 }
 
 /**
+ * Normalizes phone numbers for comparison (handles +82, leading zeros, hyphens).
+ */
+export function normalizeContactDigits(contact: string | null | undefined): string {
+  const digits = cleanDigits(contact);
+  if (!digits) return '';
+  // Convert Korea country code: 821012345678 -> 01012345678
+  if (digits.startsWith('82') && digits.length >= 10) {
+    return '0' + digits.slice(2);
+  }
+  // If 10 digits starting with 10 (e.g. 1012345678), add leading 0 -> 01012345678
+  if (digits.length === 10 && digits.startsWith('10')) {
+    return '0' + digits;
+  }
+  return digits;
+}
+
+/**
+ * Checks whether two contact numbers represent the same phone number
+ */
+export function isContactEquivalent(c1: string | null | undefined, c2: string | null | undefined): boolean {
+  if (!c1 || !c2) return false;
+  const d1 = normalizeContactDigits(c1);
+  const d2 = normalizeContactDigits(c2);
+  if (!d1 || !d2) return false;
+  if (d1 === d2) return true;
+
+  // If both have at least 8 digits and the last 8 digits match (standard Korean subscriber digits)
+  if (d1.length >= 8 && d2.length >= 8 && d1.slice(-8) === d2.slice(-8)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Checks whether any of the candidate names match any of the target customer names.
+ * Supports English name, Korean name (nameKor), swapped word orders, and single word token matches.
+ */
+export function isNameEquivalent(
+  candName?: string | null,
+  candNameKor?: string | null,
+  targetName?: string | null,
+  targetNameKor?: string | null,
+  targetNormalizedName?: string | null
+): boolean {
+  const candList = [candName, candNameKor].filter(Boolean) as string[];
+  const targetList = [targetName, targetNameKor, targetNormalizedName].filter(Boolean) as string[];
+
+  if (candList.length === 0 || targetList.length === 0) return false;
+
+  for (const cand of candList) {
+    const candNorm = normalizeName(cand).trim();
+    const candComp = compactName(cand);
+    if (!candComp) continue;
+
+    for (const target of targetList) {
+      const targetNorm = normalizeName(target).trim();
+      const targetComp = compactName(target);
+      if (!targetComp) continue;
+
+      // 1. Direct compact or normalized match (works for Korean and English alike)
+      if (candComp === targetComp || candNorm === targetNorm) {
+        return true;
+      }
+
+      // 2. Word order swap match (for English multi-word names, e.g. "PREM KHATRI" vs "KHATRI PREM")
+      const candWords = candNorm.split(' ').filter(Boolean);
+      const targetWords = targetNorm.split(' ').filter(Boolean);
+      if (candWords.length > 1 && candWords.length === targetWords.length) {
+        const sortedCand = [...candWords].sort().join(' ');
+        const sortedTarget = [...targetWords].sort().join(' ');
+        if (sortedCand === sortedTarget) return true;
+      }
+
+      // 3. Substring word match (English multi-word names or Korean 2+ char word match)
+      if (candWords.length === 1 && targetWords.length > 1 && (candComp.length >= 3 || (candComp.length >= 2 && /[가-힣]/.test(candComp)))) {
+        if (targetWords.includes(candWords[0])) {
+          return true;
+        }
+      }
+      if (targetWords.length === 1 && candWords.length > 1 && (targetComp.length >= 3 || (targetComp.length >= 2 && /[가-힣]/.test(targetComp)))) {
+        if (candWords.includes(targetWords[0])) {
+          return true;
+        }
+      }
+
+      // 4. Exact word containment across multi-word names (e.g. "ZHANG SAN (장산)")
+      if (candWords.length > 1 && targetWords.length > 1) {
+        const allCandInTarget = candWords.every(w => targetWords.includes(w));
+        const allTargetInCand = targetWords.every(w => candWords.includes(w));
+        if (allCandInTarget || allTargetInCand) {
+          return true;
+        }
+      }
+    }
+  }
+
+  return false;
+}
+
+/**
+ * Searches a list of existing customers to find all matching customers.
+ * Supports English name or Korean name + contact matching.
+ */
+export function findAllMatchingCustomers(
+  candidate: CustomerMatchCandidate,
+  customerList: Customer[]
+): Customer[] {
+  if (!customerList || customerList.length === 0) return [];
+
+  // 1. Direct ID Match
+  if (candidate.customerId) {
+    const byId = customerList.find(c => c.id === candidate.customerId);
+    if (byId) return [byId];
+  }
+
+  const cleanCandRegNo = cleanAlphaNum(candidate.registrationNumber);
+  const cleanCandPassport = cleanAlphaNum(candidate.passportNumber);
+  const cleanCandContact = normalizeContactDigits(candidate.contact);
+  const candBirth = normalizeBirthDate(candidate.birthDate);
+  const hasCandName = !!(compactName(candidate.name) || compactName(candidate.nameKor));
+
+  // 2. Foreigner / Resident Registration Number (Highest confidence, unique in Korea)
+  if (cleanCandRegNo && cleanCandRegNo.length >= 7) {
+    const matches = customerList.filter(c => {
+      const cReg = cleanAlphaNum(c.registrationNumber);
+      return cReg && cReg.length >= 7 && cReg === cleanCandRegNo;
+    });
+    if (matches.length > 0) return matches;
+  }
+
+  // 3. Passport Number Match (Very high confidence)
+  if (cleanCandPassport && cleanCandPassport.length >= 6) {
+    const matches = customerList.filter(c => {
+      const cPass = cleanAlphaNum(c.passportNumber);
+      return cPass && cPass.length >= 6 && cPass === cleanCandPassport;
+    });
+    if (matches.length > 0) return matches;
+  }
+
+  // 4. Name (English OR Korean) + Contact Match (High confidence)
+  if (hasCandName && cleanCandContact && cleanCandContact.length >= 8) {
+    const matches = customerList.filter(c => {
+      if (!isContactEquivalent(c.contact, candidate.contact)) return false;
+
+      return isNameEquivalent(
+        candidate.name,
+        candidate.nameKor,
+        c.name,
+        c.nameKor,
+        c.normalizedName
+      );
+    });
+    if (matches.length > 0) return matches;
+  }
+
+  // 5. Name (English OR Korean) + BirthDate Match (High confidence)
+  if (hasCandName && candBirth) {
+    const matches = customerList.filter(c => {
+      const cBirth = normalizeBirthDate(c.birthDate);
+      if (!cBirth || cBirth !== candBirth) return false;
+
+      return isNameEquivalent(
+        candidate.name,
+        candidate.nameKor,
+        c.name,
+        c.nameKor,
+        c.normalizedName
+      );
+    });
+    if (matches.length > 0) return matches;
+  }
+
+  // 6. Mobile Number Match (at least 8 digits) when names match or candidate name is unassigned
+  if (cleanCandContact && cleanCandContact.length >= 8) {
+    const matches = customerList.filter(c => {
+      if (!isContactEquivalent(c.contact, candidate.contact)) return false;
+
+      if (!hasCandName) return true;
+      return isNameEquivalent(
+        candidate.name,
+        candidate.nameKor,
+        c.name,
+        c.nameKor,
+        c.normalizedName
+      );
+    });
+    if (matches.length > 0) return matches;
+  }
+
+  return [];
+}
+
+/**
  * Searches a list of existing customers to find a matching customer.
  * Prevents creating duplicate customer cards during task registration or job seeker registration.
  */
@@ -44,138 +237,8 @@ export function findExistingCustomer(
   candidate: CustomerMatchCandidate,
   customerList: Customer[]
 ): Customer | null {
-  if (!customerList || customerList.length === 0) return null;
-
-  // 1. Direct ID Match
-  if (candidate.customerId) {
-    const byId = customerList.find(c => c.id === candidate.customerId);
-    if (byId) return byId;
-  }
-
-  const cleanCandRegNo = cleanAlphaNum(candidate.registrationNumber);
-  const cleanCandPassport = cleanAlphaNum(candidate.passportNumber);
-  const cleanCandContact = cleanDigits(candidate.contact);
-  const candBirth = normalizeBirthDate(candidate.birthDate);
-  const candNameNorm = normalizeName(candidate.name || '');
-  const candNameCompact = compactName(candidate.name);
-  const candNameKorNorm = normalizeName(candidate.nameKor || '');
-  const candNameKorCompact = compactName(candidate.nameKor);
-
-  // 2. Foreigner / Resident Registration Number (Highest confidence, unique in Korea)
-  if (cleanCandRegNo && cleanCandRegNo.length >= 7) {
-    const match = customerList.find(c => {
-      const cReg = cleanAlphaNum(c.registrationNumber);
-      return cReg && cReg.length >= 7 && cReg === cleanCandRegNo;
-    });
-    if (match) return match;
-  }
-
-  // 3. Passport Number Match (Very high confidence)
-  if (cleanCandPassport && cleanCandPassport.length >= 6) {
-    const match = customerList.find(c => {
-      const cPass = cleanAlphaNum(c.passportNumber);
-      return cPass && cPass.length >= 6 && cPass === cleanCandPassport;
-    });
-    if (match) return match;
-  }
-
-  // 4. Name + BirthDate Match (High confidence)
-  if (candNameCompact && candBirth) {
-    const match = customerList.find(c => {
-      const cBirth = normalizeBirthDate(c.birthDate);
-      if (!cBirth || cBirth !== candBirth) return false;
-
-      const cNameNorm = normalizeName(c.name || '');
-      const cNameCompact = compactName(c.name);
-      const cNameKorCompact = compactName(c.nameKor);
-      const cNormCompact = compactName(c.normalizedName);
-
-      // Compare exact normalized name or compact name
-      if (
-        candNameNorm === cNameNorm ||
-        candNameCompact === cNameCompact ||
-        candNameCompact === cNormCompact ||
-        (candNameKorCompact && candNameKorCompact === cNameKorCompact)
-      ) {
-        return true;
-      }
-
-      // Handle cases where English surname and given name order are swapped
-      const candParts = candNameNorm.split(' ').filter(Boolean);
-      const cParts = cNameNorm.split(' ').filter(Boolean);
-      if (candParts.length > 1 && candParts.length === cParts.length) {
-        const sortedCand = [...candParts].sort().join(' ');
-        const sortedC = [...cParts].sort().join(' ');
-        if (sortedCand === sortedC) return true;
-      }
-
-      return false;
-    });
-    if (match) return match;
-  }
-
-  // 5. Name + Contact Match (High confidence)
-  if (candNameCompact && cleanCandContact && cleanCandContact.length >= 9) {
-    const match = customerList.find(c => {
-      const cContact = cleanDigits(c.contact);
-      if (!cContact || cContact !== cleanCandContact) return false;
-
-      const cNameNorm = normalizeName(c.name || '');
-      const cNameCompact = compactName(c.name);
-      const cNameKorCompact = compactName(c.nameKor);
-
-      if (
-        candNameNorm === cNameNorm ||
-        candNameCompact === cNameCompact ||
-        (candNameKorCompact && candNameKorCompact === cNameKorCompact)
-      ) {
-        return true;
-      }
-
-      const candParts = candNameNorm.split(' ').filter(Boolean);
-      const cParts = cNameNorm.split(' ').filter(Boolean);
-      if (candParts.length > 1 && candParts.length === cParts.length) {
-        const sortedCand = [...candParts].sort().join(' ');
-        const sortedC = [...cParts].sort().join(' ');
-        if (sortedCand === sortedC) return true;
-      }
-
-      return false;
-    });
-    if (match) return match;
-  }
-
-  // 6. Korean Name (nameKor) + BirthDate or Contact
-  if (candNameKorCompact) {
-    const match = customerList.find(c => {
-      const cNameKorCompact = compactName(c.nameKor) || compactName(c.name);
-      if (!cNameKorCompact || cNameKorCompact !== candNameKorCompact) return false;
-
-      const cBirth = normalizeBirthDate(c.birthDate);
-      if (candBirth && cBirth && candBirth === cBirth) return true;
-
-      const cContact = cleanDigits(c.contact);
-      if (cleanCandContact && cContact && cleanCandContact.length >= 9 && cleanCandContact === cContact) return true;
-
-      return false;
-    });
-    if (match) return match;
-  }
-
-  // 7. Exact Mobile Number (10~11 digits) Match when names are identical or one is unassigned
-  if (cleanCandContact && cleanCandContact.length >= 10) {
-    const match = customerList.find(c => {
-      const cContact = cleanDigits(c.contact);
-      if (!cContact || cContact !== cleanCandContact) return false;
-
-      const cNameCompact = compactName(c.name);
-      if (!cNameCompact || !candNameCompact) return true;
-      return cNameCompact === candNameCompact;
-    });
-    if (match) return match;
-  }
-
-  return null;
+  const matches = findAllMatchingCustomers(candidate, customerList);
+  return matches.length > 0 ? matches[0] : null;
 }
 
 /**

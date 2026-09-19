@@ -6,7 +6,7 @@ import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { ResidenceCardUploadModal } from "./document-ocr/ResidenceCardUploadModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
-import { findExistingCustomer, mergeCustomerPayload } from "../utils/customerMatcher";
+import { findExistingCustomer, findAllMatchingCustomers, mergeCustomerPayload, cleanDigits, cleanAlphaNum, compactName, CustomerMatchCandidate } from "../utils/customerMatcher";
 import { parseBilingualName } from "../utils/checklistOcrMapper";
 import { saveOrUpdateJobSeeker } from "../services/jobSeekerRegistrationService";
 import { isFileDirty } from "../utils/fileDirtyUtils";
@@ -774,6 +774,7 @@ export default function TaskList({
   const [isDeleting, setIsDeleting] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
+  const [uploadStatusText, setUploadStatusText] = useState("");
   const [isContractModalOpen, setIsContractModalOpen] = useState(false);
   const [
     isIntegratedApplicationModalOpen,
@@ -889,6 +890,7 @@ export default function TaskList({
       uploadAbortControllerRef.current = null;
       setIsUploading(false);
       setUploadProgress(0);
+      setUploadStatusText("");
       setToast({ message: "업로드가 취소되었습니다.", type: "info" });
     }
   };
@@ -1430,49 +1432,52 @@ export default function TaskList({
     }
   };
 
-  // Auto-fill customer info when name and birthDate match
+  // Auto-fill customer info when name (English or Korean) and contact (or birthDate) match
   useEffect(() => {
     const fetchCustomerInfo = async () => {
-      // 1. If we are editing an existing task, or customerId is already set/confirmed, do NOT re-run auto-fill
-      if (selectedTask || formData.customerId) return;
+      // 1. If we are editing an existing task, do NOT auto-switch customer
+      if (selectedTask) return;
 
-      // 2. If the customers cache is currently loading, wait and show status (do not judge as new customer yet)
+      // 2. If the customers cache is currently loading, wait
       if (loading) return;
 
-      const name = formData.customerName?.trim();
-      const birthDate = formData.customerBirthDate;
+      const candName = formData.customerName?.trim();
+      const candNameKor = formData.customerNameKor?.trim();
+      const candContact = formData.customerContact?.trim();
+      const candBirthDate = formData.customerBirthDate?.trim();
+      const cleanCandContactDigits = cleanDigits(candContact);
 
-      if (!name || name.length < 2 || !birthDate) {
+      const hasName = !!(candName && candName.length >= 2) || !!(candNameKor && candNameKor.length >= 1) || !!(candName && /[가-힣]/.test(candName) && candName.length >= 1);
+      const hasContact = cleanCandContactDigits.length >= 8;
+      const hasBirthDate = !!candBirthDate && !!normalizeBirthDate(candBirthDate);
+      const hasRegNo = cleanAlphaNum(formData.registrationNumber).length >= 7;
+      const hasPassport = cleanAlphaNum(formData.passportNumber).length >= 6;
+
+      const canMatch = (hasName && hasContact) || (hasName && hasBirthDate) || hasRegNo || hasPassport;
+
+      if (!canMatch) {
         setCustomerCandidates([]);
         setIsNewCustomerSelected(false);
-        if (!name && !birthDate) {
+        if (!hasName && !candContact && !candBirthDate && !formData.customerId) {
           setFormData(prev => ({ ...prev, customerId: undefined }));
         }
         return;
       }
 
       try {
-        const normalizedInputName = normalizeName(name);
-        const normalizedInputDate = normalizeBirthDate(birthDate);
+        const candidate: CustomerMatchCandidate = {
+          name: candName,
+          nameKor: candNameKor,
+          contact: candContact,
+          birthDate: candBirthDate,
+          registrationNumber: formData.registrationNumber,
+          passportNumber: formData.passportNumber,
+        };
 
-        // 3. Validation: If the birthDate format is invalid, do not use for auto-connection
-        if (!normalizedInputDate) {
-          setCustomerCandidates([]);
-          setIsNewCustomerSelected(false);
-          return;
-        }
-
-        // 4. Search locally in the reactive customer cache (fully frontend-only)
-        const matches = (customers || []).filter(c => {
-          const custDateNormalized = normalizeBirthDate(c.birthDate);
-          if (!custDateNormalized || custDateNormalized !== normalizedInputDate) return false;
-          const normCustName = normalizeName(c.normalizedName ? c.normalizedName : (c.name || ""));
-          return normCustName === normalizedInputName;
-        });
+        const matches = findAllMatchingCustomers(candidate, customers || []);
 
         if (matches.length === 0) {
           setCustomerCandidates([]);
-          setFormData(prev => ({ ...prev, customerId: undefined }));
           setIsNewCustomerSelected(false);
         } else if (matches.length === 1) {
           const matchedCust = matches[0];
@@ -1483,8 +1488,9 @@ export default function TaskList({
             setFormData(prev => ({
               ...prev,
               customerId: matchedCust.id,
+              customerName: matchedCust.name || prev.customerName,
               customerNameKor: matchedCust.nameKor || prev.customerNameKor,
-              customerContact: matchedCust.contact || prev.customerContact,
+              customerContact: matchedCust.contact ? formatPhoneNumber(matchedCust.contact) : prev.customerContact,
               customerEmail: matchedCust.email || prev.customerEmail,
               customerType: matchedCust.type || prev.customerType,
               customerBirthDate: matchedCust.birthDate || prev.customerBirthDate,
@@ -1512,13 +1518,13 @@ export default function TaskList({
               residenceProvider: matchedCust.residenceProvider || prev.residenceProvider,
               identityGuarantor: matchedCust.identityGuarantor || prev.identityGuarantor,
             }));
-            setToast({ message: "기존 고객 정보를 자동으로 불러왔습니다.", type: "info" });
+            setToast({ message: `기존 고객 정보(${matchedCust.name || matchedCust.nameKor})를 자동으로 불러왔습니다.`, type: "info" });
             if (matchedCust.isJobSeeker || matchedCust.type === "foreigner" || matchedCust.id) {
               loadAndApplyJobSeekerFields(matchedCust.id, matchedCust.registrationNumber, matchedCust.name);
             }
           }
         } else {
-          // Multiple candidates exist (normalizedName + birthDate match)
+          // Multiple matches exist
           let finalMatches = matches;
           if (formData.nationality) {
             finalMatches = matches.filter(c => c.nationality === formData.nationality);
@@ -1533,8 +1539,9 @@ export default function TaskList({
               setFormData(prev => ({
                 ...prev,
                 customerId: matchedCust.id,
+                customerName: matchedCust.name || prev.customerName,
                 customerNameKor: matchedCust.nameKor || prev.customerNameKor,
-                customerContact: matchedCust.contact || prev.customerContact,
+                customerContact: matchedCust.contact ? formatPhoneNumber(matchedCust.contact) : prev.customerContact,
                 customerEmail: matchedCust.email || prev.customerEmail,
                 customerType: matchedCust.type || prev.customerType,
                 customerBirthDate: matchedCust.birthDate || prev.customerBirthDate,
@@ -1562,7 +1569,7 @@ export default function TaskList({
                 residenceProvider: matchedCust.residenceProvider || prev.residenceProvider,
                 identityGuarantor: matchedCust.identityGuarantor || prev.identityGuarantor,
               }));
-              setToast({ message: "기존 국적 일치 고객 정보를 불러왔습니다.", type: "info" });
+              setToast({ message: `기존 국적 일치 고객 정보(${matchedCust.name || matchedCust.nameKor})를 불러왔습니다.`, type: "info" });
               if (matchedCust.isJobSeeker || matchedCust.type === "foreigner" || matchedCust.id) {
                 loadAndApplyJobSeekerFields(matchedCust.id, matchedCust.registrationNumber, matchedCust.name);
               }
@@ -1583,7 +1590,7 @@ export default function TaskList({
 
     const timeoutId = setTimeout(fetchCustomerInfo, 300);
     return () => clearTimeout(timeoutId);
-  }, [formData.customerName, formData.customerBirthDate, formData.nationality, customers, loading, formData.customerId]);
+  }, [formData.customerName, formData.customerNameKor, formData.customerContact, formData.customerBirthDate, formData.registrationNumber, formData.passportNumber, formData.nationality, customers, loading, formData.customerId, selectedTask, isNewCustomerSelected]);
 
   const handleResidenceCardSave = async (
     cardType: "alien_registration_card_blue" | "overseas_korean_resident_card_yellow" | "permanent_resident_card_green",
@@ -2482,13 +2489,15 @@ export default function TaskList({
     if (isReadOnly || isUploading) return;
 
     const files = Array.from(e.dataTransfer.files) as File[];
-    if (files.length > 0) {
+    if (files.length === 1) {
       // Process first file and prompt for renaming before upload
       const file = files[0];
       setUploadRenameModal({
         file,
         customName: file.name,
       });
+    } else if (files.length > 1) {
+      uploadMultipleFiles(files);
     }
   };
 
@@ -2861,11 +2870,13 @@ export default function TaskList({
     }
   };
 
-  const uploadAsTaskFileOnly = async (file: File, docName?: string) => {
-    setIsUploading(true);
-    setUploadProgress(0);
-    const abortController = new AbortController();
-    uploadAbortControllerRef.current = abortController;
+  const uploadSingleTaskFile = async (
+    file: File,
+    docName?: string,
+    abortSignal?: AbortSignal,
+    onProgress?: (pct: number) => void,
+    explicitTargetFolderId?: string
+  ) => {
 
     try {
       let uploadFileObj = file;
@@ -2910,7 +2921,7 @@ export default function TaskList({
         type: file.type,
       });
 
-      let targetFolderId: string | undefined = undefined;
+      let targetFolderId: string | undefined = explicitTargetFolderId || currentDriveFolderId || undefined;
 
       if (selectedTask) {
         const customerIdVal = selectedTask.customerId || formData.customerId || "";
@@ -2964,9 +2975,10 @@ export default function TaskList({
         "업무 제출서류",
         formData.customerName || "알수없음",
         (progress) => {
-          setUploadProgress(progress);
+          if (onProgress) onProgress(progress);
+          else setUploadProgress(progress);
         },
-        abortController.signal,
+        abortSignal || uploadAbortControllerRef.current?.signal,
         finalSubfolder,
         targetFolderId,
       );
@@ -3037,16 +3049,113 @@ export default function TaskList({
 
       updateChecklistProgressForFile(uploadFileObj.name, docName);
       await syncCustomerPhotoIfApplicable(uploadFileObj.name, driveFile.id, driveFile.webViewLink);
+      return driveFile;
     } catch (err: any) {
-      console.error("Failed to upload as task file only:", err);
-      setToast({ message: err.message || "파일 업로드 중 오류가 발생했습니다.", type: "error" });
+      console.error("Failed to upload single task file:", err);
+      throw err;
+    }
+  };
+
+  const uploadAsTaskFileOnly = async (file: File, docName?: string) => {
+    setIsUploading(true);
+    setUploadProgress(0);
+    setUploadStatusText(`파일 업로드 중: ${file.name}`);
+    const abortController = new AbortController();
+    uploadAbortControllerRef.current = abortController;
+
+    try {
+      await uploadSingleTaskFile(file, docName, abortController.signal, (progress) => {
+        setUploadProgress(progress);
+      });
+
+      setToast({
+        message: selectedTask ? "파일이 등록되었습니다." : "파일이 추가되었습니다.",
+        type: "success",
+      });
+    } catch (err: any) {
+      if (abortController.signal.aborted) {
+        setToast({ message: "업로드가 취소되었습니다.", type: "info" });
+      } else {
+        console.error("Failed to upload as task file only:", err);
+        setToast({ message: err.message || "파일 업로드 중 오류가 발생했습니다.", type: "error" });
+      }
     } finally {
       setIsUploading(false);
       setUploadProgress(0);
+      setUploadStatusText("");
       uploadAbortControllerRef.current = null;
       setUploadChoiceModal(null);
     }
   };
+
+  async function uploadMultipleFiles(files: File[], docName?: string) {
+    if (!files || files.length === 0) return;
+
+    const MAX_SIZE = 1000 * 1024 * 1024;
+    const oversized = files.filter((f) => f.size > MAX_SIZE);
+    if (oversized.length > 0) {
+      setToast({
+        message: `${oversized.length}개 파일의 크기가 너무 큽니다. (최대 1GB 제한)`,
+        type: "error",
+      });
+      return;
+    }
+
+    setIsUploading(true);
+    setUploadProgress(0);
+    const abortController = new AbortController();
+    uploadAbortControllerRef.current = abortController;
+
+    let successCount = 0;
+    const totalCount = files.length;
+    let sharedFolderId = currentDriveFolderId || (selectedTask?.driveFolderId ? selectedTask.driveFolderId : undefined);
+
+    try {
+      for (let i = 0; i < totalCount; i++) {
+        if (abortController.signal.aborted) break;
+
+        const currentFile = files[i];
+        setUploadStatusText(`파일 업로드 중 (${i + 1}/${totalCount}: ${currentFile.name})`);
+
+        const driveRes = await uploadSingleTaskFile(
+          currentFile,
+          docName,
+          abortController.signal,
+          (filePct) => {
+            const overallPct = Math.round(((i + filePct / 100) / totalCount) * 100);
+            setUploadProgress(overallPct);
+          },
+          sharedFolderId
+        );
+
+        if (driveRes?.folderId && !sharedFolderId) {
+          sharedFolderId = driveRes.folderId;
+        }
+
+        successCount++;
+      }
+
+      if (successCount > 0) {
+        setToast({
+          message: `${successCount}개의 파일이 성공적으로 추가되었습니다.`,
+          type: "success",
+        });
+      }
+    } catch (err: any) {
+      if (abortController.signal.aborted) {
+        setToast({ message: "업로드가 취소되었습니다.", type: "info" });
+      } else {
+        console.error("Failed to upload multiple files:", err);
+        setToast({ message: err.message || "파일 업로드 중 오류가 발생했습니다.", type: "error" });
+      }
+    } finally {
+      setIsUploading(false);
+      setUploadProgress(0);
+      setUploadStatusText("");
+      uploadAbortControllerRef.current = null;
+      setUploadChoiceModal(null);
+    }
+  }
 
   const uploadFile = async (file: File, docName?: string) => {
     // Check file size (1GB)
@@ -3099,14 +3208,18 @@ export default function TaskList({
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadRenameModal({
-      file,
-      customName: file.name,
-    });
-    // Reset input value to allow uploading same file again
+    if (!e.target.files || e.target.files.length === 0) return;
+    const files = Array.from(e.target.files);
     e.target.value = "";
+
+    if (files.length === 1) {
+      setUploadRenameModal({
+        file: files[0],
+        customName: files[0].name,
+      });
+    } else {
+      uploadMultipleFiles(files);
+    }
   };
 
   const handleSpecificFileUpload = (
@@ -3114,14 +3227,19 @@ export default function TaskList({
     docName: string,
   ) => {
     if (isUploading) return;
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setUploadRenameModal({
-      file,
-      docName,
-      customName: file.name,
-    });
+    if (!e.target.files || e.target.files.length === 0) return;
+    const files = Array.from(e.target.files);
     e.target.value = "";
+
+    if (files.length === 1) {
+      setUploadRenameModal({
+        file: files[0],
+        docName,
+        customName: files[0].name,
+      });
+    } else {
+      uploadMultipleFiles(files, docName);
+    }
   };
 
   const handleConfirmUploadRename = async () => {
@@ -5430,6 +5548,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           <Upload size={14} />
                                           <input
                                             type="file"
+                                            multiple
                                             className="hidden"
                                             onChange={(e) =>
                                               handleSpecificFileUpload(
@@ -5590,6 +5709,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       <Upload size={14} />
                                       <input
                                         type="file"
+                                            multiple
                                         className="hidden"
                                         onChange={(e) =>
                                           handleSpecificFileUpload(
@@ -5808,6 +5928,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           <Upload size={14} />
                                           <input
                                             type="file"
+                                            multiple
                                             className="hidden"
                                             onChange={(e) =>
                                               handleSpecificFileUpload(
@@ -5968,6 +6089,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       <Upload size={14} />
                                       <input
                                         type="file"
+                                            multiple
                                         className="hidden"
                                         onChange={(e) =>
                                           handleSpecificFileUpload(
@@ -6738,7 +6860,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           <div className="absolute z-50 left-0 right-0 mt-2 p-4 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-xl space-y-3">
                             <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5 leading-snug">
                               <AlertCircle size={14} className="shrink-0" />
-                              동일한 이름과 생년월일을 가진 고객이 {customerCandidates.length}명 검색되었습니다. 대상을 선택해 주세요:
+                              일치하는 고객이 {customerCandidates.length}명 검색되었습니다. 대상을 선택해 주세요:
                             </p>
                             <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
                               {customerCandidates.map((cand, candIdx) => (
@@ -9001,6 +9123,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               파일 추가
                               <input
                                 type="file"
+                                multiple
                                 className="hidden"
                                 onChange={handleFileUpload}
                                 disabled={isUploading}
@@ -9014,7 +9137,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           <div className="space-y-1.5 p-3 bg-blue-50/50 dark:bg-blue-900/10 border border-blue-100 dark:border-blue-900/30 rounded-xl">
                             <div className="flex justify-between text-xs font-semibold text-blue-600 dark:text-blue-400">
                               <span className="flex items-center gap-1">
-                                파일 업로드 중...
+                                {uploadStatusText || "파일 업로드 중..."}
                                 <button
                                   type="button"
                                   onClick={cancelUpload}
@@ -9487,7 +9610,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   onChange={(e) => {
                                     const val = parseCommas(e.target.value);
                                     if (isNaN(val)) return;
-                                    const cappedVal = Math.min(val, formData.totalFee || 0);
+                                    const cappedVal = (formData.totalFee && formData.totalFee > 0) ? Math.min(val, formData.totalFee) : val;
                                     const currentItemized = formData.itemizedFees || [];
                                     const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
                                     setFormData({
