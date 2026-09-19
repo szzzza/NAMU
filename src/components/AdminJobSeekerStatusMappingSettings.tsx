@@ -20,6 +20,7 @@ import {
   Layers,
   CheckCircle2,
   Clock,
+  RefreshCw,
 } from 'lucide-react';
 import { cn } from '../lib/utils';
 import {
@@ -35,6 +36,7 @@ import {
   saveFullStatusConfig,
   normalizeStatusConfig,
 } from '../services/jobSeekerStatusMappingService';
+import { reconcileAllJobSeekerTaskStatuses } from '../services/jobSeekerTaskSyncService';
 
 export interface AdminJobSeekerStatusMappingSettingsProps {
   mode?: 'mapping_and_types' | 'task_statuses_only' | 'all';
@@ -52,6 +54,7 @@ export default function AdminJobSeekerStatusMappingSettings({
   );
   const [initialLoading, setInitialLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [isSyncing, setIsSyncing] = useState(false);
   const [hasChanges, setHasChanges] = useState(false);
 
   const onToastRef = useRef(onToast);
@@ -256,6 +259,10 @@ export default function AdminJobSeekerStatusMappingSettings({
       });
       setHasChanges(false);
       onToastRef.current?.(`'${targetStatus.label}' 단계에 '${typeNameToAdd}' 구직자 유형이 매칭되었습니다.`, 'success');
+      // 기존 구직자 및 업무 상태 소급 동기화
+      reconcileAllJobSeekerTaskStatuses().catch((e) => {
+        console.warn('[handleSaveMappingAddition] Background reconcile failed:', e);
+      });
     } catch (error) {
       console.error('Failed to save mapping addition:', error);
       // 롤백
@@ -322,6 +329,10 @@ export default function AdminJobSeekerStatusMappingSettings({
       if (targetStatus) {
         onToastRef.current?.(`'${targetStatus.label}' 단계에서 '${targetName}' 매칭이 해제되었습니다.`, 'success');
       }
+      // 기존 구직자 및 업무 상태 소급 동기화
+      reconcileAllJobSeekerTaskStatuses().catch((e) => {
+        console.warn('[handleRemoveMapping] Background reconcile failed:', e);
+      });
     } catch (error) {
       console.error('Failed to save mapping removal to Firestore:', error);
       // 4. 실패 시 롤백 (제거했던 typeId를 UI에 다시 복구)
@@ -831,11 +842,43 @@ export default function AdminJobSeekerStatusMappingSettings({
       });
       setHasChanges(false);
       onToastRef.current?.('업무상태, 구직외국인 유형 및 매칭 설정이 성공적으로 저장되었습니다.', 'success');
+      
+      // 기존 구직자 및 업무 상태 소급 동기화
+      reconcileAllJobSeekerTaskStatuses().then((res) => {
+        if (res.reconciledCount > 0 || res.createdCount > 0) {
+          onToastRef.current?.(
+            `새 매핑 규칙에 따라 기존 업무 ${res.reconciledCount}건이 최신 상태로 동기화되었습니다.`,
+            'info'
+          );
+        }
+      }).catch((e) => {
+        console.warn('[handleSaveAll] Background reconcile failed:', e);
+      });
     } catch (error) {
       console.error('Failed to save status configs:', error);
       onToastRef.current?.('설정을 저장하는 중 오류가 발생했습니다.', 'error');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleManualSyncAll = async () => {
+    setIsSyncing(true);
+    try {
+      const res = await reconcileAllJobSeekerTaskStatuses();
+      if (res.reconciledCount > 0 || res.createdCount > 0) {
+        onToastRef.current?.(
+          `총 ${res.reconciledCount}건의 업무 및 구직자 상태가 새 매핑 규칙에 맞게 동기화되었습니다.`,
+          'success'
+        );
+      } else {
+        onToastRef.current?.('모든 구직자와 업무 상태가 이미 최신 매핑 규칙과 일치합니다.', 'info');
+      }
+    } catch (error) {
+      console.error('Manual sync failed:', error);
+      onToastRef.current?.('데이터 일괄 동기화 중 오류가 발생했습니다.', 'error');
+    } finally {
+      setIsSyncing(false);
     }
   };
 
@@ -898,8 +941,18 @@ export default function AdminJobSeekerStatusMappingSettings({
           </div>
         )}
 
-        {/* 우측 공통 액션 버튼: 기본값 복원 & 전체 설정 저장 */}
+        {/* 우측 공통 액션 버튼: 기존 데이터 동기화 & 기본값 복원 & 전체 설정 저장 */}
         <div className="flex items-center gap-2 w-full md:w-auto justify-end">
+          <button
+            type="button"
+            onClick={handleManualSyncAll}
+            disabled={isSyncing || saving}
+            className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:text-neutral-900 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-700/80 rounded-xl shadow-2xs transition-all cursor-pointer disabled:opacity-50"
+            title="현재 매핑 설정에 맞게 기존 구직자 및 업무 상태를 즉시 일괄 동기화(소급 적용)합니다."
+          >
+            <RefreshCw size={13} className={cn(isSyncing && "animate-spin text-blue-600")} />
+            <span>{isSyncing ? '동기화 중...' : '기존 데이터 일괄 동기화'}</span>
+          </button>
           <button
             type="button"
             onClick={handleResetToDefault}
