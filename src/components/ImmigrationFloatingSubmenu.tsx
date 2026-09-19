@@ -180,8 +180,8 @@ export default function ImmigrationFloatingSubmenu({
               className={cn(
                 "w-full h-[46px] px-3 rounded-xl flex items-center gap-3 transition-colors text-sm cursor-pointer",
                 activeNav === 'immigration-tasks-requirements'
-                  ? "bg-blue-50 dark:bg-blue-900/25 text-blue-600 dark:text-blue-400 font-semibold"
-                  : "text-neutral-700 dark:text-neutral-300 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 hover:text-blue-600 dark:hover:text-blue-400"
+                  ? "bg-blue-50 dark:bg-blue-900/25 text-neutral-900 dark:text-white font-bold"
+                  : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white"
               )}
             >
               <FileText
@@ -206,8 +206,8 @@ export default function ImmigrationFloatingSubmenu({
               className={cn(
                 "w-full h-[46px] px-3 rounded-xl flex items-center gap-3 transition-colors text-sm cursor-pointer",
                 activeNav === 'immigration-tasks-points-calculator'
-                  ? "bg-blue-50 dark:bg-blue-900/25 text-blue-600 dark:text-blue-400 font-semibold"
-                  : "text-neutral-700 dark:text-neutral-300 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 hover:text-blue-600 dark:hover:text-blue-400"
+                  ? "bg-blue-50 dark:bg-blue-900/25 text-neutral-900 dark:text-white font-bold"
+                  : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white"
               )}
             >
               <Calculator
@@ -230,8 +230,8 @@ export default function ImmigrationFloatingSubmenu({
                 className={cn(
                   "w-full h-[46px] px-3 rounded-xl flex items-center justify-between transition-colors text-sm cursor-pointer",
                   activeNav === 'immigration-tasks-jobs' || activeNav === 'immigration-tasks-foreigners'
-                    ? "bg-blue-50/70 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 font-semibold"
-                    : "text-neutral-700 dark:text-neutral-300 hover:bg-blue-50/70 dark:hover:bg-blue-950/40 hover:text-blue-600 dark:hover:text-blue-400"
+                    ? "bg-blue-50/70 dark:bg-blue-950/40 text-neutral-900 dark:text-white font-bold"
+                    : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-white"
                 )}
               >
                 <div className="flex items-center gap-3">
@@ -274,7 +274,7 @@ export default function ImmigrationFloatingSubmenu({
                       className={cn(
                         "w-full h-[40px] px-3 rounded-lg flex items-center gap-2.5 transition-colors text-xs cursor-pointer",
                         activeNav === 'immigration-tasks-jobs'
-                          ? "bg-blue-100/70 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 font-bold"
+                          ? "bg-blue-100/70 dark:bg-blue-900/40 text-neutral-900 dark:text-white font-bold"
                           : "text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-100"
                       )}
                     >
@@ -299,7 +299,7 @@ export default function ImmigrationFloatingSubmenu({
                       className={cn(
                         "w-full h-[40px] px-3 rounded-lg flex items-center gap-2.5 transition-colors text-xs cursor-pointer",
                         activeNav === 'immigration-tasks-foreigners'
-                          ? "bg-blue-100/70 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 font-bold"
+                          ? "bg-blue-100/70 dark:bg-blue-900/40 text-neutral-900 dark:text-white font-bold"
                           : "text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-100"
                       )}
                     >

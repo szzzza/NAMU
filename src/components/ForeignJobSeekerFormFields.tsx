@@ -2916,7 +2916,7 @@ export default function ForeignJobSeekerFormFields({
 
       {/* 7. 주요 일정 */}
       {!isEmbedded && (
-        <section className="space-y-4 pt-4 border-t border-neutral-100 dark:border-neutral-800">
+        <section className="seeker-schedule-section space-y-4 pt-4 border-t border-neutral-100 dark:border-neutral-800">
           <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-2">
             <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
               <Calendar className="text-blue-500" size={20} /> 주요 일정
@@ -2937,14 +2937,14 @@ export default function ForeignJobSeekerFormFields({
               <div
                 key={`${schedule.id}-${index}`}
                 className={cn(
-                  "bg-neutral-50 dark:bg-neutral-800/60 p-4 rounded-2xl border border-neutral-100 dark:border-neutral-700 space-y-3 transition-all",
+                  "seeker-schedule-card bg-neutral-50 dark:bg-neutral-800/60 p-4 rounded-2xl border border-neutral-200 dark:border-neutral-700 space-y-3 transition-all shadow-xs",
                   schedule.completed && "opacity-60 grayscale-[0.5]",
                 )}
               >
                 <div className="flex items-center gap-3">
                   <select
                     disabled={schedule.completed || isReadOnly || isViewMode}
-                    className="w-32 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white"
+                    className="schedule-type-select w-32 shrink-0 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white shadow-xs"
                     value={schedule.type || "meeting"}
                     onChange={(e) =>
                       updateSchedule(
@@ -2964,7 +2964,7 @@ export default function ForeignJobSeekerFormFields({
                     disabled={schedule.completed || isReadOnly || isViewMode}
                     type="text"
                     placeholder="일정 제목"
-                    className="flex-1 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white"
+                    className="schedule-label-input flex-1 min-w-0 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white shadow-xs"
                     value={schedule.label || ""}
                     onChange={(e) =>
                       updateSchedule(
@@ -2978,7 +2978,7 @@ export default function ForeignJobSeekerFormFields({
                     <button
                       type="button"
                       onClick={() => removeSchedule(schedule.id)}
-                      className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg cursor-pointer transition-colors"
+                      className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg cursor-pointer transition-colors shrink-0"
                       title="일정 삭제"
                     >
                       <Trash2 size={16} />
@@ -3001,7 +3001,7 @@ export default function ForeignJobSeekerFormFields({
                         disabled={schedule.completed || isReadOnly || isViewMode}
                         dateFormat="yyyy-MM-dd"
                         locale="ko"
-                        className="w-32 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white"
+                        className="schedule-date-input w-32 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white shadow-xs"
                       />
                       {!schedule.isAllDay && (
                         <DatePicker
@@ -3025,13 +3025,13 @@ export default function ForeignJobSeekerFormFields({
                           dateFormat="HH:mm"
                           disabled={schedule.completed || isReadOnly || isViewMode}
                           locale="ko"
-                          className="w-24 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white"
+                          className="schedule-time-input w-24 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white shadow-xs"
                         />
                       )}
                     </div>
                     <label
                       className={cn(
-                        "flex items-center gap-2 text-xs font-medium cursor-pointer text-neutral-500 dark:text-neutral-400",
+                        "flex items-center gap-2 text-xs font-medium cursor-pointer text-neutral-500 dark:text-neutral-400 select-none",
                         (schedule.completed || isReadOnly || isViewMode) && "pointer-events-none",
                       )}
                     >
@@ -3046,7 +3046,7 @@ export default function ForeignJobSeekerFormFields({
                             e.target.checked,
                           )
                         }
-                        className="w-4 h-4 rounded border-neutral-300 text-blue-600"
+                        className="w-4 h-4 rounded border-neutral-300 text-blue-600 shrink-0"
                       />
                       종일
                     </label>
@@ -3057,7 +3057,7 @@ export default function ForeignJobSeekerFormFields({
                   disabled={schedule.completed || isReadOnly || isViewMode}
                   placeholder="메모를 입력하세요..."
                   className={cn(
-                    "w-full bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-blue-500 min-h-[60px] resize-none disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white",
+                    "schedule-memo-input w-full bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-blue-500 min-h-[60px] resize-none disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white shadow-xs",
                     schedule.completed &&
                       "line-through text-neutral-400 dark:text-neutral-600",
                   )}

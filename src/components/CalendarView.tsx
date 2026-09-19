@@ -749,7 +749,6 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
                 key={`cal-day-${day.toISOString()}-${i}`}
                 onClick={() => {
                   setSelectedDate(day);
-                  handleOpenAddModal(day);
                 }}
                 className={cn(
                   "p-2 border-r border-b border-neutral-50 dark:border-neutral-800/50 last:border-r-0 relative cursor-pointer transition-all hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 group",
@@ -780,10 +779,11 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
                         setSelectedDate(day);
                         handleOpenAddModal(day);
                       }}
-                      className="opacity-0 group-hover:opacity-100 p-0.5 text-blue-600 hover:bg-blue-100 dark:text-blue-400 dark:hover:bg-blue-900/40 rounded transition-all"
+                      className="opacity-0 group-hover:opacity-100 max-sm:opacity-70 p-1 text-blue-600 hover:bg-blue-100 dark:text-blue-400 dark:hover:bg-blue-900/40 rounded-lg transition-all focus:opacity-100 cursor-pointer"
                       title="해당 날짜에 일정 추가"
+                      aria-label="해당 날짜에 일정 추가"
                     >
-                      <Plus size={12} />
+                      <Plus size={13} />
                     </button>
                   </div>
                 </div>
@@ -793,6 +793,7 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
                         key={`${s.taskId}-${s.id}-${index}`}
                         onClick={(e) => {
                           e.stopPropagation();
+                          setSelectedDate(day);
                           setEditingSchedule(s);
                         }}
                         className={cn(
@@ -917,6 +918,16 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
             <div className="h-full flex flex-col items-center justify-center text-neutral-400 py-20">
               <CalendarIcon size={40} className="opacity-10 mb-2" />
               <p className="text-sm">일정이 없습니다.</p>
+              {selectedDate && (
+                <button
+                  type="button"
+                  onClick={() => handleOpenAddModal(selectedDate)}
+                  className="mt-3 px-3.5 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                >
+                  <Plus size={14} />
+                  일정 추가
+                </button>
+              )}
             </div>
           )}
         </div>

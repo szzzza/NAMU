@@ -204,35 +204,169 @@ body.modal-open [data-messenger-container] {
   color: rgb(163 163 163) !important;
 }
 
-/* Premium Inputs, Selects & Textareas */
+/* Premium Inputs, Selects & Textareas - Clearly differentiated with crisp border & solid background */
 .job-seeker-form-theme input,
 .job-seeker-form-theme select,
 .job-seeker-form-theme textarea {
   width: 100% !important;
-  background-color: rgb(249 250 251 / 0.5) !important; /* bg-neutral-50/50 */
-  border: 1px solid rgb(243 244 246) !important; /* border-neutral-100 */
-  border-radius: 1rem !important; /* rounded-xl (16px) */
-  padding-left: 1rem !important;
-  padding-right: 1rem !important;
-  padding-top: 0.75rem !important;
-  padding-bottom: 0.75rem !important;
-  font-size: 0.8125rem !important; /* text-[13px] */
+  background-color: #ffffff !important;
+  border: 1px solid rgb(229 231 235) !important; /* border-neutral-200 for clean differentiation */
+  border-radius: 0.75rem !important; /* rounded-xl (12px) */
+  padding-left: 0.875rem !important;
+  padding-right: 0.875rem !important;
+  padding-top: 0.625rem !important;
+  padding-bottom: 0.625rem !important;
+  font-size: 0.875rem !important; /* text-sm (14px) */
   font-weight: 500 !important;
   color: rgb(23 23 23) !important; /* text-neutral-900 */
   outline: 2px solid transparent !important;
   outline-offset: 2px !important;
-  box-shadow: none !important;
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.03) !important;
   transition-property: all !important;
   transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1) !important;
-  transition-duration: 200ms !important;
+  transition-duration: 150ms !important;
 }
 
 .dark .job-seeker-form-theme input,
 .dark .job-seeker-form-theme select,
 .dark .job-seeker-form-theme textarea {
-  background-color: rgb(38 38 38 / 0.4) !important; /* bg-neutral-800/40 */
-  border-color: rgb(64 64 64 / 0.5) !important; /* border-neutral-700 */
-  color: rgb(229 229 229) !important; /* text-neutral-200 */
+  background-color: rgb(38 38 38) !important; /* bg-neutral-800 */
+  border-color: rgb(64 64 64) !important; /* border-neutral-700 */
+  color: rgb(245 245 245) !important; /* text-neutral-100 */
+}
+
+/* ========================================================
+   Schedule Editor Controls (Matches TaskList.tsx Exactly)
+   ======================================================== */
+.job-seeker-form-theme .seeker-schedule-card {
+  background-color: rgb(249 250 251) !important; /* bg-neutral-50 */
+  border: 1px solid rgb(229 231 235) !important; /* border-neutral-200 */
+  border-radius: 1rem !important;
+  padding: 1rem !important;
+}
+
+.dark .job-seeker-form-theme .seeker-schedule-card {
+  background-color: rgb(38 38 38 / 0.6) !important;
+  border-color: rgb(64 64 64) !important;
+}
+
+/* Schedule Type Select: fixed width, identical to TaskList (w-32) */
+.job-seeker-form-theme .seeker-schedule-card select.schedule-type-select {
+  width: 8rem !important; /* w-32 */
+  min-width: 8rem !important;
+  max-width: 8rem !important;
+  flex: 0 0 8rem !important;
+  background-color: #ffffff !important;
+  border: 1px solid rgb(229 231 235) !important;
+  border-radius: 0.75rem !important;
+  padding: 0.5rem 0.75rem !important;
+  font-size: 0.875rem !important;
+  height: 2.5rem !important;
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04) !important;
+}
+
+.dark .job-seeker-form-theme .seeker-schedule-card select.schedule-type-select {
+  background-color: rgb(38 38 38) !important;
+  border-color: rgb(64 64 64) !important;
+  color: #ffffff !important;
+}
+
+/* Schedule Title / Label Input: expands to fill remaining space, never crushed */
+.job-seeker-form-theme .seeker-schedule-card input.schedule-label-input {
+  width: auto !important;
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  background-color: #ffffff !important;
+  border: 1px solid rgb(229 231 235) !important;
+  border-radius: 0.75rem !important;
+  padding: 0.5rem 0.75rem !important;
+  font-size: 0.875rem !important;
+  height: 2.5rem !important;
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04) !important;
+}
+
+.dark .job-seeker-form-theme .seeker-schedule-card input.schedule-label-input {
+  background-color: rgb(38 38 38) !important;
+  border-color: rgb(64 64 64) !important;
+  color: #ffffff !important;
+}
+
+/* Date / Time Pickers: wrappers must be inline/shrink, inputs fixed width */
+.job-seeker-form-theme .seeker-schedule-card .react-datepicker-wrapper {
+  width: auto !important;
+  flex: 0 0 auto !important;
+}
+
+.job-seeker-form-theme .seeker-schedule-card input.schedule-date-input {
+  width: 8rem !important; /* w-32 */
+  min-width: 8rem !important;
+  max-width: 8rem !important;
+  background-color: #ffffff !important;
+  border: 1px solid rgb(229 231 235) !important;
+  border-radius: 0.75rem !important;
+  padding: 0.5rem 0.75rem !important;
+  font-size: 0.875rem !important;
+  height: 2.5rem !important;
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04) !important;
+}
+
+.dark .job-seeker-form-theme .seeker-schedule-card input.schedule-date-input {
+  background-color: rgb(38 38 38) !important;
+  border-color: rgb(64 64 64) !important;
+  color: #ffffff !important;
+}
+
+.job-seeker-form-theme .seeker-schedule-card input.schedule-time-input {
+  width: 6rem !important; /* w-24 */
+  min-width: 6rem !important;
+  max-width: 6rem !important;
+  background-color: #ffffff !important;
+  border: 1px solid rgb(229 231 235) !important;
+  border-radius: 0.75rem !important;
+  padding: 0.5rem 0.75rem !important;
+  font-size: 0.875rem !important;
+  height: 2.5rem !important;
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04) !important;
+}
+
+.dark .job-seeker-form-theme .seeker-schedule-card input.schedule-time-input {
+  background-color: rgb(38 38 38) !important;
+  border-color: rgb(64 64 64) !important;
+  color: #ffffff !important;
+}
+
+/* Checkbox in schedule card */
+.job-seeker-form-theme .seeker-schedule-card input[type="checkbox"] {
+  width: 1.125rem !important;
+  height: 1.125rem !important;
+  min-width: 1.125rem !important;
+  max-width: 1.125rem !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 0.25rem !important;
+  border: 1px solid rgb(209 213 219) !important;
+  accent-color: rgb(37 99 235) !important;
+  cursor: pointer !important;
+  box-shadow: none !important;
+}
+
+/* Memo textarea in schedule card */
+.job-seeker-form-theme .seeker-schedule-card textarea.schedule-memo-input {
+  width: 100% !important;
+  min-height: 60px !important;
+  background-color: #ffffff !important;
+  border: 1px solid rgb(229 231 235) !important;
+  border-radius: 0.75rem !important;
+  padding: 0.75rem !important;
+  font-size: 0.875rem !important;
+  box-shadow: 0 1px 2px 0 rgb(0 0 0 / 0.04) !important;
+  resize: none !important;
+}
+
+.dark .job-seeker-form-theme .seeker-schedule-card textarea.schedule-memo-input {
+  background-color: rgb(38 38 38) !important;
+  border-color: rgb(64 64 64) !important;
+  color: #ffffff !important;
 }
 
 /* Focus styles */

@@ -932,7 +932,7 @@ export default function App() {
                         "transition-all group cursor-pointer flex items-center justify-center rounded-xl shrink-0",
                         isSidebarOpen ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto",
                         isActive 
-                          ? "bg-blue-50 dark:bg-blue-900/20 text-neutral-900 dark:text-neutral-50 font-semibold" 
+                          ? "bg-blue-50 dark:bg-blue-900/20 text-neutral-900 dark:text-white font-bold" 
                           : "text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-100"
                       )}
                     >
@@ -975,7 +975,7 @@ export default function App() {
                                   className={cn(
                                     "w-full flex items-center gap-3 p-2 rounded-lg transition-all text-sm group cursor-pointer",
                                     isSelectedOrOpen
-                                      ? "text-blue-600 dark:text-blue-400 font-bold bg-blue-50/60 dark:bg-blue-900/20" 
+                                      ? "text-neutral-900 dark:text-white font-bold bg-blue-50 dark:bg-blue-900/20" 
                                       : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
                                   )}
                                 >
@@ -1014,7 +1014,7 @@ export default function App() {
                     "transition-all group cursor-pointer flex items-center justify-center rounded-xl shrink-0",
                     isSidebarOpen ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto",
                     isActive 
-                      ? "bg-blue-50 dark:bg-blue-900/20 text-neutral-900 dark:text-neutral-50 font-semibold shadow-sm" 
+                      ? "bg-blue-50 dark:bg-blue-900/20 text-neutral-900 dark:text-white font-bold shadow-xs" 
                       : "text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-100"
                   )}
                 >
