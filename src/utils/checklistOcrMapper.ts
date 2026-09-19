@@ -1,4 +1,5 @@
-import { Customer, JobSearchInfo } from "../types";
+import { Customer, JobSearchInfo, VisaType } from "../types";
+import { normalizeVisaType } from "./visaNormalizer";
 
 export interface ChecklistOcrMappingResult {
   customerUpdates: {
@@ -15,6 +16,7 @@ export interface ChecklistOcrMappingResult {
     address?: string;
     nationality?: string;
     visaType?: string;
+    desiredVisaType?: string;
   };
   jobSearchInfoUpdates: Partial<JobSearchInfo>;
   rawValues: Record<string, string>;
@@ -249,7 +251,8 @@ function formatSingleDate(val: string): string {
 export function mapChecklistOcrToJobSearchInfo(
   ocrValues: Record<string, string>,
   selectedFieldKeys: Set<string>,
-  existingJobSearchInfo?: JobSearchInfo
+  existingJobSearchInfo?: JobSearchInfo,
+  visaTypes?: VisaType[]
 ): ChecklistOcrMappingResult {
   const customerUpdates: ChecklistOcrMappingResult["customerUpdates"] = {};
   const jobSearchInfoUpdates: Partial<JobSearchInfo> = {
@@ -331,7 +334,8 @@ export function mapChecklistOcrToJobSearchInfo(
 
   if (isSelected("currentVisa")) {
     const val = ocrValues["currentVisa"].trim();
-    customerUpdates.visaType = val;
+    const normalized = normalizeVisaType(val, visaTypes);
+    customerUpdates.visaType = normalized;
   }
 
   // 2. Physical & Header
@@ -346,7 +350,10 @@ export function mapChecklistOcrToJobSearchInfo(
   }
 
   if (isSelected("targetVisa")) {
-    jobSearchInfoUpdates.desiredVisaType = ocrValues["targetVisa"].trim();
+    const val = ocrValues["targetVisa"].trim();
+    const normalized = normalizeVisaType(val, visaTypes);
+    customerUpdates.desiredVisaType = normalized;
+    jobSearchInfoUpdates.desiredVisaType = normalized;
   }
 
   if (isSelected("marriageStatus")) {

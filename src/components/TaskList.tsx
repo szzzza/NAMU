@@ -10,6 +10,7 @@ import { findExistingCustomer, mergeCustomerPayload } from "../utils/customerMat
 import { parseBilingualName } from "../utils/checklistOcrMapper";
 import { saveOrUpdateJobSeeker } from "../services/jobSeekerRegistrationService";
 import { isFileDirty } from "../utils/fileDirtyUtils";
+import { normalizeVisaType } from "../utils/visaNormalizer";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
 import DriveSyncStatusBadge from "./DriveSyncStatusBadge";
 import { WorkChecklistUploadOcrModal } from "./document-ocr/WorkChecklistUploadOcrModal";
@@ -4037,8 +4038,8 @@ export default function TaskList({
         nationality: customerUpdates.nationality || rawOcrData.nationality || prev.nationality,
         maritalStatus: mStatus || prev.maritalStatus,
         residence: customerUpdates.address || rawOcrData.customerAddress || prev.residence,
-        visaType: customerUpdates.visaType || rawOcrData.currentVisa || prev.visaType,
-        desiredVisaType: jobSearchInfoUpdates.desiredVisaType || rawOcrData.desiredVisa || prev.desiredVisaType,
+        visaType: normalizeVisaType(customerUpdates.visaType || rawOcrData.currentVisa || prev.visaType),
+        desiredVisaType: normalizeVisaType(jobSearchInfoUpdates.desiredVisaType || rawOcrData.desiredVisa || rawOcrData.targetVisa || prev.desiredVisaType),
         visaExpiryDate: extractedVisaExpiryDate || prev.visaExpiryDate,
         residencePeriod: jobSearchInfoUpdates.residencePeriod || rawOcrData.stayPeriod || prev.residencePeriod,
         jobSeekExpiryDate: jobSearchInfoUpdates.jobSeekExpiryDate || rawOcrData.jobSeekingPeriod || rawOcrData.jobSeekExpiryDate || prev.jobSeekExpiryDate,
@@ -6476,7 +6477,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   )}
                   <button
                     onClick={handleCancel}
-                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"
+                    disabled={isSaving}
+                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <X size={20} />
                   </button>
@@ -6489,6 +6491,22 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                 onDrop={handleDrop}
                 className="p-6 space-y-6 max-h-[80vh] overflow-y-auto relative"
               >
+                {isSaving && (
+                  <div className="absolute inset-0 z-50 bg-white/75 dark:bg-neutral-900/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-4 select-none pointer-events-auto rounded-3xl">
+                    <div className="p-5 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl border border-neutral-200/80 dark:border-neutral-700 flex items-center gap-3.5 animate-in fade-in zoom-in-95 duration-200">
+                      <Loader2 size={24} className="animate-spin text-blue-600 dark:text-blue-400" />
+                      <div className="flex flex-col">
+                        <span className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">
+                          {selectedTask ? "업무 변경사항 저장 중..." : "신규 업무 등록 중..."}
+                        </span>
+                        <span className="text-xs text-neutral-500 dark:text-neutral-400">
+                          저장 및 등록 작업이 진행 중입니다. 잠시만 기다려주세요.
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
+                <fieldset disabled={isSaving || isReadOnly || formData.isDeleted} className={cn("space-y-6", isSaving && "pointer-events-none select-none")}>
                 {isDragging && !isReadOnly && (
                   <div className="absolute inset-0 z-50 bg-blue-500/10 backdrop-blur-[2px] border-2 border-dashed border-blue-500 m-2 rounded-3xl flex flex-col items-center justify-center pointer-events-none">
                     <div className="bg-white dark:bg-neutral-900 p-4 rounded-full shadow-xl mb-4">
@@ -7866,8 +7884,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       <ForeignJobSeekerFormFields
                         formData={seekerFormData}
                         setFormData={setSeekerFormData}
-                        isViewMode={isReadOnly}
-                        isReadOnly={isReadOnly}
+                        isViewMode={isReadOnly || isSaving}
+                        isReadOnly={isReadOnly || isSaving}
                         isEmbedded={true}
                         customers={customers}
                         onCustomerSelect={() => {}}
@@ -9860,12 +9878,14 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     </div>
                   </div>
                 </div>
+                </fieldset>
 
                 <div className="pt-6 flex gap-3">
                   <button
                     type="button"
                     onClick={handleCancel}
-                    className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+                    disabled={isSaving}
+                    className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {formData.isDeleted || isReadOnly ? "닫기" : "취소"}
                   </button>
@@ -9874,14 +9894,16 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       <button
                         type="button"
                         onClick={() => handleRestore(selectedTask.id)}
-                        className="flex-1 bg-emerald-50 dark:bg-emerald-900/10 text-emerald-500 dark:text-emerald-400 font-bold py-4 rounded-2xl hover:bg-emerald-100 dark:hover:bg-emerald-900/20 transition-colors"
+                        disabled={isSaving}
+                        className="flex-1 bg-emerald-50 dark:bg-emerald-900/10 text-emerald-500 dark:text-emerald-400 font-bold py-4 rounded-2xl hover:bg-emerald-100 dark:hover:bg-emerald-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         복구
                       </button>
                       <button
                         type="button"
                         onClick={() => setDeleteConfirmId(selectedTask.id)}
-                        className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors"
+                        disabled={isSaving}
+                        className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                       >
                         영구 삭제
                       </button>
@@ -9891,7 +9913,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     <button
                       type="button"
                       onClick={() => setDeleteConfirmId(selectedTask.id)}
-                      className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors"
+                      disabled={isSaving}
+                      className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       삭제
                     </button>
@@ -9902,7 +9925,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       disabled={isSaving}
                       className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                     >
-                      <Save size={20} />
+                      {isSaving ? (
+                        <Loader2 size={20} className="animate-spin" />
+                      ) : (
+                        <Save size={20} />
+                      )}
                       {isSaving ? "저장 중..." : "저장"}
                     </button>
                   )}

@@ -5,6 +5,7 @@ import {
   getDoc, 
   getDocs, 
   doc, 
+  setDoc,
   updateDoc, 
   serverTimestamp, 
   query, 
@@ -32,6 +33,174 @@ import {
 } from './unifiedFileService';
 import { format } from 'date-fns';
 import { isFileDirty } from '../utils/fileDirtyUtils';
+import { normalizeVisaType } from '../utils/visaNormalizer';
+
+/**
+ * Calculates the next sequence for a management number.
+ * e.g., "260813-101" -> "260813-102"
+ * e.g., "260813-109" -> "260813-110"
+ * e.g., "260813_101" -> "260813_102"
+ * e.g., "260813-1"   -> "260813-2"
+ * e.g., "260813"     -> "260813-101"
+ */
+export const getNextManagementNo = (mgmtNo: string): string => {
+  const trimmed = (mgmtNo || '').trim();
+  if (!trimmed) {
+    const todayStr = format(new Date(), 'yyMMdd');
+    return `${todayStr}-101`;
+  }
+
+  // If pure 6-digit date string (e.g., "260813")
+  if (/^\d{6}$/.test(trimmed)) {
+    return `${trimmed}-101`;
+  }
+
+  // Match prefix and trailing digits
+  const match = trimmed.match(/^(.*?)(\d+)$/);
+  if (match) {
+    const prefix = match[1];
+    const numStr = match[2];
+    const num = parseInt(numStr, 10);
+    const nextNum = num + 1;
+    const nextNumStr = String(nextNum).padStart(numStr.length, '0');
+    return `${prefix}${nextNumStr}`;
+  }
+
+  if (trimmed.endsWith('-') || trimmed.endsWith('_')) {
+    return `${trimmed}101`;
+  }
+
+  return `${trimmed}-101`;
+};
+
+/**
+ * Checks whether a management number is already registered in foreign_job_seekers.
+ */
+export const isManagementNoTaken = async (
+  managementNo: string,
+  excludeSeekerId?: string
+): Promise<boolean> => {
+  const trimmed = (managementNo || '').trim();
+  if (!trimmed) return false;
+
+  try {
+    const q = query(
+      collection(db, 'foreign_job_seekers'),
+      where('managementNo', '==', trimmed)
+    );
+    const snap = await getDocs(q);
+    if (snap.empty) return false;
+    return snap.docs.some(d => !excludeSeekerId || d.id !== excludeSeekerId);
+  } catch (err) {
+    console.error('[isManagementNoTaken] Error checking managementNo:', err);
+    return false;
+  }
+};
+
+/**
+ * Resolves a unique management number for job seekers.
+ * If the desired management number is already taken, increments to the next available sequence.
+ * (e.g. 260813-101 exists -> 260813-102)
+ */
+export const resolveUniqueManagementNo = async (
+  requestedNo: string | undefined | null,
+  excludeSeekerId?: string
+): Promise<{ managementNo: string; isChanged: boolean; originalNo: string }> => {
+  let candidate = (requestedNo || '').trim();
+  if (!candidate) {
+    const todayStr = format(new Date(), 'yyMMdd');
+    candidate = `${todayStr}-101`;
+  } else if (/^\d{6}$/.test(candidate)) {
+    candidate = `${candidate}-101`;
+  }
+
+  const originalNo = candidate;
+  let isChanged = false;
+
+  // 1. Quick check: is the candidate already free?
+  const initialTaken = await isManagementNoTaken(candidate, excludeSeekerId);
+  if (!initialTaken) {
+    return {
+      managementNo: candidate,
+      isChanged: false,
+      originalNo
+    };
+  }
+
+  // The number is taken! Must find the next sequence
+  isChanged = true;
+
+  // Range query to pre-fetch any existing numbers sharing the prefix
+  const prefixMatch = candidate.match(/^(.*?)(\d+)$/);
+  const prefix = prefixMatch ? prefixMatch[1] : '';
+
+  const takenSet = new Set<string>();
+  takenSet.add(candidate);
+
+  if (prefix) {
+    try {
+      const qRange = query(
+        collection(db, 'foreign_job_seekers'),
+        where('managementNo', '>=', prefix),
+        where('managementNo', '<', prefix + '\uf8ff')
+      );
+      const snap = await getDocs(qRange);
+      snap.docs.forEach(d => {
+        if (excludeSeekerId && d.id === excludeSeekerId) return;
+        const no = d.data().managementNo;
+        if (no) takenSet.add(String(no).trim());
+      });
+    } catch (rangeErr) {
+      console.warn('[resolveUniqueManagementNo] Range query failed, falling back to sequential checks:', rangeErr);
+    }
+  }
+
+  // Advance past all known taken numbers
+  candidate = getNextManagementNo(candidate);
+  while (takenSet.has(candidate)) {
+    candidate = getNextManagementNo(candidate);
+  }
+
+  // Authoritative check against Firestore to guard against race conditions
+  let attempts = 0;
+  while (attempts < 100) {
+    const isTaken = await isManagementNoTaken(candidate, excludeSeekerId);
+    if (!isTaken) {
+      break;
+    }
+    candidate = getNextManagementNo(candidate);
+    attempts++;
+  }
+
+  // If candidate follows standard pattern {yyMMdd}-1{seq}, sync counter
+  try {
+    const matchToday = candidate.match(/^(\d{6})-1(\d{2,})$/);
+    if (matchToday) {
+      const dateStr = matchToday[1];
+      const seqNum = parseInt(matchToday[2], 10);
+      if (!isNaN(seqNum)) {
+        const counterRef = doc(db, 'counters', `job_seekers_${dateStr}`);
+        const cSnap = await getDoc(counterRef);
+        if (cSnap.exists()) {
+          const currentCount = cSnap.data().count || 0;
+          if (seqNum > currentCount) {
+            await updateDoc(counterRef, { count: seqNum });
+          }
+        } else {
+          await setDoc(counterRef, { count: seqNum });
+        }
+      }
+    }
+  } catch (cErr) {
+    console.warn('[resolveUniqueManagementNo] Counter sync warning:', cErr);
+  }
+
+  return {
+    managementNo: candidate,
+    isChanged: true,
+    originalNo
+  };
+};
 
 // 1. Sequence generators
 export const generateJobSeekerManagementNo = async (peek: boolean = false): Promise<string> => {
@@ -75,7 +244,11 @@ export const generateJobSeekerManagementNo = async (peek: boolean = false): Prom
   }
 
   const seqStr = String(sequence).padStart(2, "0");
-  return `${dateStr}-1${seqStr}`;
+  const baseNo = `${dateStr}-1${seqStr}`;
+
+  // Ensure even the peeked/generated number is not already in use in foreign_job_seekers
+  const resolved = await resolveUniqueManagementNo(baseNo);
+  return resolved.managementNo;
 };
 
 export const generateSerialNumber = async (type: string = "출입국(VISA)"): Promise<string> => {
@@ -160,6 +333,14 @@ export const saveOrUpdateJobSeeker = async (
   const isEditMode = !!formData.id;
   const seekerId = formData.id;
 
+  // 체류자격 및 희망체류자격 표준화 (설정값 기준, 예: E9 -> E-9, E74R -> E-7-4R)
+  if (formData.visaType) {
+    formData.visaType = normalizeVisaType(formData.visaType);
+  }
+  if (formData.desiredVisaType) {
+    formData.desiredVisaType = normalizeVisaType(formData.desiredVisaType);
+  }
+
   // Determine if any file modifications exist before triggering Drive operations
   const hasFileChanges = isFileDirty({
     profilePhotoFile: files.profilePhotoFile,
@@ -243,17 +424,13 @@ export const saveOrUpdateJobSeeker = async (
     console.warn('[jobSeekerRegistrationService] 구직자 성명이 비어 있어 customers 신규 생성을 차단했습니다.');
   }
 
-  // 2. Generate management number
-  let finalManagementNo = (formData.managementNo || '').trim();
-  const todayPrefixHyphen = `${format(new Date(), 'yyMMdd')}-1`;
-  const todayPrefixUnderscore = `${format(new Date(), 'yyMMdd')}_1`;
-
-  if (!isEditMode) {
-    if (!finalManagementNo || finalManagementNo.startsWith(todayPrefixHyphen) || finalManagementNo.startsWith(todayPrefixUnderscore)) {
-      if (onProgress) onProgress('구직자 관리번호 발급 중...');
-      finalManagementNo = await generateJobSeekerManagementNo(false);
-    }
-  }
+  // 2. Resolve unique management number
+  if (onProgress) onProgress('구직자 관리번호 중복 검증 중...');
+  const mgmtResolution = await resolveUniqueManagementNo(
+    formData.managementNo,
+    isEditMode ? seekerId : undefined
+  );
+  const finalManagementNo = mgmtResolution.managementNo;
 
   // 3. Save Seeker doc first to get savedSeekerId
   const cleanedAccounts = (formData.accounts || []).filter(
@@ -849,6 +1026,8 @@ export const saveOrUpdateJobSeeker = async (
     savedSeekerId,
     customerId: finalCustomerId,
     managementNo: finalManagementNo,
+    isManagementNoChanged: mgmtResolution.isChanged,
+    originalManagementNo: mgmtResolution.originalNo,
     createdTasks
   };
 };

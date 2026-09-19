@@ -4,6 +4,7 @@ import { getJobSeekerStatusMappings } from '../services/jobSeekerStatusMappingSe
 import { isTaskCompleted, applyIfValid, updateLinkedActiveTasks, getSharedJobSeekerTaskFields } from '../services/jobSeekerTaskSyncService';
 import { syncJobSeekerFeesToIncome, syncTaskFeesToIncome } from '../services/incomeSyncService';
 import { removeUndefinedDeep } from '../lib/utils';
+import { normalizeVisaType } from './visaNormalizer';
 
 /**
  * Sync data when a Foreign Job Seeker is registered or updated
@@ -117,7 +118,7 @@ export async function syncFromJobSeeker(seekerData: {
           customerAddress: applyIfValid(seekerData.residence, existingTaskData?.customerAddress) || '',
           customerAddressDetail: applyIfValid(seekerData.detailedResidence, existingTaskData?.customerAddressDetail) || '',
           registrationNumber: applyIfValid(seekerData.registrationNumber, existingTaskData?.registrationNumber) || '',
-          visaType: applyIfValid(seekerData.visaType, existingTaskData?.visaType) || '',
+          visaType: normalizeVisaType(applyIfValid(seekerData.visaType, existingTaskData?.visaType)) || '',
           nationality: applyIfValid(seekerData.nationality, existingTaskData?.nationality) || '',
           workplace: applyIfValid(seekerData.currentWorkplace, existingTaskData?.workplace) || '',
           job: applyIfValid(seekerData.desiredJob1, existingTaskData?.job) || '',
@@ -135,7 +136,7 @@ export async function syncFromJobSeeker(seekerData: {
         }
 
         if (seekerData.desiredVisaType) {
-          updates.targetVisaType = seekerData.desiredVisaType;
+          updates.targetVisaType = normalizeVisaType(seekerData.desiredVisaType);
         }
         if (seekerData.visaExpiryDate) {
           updates.stayEndDate = seekerData.visaExpiryDate;
@@ -210,7 +211,7 @@ export async function syncFromJobSeeker(seekerData: {
         if (seekerData.gender) custUpdates.gender = seekerData.gender;
         if (seekerData.residence) custUpdates.address = seekerData.residence;
         if (seekerData.detailedResidence) custUpdates.detailedAddress = seekerData.detailedResidence;
-        if (seekerData.visaType) custUpdates.visaType = seekerData.visaType;
+        if (seekerData.visaType) custUpdates.visaType = normalizeVisaType(seekerData.visaType);
         if (seekerData.visaExpiryDate) custUpdates.visaExpiryDate = seekerData.visaExpiryDate;
         if (seekerData.nationality) custUpdates.nationality = seekerData.nationality;
         if (seekerData.currentWorkplace) custUpdates.workplace = seekerData.currentWorkplace;
@@ -381,8 +382,8 @@ export async function syncFromTask(taskData: {
         if (taskData.customerAddress !== undefined) updates.residence = taskData.customerAddress;
         if (taskData.customerAddressDetail !== undefined) updates.detailedResidence = taskData.customerAddressDetail;
         if (taskData.registrationNumber !== undefined) updates.registrationNumber = taskData.registrationNumber;
-        if (taskData.visaType !== undefined) updates.visaType = taskData.visaType;
-        if (taskData.targetVisaType !== undefined) updates.desiredVisaType = taskData.targetVisaType;
+        if (taskData.visaType !== undefined) updates.visaType = normalizeVisaType(taskData.visaType);
+        if (taskData.targetVisaType !== undefined) updates.desiredVisaType = normalizeVisaType(taskData.targetVisaType);
         if (taskData.stayEndDate !== undefined) updates.visaExpiryDate = taskData.stayEndDate;
         if (jobSeekExpDate) {
           updates.jobSeekExpiryDate = jobSeekExpDate;
@@ -470,8 +471,8 @@ export async function syncFromTask(taskData: {
           residence: taskData.customerAddress || '',
           detailedResidence: taskData.customerAddressDetail || '',
           registrationNumber: registrationNumber || '',
-          visaType: taskData.visaType || '',
-          desiredVisaType: taskData.targetVisaType || '',
+          visaType: normalizeVisaType(taskData.visaType) || '',
+          desiredVisaType: normalizeVisaType(taskData.targetVisaType) || '',
           visaExpiryDate: taskData.stayEndDate || '',
           jobSeekExpiryDate: jobSeekExpDate,
           nationality: taskData.nationality || '',
@@ -602,7 +603,7 @@ export async function syncFromCustomer(customerData: {
           gender: customerData.gender || 'male',
           residence: customerData.address || '',
           detailedResidence: customerData.detailedAddress || '',
-          visaType: customerData.visaType || '',
+          visaType: normalizeVisaType(customerData.visaType) || '',
           nationality: customerData.nationality || '',
           currentWorkplace: customerData.workplace || '',
           currentJobDescription: customerData.job || sData?.currentJobDescription || '',
@@ -645,7 +646,7 @@ export async function syncFromCustomer(customerData: {
           customerName: customerData.name || '',
           customerContact: customerData.contact || '',
           registrationNumber: customerData.registrationNumber || '',
-          visaType: customerData.visaType || '',
+          visaType: normalizeVisaType(customerData.visaType) || '',
           stayEndDate: customerData.visaExpiryDate || '',
           updatedAt: new Date().toISOString(),
         };

@@ -96,6 +96,7 @@ import { cropRegionToCanvas, testSingleRegionRecognition, OcrTestFieldResult } f
 import { mapChecklistOcrToJobSearchInfo, parseBilingualName } from "../../utils/checklistOcrMapper";
 import { prepareImageForOcr } from "../../utils/ocrImageResizer";
 import { useData } from "../../contexts/DataContext";
+import { normalizeVisaType } from "../../utils/visaNormalizer";
 
 export interface WorkChecklistUploadOcrModalProps {
   isOpen: boolean;
@@ -168,9 +169,9 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
 
     // 1. 체류자격 (현재 체류자격: currentVisa, 희망 체류자격: targetVisa)
     if (fieldKey === "currentVisa" || fieldKey === "targetVisa") {
-      const cleanVal = val.toUpperCase().replace(/[\s\-_/()]/g, "");
-
-      const matched = visaTypes.find((v) => {
+      const normalizedCode = normalizeVisaType(val, visaTypes);
+      const matched = visaTypes.find((v) => v.code === normalizedCode) || visaTypes.find((v) => {
+        const cleanVal = val.toUpperCase().replace(/[\s\-_/()]/g, "");
         const cleanCode = v.code.toUpperCase().replace(/[\s\-_/()]/g, "");
         if (cleanCode === cleanVal) return true;
         if (v.code.toUpperCase() === val.toUpperCase()) return true;
@@ -187,6 +188,15 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
           label: "체류자격 연동",
           code: matched.code,
           displayText: `${matched.code} | ${name}`,
+        };
+      }
+
+      if (normalizedCode && normalizedCode !== val) {
+        return {
+          isLinked: true,
+          label: "체류자격 표준화",
+          code: normalizedCode,
+          displayText: `${normalizedCode} (표준 체류자격)`,
         };
       }
 
@@ -651,6 +661,11 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
             cleanVal = "";
           }
 
+          // 체류자격 필드(현재 체류자격, 희망 체류자격) 설정값으로 자동 표준화
+          if (cleanVal && (fieldDef.key === "currentVisa" || fieldDef.key === "targetVisa")) {
+            cleanVal = normalizeVisaType(cleanVal, visaTypes);
+          }
+
           newEdits[fieldDef.key] = cleanVal;
           if (cleanVal.length > 0) {
             newSelected.add(fieldDef.key);
@@ -846,11 +861,20 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
 
   // Perform Final Apply to Form
   const handleApplyToForm = () => {
-    const mapping = mapChecklistOcrToJobSearchInfo(editedValues, selectedKeys, jobSearchInfo);
+    // 체류자격 필드 최종 표준화 적용
+    const normalizedEdits = { ...editedValues };
+    if (normalizedEdits.currentVisa) {
+      normalizedEdits.currentVisa = normalizeVisaType(normalizedEdits.currentVisa, visaTypes);
+    }
+    if (normalizedEdits.targetVisa) {
+      normalizedEdits.targetVisa = normalizeVisaType(normalizedEdits.targetVisa, visaTypes);
+    }
+
+    const mapping = mapChecklistOcrToJobSearchInfo(normalizedEdits, selectedKeys, jobSearchInfo, visaTypes);
     onApply({
       customerUpdates: mapping.customerUpdates,
       jobSearchInfoUpdates: mapping.jobSearchInfoUpdates,
-      rawOcrData: editedValues,
+      rawOcrData: normalizedEdits,
       file: selectedFile,
     });
     onClose();

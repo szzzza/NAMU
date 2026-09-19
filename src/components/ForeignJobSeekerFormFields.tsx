@@ -37,6 +37,7 @@ import { useDriveSyncState } from '../services/driveAutoSyncService';
 import { checkDriveStatus } from '../services/googleApiService';
 import { auth } from '../firebase';
 import { TaskSchedule } from '../types';
+import { normalizeVisaType } from '../utils/visaNormalizer';
 
 const SCHEDULE_TYPES = {
   meeting: '미팅',
@@ -270,6 +271,23 @@ export default function ForeignJobSeekerFormFields({
     typeof isDriveConnected === 'boolean'
       ? (isDriveConnected && driveCheckConnected !== false)
       : (driveCheckConnected === true);
+
+  // 체류자격(현재/희망) 설정값 기준 자동 표준화 (예: E9 -> E-9, E74R -> E-7-4R)
+  useEffect(() => {
+    if (!visaTypes || visaTypes.length === 0) return;
+    const normVisa = normalizeVisaType(formData.visaType, visaTypes);
+    const normDesired = normalizeVisaType(formData.desiredVisaType, visaTypes);
+    const needsVisaUpdate = !!(formData.visaType && normVisa && normVisa !== formData.visaType);
+    const needsDesiredUpdate = !!(formData.desiredVisaType && normDesired && normDesired !== formData.desiredVisaType);
+
+    if (needsVisaUpdate || needsDesiredUpdate) {
+      setFormData((prev: any) => ({
+        ...prev,
+        ...(needsVisaUpdate ? { visaType: normVisa } : {}),
+        ...(needsDesiredUpdate ? { desiredVisaType: normDesired } : {}),
+      }));
+    }
+  }, [formData.visaType, formData.desiredVisaType, visaTypes, setFormData]);
 
   // 1. Drive 연결 실패 여부
   // - Drive 연결이 실패했거나 (props 또는 checkDriveStatus 결과 false)
@@ -657,16 +675,17 @@ export default function ForeignJobSeekerFormFields({
     }));
   };
 
-  const canEditFee = !isViewMode;
+  const isFormDisabled = isViewMode || isReadOnly;
+  const canEditFee = !isFormDisabled;
 
   return (
-    <fieldset disabled={isReadOnly} className={cn("job-seeker-form-theme space-y-8", isViewMode && "[&_input]:bg-neutral-100 dark:[&_input]:bg-neutral-800/50 [&_select]:bg-neutral-100 dark:[&_select]:bg-neutral-800/50 [&_textarea]:bg-neutral-100 dark:[&_textarea]:bg-neutral-800/50 [&_input]:opacity-70 [&_select]:opacity-70 [&_textarea]:opacity-70 [&_button]:opacity-70 [&_button]:pointer-events-none [&_input]:text-neutral-500 dark:[&_input]:text-neutral-400 [&_select]:text-neutral-500 dark:[&_select]:text-neutral-400 [&_textarea]:text-neutral-500 dark:[&_textarea]:text-neutral-400 [&_*]:cursor-default")}>
+    <fieldset disabled={isFormDisabled} className={cn("job-seeker-form-theme space-y-8", isFormDisabled && "[&_input]:bg-neutral-100 dark:[&_input]:bg-neutral-800/50 [&_select]:bg-neutral-100 dark:[&_select]:bg-neutral-800/50 [&_textarea]:bg-neutral-100 dark:[&_textarea]:bg-neutral-800/50 [&_input]:opacity-70 [&_select]:opacity-70 [&_textarea]:opacity-70 [&_button]:opacity-70 [&_button]:pointer-events-none [&_input]:text-neutral-500 dark:[&_input]:text-neutral-400 [&_select]:text-neutral-500 dark:[&_select]:text-neutral-400 [&_textarea]:text-neutral-500 dark:[&_textarea]:text-neutral-400 [&_*]:cursor-default pointer-events-none select-none")}>
       
       {/* 1. 고객 불러오기 - Embedded 상태가 아닐 때만 렌더링 */}
       {!isEmbedded && onCustomerSelect && (
         <div className="mb-6 bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-xl border border-blue-100 dark:border-blue-800/30">
           <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">고객 불러오기 (선택)</label>
-          <SearchableSelect disabled={isViewMode}
+          <SearchableSelect disabled={isFormDisabled}
             options={[{ value: '', label: '직접 입력하기' }, ...customers.map(c => ({
               value: c.id,
               label: c.name,
@@ -834,7 +853,7 @@ export default function ForeignJobSeekerFormFields({
           <div className="md:col-span-4">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국적</label>
             <div className={cn("grid gap-2", (!nationalities.some(n => n.name === (formData.nationality || '')) && formData.nationality !== '') ? "grid-cols-2" : "grid-cols-1")}>
-              <SearchableSelect disabled={isViewMode}
+              <SearchableSelect disabled={isFormDisabled}
                 options={[
                   ...nationalities.map(n => ({ value: n.name, label: n.englishName ? `${n.name}(${n.englishName})` : n.name })),
                   { value: '기타', label: '기타' }
@@ -902,7 +921,7 @@ export default function ForeignJobSeekerFormFields({
           <div className="md:col-span-4">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">현재 체류자격</label>
             <SearchableSelect
-              disabled={isViewMode}
+              disabled={isFormDisabled}
               options={[
                 ...visaTypes.map(v => ({
                   value: v.code,
@@ -910,8 +929,8 @@ export default function ForeignJobSeekerFormFields({
                   description: v.description
                 }))
               ]}
-              value={formData.visaType || ''}
-              onChange={(val) => setFormData((prev: any) => ({ ...prev, visaType: val }))}
+              value={normalizeVisaType(formData.visaType || '', visaTypes)}
+              onChange={(val) => setFormData((prev: any) => ({ ...prev, visaType: normalizeVisaType(val, visaTypes) }))}
               placeholder="체류자격 검색 또는 선택"
               inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
             />
@@ -920,7 +939,7 @@ export default function ForeignJobSeekerFormFields({
           <div className="md:col-span-4">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 체류자격</label>
             <SearchableSelect
-              disabled={isViewMode}
+              disabled={isFormDisabled}
               options={[
                 ...visaTypes.map(v => ({
                   value: v.code,
@@ -928,8 +947,8 @@ export default function ForeignJobSeekerFormFields({
                   description: v.description
                 }))
               ]}
-              value={formData.desiredVisaType || ''}
-              onChange={(val) => setFormData((prev: any) => ({ ...prev, desiredVisaType: val }))}
+              value={normalizeVisaType(formData.desiredVisaType || '', visaTypes)}
+              onChange={(val) => setFormData((prev: any) => ({ ...prev, desiredVisaType: normalizeVisaType(val, visaTypes) }))}
               placeholder="체류자격 검색 또는 선택"
               inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
             />

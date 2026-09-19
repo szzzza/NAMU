@@ -31,6 +31,7 @@ import ForeignJobSeekerFormFields from './ForeignJobSeekerFormFields';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
 import DocumentViewerModal from './DocumentViewerModal';
 import Toast from './Toast';
+import { normalizeVisaType } from '../utils/visaNormalizer';
 
 registerLocale('ko', ko);
 
@@ -391,6 +392,34 @@ export default function ImmigrationTasksForeigners() {
   }, [currentStatusOptions]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; type?: 'success' | 'error' | 'info' } | null>(null);
+
+  // 기존 등록된 구직자 데이터 중 체류자격 미표준화(예: E9 -> E-9, E74R -> E-7-4R) 문서 자동 보정 및 Firestore 저장
+  const normalizedSeekerIdsRef = React.useRef<Set<string>>(new Set());
+  useEffect(() => {
+    if (!seekers || seekers.length === 0 || !visaTypes || visaTypes.length === 0) return;
+
+    seekers.forEach(async (seeker) => {
+      if (!seeker.id || normalizedSeekerIdsRef.current.has(seeker.id)) return;
+
+      const normVisa = normalizeVisaType(seeker.visaType, visaTypes);
+      const normDesired = normalizeVisaType(seeker.desiredVisaType, visaTypes);
+      const needsVisaUpdate = !!(seeker.visaType && normVisa && normVisa !== seeker.visaType);
+      const needsDesiredUpdate = !!(seeker.desiredVisaType && normDesired && normDesired !== seeker.desiredVisaType);
+
+      if (needsVisaUpdate || needsDesiredUpdate) {
+        normalizedSeekerIdsRef.current.add(seeker.id);
+        try {
+          const updatePayload: Record<string, any> = {};
+          if (needsVisaUpdate) updatePayload.visaType = normVisa;
+          if (needsDesiredUpdate) updatePayload.desiredVisaType = normDesired;
+          await updateDoc(doc(db, 'foreign_job_seekers', seeker.id), updatePayload);
+          console.log(`[Auto-Normalize] 구직자 체류자격 표준화 자동 저장 (${seeker.name || seeker.id}):`, updatePayload);
+        } catch (err) {
+          console.warn('[Auto-Normalize] Seeker visa update error:', err);
+        }
+      }
+    });
+  }, [seekers, visaTypes]);
 
   const generateSerialNumber = async (type: string = "출입국(VISA)") => {
     const typeChar = "0"; // 출입국(VISA)
@@ -1226,8 +1255,8 @@ export default function ImmigrationTasksForeigners() {
       maritalStatus: mStatus || prev.maritalStatus,
       residence: customerUpdates.address || (customerUpdates as any).customerAddress || rawOcrData.customerAddress || prev.residence,
 
-      visaType: customerUpdates.visaType || rawOcrData.currentVisa || prev.visaType,
-      desiredVisaType: jobSearchInfoUpdates.desiredVisaType || rawOcrData.desiredVisa || prev.desiredVisaType,
+      visaType: normalizeVisaType(customerUpdates.visaType || rawOcrData.currentVisa || prev.visaType, visaTypes),
+      desiredVisaType: normalizeVisaType(jobSearchInfoUpdates.desiredVisaType || rawOcrData.desiredVisa || (rawOcrData as any).targetVisa || prev.desiredVisaType, visaTypes),
       visaExpiryDate: extractedVisaExpiryDate || prev.visaExpiryDate,
       residencePeriod: jobSearchInfoUpdates.residencePeriod || rawOcrData.stayPeriod || prev.residencePeriod,
       jobSeekExpiryDate: (jobSearchInfoUpdates as any).jobSeekExpiryDate || rawOcrData.jobSeekingPeriod || rawOcrData.jobSeekExpiryDate || prev.jobSeekExpiryDate,
@@ -1890,6 +1919,14 @@ export default function ImmigrationTasksForeigners() {
         }
       }
       (formData as any).photoUrl = initialPhotoUrl;
+
+      // 체류자격 및 희망 체류자격 표준화 (설정값 기준, 예: E9 -> E-9, E74R -> E-7-4R)
+      if (formData.visaType) {
+        formData.visaType = normalizeVisaType(formData.visaType, visaTypes);
+      }
+      if (formData.desiredVisaType) {
+        formData.desiredVisaType = normalizeVisaType(formData.desiredVisaType, visaTypes);
+      }
 
       const rawName = (formData.name || '').trim();
       const rawNameKor = (formData.nameKor || '').trim();
@@ -2895,8 +2932,8 @@ export default function ImmigrationTasksForeigners() {
 
                   {/* 4. 국적 | 현재 체류자격 ➡️ 희망 체류자격 */}
                   <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    {seeker.nationality || '미지정'} | {seeker.visaType || '미지정'}
-                    {seeker.desiredVisaType ? ` ➡️ ${seeker.desiredVisaType}` : ''}
+                    {seeker.nationality || '미지정'} | {normalizeVisaType(seeker.visaType, visaTypes) || '미지정'}
+                    {seeker.desiredVisaType ? ` ➡️ ${normalizeVisaType(seeker.desiredVisaType, visaTypes)}` : ''}
                   </p>
                 </div>
               </div>
@@ -3056,21 +3093,38 @@ export default function ImmigrationTasksForeigners() {
                     {isMaximized ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
                   </button>
                   <button 
+                    type="button"
+                    disabled={submitting}
                     onClick={() => setIsModalOpen(false)}
-                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors text-neutral-500"
+                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors text-neutral-500 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <X size={20} />
                   </button>
                 </div>
               </div>
               
-              <div className="flex-1 overflow-y-auto p-6">
+              <div className="flex-1 overflow-y-auto p-6 relative">
+                {submitting && (
+                  <div className="absolute inset-0 z-50 bg-white/75 dark:bg-neutral-900/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-4 select-none pointer-events-auto rounded-3xl">
+                    <div className="p-5 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl border border-neutral-200/80 dark:border-neutral-700 flex items-center gap-3.5 animate-in fade-in zoom-in-95 duration-200">
+                      <Loader2 size={24} className="animate-spin text-blue-600 dark:text-blue-400" />
+                      <div className="flex flex-col">
+                        <span className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">
+                          {uploadStatusMsg || ((formData as any).id ? '구직자 정보 수정 저장 중...' : '신규 구직자 등록 중...')}
+                        </span>
+                        <span className="text-xs text-neutral-500 dark:text-neutral-400">
+                          저장 및 등록 작업이 진행 중입니다. 잠시만 기다려주세요.
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <form id="foreign-job-seeker-form" onSubmit={handleSubmit} className="space-y-8">
                   <ForeignJobSeekerFormFields
                     formData={formData}
                     setFormData={setFormData}
-                    isViewMode={isViewMode}
-                    isReadOnly={isViewMode}
+                    isViewMode={isViewMode || submitting}
+                    isReadOnly={isViewMode || submitting}
                     isEmbedded={false}
                     customers={customers}
                     onCustomerSelect={handleCustomerSelect}
@@ -3104,8 +3158,8 @@ export default function ImmigrationTasksForeigners() {
                     <button
                       type="button"
                       onClick={() => handleDeleteJobSeeker(formData as any)}
-                      disabled={isDeletingSeeker}
-                      className="px-3.5 py-2.5 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl transition-colors font-medium flex items-center gap-1.5"
+                      disabled={isDeletingSeeker || submitting}
+                      className="px-3.5 py-2.5 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl transition-colors font-medium flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                     >
                       <Trash2 size={14} />
                       <span>{isDeletingSeeker ? '삭제 중...' : '구직자 삭제'}</span>
@@ -3116,8 +3170,9 @@ export default function ImmigrationTasksForeigners() {
                 <div className="flex items-center gap-2">
                   <button
                     type="button"
+                    disabled={submitting}
                     onClick={() => setIsModalOpen(false)}
-                    className="px-5 py-2.5 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-xl hover:bg-white dark:hover:bg-neutral-800 transition-colors font-medium text-sm"
+                    className="px-5 py-2.5 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-xl hover:bg-white dark:hover:bg-neutral-800 transition-colors font-medium text-sm disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {isViewMode ? '닫기' : '취소'}
                   </button>
@@ -3127,12 +3182,12 @@ export default function ImmigrationTasksForeigners() {
                       form="foreign-job-seeker-form"
                       type="submit"
                       disabled={submitting}
-                      className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium text-sm flex items-center gap-2 disabled:opacity-50 shadow-sm"
+                      className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium text-sm flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
                     >
                       {submitting && <Loader2 size={16} className="animate-spin" />}
                       <span>
                         {submitting
-                          ? (uploadStatusMsg || ((formData as any).id ? '수정 중' : '등록 중'))
+                          ? (uploadStatusMsg || ((formData as any).id ? '수정 중...' : '등록 중...'))
                           : ((formData as any).id ? '저장' : '등록')}
                       </span>
                     </button>
