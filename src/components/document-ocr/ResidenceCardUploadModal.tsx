@@ -4774,11 +4774,6 @@ export function ResidenceCardUploadModal({
             <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
               외국인등록증 {step === "review" && "· 정보 검토"}
             </h2>
-            {/* 실시간 잔여 OCR 횟수 표기 배지 */}
-            <div className="flex items-center gap-1.5 px-3 py-1 bg-emerald-500/10 dark:bg-emerald-950/40 border border-emerald-500/20 dark:border-emerald-800/60 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 shadow-xs">
-              <Sparkles size={14} className="text-emerald-500 fill-emerald-500" />
-              <span>OCR: <strong className="text-emerald-600 dark:text-emerald-400 font-black">{remainingOcrCount.toLocaleString()}회</strong></span>
-            </div>
           </div>
           <button 
             type="button"

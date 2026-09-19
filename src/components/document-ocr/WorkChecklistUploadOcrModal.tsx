@@ -951,15 +951,8 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
           </div>
         </div>
 
-        {/* OCR Engine Selection Bar */}
-        <div className="px-6 py-2 bg-neutral-100/90 dark:bg-neutral-800/80 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-between gap-3 shrink-0">
-
-          {/* 실시간 잔여 OCR 횟수 표기 배지 */}
-          <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-500/10 dark:bg-emerald-950/40 border border-emerald-500/20 dark:border-emerald-800/60 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 shadow-xs">
-            <Sparkles size={14} className="text-emerald-500 fill-emerald-500" />
-            <span>OCR: <strong className="text-emerald-600 dark:text-emerald-400 font-black">{remainingOcrCount.toLocaleString()}회</strong></span>
-          </div>
-
+        {/* OCR Action Bar */}
+        <div className="px-6 py-2 bg-neutral-100/90 dark:bg-neutral-800/80 border-b border-neutral-200 dark:border-neutral-800 flex flex-wrap items-center justify-end gap-3 shrink-0">
           {/* Re-recognize Button */}
           <div className="flex items-center gap-2 shrink-0">
             <button
