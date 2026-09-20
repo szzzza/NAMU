@@ -1,13 +1,16 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode, useRef } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useCallback } from 'react';
 import { 
   collection, 
   onSnapshot, 
   doc,
   getDoc,
-  getDocs
+  getDocs,
+  query,
+  orderBy,
+  limit
 } from 'firebase/firestore';
 import { onAuthStateChanged, User } from 'firebase/auth';
-import { db, handleFirestoreError, OperationType, auth } from '../firebase';
+import { db, handleFirestoreError, OperationType, auth, subscribeQuotaExceeded, getQuotaExceeded } from '../firebase';
 import { 
   UserProfile, 
   VisaType,
@@ -19,7 +22,6 @@ import {
   Announcement,
   SNSPost
 } from '../types';
-import { reconcileAllJobSeekerTaskStatuses } from '../services/jobSeekerTaskSyncService';
 
 interface DataContextType {
   users: UserProfile[];
@@ -31,33 +33,133 @@ interface DataContextType {
   tasks: Task[];
   customers: Customer[];
   jobSeekers: any[];
+  dashboardSummaryTasks: Task[];
+  dashboardSummaryCustomers: Customer[];
+  dashboardSummaryJobSeekers: any[];
+  tasksIsFull: boolean;
+  customersIsFull: boolean;
+  jobSeekersIsFull: boolean;
+  tasksLastLoadedAt: number | null;
+  customersLastLoadedAt: number | null;
+  jobSeekersLastLoadedAt: number | null;
   announcements: Announcement[];
   snsPosts: SNSPost[];
   categoryTaskOrder: Record<string, string[]>;
   taskChecklistOrder: Record<string, string[]>;
   badgeDescriptions: Record<string, string>;
   loading: boolean;
+  quotaExceeded: boolean;
+  subscribeTasks: () => () => void;
+  subscribeCustomers: () => () => void;
+  subscribeJobSeekers: () => () => void;
+  loadDashboardSummary: () => Promise<void>;
+  getOrFetchTask: (taskId: string) => Promise<Task | null>;
+  getOrFetchCustomer: (customerId: string) => Promise<Customer | null>;
+  supplementalTasks: Record<string, Task>;
+  supplementalCustomers: Record<string, Customer>;
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
 
 export function DataProvider({ children }: { children: ReactNode }) {
-  const [users, setUsers] = useState<UserProfile[]>([]);
-  const [visaTypes, setVisaTypes] = useState<VisaType[]>([]);
-  const [nationalities, setNationalities] = useState<Nationality[]>([]);
-  const [visaTaskContents, setVisaTaskContents] = useState<VisaTaskContent[]>([]);
-  const [taskChecklists, setTaskChecklists] = useState<TaskChecklist[]>([]);
-  const [templates, setTemplates] = useState<any[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [customers, setCustomers] = useState<Customer[]>([]);
-  const [jobSeekers, setJobSeekers] = useState<any[]>([]);
-  const [announcements, setAnnouncements] = useState<Announcement[]>([]);
-  const [snsPosts, setSnsPosts] = useState<SNSPost[]>([]);
+  const [users, setUsers] = useState<UserProfile[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_users_list');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
+  const [visaTypes, setVisaTypes] = useState<VisaType[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_visa_types');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
+  const [nationalities, setNationalities] = useState<Nationality[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_nationalities');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
+  const [visaTaskContents, setVisaTaskContents] = useState<VisaTaskContent[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_visa_task_contents');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
+  const [taskChecklists, setTaskChecklists] = useState<TaskChecklist[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_task_checklists');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
+  const [templates, setTemplates] = useState<any[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_document_templates');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
+
+  // 전체 데이터 전용 state (오직 전체 구독 성공 시에만 채워짐)
+  const [tasks, setTasks] = useState<Task[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_tasks_list');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
+  const [customers, setCustomers] = useState<Customer[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_customers_list');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
+  const [jobSeekers, setJobSeekers] = useState<any[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_job_seekers_list');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
+
+  // 대시보드 요약 전용 state (전체 데이터와 엄격히 분리)
+  const [dashboardSummaryTasks, setDashboardSummaryTasks] = useState<Task[]>([]);
+  const [dashboardSummaryCustomers, setDashboardSummaryCustomers] = useState<Customer[]>([]);
+  const [dashboardSummaryJobSeekers, setDashboardSummaryJobSeekers] = useState<any[]>([]);
+
+  // isFull 플래그 (오직 전체 구독 성공 시에만 true. 캐시가 있어도 초기값은 false)
+  const [tasksIsFull, setTasksIsFull] = useState<boolean>(false);
+  const [customersIsFull, setCustomersIsFull] = useState<boolean>(false);
+  const [jobSeekersIsFull, setJobSeekersIsFull] = useState<boolean>(false);
+
+  // 로드 시점 타임스탬프
+  const [tasksLastLoadedAt, setTasksLastLoadedAt] = useState<number | null>(null);
+  const [customersLastLoadedAt, setCustomersLastLoadedAt] = useState<number | null>(null);
+  const [jobSeekersLastLoadedAt, setJobSeekersLastLoadedAt] = useState<number | null>(null);
+
+  // 로그 화면 등에서 필요한 개별 문서 보완 캐시
+  const [supplementalTasks, setSupplementalTasks] = useState<Record<string, Task>>({});
+  const [supplementalCustomers, setSupplementalCustomers] = useState<Record<string, Customer>>({});
+  const [announcements, setAnnouncements] = useState<Announcement[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_announcements_list');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
+  const [snsPosts, setSnsPosts] = useState<SNSPost[]>(() => {
+    try {
+      const cached = localStorage.getItem('cached_sns_posts');
+      return cached ? JSON.parse(cached) : [];
+    } catch { return []; }
+  });
   const [categoryTaskOrder, setCategoryTaskOrder] = useState<Record<string, string[]>>({});
   const [taskChecklistOrder, setTaskChecklistOrder] = useState<Record<string, string[]>>({});
   const [badgeDescriptions, setBadgeDescriptions] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
+  const [quotaExceeded, setQuotaExceeded] = useState(() => getQuotaExceeded());
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+
+  useEffect(() => {
+    const unsub = subscribeQuotaExceeded(setQuotaExceeded);
+    return () => unsub();
+  }, []);
 
   const masterDataFetchedRef = useRef<string | null>(null);
 
@@ -286,51 +388,204 @@ export function DataProvider({ children }: { children: ReactNode }) {
     fetchMasterData();
   }, [currentUser]);
 
-  // Real-time listeners for active data only (tasks, customers)
-  useEffect(() => {
-    if (!currentUser) return;
+  // Active listeners reference counting
+  const tasksSubscribersRef = useRef(0);
+  const tasksUnsubRef = useRef<(() => void) | null>(null);
 
-    // 1. Tasks listener (realtime)
-    const unsubTasks = onSnapshot(collection(db, 'tasks'), (snap) => {
-      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Task));
-      docs.sort((a, b) => {
-        const valA = a.createdAt || a.serialNumber || '';
-        const valB = b.createdAt || b.serialNumber || '';
-        return valB.localeCompare(valA);
+  const customersSubscribersRef = useRef(0);
+  const customersUnsubRef = useRef<(() => void) | null>(null);
+
+  const jobSeekersSubscribersRef = useRef(0);
+  const jobSeekersUnsubRef = useRef<(() => void) | null>(null);
+
+  // 1. Tasks On-Demand Subscription
+  const subscribeTasks = useCallback(() => {
+    tasksSubscribersRef.current += 1;
+    if (tasksSubscribersRef.current === 1 && !tasksUnsubRef.current) {
+      const qTasks = query(collection(db, 'tasks'), orderBy('createdAt', 'desc'));
+      tasksUnsubRef.current = onSnapshot(qTasks, (snap) => {
+        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Task));
+        docs.sort((a, b) => {
+          const valA = a.createdAt || a.serialNumber || '';
+          const valB = b.createdAt || b.serialNumber || '';
+          return valB.localeCompare(valA);
+        });
+        setTasks(docs);
+        setTasksIsFull(true);
+        setTasksLastLoadedAt(Date.now());
+        try {
+          localStorage.setItem('cached_tasks_list', JSON.stringify(docs));
+        } catch (e) {}
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'tasks');
+        try {
+          const cached = localStorage.getItem('cached_tasks_list');
+          if (cached) setTasks(JSON.parse(cached));
+        } catch (e) {}
       });
-      setTasks(docs);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'tasks');
-    });
-
-    // 2. Customers listener (realtime)
-    const unsubCustomers = onSnapshot(collection(db, 'customers'), (snap) => {
-      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Customer));
-      docs.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-      setCustomers(docs);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'customers');
-    });
-
-    // 3. Job Seekers listener (realtime)
-    const unsubJobSeekers = onSnapshot(collection(db, 'foreign_job_seekers'), (snap) => {
-      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
-      setJobSeekers(docs);
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
-    });
-
-    // Background reconciliation for job seeker and task status alignment
-    reconcileAllJobSeekerTaskStatuses().catch(e => {
-      console.warn('[DataContext] Background job seeker status reconciliation error:', e);
-    });
+    }
 
     return () => {
-      unsubTasks();
-      unsubCustomers();
-      unsubJobSeekers();
+      tasksSubscribersRef.current = Math.max(0, tasksSubscribersRef.current - 1);
+      if (tasksSubscribersRef.current === 0 && tasksUnsubRef.current) {
+        tasksUnsubRef.current();
+        tasksUnsubRef.current = null;
+      }
     };
-  }, [currentUser]);
+  }, []);
+
+  // 2. Customers On-Demand Subscription
+  const subscribeCustomers = useCallback(() => {
+    customersSubscribersRef.current += 1;
+    if (customersSubscribersRef.current === 1 && !customersUnsubRef.current) {
+      const qCust = query(collection(db, 'customers'), orderBy('name', 'asc'));
+      customersUnsubRef.current = onSnapshot(qCust, (snap) => {
+        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Customer));
+        docs.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        setCustomers(docs);
+        setCustomersIsFull(true);
+        setCustomersLastLoadedAt(Date.now());
+        try {
+          localStorage.setItem('cached_customers_list', JSON.stringify(docs));
+        } catch (e) {}
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'customers');
+        try {
+          const cached = localStorage.getItem('cached_customers_list');
+          if (cached) setCustomers(JSON.parse(cached));
+        } catch (e) {}
+      });
+    }
+
+    return () => {
+      customersSubscribersRef.current = Math.max(0, customersSubscribersRef.current - 1);
+      if (customersSubscribersRef.current === 0 && customersUnsubRef.current) {
+        customersUnsubRef.current();
+        customersUnsubRef.current = null;
+      }
+    };
+  }, []);
+
+  // 3. Job Seekers On-Demand Subscription
+  const subscribeJobSeekers = useCallback(() => {
+    jobSeekersSubscribersRef.current += 1;
+    if (jobSeekersSubscribersRef.current === 1 && !jobSeekersUnsubRef.current) {
+      const qJobSeekers = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
+      jobSeekersUnsubRef.current = onSnapshot(qJobSeekers, (snap) => {
+        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+        setJobSeekers(docs);
+        setJobSeekersIsFull(true);
+        setJobSeekersLastLoadedAt(Date.now());
+        try {
+          localStorage.setItem('cached_job_seekers_list', JSON.stringify(docs));
+        } catch (e) {}
+      }, (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
+        try {
+          const cached = localStorage.getItem('cached_job_seekers_list');
+          if (cached) setJobSeekers(JSON.parse(cached));
+        } catch (e) {}
+      });
+    }
+
+    return () => {
+      jobSeekersSubscribersRef.current = Math.max(0, jobSeekersSubscribersRef.current - 1);
+      if (jobSeekersSubscribersRef.current === 0 && jobSeekersUnsubRef.current) {
+        jobSeekersUnsubRef.current();
+        jobSeekersUnsubRef.current = null;
+      }
+    };
+  }, []);
+
+  // 4. Dashboard Summary On-Demand Reader (전체 데이터와 완전히 분리된 요약 전용 로더)
+  const loadDashboardSummary = useCallback(async () => {
+    try {
+      const promises: Promise<any>[] = [];
+
+      if (dashboardSummaryTasks.length === 0) {
+        const qSummaryTasks = query(collection(db, 'tasks'), orderBy('createdAt', 'desc'), limit(20));
+        promises.push(
+          getDocs(qSummaryTasks).then(snap => {
+            if (!snap.empty) {
+              const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Task));
+              setDashboardSummaryTasks(docs);
+            }
+          }).catch(e => console.warn('[DataContext] Summary tasks error:', e))
+        );
+      }
+
+      if (dashboardSummaryCustomers.length === 0) {
+        const qSummaryCust = query(collection(db, 'customers'), orderBy('createdAt', 'desc'), limit(20));
+        promises.push(
+          getDocs(qSummaryCust).then(snap => {
+            if (!snap.empty) {
+              const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Customer));
+              setDashboardSummaryCustomers(docs);
+            }
+          }).catch(e => console.warn('[DataContext] Summary cust error:', e))
+        );
+      }
+
+      if (dashboardSummaryJobSeekers.length === 0) {
+        const qSummarySeekers = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'), limit(20));
+        promises.push(
+          getDocs(qSummarySeekers).then(snap => {
+            if (!snap.empty) {
+              const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+              setDashboardSummaryJobSeekers(docs);
+            }
+          }).catch(e => console.warn('[DataContext] Summary seekers error:', e))
+        );
+      }
+
+      await Promise.all(promises);
+    } catch (e) {
+      console.warn('[DataContext] Dashboard summary load error:', e);
+    }
+  }, [dashboardSummaryTasks.length, dashboardSummaryCustomers.length, dashboardSummaryJobSeekers.length]);
+
+  // 5. 개별 문서 단건 조회 및 캐시 보완 (로그/상세 화면에서 누락된 데이터 보완용)
+  const getOrFetchTask = useCallback(async (taskId: string): Promise<Task | null> => {
+    if (!taskId) return null;
+    const fromFull = tasks.find(t => t.id === taskId);
+    if (fromFull) return fromFull;
+    const fromSummary = dashboardSummaryTasks.find(t => t.id === taskId);
+    if (fromSummary) return fromSummary;
+    if (supplementalTasks[taskId]) return supplementalTasks[taskId];
+
+    try {
+      const snap = await getDoc(doc(db, 'tasks', taskId));
+      if (snap.exists()) {
+        const fetched = { ...snap.data(), id: snap.id } as Task;
+        setSupplementalTasks(prev => ({ ...prev, [taskId]: fetched }));
+        return fetched;
+      }
+    } catch (e) {
+      console.warn('[DataContext] Failed to fetch task by id:', taskId, e);
+    }
+    return null;
+  }, [tasks, dashboardSummaryTasks, supplementalTasks]);
+
+  const getOrFetchCustomer = useCallback(async (customerId: string): Promise<Customer | null> => {
+    if (!customerId) return null;
+    const fromFull = customers.find(c => c.id === customerId);
+    if (fromFull) return fromFull;
+    const fromSummary = dashboardSummaryCustomers.find(c => c.id === customerId);
+    if (fromSummary) return fromSummary;
+    if (supplementalCustomers[customerId]) return supplementalCustomers[customerId];
+
+    try {
+      const snap = await getDoc(doc(db, 'customers', customerId));
+      if (snap.exists()) {
+        const fetched = { ...snap.data(), id: snap.id } as Customer;
+        setSupplementalCustomers(prev => ({ ...prev, [customerId]: fetched }));
+        return fetched;
+      }
+    } catch (e) {
+      console.warn('[DataContext] Failed to fetch customer by id:', customerId, e);
+    }
+    return null;
+  }, [customers, dashboardSummaryCustomers, supplementalCustomers]);
 
   return (
     <DataContext.Provider value={{
@@ -343,12 +598,30 @@ export function DataProvider({ children }: { children: ReactNode }) {
       tasks,
       customers,
       jobSeekers,
+      dashboardSummaryTasks,
+      dashboardSummaryCustomers,
+      dashboardSummaryJobSeekers,
+      tasksIsFull,
+      customersIsFull,
+      jobSeekersIsFull,
+      tasksLastLoadedAt,
+      customersLastLoadedAt,
+      jobSeekersLastLoadedAt,
       announcements,
       snsPosts,
       categoryTaskOrder,
       taskChecklistOrder,
       badgeDescriptions,
-      loading
+      loading,
+      quotaExceeded,
+      subscribeTasks,
+      subscribeCustomers,
+      subscribeJobSeekers,
+      loadDashboardSummary,
+      getOrFetchTask,
+      getOrFetchCustomer,
+      supplementalTasks,
+      supplementalCustomers
     }}>
       {children}
     </DataContext.Provider>

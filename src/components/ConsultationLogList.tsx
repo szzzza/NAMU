@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, getDocs } from 'firebase/firestore';
+import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { Plus, Search, FileText, X, Save, Trash2, Phone, MessageCircle, Mail, Calendar, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import { ko } from 'date-fns/locale';
 import { db } from '../firebase';
+import { useData } from '../contexts/DataContext';
 import * as XLSX from 'xlsx';
 import { cn } from '../lib/utils';
 
@@ -33,8 +34,14 @@ const TYPE_LABELS: Record<ConsultationType, string> = {
 };
 
 export default function ConsultationLogList({ profile }: ConsultationLogListProps) {
+  const { customers, subscribeCustomers } = useData();
+
+  useEffect(() => {
+    const unsubscribe = subscribeCustomers();
+    return () => unsubscribe();
+  }, [subscribeCustomers]);
+
   const [logs, setLogs] = useState<ConsultationLog[]>([]);
-  const [customers, setCustomers] = useState<Customer[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedLog, setSelectedLog] = useState<ConsultationLog | null>(null);
@@ -87,12 +94,6 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
     const unsubscribe = onSnapshot(q, (snap) => {
       setLogs(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as ConsultationLog)));
     });
-
-    const fetchCustomers = async () => {
-      const custSnap = await getDocs(collection(db, 'customers'));
-      setCustomers(custSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Customer)));
-    };
-    fetchCustomers();
 
     return () => unsubscribe();
   }, []);

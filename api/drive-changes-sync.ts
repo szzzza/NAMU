@@ -6,6 +6,22 @@ let cachedAdminApp: any = null;
 let cachedAdminDb: any = null;
 let cachedAdminAuth: any = null;
 
+let firestoreQuotaCooldownUntil = 0;
+
+function isFirestoreQuotaError(err: any): boolean {
+  if (!err) return false;
+  const msg = (err.message || String(err)).toLowerCase();
+  const details = (err.details || "").toLowerCase();
+  return (
+    err.code === 8 ||
+    err.code === "RESOURCE_EXHAUSTED" ||
+    msg.includes("quota limit exceeded") ||
+    msg.includes("quota exceeded") ||
+    msg.includes("resource_exhausted") ||
+    details.includes("quota")
+  );
+}
+
 async function getLocalAdminApp() {
   if (cachedAdminApp) return cachedAdminApp;
   try {
@@ -233,6 +249,21 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
   }
 
+  if (Date.now() < firestoreQuotaCooldownUntil) {
+    const remainingSec = Math.ceil((firestoreQuotaCooldownUntil - Date.now()) / 1000);
+    res.statusCode = 200;
+    res.end(
+      JSON.stringify({
+        success: true,
+        skipped: true,
+        reason: "FIRESTORE_QUOTA_EXCEEDED",
+        message: `Firestore 일일 무료 읽기 할당량 초과로 동기화가 일시 유예되었습니다 (${remainingSec}초 후 재개).`,
+        remainingSec,
+      })
+    );
+    return;
+  }
+
   try {
     const { google } = await import("googleapis");
     const client = getOAuth2Client(google);
@@ -263,6 +294,21 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     try {
       syncDocSnap = await syncDocRef.get();
     } catch (getErr: any) {
+      if (isFirestoreQuotaError(getErr)) {
+        firestoreQuotaCooldownUntil = Date.now() + 30 * 60 * 1000;
+        console.warn("[drive-changes-sync] Firestore daily read quota exceeded at syncDocRef.get(). Cooling down for 30 minutes.");
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            success: true,
+            skipped: true,
+            reason: "FIRESTORE_QUOTA_EXCEEDED",
+            message: "Firestore 일일 무료 읽기 할당량 초과로 동기화가 30분간 유예되었습니다.",
+            remainingSec: 1800,
+          })
+        );
+        return;
+      }
       console.warn("[drive-changes-sync] Firestore read warning:", getErr?.message);
       res.statusCode = 200;
       res.end(
@@ -357,13 +403,152 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     const startIso = new Date().toISOString();
-    // Acquire execution lock
-    await syncDocRef.update({
-      syncStatus: "RUNNING",
-      startedAt: startIso,
-    });
 
-    // 1. Build Managed Folders Map from Firestore
+    // 1. Query Drive Changes API FIRST before loading any Firestore collections
+    let currentToken: string | undefined = previousPageToken;
+    let newStartPageToken: string | null = null;
+    let nextPageToken: string | null = null;
+
+    const rawChanges: DriveChangeItem[] = [];
+
+    try {
+      while (currentToken) {
+        const response = await drive.changes.list({
+          pageToken: currentToken,
+          fields:
+            "nextPageToken, newStartPageToken, changes(fileId, removed, time, file(id, name, mimeType, parents, trashed, modifiedTime, webViewLink, size))",
+          includeItemsFromAllDrives: true,
+          supportsAllDrives: true,
+          pageSize: 1000,
+        });
+
+        const changesList = response.data.changes || [];
+        for (const item of changesList) {
+          rawChanges.push({
+            fileId: item.fileId,
+            removed: item.removed ?? false,
+            time: item.time,
+            file: item.file
+              ? {
+                  id: item.file.id,
+                  name: item.file.name,
+                  mimeType: item.file.mimeType,
+                  parents: item.file.parents || [],
+                  trashed: item.file.trashed ?? false,
+                  modifiedTime: item.file.modifiedTime,
+                  webViewLink: item.file.webViewLink,
+                  size: item.file.size,
+                }
+              : null,
+          });
+        }
+
+        if (response.data.newStartPageToken) {
+          newStartPageToken = response.data.newStartPageToken;
+        }
+
+        if (response.data.nextPageToken) {
+          nextPageToken = response.data.nextPageToken;
+          currentToken = response.data.nextPageToken;
+        } else {
+          currentToken = undefined;
+        }
+      }
+    } catch (listErr: any) {
+      const isGoneOrInvalidToken =
+        listErr?.code === 410 ||
+        listErr?.status === 410 ||
+        listErr?.message?.includes("pageToken") ||
+        listErr?.message?.includes("Invalid value for parameter pageToken") ||
+        listErr?.message?.includes("startPageToken");
+
+      if (isGoneOrInvalidToken) {
+        console.warn("[drive-changes-sync] Stale/expired pageToken encountered (410/Invalid). Auto-recovering fresh startPageToken...");
+        const tokenRes = await drive.changes.getStartPageToken({ supportsAllDrives: true });
+        const freshToken = tokenRes.data.startPageToken;
+        if (freshToken) {
+          try {
+            await syncDocRef.update({
+              pageToken: freshToken,
+              syncStatus: "IDLE",
+              completedAt: new Date().toISOString(),
+            });
+          } catch (updateErr) {
+            console.warn("[drive-changes-sync] Non-fatal token save warning:", updateErr);
+          }
+        }
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            success: true,
+            reset: true,
+            message: "Stale pageToken reset to fresh start pageToken.",
+            newToken: freshToken,
+          })
+        );
+        return;
+      }
+      throw listErr;
+    }
+
+    // Determine target page token for update after processing
+    const targetNextToken = newStartPageToken || nextPageToken || previousPageToken;
+
+    // 2. If NO changes were detected, DO NOT load full Firestore collections!
+    // This saves thousands of Firestore read units per sync cycle.
+    if (rawChanges.length === 0) {
+      const finishIso = new Date().toISOString();
+      try {
+        await syncDocRef.update({
+          pageToken: targetNextToken,
+          lastSyncAt: finishIso,
+          syncStatus: "IDLE",
+          completedAt: finishIso,
+        });
+      } catch (updateErr: any) {
+        if (isFirestoreQuotaError(updateErr)) {
+          firestoreQuotaCooldownUntil = Date.now() + 30 * 60 * 1000;
+        }
+      }
+
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          success: true,
+          previousPageToken,
+          newPageToken: targetNextToken,
+          pageTokenUpdated: targetNextToken !== previousPageToken,
+          totalChangesDetected: 0,
+          createdTaskFilesCount: 0,
+          renamedTaskFilesCount: 0,
+          missingTaskFilesCount: 0,
+          restoredTaskFilesCount: 0,
+          movedTaskFilesCount: 0,
+          skippedExistingTaskFilesCount: 0,
+          createdTaskFiles: [],
+          renamedTaskFiles: [],
+          missingTaskFiles: [],
+          restoredTaskFiles: [],
+          movedTaskFiles: [],
+        })
+      );
+      return;
+    }
+
+    // Changes detected -> Acquire execution lock & load metadata
+    try {
+      await syncDocRef.update({
+        syncStatus: "RUNNING",
+        startedAt: startIso,
+      });
+    } catch (lockErr: any) {
+      if (isFirestoreQuotaError(lockErr)) {
+        firestoreQuotaCooldownUntil = Date.now() + 30 * 60 * 1000;
+        throw lockErr;
+      }
+    }
+
+    // 3. Build Managed Folders Map from Firestore ONLY when there are changes
     const managedFolderMap = new Map<string, ManagedFolderInfo>();
 
     const seekerByManagementNo = new Map<string, { id: string; customerId?: string; taskId?: string; managementNo?: string }>();
@@ -543,96 +728,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       unmanagedFolderIds.add(folderId);
       return null;
     };
-
-    // 3. Query Drive Changes API
-    let currentToken: string | undefined = previousPageToken;
-    let newStartPageToken: string | null = null;
-    let nextPageToken: string | null = null;
-
-    const rawChanges: DriveChangeItem[] = [];
-
-    try {
-      while (currentToken) {
-        const response = await drive.changes.list({
-          pageToken: currentToken,
-          fields:
-            "nextPageToken, newStartPageToken, changes(fileId, removed, time, file(id, name, mimeType, parents, trashed, modifiedTime, webViewLink, size))",
-          includeItemsFromAllDrives: true,
-          supportsAllDrives: true,
-          pageSize: 1000,
-        });
-
-        const changesList = response.data.changes || [];
-        for (const item of changesList) {
-          rawChanges.push({
-            fileId: item.fileId,
-            removed: item.removed ?? false,
-            time: item.time,
-            file: item.file
-              ? {
-                  id: item.file.id,
-                  name: item.file.name,
-                  mimeType: item.file.mimeType,
-                  parents: item.file.parents || [],
-                  trashed: item.file.trashed ?? false,
-                  modifiedTime: item.file.modifiedTime,
-                  webViewLink: item.file.webViewLink,
-                  size: item.file.size,
-                }
-              : null,
-          });
-        }
-
-        if (response.data.newStartPageToken) {
-          newStartPageToken = response.data.newStartPageToken;
-        }
-
-        if (response.data.nextPageToken) {
-          nextPageToken = response.data.nextPageToken;
-          currentToken = response.data.nextPageToken;
-        } else {
-          currentToken = undefined;
-        }
-      }
-    } catch (listErr: any) {
-      const isGoneOrInvalidToken =
-        listErr?.code === 410 ||
-        listErr?.status === 410 ||
-        listErr?.message?.includes("pageToken") ||
-        listErr?.message?.includes("Invalid value for parameter pageToken") ||
-        listErr?.message?.includes("startPageToken");
-
-      if (isGoneOrInvalidToken) {
-        console.warn("[drive-changes-sync] Stale/expired pageToken encountered (410/Invalid). Auto-recovering fresh startPageToken...");
-        const tokenRes = await drive.changes.getStartPageToken({ supportsAllDrives: true });
-        const freshToken = tokenRes.data.startPageToken;
-        if (freshToken) {
-          try {
-            await syncDocRef.update({
-              pageToken: freshToken,
-              syncStatus: "IDLE",
-              completedAt: new Date().toISOString(),
-            });
-          } catch (updateErr) {
-            console.warn("[drive-changes-sync] Non-fatal token save warning:", updateErr);
-          }
-        }
-        res.statusCode = 200;
-        res.end(
-          JSON.stringify({
-            success: true,
-            reset: true,
-            message: "Stale pageToken reset to fresh start pageToken.",
-            newToken: freshToken,
-          })
-        );
-        return;
-      }
-      throw listErr;
-    }
-
-    // Determine target page token for update after processing
-    const targetNextToken = newStartPageToken || nextPageToken || previousPageToken;
 
     // 4. Process file additions, renames, deletions (MISSING), restorations, and moves (NEEDS_REVIEW)
     const createdTaskFiles: any[] = [];
@@ -932,6 +1027,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       })
     );
   } catch (error: any) {
+    if (isFirestoreQuotaError(error)) {
+      firestoreQuotaCooldownUntil = Date.now() + 30 * 60 * 1000;
+      console.warn("[drive-changes-sync] Firestore daily read quota exceeded. Cooling down for 30 minutes.");
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          success: true,
+          skipped: true,
+          reason: "FIRESTORE_QUOTA_EXCEEDED",
+          message: "Firestore 일일 무료 읽기 할당량 초과로 동기화가 30분간 유예되었습니다.",
+          remainingSec: 1800,
+        })
+      );
+      return;
+    }
+
     const rawData = error?.response?.data;
     const isHtmlError =
       typeof rawData === "string" &&
@@ -983,8 +1094,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         }
         await db.collection("system_settings").doc("drive_sync").update(updatePayload);
       }
-    } catch (releaseErr) {
-      console.error("[drive-changes-sync] Failed to release lock on error:", releaseErr);
+    } catch (releaseErr: any) {
+      if (isFirestoreQuotaError(releaseErr)) {
+        firestoreQuotaCooldownUntil = Date.now() + 30 * 60 * 1000;
+        console.warn("[drive-changes-sync] Firestore quota exceeded while releasing lock.");
+      } else {
+        console.error("[drive-changes-sync] Failed to release lock on error:", releaseErr);
+      }
     }
 
     res.statusCode = isRateLimit ? 429 : error?.response?.status || 500;

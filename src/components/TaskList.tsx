@@ -423,7 +423,16 @@ export default function TaskList({
     badgeDescriptions,
     customers,
     loading,
+    subscribeTasks,
   } = useData();
+
+  // 업무관리 진입 -> tasks 구독 시작, 나가면 해제
+  useEffect(() => {
+    const unsub = subscribeTasks();
+    return () => {
+      unsub();
+    };
+  }, [subscribeTasks]);
 
   const getWritableTemplateKey = (item: any, resolvedTemplateId?: string): string | null => {
     const matchedTemplate = resolvedTemplateId

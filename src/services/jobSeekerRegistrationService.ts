@@ -10,6 +10,7 @@ import {
   serverTimestamp, 
   query, 
   where, 
+  limit,
   runTransaction 
 } from 'firebase/firestore';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
@@ -86,13 +87,18 @@ export const isManagementNoTaken = async (
   try {
     const q = query(
       collection(db, 'foreign_job_seekers'),
-      where('managementNo', '==', trimmed)
+      where('managementNo', '==', trimmed),
+      limit(1)
     );
     const snap = await getDocs(q);
     if (snap.empty) return false;
     return snap.docs.some(d => !excludeSeekerId || d.id !== excludeSeekerId);
-  } catch (err) {
-    console.error('[isManagementNoTaken] Error checking managementNo:', err);
+  } catch (err: any) {
+    if (err?.message?.includes('Quota limit exceeded') || err?.message?.includes('Quota exceeded')) {
+      console.warn('[isManagementNoTaken] Firestore daily read quota exceeded:', err.message);
+    } else {
+      console.error('[isManagementNoTaken] Error checking managementNo:', err);
+    }
     return false;
   }
 };
@@ -130,7 +136,7 @@ export const resolveUniqueManagementNo = async (
   // The number is taken! Must find the next sequence
   isChanged = true;
 
-  // Range query to pre-fetch any existing numbers sharing the prefix
+  // Range query to pre-fetch any existing numbers sharing the prefix (1 time only)
   const prefixMatch = candidate.match(/^(.*?)(\d+)$/);
   const prefix = prefixMatch ? prefixMatch[1] : '';
 
@@ -155,21 +161,23 @@ export const resolveUniqueManagementNo = async (
     }
   }
 
-  // Advance past all known taken numbers
+  // Advance in memory past all known taken numbers
   candidate = getNextManagementNo(candidate);
   while (takenSet.has(candidate)) {
     candidate = getNextManagementNo(candidate);
   }
 
-  // Authoritative check against Firestore to guard against race conditions
-  let attempts = 0;
-  while (attempts < 100) {
-    const isTaken = await isManagementNoTaken(candidate, excludeSeekerId);
-    if (!isTaken) {
-      break;
+  // Single authoritative limit(1) verification check against Firestore
+  const isTaken = await isManagementNoTaken(candidate, excludeSeekerId);
+  if (isTaken) {
+    // In rare concurrent cases where someone just took this candidate, advance with a tight safety cap
+    let safetyAttempts = 0;
+    while (safetyAttempts < 3) {
+      candidate = getNextManagementNo(candidate);
+      const reCheck = await isManagementNoTaken(candidate, excludeSeekerId);
+      if (!reCheck) break;
+      safetyAttempts++;
     }
-    candidate = getNextManagementNo(candidate);
-    attempts++;
   }
 
   // If candidate follows standard pattern {yyMMdd}-1{seq}, sync counter

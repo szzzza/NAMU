@@ -45,6 +45,7 @@ import {
   getDocs
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
+import { useData } from '../contexts/DataContext';
 import { UserProfile, Task, Customer } from '../types';
 import { FinancialTransaction } from '../types/finance';
 import { cn, formatCurrency, formatDate } from '../lib/utils';
@@ -101,13 +102,47 @@ export default function FinanceManagement({
   onNavigateSubTab,
   onNavigateToTask
 }: FinanceManagementProps) {
+  const { 
+    tasks: contextTasks, 
+    customers: contextCustomers, 
+    jobSeekers: contextJobSeekers,
+    tasksIsFull,
+    jobSeekersIsFull,
+    subscribeTasks,
+    subscribeJobSeekers
+  } = useData();
+
   // State
   const [currentTab, setCurrentTab] = useState<FinanceTab>(activeSubTab);
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [jobSeekers, setJobSeekers] = useState<any[]>([]);
-  const [customers, setCustomers] = useState<Customer[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // 재무관리는 정확한 전체 업무 데이터가 필요함
+  // tasksIsFull === false 이면 subscribeTasks() 실행
+  // 화면 이탈 시 listener 해제하되 읽어온 full cache는 Context에 유지
+  useEffect(() => {
+    if (!tasksIsFull) {
+      const unsubscribe = subscribeTasks();
+      return () => {
+        unsubscribe();
+      };
+    }
+  }, [tasksIsFull, subscribeTasks]);
+
+  // 미수금 탭 진입 시 구직자 미수금 계산을 위해 구직자 데이터 필요 시 구독
+  useEffect(() => {
+    if (currentTab === 'receivables' && !jobSeekersIsFull) {
+      const unsubscribe = subscribeJobSeekers();
+      return () => {
+        unsubscribe();
+      };
+    }
+  }, [currentTab, jobSeekersIsFull, subscribeJobSeekers]);
+
+  // Derived tasks, customers, jobSeekers from DataContext
+  const tasks = useMemo(() => contextTasks.filter(t => !t.isDeleted), [contextTasks]);
+  const customers = useMemo(() => (contextCustomers as Customer[]).filter(c => !(c as any).isDeleted), [contextCustomers]);
+  const jobSeekers = useMemo(() => (contextJobSeekers as any[]).filter(s => !s.isDeleted), [contextJobSeekers]);
 
   // Filter States
   const [settlementViewMode, setSettlementViewMode] = useState<'table' | 'chart'>('chart');
@@ -161,7 +196,7 @@ export default function FinanceManagement({
     }
   };
 
-  // Firestore Subscriptions
+  // Firestore Subscriptions (Transactions only - tasks, customers, and jobSeekers are reused from DataContext)
   useEffect(() => {
     // 1. Transactions subscription
     const qTx = query(
@@ -180,45 +215,8 @@ export default function FinanceManagement({
       setLoading(false);
     });
 
-    // 2. Tasks subscription (for linking and receivables)
-    const qTasks = query(
-      collection(db, 'tasks'),
-      orderBy('createdAt', 'desc')
-    );
-    const unsubTasks = onSnapshot(qTasks, (snap) => {
-      const items = snap.docs
-        .map(doc => ({ id: doc.id, ...doc.data() } as Task))
-        .filter(t => !t.isDeleted);
-      setTasks(items);
-    }, (err) => {
-      console.error('Error fetching tasks:', err);
-    });
-
-    // 3. Foreign Job Seekers subscription (for job seeker receivables)
-    const qJobSeekers = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
-    const unsubJobSeekers = onSnapshot(qJobSeekers, (snap) => {
-      const items = snap.docs
-        .map(doc => ({ id: doc.id, ...doc.data() } as any))
-        .filter(s => !s.isDeleted);
-      setJobSeekers(items);
-    }, (err) => {
-      console.error('Error fetching foreign_job_seekers:', err);
-    });
-
-    // 4. Customers subscription
-    const qCust = query(collection(db, 'customers'), orderBy('name', 'asc'));
-    const unsubCust = onSnapshot(qCust, (snap) => {
-      const items = snap.docs
-        .map(doc => ({ id: doc.id, ...doc.data() } as any))
-        .filter(c => !c.isDeleted) as Customer[];
-      setCustomers(items);
-    });
-
     return () => {
       unsubTx();
-      unsubTasks();
-      unsubJobSeekers();
-      unsubCust();
     };
   }, []);
 

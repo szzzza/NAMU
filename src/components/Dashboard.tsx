@@ -11,7 +11,9 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  setDoc
+  getDocs,
+  setDoc,
+  getCountFromServer
 } from 'firebase/firestore';
 import { 
   BarChart, 
@@ -83,9 +85,20 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     tasks: allTasks, 
     customers, 
     jobSeekers,
+    dashboardSummaryTasks,
+    dashboardSummaryCustomers,
+    dashboardSummaryJobSeekers,
+    tasksIsFull,
+    customersIsFull,
     announcements, 
-    snsPosts 
+    snsPosts,
+    loadDashboardSummary
   } = useData();
+
+  // 대시보드 마운트 시 필요한 최소 요약만 읽기 (전체 데이터와 엄격히 분리)
+  useEffect(() => {
+    loadDashboardSummary();
+  }, [loadDashboardSummary]);
 
   const [stats, setStats] = useState({
     totalCustomers: 0,
@@ -352,9 +365,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     const tasksToUpdate = allTasks.filter(
       (t) =>
         !t.isDeleted &&
-        (t.status === '접수' || (t.status as any) === '접수') &&
-        t.status !== 'completion' &&
-        t.status !== '완료'
+        ((t.status as string) === '접수') &&
+        (t.status as string) !== 'completion' &&
+        (t.status as string) !== '완료'
     );
     if (tasksToUpdate.length > 0) {
       tasksToUpdate.forEach(async (taskItem) => {
@@ -387,7 +400,113 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     [users]
   );
 
+  // 1. 전체 통계 서버 집계 (Full 데이터가 아직 로드되지 않은 상태일 때만 실행)
   useEffect(() => {
+    // customers와 tasks가 모두 Full 데이터라면 클라이언트 인메모리 계산(아래 useEffect)이 처리하므로 실행 안 함
+    if (customersIsFull && tasksIsFull) return;
+
+    let isMounted = true;
+
+    const fetchServerAggregateStats = async () => {
+      try {
+        const promises: Promise<any>[] = [];
+
+        // 전체 고객 수 집계 (문서 본문을 읽지 않고 count만 가져옴)
+        if (!customersIsFull) {
+          promises.push(
+            getCountFromServer(collection(db, 'customers')).then(snap => {
+              if (isMounted) {
+                const total = snap.data().count;
+                setStats(prev => ({ ...prev, totalCustomers: total }));
+              }
+            }).catch(e => console.warn('[Dashboard] Customer count error:', e))
+          );
+        }
+
+        // 진행 업무 수 및 월간 매출/완료 건수 집계
+        if (!tasksIsFull) {
+          promises.push(
+            getCountFromServer(query(collection(db, 'tasks'), where('isDeleted', '==', false))).then(snap => {
+              if (isMounted) {
+                const activeCount = snap.data().count;
+                setStats(prev => ({ ...prev, activeTasks: activeCount }));
+              }
+            }).catch(e => console.warn('[Dashboard] Tasks count error:', e))
+          );
+
+          // 당월 및 전월 매출/완료 업무 집계 (선택된 월의 계약건만 조회하여 정확한 통계 산출, 과거 전체 수만건 조회 금지)
+          const [yearStr, monthStr] = selectedMonth.split('-');
+          const year = parseInt(yearStr, 10);
+          const month = parseInt(monthStr, 10);
+          let lastMonthVal = month - 1;
+          let lastYearVal = year;
+          if (lastMonthVal === 0) {
+            lastMonthVal = 12;
+            lastYearVal -= 1;
+          }
+          const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+
+          const qCurMonth = query(
+            collection(db, 'tasks'),
+            where('contractDate', '>=', `${selectedMonth}-01`),
+            where('contractDate', '<=', `${selectedMonth}-31\uf8ff`)
+          );
+          const qLastMonth = query(
+            collection(db, 'tasks'),
+            where('contractDate', '>=', `${lastMonthStr}-01`),
+            where('contractDate', '<=', `${lastMonthStr}-31\uf8ff`)
+          );
+
+          promises.push(
+            getDocs(qCurMonth).then(snap => {
+              if (isMounted) {
+                const curTasks = snap.docs.map(d => d.data() as Task).filter(t => !t.isDeleted);
+                const curRev = curTasks.reduce((acc, t) => {
+                  const dp = t.isDownPaymentPaid ? (t.downPayment || 0) : 0;
+                  const bal = t.isBalancePaid ? (t.balance || 0) : 0;
+                  const itemizedPaid = t.itemizedFees?.reduce((sum, item) => sum + ((item.isPaid || item.date) ? (item.amount || 0) : 0), 0) || 0;
+                  return acc + dp + bal + itemizedPaid;
+                }, 0);
+                const curComp = curTasks.filter(t => t.completedAt && t.completedAt.startsWith(selectedMonth)).length;
+                setStats(prev => ({ ...prev, revenue: curRev, completedTasks: curComp }));
+              }
+            }).catch(e => console.warn('[Dashboard] Cur month revenue error:', e))
+          );
+
+          promises.push(
+            getDocs(qLastMonth).then(snap => {
+              if (isMounted) {
+                const lastTasks = snap.docs.map(d => d.data() as Task).filter(t => !t.isDeleted);
+                const lastRev = lastTasks.reduce((acc, t) => {
+                  const dp = t.isDownPaymentPaid ? (t.downPayment || 0) : 0;
+                  const bal = t.isBalancePaid ? (t.balance || 0) : 0;
+                  const itemizedPaid = t.itemizedFees?.reduce((sum, item) => sum + ((item.isPaid || item.date) ? (item.amount || 0) : 0), 0) || 0;
+                  return acc + dp + bal + itemizedPaid;
+                }, 0);
+                const lastComp = lastTasks.filter(t => t.completedAt && t.completedAt.startsWith(lastMonthStr)).length;
+                setStats(prev => ({ ...prev, lastMonthRevenue: lastRev, lastMonthCompletedTasks: lastComp }));
+              }
+            }).catch(e => console.warn('[Dashboard] Last month revenue error:', e))
+          );
+        }
+
+        await Promise.all(promises);
+      } catch (err) {
+        console.warn('[Dashboard] Server aggregate stats error:', err);
+      }
+    };
+
+    fetchServerAggregateStats();
+
+    return () => {
+      isMounted = false;
+    };
+  }, [customersIsFull, tasksIsFull, selectedMonth]);
+
+  // 2. 고객 통계 (customersIsFull 일 때만 인메모리 통계 갱신)
+  useEffect(() => {
+    if (!customersIsFull) return;
+
     const customersViewMode = profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
     let viewableCustomers = customers;
     
@@ -420,8 +539,21 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       monthlyCustomers: monthlyCount,
       lastMonthCustomers: lastMonthCount
     }));
+  }, [customers, allTasks, profile, selectedMonth, customersIsFull]);
+
+  // 3. 만료 예정 비자 목록 (요약 또는 전체 고객 데이터 사용)
+  useEffect(() => {
+    const sourceCustomers = customersIsFull ? customers : dashboardSummaryCustomers;
+    const customersViewMode = profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    let viewableCustomers = sourceCustomers;
     
-    // Filter expiring visas
+    if (customersViewMode === 'own') {
+      const ownCustomerKeys = allTasks
+        .filter(t => t.assignedStaffId === profile.uid)
+        .map(t => `${t.customerName}_${t.customerContact}`);
+      viewableCustomers = sourceCustomers.filter(c => ownCustomerKeys.includes(`${c.name}_${c.contact}`));
+    }
+
     const threeMonthsFromNow = new Date();
     threeMonthsFromNow.setMonth(threeMonthsFromNow.getMonth() + (dashboardSettings.visaExpiryMonths || 3));
     
@@ -433,9 +565,12 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     ).sort((a, b) => new Date(a.visaExpiryDate!).getTime() - new Date(b.visaExpiryDate!).getTime());
     
     setExpiringVisas(expiring);
-  }, [customers, allTasks, profile, dashboardSettings.visaExpiryMonths, selectedMonth]);
+  }, [customers, dashboardSummaryCustomers, customersIsFull, allTasks, profile, dashboardSettings.visaExpiryMonths]);
 
+  // 4. 업무 전체 통계 (tasksIsFull 일 때만 인메모리 통계 갱신)
   useEffect(() => {
+    if (!tasksIsFull) return;
+
     const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
     const viewableTasks = tasksViewMode === 'all' ? allTasks : allTasks.filter(t => t.assignedStaffId === profile.uid);
     const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
@@ -555,6 +690,14 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       revenue,
       lastMonthRevenue
     }));
+  }, [allTasks, profile, taskStatuses, statusConfig, jobSeekers, selectedMonth, tasksIsFull]);
+
+  // 5. 최근 업무, 마감일정, 상태 분포 (요약 데이터 또는 전체 데이터 사용)
+  useEffect(() => {
+    const sourceTasks = tasksIsFull ? allTasks : dashboardSummaryTasks;
+    const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const viewableTasks = tasksViewMode === 'all' ? sourceTasks : sourceTasks.filter(t => t.assignedStaffId === profile.uid);
+    const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
 
     // Upcoming Deadlines
     const threeDaysFromNow = new Date();
@@ -598,8 +741,8 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
     // Recent Tasks
     const sortedTasks = [...viewableTasks].sort((a, b) => {
-      const dateA = a.contractDate || '';
-      const dateB = b.contractDate || '';
+      const dateA = a.contractDate || a.createdAt || '';
+      const dateB = b.contractDate || b.createdAt || '';
       return dateB.localeCompare(dateA);
     });
     const filteredTasks = sortedTasks; // viewableTasks already filters by roles
@@ -632,7 +775,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       name,
       value
     })));
-  }, [allTasks, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays, taskStatuses, jobSeekers, statusConfig]);
+  }, [allTasks, dashboardSummaryTasks, tasksIsFull, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays, taskStatuses, jobSeekers, statusConfig]);
 
   useEffect(() => {
     // Upcoming SNS

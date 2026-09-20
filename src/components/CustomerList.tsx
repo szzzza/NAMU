@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   collection, 
   onSnapshot, 
@@ -83,7 +83,15 @@ interface CustomerListProps {
 }
 
 export default function CustomerList({ profile, onNavigateToTask, initialSelectedCustomerId, onCustomerOpened }: CustomerListProps) {
-  const { customers, visaTypes, tasks, loading } = useData();
+  const { customers, visaTypes, tasks, loading, jobSeekers, subscribeCustomers } = useData();
+
+  // 고객관리 진입 -> customers 구독 시작, 나가면 해제
+  useEffect(() => {
+    const unsub = subscribeCustomers();
+    return () => {
+      unsub();
+    };
+  }, [subscribeCustomers]);
   const [searchTerm, setSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isViewMode, setIsViewMode] = useState(false);
@@ -198,24 +206,19 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     loadDeletePreview();
   }, [deleteConfirmId, customers]);
 
-  const [seekerPhotos, setSeekerPhotos] = useState<Record<string, string>>({});
   const [profileFilePhotos, setProfileFilePhotos] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'foreign_job_seekers'), (snap) => {
-      const map: Record<string, string> = {};
-      snap.docs.forEach((docSnap) => {
-        const d = docSnap.data();
-        if (d.photoUrl) {
-          if (d.customerId) map[d.customerId] = d.photoUrl;
-          if (d.name) map[d.name.trim()] = d.photoUrl;
-          if (d.nameKor) map[d.nameKor.trim()] = d.photoUrl;
-        }
-      });
-      setSeekerPhotos(map);
+  const seekerPhotos = useMemo(() => {
+    const map: Record<string, string> = {};
+    jobSeekers.forEach((d: any) => {
+      if (d.photoUrl) {
+        if (d.customerId) map[d.customerId] = d.photoUrl;
+        if (d.name) map[d.name.trim()] = d.photoUrl;
+        if (d.nameKor) map[d.nameKor.trim()] = d.photoUrl;
+      }
     });
-    return () => unsub();
-  }, []);
+    return map;
+  }, [jobSeekers]);
 
   useEffect(() => {
     const q = query(collection(db, 'task_files'), where('category', '==', '프로필사진'));

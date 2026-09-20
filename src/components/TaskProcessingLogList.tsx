@@ -1,10 +1,11 @@
 import React, { useState, useEffect } from 'react';
-import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc, getDocs } from 'firebase/firestore';
+import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { Plus, Search, FileText, X, Save, Trash2, Calendar, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import { ko } from 'date-fns/locale';
 import { db } from '../firebase';
+import { useData } from '../contexts/DataContext';
 import * as XLSX from 'xlsx';
 import { cn } from '../lib/utils';
 
@@ -21,9 +22,18 @@ interface TaskProcessingLogListProps {
 }
 
 export default function TaskProcessingLogList({ profile, initialTaskId, onLogCreated }: TaskProcessingLogListProps) {
+  const { tasks, customers, subscribeTasks, subscribeCustomers } = useData();
+
+  useEffect(() => {
+    const unsubTasks = subscribeTasks();
+    const unsubCustomers = subscribeCustomers();
+    return () => {
+      unsubTasks();
+      unsubCustomers();
+    };
+  }, [subscribeTasks, subscribeCustomers]);
+
   const [logs, setLogs] = useState<TaskProcessingLog[]>([]);
-  const [tasks, setTasks] = useState<Task[]>([]);
-  const [customers, setCustomers] = useState<Customer[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [customerSearchTerm, setCustomerSearchTerm] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -89,18 +99,6 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
     const unsubscribe = onSnapshot(q, (snap) => {
       setLogs(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as TaskProcessingLog)));
     });
-
-    const fetchTasks = async () => {
-      const taskSnap = await getDocs(collection(db, 'tasks'));
-      setTasks(taskSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Task)));
-    };
-    fetchTasks();
-
-    const fetchCustomers = async () => {
-      const custSnap = await getDocs(collection(db, 'customers'));
-      setCustomers(custSnap.docs.map(doc => ({ id: doc.id, ...doc.data() } as Customer)));
-    };
-    fetchCustomers();
 
     return () => unsubscribe();
   }, []);

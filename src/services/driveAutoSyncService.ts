@@ -190,6 +190,29 @@ export async function runDriveAutoSync(user?: FirebaseUser | null): Promise<Driv
     }
 
     if (!res.ok) {
+      let errText = '';
+      try {
+        errText = await res.text();
+      } catch {}
+      const isQuota =
+        res.status === 429 ||
+        errText.toLowerCase().includes('quota') ||
+        errText.toLowerCase().includes('resource_exhausted');
+
+      if (isQuota) {
+        cooldownUntilTimestamp = Date.now() + 30 * 60 * 1000;
+        lastAutoSyncTimestamp = cooldownUntilTimestamp;
+        lastSyncStatus = lastSyncAt ? 'SUCCESS' : 'IDLE';
+        lastSyncError = 'Firestore 일일 무료 읽기 할당량이 초과되어 동기화가 일시 유예되었습니다.';
+        notifyStateChange();
+        console.warn('[DriveAutoSync] Firestore 할당량 초과 감지 - 30분 쿨다운 적용');
+        return {
+          success: true,
+          skipped: true,
+          reason: 'FIRESTORE_QUOTA_EXCEEDED',
+        };
+      }
+
       // 일반 오류 발생 시 최소 2분간 재시도 유예
       lastAutoSyncTimestamp = Date.now() + 2 * 60 * 1000;
       lastSyncStatus = 'ERROR';
@@ -203,6 +226,22 @@ export async function runDriveAutoSync(user?: FirebaseUser | null): Promise<Driv
     }
 
     const data = await res.json();
+
+    // 서버 측에서 FIRESTORE_QUOTA_EXCEEDED 반환한 경우
+    if (data.skipped && data.reason === 'FIRESTORE_QUOTA_EXCEEDED') {
+      const remainingSec = Number(data.remainingSec) || 1800;
+      cooldownUntilTimestamp = Date.now() + remainingSec * 1000;
+      lastAutoSyncTimestamp = cooldownUntilTimestamp;
+      lastSyncStatus = lastSyncAt ? 'SUCCESS' : 'IDLE';
+      lastSyncError = 'Firestore 일일 무료 읽기 할당량이 초과되어 동기화가 일시 유예되었습니다.';
+      notifyStateChange();
+      console.warn(`[DriveAutoSync] Firestore 할당량 초과 안내 수신 - ${remainingSec}초 쿨다운 적용`);
+      return {
+        success: true,
+        skipped: true,
+        reason: 'FIRESTORE_QUOTA_EXCEEDED',
+      };
+    }
 
     // 서버 측에서 RATE_LIMIT_COOLDOWN 반환한 경우
     if (data.skipped && data.reason === 'RATE_LIMIT_COOLDOWN') {

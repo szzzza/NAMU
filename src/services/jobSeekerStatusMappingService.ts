@@ -248,10 +248,23 @@ export function normalizeStatusConfig(
   };
 }
 
+let cachedStatusConfig: FullStatusConfig | null = null;
+
 /**
- * Firestore 및 localStorage에서 전체 매칭 및 상태/유형 설정 불러오기
+ * 상태 설정 메모리 캐시를 무효화합니다.
  */
-export async function getFullStatusConfig(): Promise<FullStatusConfig> {
+export function invalidateStatusConfigCache(): void {
+  cachedStatusConfig = null;
+}
+
+/**
+ * Firestore 및 localStorage에서 전체 매칭 및 상태/유형 설정 불러오기 (세션 메모리 캐시 적용)
+ */
+export async function getFullStatusConfig(forceRefresh = false): Promise<FullStatusConfig> {
+  if (!forceRefresh && cachedStatusConfig) {
+    return cachedStatusConfig;
+  }
+
   let mappings = DEFAULT_STATUS_MAPPINGS;
   let taskStatuses = DEFAULT_TASK_STATUSES;
   let seekerTypes = DEFAULT_SEEKER_TYPES;
@@ -262,7 +275,9 @@ export async function getFullStatusConfig(): Promise<FullStatusConfig> {
 
     if (snap.exists()) {
       const data = snap.data();
-      return normalizeStatusConfig(data?.items, data?.taskStatuses, data?.seekerTypes);
+      const result = normalizeStatusConfig(data?.items, data?.taskStatuses, data?.seekerTypes);
+      cachedStatusConfig = result;
+      return result;
     }
   } catch (error) {
     console.warn('[StatusMapping] Firestore 조회 실패, 로컬 캐시 조회 시도:', error);
@@ -274,16 +289,20 @@ export async function getFullStatusConfig(): Promise<FullStatusConfig> {
     const savedTaskStatuses = localStorage.getItem(LOCAL_STORAGE_TASK_STATUSES_KEY);
     const savedSeekerTypes = localStorage.getItem(LOCAL_STORAGE_SEEKER_TYPES_KEY);
     
-    return normalizeStatusConfig(
+    const fallbackResult = normalizeStatusConfig(
       savedMappings ? JSON.parse(savedMappings) : undefined,
       savedTaskStatuses ? JSON.parse(savedTaskStatuses) : undefined,
       savedSeekerTypes ? JSON.parse(savedSeekerTypes) : undefined
     );
+    cachedStatusConfig = fallbackResult;
+    return fallbackResult;
   } catch {
     // ignore
   }
 
-  return normalizeStatusConfig(mappings, taskStatuses, seekerTypes);
+  const defaultResult = normalizeStatusConfig(mappings, taskStatuses, seekerTypes);
+  cachedStatusConfig = defaultResult;
+  return defaultResult;
 }
 
 /**
@@ -315,6 +334,7 @@ export async function getTaskStatuses(): Promise<TaskStatusItem[]> {
  */
 export async function saveFullStatusConfig(config: FullStatusConfig): Promise<void> {
   const normalized = normalizeStatusConfig(config.mappings, config.taskStatuses, config.seekerTypes);
+  cachedStatusConfig = normalized;
 
   // 1. localStorage 캐시
   try {

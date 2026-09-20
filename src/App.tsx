@@ -61,10 +61,9 @@ import {
   DollarSign
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { auth, db, googleProvider, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, googleProvider, handleFirestoreError, OperationType, subscribeQuotaExceeded, getQuotaExceeded } from './firebase';
 import { cn, formatCurrency, formatDate } from './lib/utils';
 import { retryPendingOrphanUploads } from './services/unifiedFileService';
-import { runDriveAutoSync, getLastSuccessfulSyncAt, getLastSyncAttemptAt } from './services/driveAutoSyncService';
 import { 
   UserProfile, 
   Customer, 
@@ -173,6 +172,33 @@ export default function App() {
   const [logoutConfirm, setLogoutConfirm] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [connectionError, setConnectionError] = useState<string | null>(null);
+  const [quotaExceeded, setQuotaExceeded] = useState(() => getQuotaExceeded());
+  const [isQuotaDismissed, setIsQuotaDismissed] = useState(() => {
+    try {
+      const dismissedUntil = localStorage.getItem('quota_notice_dismissed_until');
+      if (dismissedUntil) {
+        const untilTime = parseInt(dismissedUntil, 10);
+        if (Date.now() < untilTime) {
+          return true;
+        }
+      }
+    } catch (e) {}
+    return false;
+  });
+
+  const handleDismissQuotaNotice = () => {
+    try {
+      const oneDayLater = Date.now() + 24 * 60 * 60 * 1000;
+      localStorage.setItem('quota_notice_dismissed_until', String(oneDayLater));
+    } catch (e) {}
+    setIsQuotaDismissed(true);
+    setQuotaExceeded(false);
+  };
+
+  useEffect(() => {
+    const unsub = subscribeQuotaExceeded(setQuotaExceeded);
+    return () => unsub();
+  }, []);
 
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [taskToOpen, setTaskToOpen] = useState<string | null>(null);
@@ -359,45 +385,6 @@ export default function App() {
       });
     }
   }, [user, profile]);
-
-  // 3단계-D-5-B (1단계 & 2단계): Google Drive 변경사항 자동 동기화 단일 진입점
-  // - 로그인/프로필 로딩 및 페이지 새로고침 완료 후 1회 자동 호출
-  // - 앱 활성 상태 동안 5분(300,000ms) 주기 자동 호출
-  // - 브라우저 탭 복귀(visibilitychange/focus) 시 마지막 정상 동기화 후 1분(60,000ms) 이상 경과 시 자동 호출
-  // - React cleanup 시 setInterval 및 이벤트 리스너 반드시 해제
-  useEffect(() => {
-    if (loading || !user || !profile) return;
-
-    // 로그인 완료 및 새로고침 후 프로필 로딩 완료 시 1회 자동 호출
-    runDriveAutoSync(user);
-
-    // 5분마다 자동 동기화
-    const intervalId = setInterval(() => {
-      runDriveAutoSync(user);
-    }, 5 * 60 * 1000);
-
-    // 탭 복귀 감지 핸들러: 마지막 동기화 시도 후 2분(120초) 이상 지났을 때만 실행
-    const handleTabReturn = () => {
-      if (document.visibilityState !== 'visible') return;
-
-      const lastAttempt = getLastSyncAttemptAt();
-      const elapsed = lastAttempt ? Date.now() - lastAttempt : Infinity;
-
-      // 마지막 동기화 시도 후 2분(120초) 이상 지났으면 실행 (과도한 API 호출 방지)
-      if (elapsed >= 120 * 1000) {
-        runDriveAutoSync(user);
-      }
-    };
-
-    document.addEventListener('visibilitychange', handleTabReturn);
-    window.addEventListener('focus', handleTabReturn);
-
-    return () => {
-      clearInterval(intervalId);
-      document.removeEventListener('visibilitychange', handleTabReturn);
-      window.removeEventListener('focus', handleTabReturn);
-    };
-  }, [loading, user?.uid, !!profile]);
 
   const handleUpdateProfile = (updatedFields: Partial<UserProfile>) => {
     setProfile(prev => {
@@ -1207,6 +1194,42 @@ export default function App() {
         </header>
 
         <div className="p-8 max-w-7xl mx-auto">
+          {!isQuotaDismissed && quotaExceeded && (user?.email?.toLowerCase() === 'mp.sangyeon@gmail.com' || profile?.email?.toLowerCase() === 'mp.sangyeon@gmail.com') && (
+            <div className="mb-6 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-2xl p-4 flex items-start gap-4 shadow-xs">
+              <div className="p-2.5 bg-red-100 dark:bg-red-900/40 rounded-full text-red-600 dark:text-red-400 shrink-0 mt-0.5">
+                <AlertTriangle size={22} />
+              </div>
+              <div className="flex-1">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <h3 className="font-bold text-red-900 dark:text-red-200 text-base">
+                    Firestore 일일 무료 읽기 한도 초과 안내
+                  </h3>
+                  <span className="text-xs bg-red-200 text-red-800 dark:bg-red-800/60 dark:text-red-200 px-2 py-0.5 rounded-full font-medium">
+                    일일 할당량 소진
+                  </span>
+                </div>
+                <p className="text-sm text-red-700 dark:text-red-300 mt-1.5 leading-relaxed">
+                  Firebase Spark(무료) 플랜의 일일 읽기 할당량(50,000회)에 도달하여 실시간 데이터베이스 조회가 일시적으로 제한되었습니다.
+                  기존에 로컬에 캐시된 데이터가 우선 표시되며, 
+                  <strong>매일 자정(미국 태평양시 00:00 / 한국 시간 오후 4시~5시경)</strong>에 Google의 무료 할당량이 0으로 자동 리셋되어 즉시 복구됩니다.
+                </p>
+                <div className="mt-3 flex flex-wrap items-center gap-3">
+                  <button 
+                    onClick={() => window.location.reload()}
+                    className="text-xs font-bold bg-red-600 text-white px-3.5 py-1.5 rounded-lg hover:bg-red-700 transition-colors cursor-pointer"
+                  >
+                    데이터 새로고침
+                  </button>
+                  <button 
+                    onClick={handleDismissQuotaNotice}
+                    className="text-xs font-medium text-red-600 dark:text-red-400 hover:underline px-2 py-1 cursor-pointer"
+                  >
+                    알림 닫기
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
           {connectionError && (
             <div className="mb-6 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-2xl p-4 flex items-start gap-4">
               <div className="p-2 bg-amber-100 dark:bg-amber-900/40 rounded-full text-amber-600 dark:text-amber-400">

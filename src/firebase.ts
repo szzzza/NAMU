@@ -68,10 +68,49 @@ export interface FirestoreErrorInfo {
   }
 }
 
+type QuotaListener = (quotaExceeded: boolean) => void;
+const quotaListeners = new Set<QuotaListener>();
+let isGlobalQuotaExceeded = false;
+
+try {
+  if (typeof sessionStorage !== 'undefined') {
+    isGlobalQuotaExceeded = sessionStorage.getItem('firestore_quota_exceeded') === 'true';
+  }
+} catch {}
+
+export function getQuotaExceeded(): boolean {
+  return isGlobalQuotaExceeded;
+}
+
+export function subscribeQuotaExceeded(listener: QuotaListener): () => void {
+  quotaListeners.add(listener);
+  listener(isGlobalQuotaExceeded);
+  return () => {
+    quotaListeners.delete(listener);
+  };
+}
+
+export function notifyQuotaExceeded() {
+  if (!isGlobalQuotaExceeded) {
+    isGlobalQuotaExceeded = true;
+    try {
+      if (typeof sessionStorage !== 'undefined') {
+        sessionStorage.setItem('firestore_quota_exceeded', 'true');
+      }
+    } catch {}
+    quotaListeners.forEach(fn => {
+      try { fn(true); } catch {}
+    });
+  }
+}
+
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
   const errorMessage = error instanceof Error ? error.message : String(error);
-  const isQuotaExceeded = errorMessage.includes('Quota limit exceeded') || errorMessage.includes('RESOURCE_EXHAUSTED');
-  
+  const isQuotaExceeded =
+    errorMessage.includes('Quota limit exceeded') ||
+    errorMessage.includes('RESOURCE_EXHAUSTED') ||
+    errorMessage.includes('Quota exceeded');
+
   const errInfo: FirestoreErrorInfo = {
     error: errorMessage,
     authInfo: {
@@ -92,9 +131,11 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   };
 
   if (isQuotaExceeded) {
+    notifyQuotaExceeded();
     console.warn(`[Firestore Free Quota Exceeded] ${operationType} on path '${path}': 일일 무료 읽기/쓰기 할당량 한도에 도달했습니다.`, errInfo);
     return;
   }
 
   console.error('Firestore Error: ', JSON.stringify(errInfo));
 }
+

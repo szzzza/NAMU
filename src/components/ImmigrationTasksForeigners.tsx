@@ -371,13 +371,35 @@ export const getSeekerStatusBadgeStyle = (status: string, customTypes?: JobSeeke
 };
 
 export default function ImmigrationTasksForeigners() {
-  const { nationalities, visaTypes, users, customers: allContextCustomers, tasks: allContextTasks } = useData();
-  const [seekers, setSeekers] = useState<JobSeeker[]>([]);
-  const [customers, setCustomers] = useState<Customer[]>([]);
-  const [loading, setLoading] = useState(true);
+  const { 
+    nationalities, 
+    visaTypes, 
+    users, 
+    customers: allContextCustomers, 
+    tasks: allContextTasks,
+    subscribeJobSeekers,
+    jobSeekers: contextJobSeekers
+  } = useData();
+  const [seekers, setSeekers] = useState<JobSeeker[]>(() => (contextJobSeekers || []) as JobSeeker[]);
+  const [customers, setCustomers] = useState<Customer[]>(() => allContextCustomers || []);
+  const [loading, setLoading] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
   const [activeStatusTab, setActiveStatusTab] = useState<string>("전체");
   const [seekerTypeItems, setSeekerTypeItems] = useState<JobSeekerTypeItem[]>([]);
+
+  // Context 캐시 변경 시 동기화
+  useEffect(() => {
+    if (contextJobSeekers && contextJobSeekers.length > 0) {
+      setSeekers(contextJobSeekers as JobSeeker[]);
+      setLoading(false);
+    }
+  }, [contextJobSeekers]);
+
+  useEffect(() => {
+    if (allContextCustomers && allContextCustomers.length > 0) {
+      setCustomers(allContextCustomers);
+    }
+  }, [allContextCustomers]);
 
   const currentStatusOptions = React.useMemo(() => {
     const rawList = seekerTypeItems.length > 0
@@ -740,27 +762,8 @@ export default function ImmigrationTasksForeigners() {
   const [photoErrorIds, setPhotoErrorIds] = useState<Set<string>>(new Set());
   const [profileFilePhotos, setProfileFilePhotos] = useState<Record<string, string>>({});
 
-  // 첨부파일 문서 미리보기 모달 및 전체 구직자 파일 매핑 State
+  // 첨부파일 문서 미리보기 모달 State
   const [previewViewerFiles, setPreviewViewerFiles] = useState<any[] | null>(null);
-  const [allSeekerFilesMap, setAllSeekerFilesMap] = useState<Record<string, any[]>>({});
-
-  useEffect(() => {
-    const unsub = onSnapshot(collection(db, 'task_files'), (snap) => {
-      const fileMap: Record<string, any[]> = {};
-      snap.docs.forEach((docSnap) => {
-        const d = { id: docSnap.id, ...docSnap.data() } as any;
-        const keys = [d.jobSeekerId, d.managementNo, d.customerId].filter(Boolean);
-        keys.forEach((k) => {
-          if (!fileMap[k]) fileMap[k] = [];
-          if (!fileMap[k].some((item) => item.id === d.id || (item.driveFileId && item.driveFileId === d.driveFileId))) {
-            fileMap[k].push(d);
-          }
-        });
-      });
-      setAllSeekerFilesMap(fileMap);
-    });
-    return () => unsub();
-  }, []);
 
   const handleOpenFilePreview = (fileItem: any) => {
     if (!fileItem) return;
@@ -1372,26 +1375,14 @@ export default function ImmigrationTasksForeigners() {
   };
 
   useEffect(() => {
-    setLoading(true);
-    const q = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
-    const unsubscribe = onSnapshot(q, (snapshot) => {
-      const data = snapshot.docs.map(doc => ({
-        ...doc.data(),
-        id: doc.id,
-      })) as JobSeeker[];
-      setSeekers(data);
-      setLoading(false);
-    }, (error) => {
-      console.error('Error listening to foreign_job_seekers:', error);
-      handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
-      setLoading(false);
-    });
+    // 구직자관리 진입 -> foreign_job_seekers 구독 시작, 나가면 해제
+    const unsubscribe = subscribeJobSeekers();
 
     fetchCustomers();
     getJobSeekerTypes().then(types => setSeekerTypeItems(types));
 
     return () => unsubscribe();
-  }, []);
+  }, [subscribeJobSeekers]);
 
   const fetchSeekers = async () => {
     setLoading(true);
@@ -1410,13 +1401,9 @@ export default function ImmigrationTasksForeigners() {
     }
   };
 
-  const fetchCustomers = async () => {
-    try {
-      const snapshot = await getDocs(collection(db, 'customers'));
-      const data = snapshot.docs.map(d => ({ id: d.id, ...d.data() })) as Customer[];
-      setCustomers(data);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'customers');
+  const fetchCustomers = () => {
+    if (allContextCustomers && allContextCustomers.length > 0) {
+      setCustomers(allContextCustomers);
     }
   };
 
@@ -1844,7 +1831,10 @@ export default function ImmigrationTasksForeigners() {
       });
     } catch (error: any) {
       console.error('Error adding/saving job seeker:', error);
-      const errMsg = error?.message || '알 수 없는 오류가 발생했습니다.';
+      const isQuota = error?.message?.includes('Quota limit exceeded') || error?.message?.includes('Quota exceeded');
+      const errMsg = isQuota
+        ? 'Firestore 일일 무료 읽기 할당량(Free daily read units)이 초과되었습니다. 할당량은 매일 자정(태평양시 기준)에 초기화되거나 Firebase Console에서 업그레이드가 가능합니다.'
+        : (error?.message || '알 수 없는 오류가 발생했습니다.');
       setToast({
         message: `저장 중 오류가 발생했습니다: ${errMsg}`,
         type: "error"
@@ -2614,7 +2604,10 @@ export default function ImmigrationTasksForeigners() {
       });
     } catch (error: any) {
       console.error('Error adding/saving job seeker:', error);
-      const errMsg = error?.message || '알 수 없는 오류가 발생했습니다.';
+      const isQuota = error?.message?.includes('Quota limit exceeded') || error?.message?.includes('Quota exceeded');
+      const errMsg = isQuota
+        ? 'Firestore 일일 무료 읽기 할당량(Free daily read units)이 초과되었습니다. 할당량은 매일 자정(태평양시 기준)에 초기화되거나 Firebase Console에서 업그레이드가 가능합니다.'
+        : (error?.message || '알 수 없는 오류가 발생했습니다.');
       setToast({
         message: `저장 중 오류가 발생했습니다: ${errMsg}`,
         type: "error"
