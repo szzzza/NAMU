@@ -109,18 +109,16 @@ export async function syncFeeToReceivable(context: FeeSyncContext): Promise<void
 
     for (const fee of context.fees) {
       const isReceivableItem = fee.feeType === 'RECEIVABLE' || fee.isReceivable === true;
-      if (!isReceivableItem) continue;
+      const amount = Number(fee.amount) || 0;
+      if (!isReceivableItem || amount <= 0) continue;
 
       const feeId = fee.sourceFeeId;
       processedFeeIds.add(feeId);
 
       const hasDepositDate = !!(fee.depositDate && fee.depositDate.trim());
-      const amount = Number(fee.amount) || 0;
-
       const matchingRec = existingList.find(r => r.data.sourceFeeId === feeId);
 
       if (!hasDepositDate) {
-        // Unpaid -> Active in financial_receivables (status: "UNPAID")
         const payload: Partial<FinancialReceivable> & Record<string, any> = {
           customerId: context.customerId || matchingRec?.data.customerId || '',
           customerName: context.customerName || matchingRec?.data.customerName || '',
@@ -352,7 +350,9 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
       processedFeeIds.add(feeId);
 
       const hasDepositDate = !!(fee.depositDate && fee.depositDate.trim());
-      const amount = Number(fee.amount) || 0;
+      const rawAmount = Number(fee.amount) || 0;
+      const isExpense = rawAmount < 0;
+      const absAmount = Math.abs(rawAmount);
 
       const matchingTx = existingList.find(tx => {
         if (tx.data.sourceFeeId === feeId) return true;
@@ -367,7 +367,9 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
 
       const defaultCategory =
         fee.label ||
-        (fee.feeType === 'RECEIVABLE'
+        (isExpense
+          ? '정산 지출'
+          : fee.feeType === 'RECEIVABLE'
           ? '업무 수임료 (미수금 입금)'
           : fee.feeType === 'downPayment'
           ? '업무 수임료 (착수금)'
@@ -377,14 +379,13 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
 
       if (hasDepositDate) {
         const payload: Partial<FinancialTransaction> & Record<string, any> = {
-          type: 'income',
+          type: isExpense ? 'expense' : 'income',
           category: defaultCategory,
-          incomeType: '수임료',
-          amount: amount,
+          amount: absAmount,
           date: fee.depositDate!.trim(),
           depositDate: fee.depositDate!.trim(),
           paymentMethod: normalizePaymentMethod(fee.paymentMethod),
-          memo: fee.memo || '',
+          memo: fee.memo || (isExpense ? `[정산 지출] ${defaultCategory}` : ''),
           customerId: context.customerId || matchingTx?.data.customerId || '',
           customerName: context.customerName || matchingTx?.data.customerName || '',
           managementNo: context.managementNo || matchingTx?.data.managementNo || '',
@@ -400,6 +401,13 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
           isDeleted: false,
           updatedAt: new Date().toISOString()
         };
+
+        if (isExpense) {
+          payload.expenseType = '정산비용';
+          delete (payload as any).incomeType;
+        } else {
+          payload.incomeType = '수임료';
+        }
 
         if (matchingTx) {
           await updateDoc(doc(db, 'financial_transactions', matchingTx.id), payload);
@@ -432,7 +440,7 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
       if (
         tx.data.sourceFeeId &&
         !processedFeeIds.has(tx.data.sourceFeeId) &&
-        (tx.data.incomeType === '수임료' || tx.data.category?.includes('수임료'))
+        (tx.data.incomeType === '수임료' || tx.data.category?.includes('수임료') || tx.data.category?.includes('정산') || tx.data.memo?.includes('정산 지출') || tx.data.type === 'expense')
       ) {
         if (tx.data.status !== 'CANCELLED' || tx.data.isActive !== false) {
           await updateDoc(doc(db, 'financial_transactions', tx.id), {
@@ -491,22 +499,28 @@ export async function syncTaskFeesToIncome(
     task.itemizedFees.forEach((item: any, idx: number) => {
       const itemFeeId = item.id || `itemized_${idx}`;
       const isReceivable = item.feeType === 'RECEIVABLE';
+      const itemAmount = Number(item.amount) || 0;
+      const isExpense = itemAmount < 0;
       fees.push({
         sourceFeeId: itemFeeId,
-        feeType: item.feeType || (isReceivable ? 'RECEIVABLE' : 'itemized'),
+        feeType: item.feeType || (isReceivable ? 'RECEIVABLE' : isExpense ? 'EXPENSE' : 'itemized'),
         label: item.label
-          ? isReceivable
+          ? isExpense
+            ? item.label
+            : isReceivable
             ? `업무 미수금 (${item.label})`
             : `업무 수임료 (${item.label})`
+          : isExpense
+          ? '정산 지출'
           : isReceivable
           ? '업무 미수금'
           : '업무 수임료 (분할입금)',
-        amount: Number(item.amount) || 0,
+        amount: itemAmount,
         depositDate: item.date || '',
         dueDate: item.dueDate || '',
         paymentMethod: item.paymentMethod || task.paymentMethod || 'bank_transfer',
         memo: item.label || '',
-        isReceivable
+        isReceivable: isReceivable && !isExpense
       });
     });
   }
@@ -579,22 +593,28 @@ export async function syncJobSeekerFeesToIncome(
     seeker.itemizedFees.forEach((item: any, idx: number) => {
       const itemFeeId = item.id || `itemized_${idx}`;
       const isReceivable = item.feeType === 'RECEIVABLE';
+      const itemAmount = Number(item.amount) || 0;
+      const isExpense = itemAmount < 0;
       fees.push({
         sourceFeeId: itemFeeId,
-        feeType: item.feeType || (isReceivable ? 'RECEIVABLE' : 'itemized'),
+        feeType: item.feeType || (isReceivable ? 'RECEIVABLE' : isExpense ? 'EXPENSE' : 'itemized'),
         label: item.label
-          ? isReceivable
+          ? isExpense
+            ? item.label
+            : isReceivable
             ? `구직자 미수금 (${item.label})`
             : `구직자 수임료 (${item.label})`
+          : isExpense
+          ? '구직자 정산 지출'
           : isReceivable
           ? '구직자 미수금'
           : '구직자 수임료 (분할입금)',
-        amount: Number(item.amount) || 0,
+        amount: itemAmount,
         depositDate: item.date || '',
         dueDate: item.dueDate || '',
         paymentMethod: item.paymentMethod || seeker.paymentMethod || 'bank_transfer',
         memo: item.label || '',
-        isReceivable
+        isReceivable: isReceivable && !isExpense
       });
     });
   }

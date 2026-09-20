@@ -219,12 +219,13 @@ export function formatDateTime(date: any) {
 }
 
 export function numberToKorean(num: number): string {
-  if (!num || isNaN(num)) return '';
+  if (num === undefined || num === null || isNaN(num)) return '';
   if (num === 0) return '0원';
 
+  const isNegative = num < 0;
+  let n = Math.abs(num);
   const units = ['', '만', '억', '조'];
   const result = [];
-  let n = num;
   let unitIdx = 0;
 
   while (n > 0) {
@@ -236,7 +237,9 @@ export function numberToKorean(num: number): string {
     unitIdx++;
   }
 
-  return result.join(' ') + '원';
+  const prefix = isNegative ? '-' : '';
+  const text = result.join(' ');
+  return text ? `${prefix}${text}원` : '0원';
 }
 
 export function formatPhoneNumber(value: string) {

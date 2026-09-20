@@ -79,6 +79,8 @@ const DEFAULT_INCOME_CATEGORIES = [
 ];
 
 const DEFAULT_EXPENSE_CATEGORIES = [
+  '정산 지출 (협력사/타사)',
+  '수수료 정산 지출',
   '인지대 / 증지대 (출입국)',
   '번역 및 공증비',
   '공과금 및 세금',
@@ -464,7 +466,7 @@ export default function FinanceManagement({
               serialNumber: t.serialNumber || '',
               managementNo: t.managementNo || '',
               customerName: t.customerName || '고객 미상',
-              taskContent: t.taskContent || t.category || '업무',
+              taskContent: t.taskContent || t.type || '업무',
               feeLabel: it.label || '미수금',
               amount: Number(it.amount) || 0,
               totalFee: t.totalFee || 0,

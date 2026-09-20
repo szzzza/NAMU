@@ -715,11 +715,16 @@ export default function ForeignJobSeekerFormFields({
 
   const formatWithCommas = (num: number | undefined | null) => {
     if (num === undefined || num === null) return "";
+    if (Object.is(num, -0) || (typeof num === 'string' && (num as any) === '-')) return "-";
     return num.toString().replace(/\B(?=(\d{3})+(?!\d))/g, ",");
   };
 
   const parseCommas = (str: string) => {
-    return Number(str.replace(/,/g, ""));
+    if (!str) return 0;
+    const clean = str.replace(/,/g, "").trim();
+    if (clean === "-" || clean === "-0") return -0;
+    const n = Number(clean);
+    return isNaN(n) ? 0 : n;
   };
 
   const addReceivableFee = () => {
@@ -2750,19 +2755,28 @@ export default function ForeignJobSeekerFormFields({
               {/* Row: 항목별 금액 (itemizedFees) */}
               {(formData.itemizedFees || []).map((item: any, feeIdx: number) => {
                 const isReceivable = item.feeType === 'RECEIVABLE';
+                const isNegative = Number(item.amount) < 0;
                 return (
                   <div key={item.id ? `${item.id}-${feeIdx}` : `fee-${feeIdx}`} className="space-y-4">
                     <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
                     <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 relative group">
                       <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
-                        <div className={`h-2 w-2 rounded-full ${isReceivable ? 'bg-red-500' : 'bg-amber-500'}`} />
+                        <div className={`h-2 w-2 rounded-full ${
+                          isNegative
+                            ? 'bg-rose-500'
+                            : isReceivable
+                            ? 'bg-red-500'
+                            : 'bg-amber-500'
+                        }`} />
                         <div className="flex-1 flex items-center gap-1.5 min-w-0">
                           <input
                             type="text"
                             disabled={!canEditFee}
-                            placeholder={isReceivable ? "미수금 항목명" : "항목명 (예: 중도금, 인지대)"}
+                            placeholder={isReceivable ? "미수금 항목명" : "항목명 (예: 중도금, 인지대, 타사정산)"}
                             className={`text-sm font-bold bg-transparent border-b border-neutral-200 dark:border-neutral-700 outline-none pb-0.5 w-full placeholder:text-neutral-400 dark:placeholder:text-neutral-600 disabled:opacity-70 ${
-                              isReceivable
+                              isNegative
+                                ? 'text-rose-700 dark:text-rose-400 focus:border-rose-500'
+                                : isReceivable
                                 ? 'text-red-700 dark:text-red-400 focus:border-red-500'
                                 : 'text-amber-700 dark:text-amber-400 focus:border-blue-500'
                             }`}
@@ -2781,7 +2795,11 @@ export default function ForeignJobSeekerFormFields({
                           <input
                             type="text"
                             disabled={!canEditFee}
-                            className="w-full p-3 pr-8 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none font-bold text-sm dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                            className={`w-full p-3 pr-8 bg-white dark:bg-neutral-800 border rounded-xl focus:ring-2 outline-none font-bold text-sm dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50 ${
+                              isNegative
+                                ? 'border-rose-300 dark:border-rose-900/60 focus:ring-rose-500 text-rose-600 dark:text-rose-400'
+                                : 'border-neutral-200 dark:border-neutral-700 focus:ring-blue-500'
+                            }`}
                             value={formatWithCommas(item.amount)}
                             onFocus={(e) => e.target.select()}
                             onChange={(e) => {
@@ -2796,7 +2814,11 @@ export default function ForeignJobSeekerFormFields({
                           </span>
                         </div>
                         <p className={`text-[10px] font-bold mt-1 pl-1 ${
-                          isReceivable ? 'text-red-600 dark:text-red-400' : 'text-amber-600 dark:text-amber-400'
+                          isNegative
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : isReceivable
+                            ? 'text-red-600 dark:text-red-400'
+                            : 'text-amber-600 dark:text-amber-400'
                         }`}>
                           {numberToKorean(item.amount || 0)}
                         </p>
