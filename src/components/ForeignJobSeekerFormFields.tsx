@@ -116,6 +116,7 @@ interface ForeignJobSeekerFormFieldsProps {
   onOpenPostcode: (target: { type: 'residence' | 'currentWorkplace' | 'prevWorkplace'; index?: number }) => void;
   onOpenChecklistOcr: () => void;
   onOpenFilePreview?: (file: any) => void;
+  onOpenPdfAutoFill?: () => void;
 }
 
 interface AdditionalFileItemProps {
@@ -236,7 +237,8 @@ export default function ForeignJobSeekerFormFields({
 
   onOpenPostcode,
   onOpenChecklistOcr,
-  onOpenFilePreview
+  onOpenFilePreview,
+  onOpenPdfAutoFill
 }: ForeignJobSeekerFormFieldsProps) {
   const { nationalities = [], visaTypes = [], tasks = [] } = useData();
   const driveSyncState = useDriveSyncState();
@@ -868,22 +870,41 @@ export default function ForeignJobSeekerFormFields({
       )}
 
       {/* 상단 관리 및 신체조건 */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4 p-4 bg-purple-50/50 dark:bg-purple-950/20 border border-purple-100 dark:border-purple-800/30 rounded-xl">
-        <div>
-          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">작성일자</label>
-          <input type="text" name="fillDate" placeholder="2026.09.04" value={formData.fillDate || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
+      <div className="p-4 bg-purple-50/50 dark:bg-purple-950/20 border border-purple-100 dark:border-purple-800/30 rounded-xl space-y-3">
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold text-purple-900 dark:text-purple-300">구직자 기본 관리 정보</span>
+          {onOpenPdfAutoFill && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onOpenPdfAutoFill();
+              }}
+              className="px-2.5 py-1 text-xs font-semibold text-blue-600 bg-white dark:bg-neutral-800 border border-blue-200 dark:border-blue-800 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer pointer-events-auto select-none"
+              title="선택한 서식에 구직자 정보를 자동 입력하여 PDF 미리보기 및 다운로드"
+            >
+              <FileText size={13} />
+              <span>PDF 서식 자동작성</span>
+            </button>
+          )}
         </div>
-        <div>
-          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">관리번호</label>
-          <input type="text" name="managementNo" placeholder="예: 260904-101" value={formData.managementNo || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono font-medium" />
-        </div>
-        <div>
-          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">키 (cm)</label>
-          <input type="text" name="height" placeholder="예: 165" value={formData.height || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
-        </div>
-        <div>
-          <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">체중 (kg)</label>
-          <input type="text" name="weight" placeholder="예: 55" value={formData.weight || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
+        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">작성일자</label>
+            <input type="text" name="fillDate" placeholder="2026.09.04" value={formData.fillDate || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
+          </div>
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">관리번호</label>
+            <input type="text" name="managementNo" placeholder="예: 260904-101" value={formData.managementNo || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono font-medium" />
+          </div>
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">키 (cm)</label>
+            <input type="text" name="height" placeholder="예: 165" value={formData.height || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
+          </div>
+          <div>
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">체중 (kg)</label>
+            <input type="text" name="weight" placeholder="예: 55" value={formData.weight || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
+          </div>
         </div>
       </div>
 

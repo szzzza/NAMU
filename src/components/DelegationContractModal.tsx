@@ -5,6 +5,7 @@ import { Task, UserProfile } from '../types';
 import { useData } from '../contexts/DataContext';
 import { PDFDocument, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
+import { embedKoreanFont } from '../utils/pdfFontLoader';
 import { Document, Page, pdfjs } from 'react-pdf';
 import { doc, updateDoc } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -107,7 +108,7 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [pdfSourceType, setPdfSourceType] = useState<'writable_pdf' | 'built_in' | null>(null);
   const [pdfFallbackReason, setPdfFallbackReason] = useState<string | null>(null);
-  const [coordSourceType, setCoordSourceType] = useState<'published' | 'built_in' | null>(null);
+  const [coordSourceType, setCoordSourceType] = useState<'version' | 'published' | 'built_in' | null>(null);
   const [coordVersion, setCoordVersion] = useState<number | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
 
@@ -224,28 +225,9 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
         console.warn(`업로드된 작성용 PDF를 불러오지 못해 기본 서식을 사용했습니다.\n사유: ${sourceResult.fallbackReason}`);
       }
 
-      let fontArrayBuffer: ArrayBuffer;
-      try {
-        const fontRes = await fetch(`/font/Paperlogy-4Regular.ttf?v=${Date.now()}`, { cache: 'no-store' });
-        if (!fontRes.ok) throw new Error(`Font fetch returned status ${fontRes.status}`);
-        fontArrayBuffer = await fontRes.arrayBuffer();
-      } catch (e) {
-        console.warn("Local font Paperlogy-4Regular.ttf load failed. Trying CDN fallback...", e);
-        try {
-          const cdnRes = await fetch('https://cdn.jsdelivr.net/gh/fonts-archive/Paperlogy@main/Paperlogy-4Regular.ttf');
-          if (!cdnRes.ok) throw new Error(`CDN font fetch returned status ${cdnRes.status}`);
-          fontArrayBuffer = await cdnRes.arrayBuffer();
-        } catch (cdnErr) {
-          console.error("All font fetch attempts failed:", cdnErr);
-          throw new Error(`Font Fetch failed: ${cdnErr instanceof Error ? cdnErr.message : String(cdnErr)}`);
-        }
-      }
-
       const pdfDoc = await PDFDocument.load(sourceResult.bytes);
-      pdfDoc.registerFontkit(fontkit);
-      
-      const customFont = await pdfDoc.embedFont(fontArrayBuffer, { subset: false });
-            const pages = pdfDoc.getPages();
+      const customFont = await embedKoreanFont(pdfDoc);
+      const pages = pdfDoc.getPages();
 
       const amountKorean = formData.amount ? numberToKorean(formData.amount) : '';
       const amountFormatted = formData.amount ? formatNumber(formData.amount) : '';
@@ -297,7 +279,7 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
       renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
 
       const pdfBytes = await pdfDoc.save();
-      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const blob = new Blob([pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer], { type: 'application/pdf' });
       
       if (pdfUrl) URL.revokeObjectURL(pdfUrl);
       const url = URL.createObjectURL(blob);

@@ -30,14 +30,32 @@ export async function resolveProductionPdfSource(templateKey: string): Promise<R
   try {
     const docInfo = await findTemplateDocument(templateKey);
     if (docInfo && docInfo.data) {
-      const writePdfFile = docInfo.data.files?.find((f: any) => f.fileCategory === "write_pdf");
-      if (writePdfFile) {
-        const writePdfName = writePdfFile.fileName || "uploaded_write.pdf";
+      const data = docInfo.data;
+      
+      // 1. Check if version management is enabled and active version has custom PDF source
+      let targetPdfSource = data.versionManagementEnabled && data.activeVersionPdfSource
+        ? data.activeVersionPdfSource
+        : null;
+
+      if (!targetPdfSource) {
+        const writePdfFile = data.files?.find((f: any) => f.fileCategory === "write_pdf");
+        if (writePdfFile) {
+          targetPdfSource = {
+            fileName: writePdfFile.fileName || "uploaded_write.pdf",
+            driveFileId: writePdfFile.driveFileId,
+            fileData: writePdfFile.fileData,
+            fileType: writePdfFile.driveFileId ? "drive" : "data_url",
+          };
+        }
+      }
+
+      if (targetPdfSource) {
+        const writePdfName = targetPdfSource.fileName || "template.pdf";
         let primaryUrl = "";
-        if (writePdfFile.driveFileId) {
-          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${writePdfFile.driveFileId}`;
-        } else if (writePdfFile.fileData) {
-          primaryUrl = writePdfFile.fileData;
+        if (targetPdfSource.driveFileId) {
+          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${targetPdfSource.driveFileId}`;
+        } else if (targetPdfSource.fileData) {
+          primaryUrl = targetPdfSource.fileData;
         }
 
         if (primaryUrl) {

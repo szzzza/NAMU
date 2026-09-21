@@ -510,3 +510,86 @@ export function removeUndefinedDeep<T>(obj: T): T {
   return cleaned as T;
 }
 
+/**
+ * Checks whether a given date (string in any format, Date, Timestamp, or number)
+ * falls within the specified year-month string (e.g. '2026-08' or '2026-09').
+ * Robustly handles:
+ * - 'YYYY-MM-DD'
+ * - 'YYYY. MM. DD.' / 'YYYY.MM.DD' / 'YYYY. M. D.'
+ * - 'YYYY/MM/DD'
+ * - ISO string with timezone '2026-09-16T12:38:30.572Z'
+ * - Date object / Firestore Timestamp / epoch ms
+ */
+export function isDateInMonth(val: any, targetMonthStr: string): boolean {
+  if (!val || !targetMonthStr) return false;
+  const parts = targetMonthStr.trim().split('-');
+  if (parts.length < 2) return false;
+  const tYear = parseInt(parts[0], 10);
+  const tMonth = parseInt(parts[1], 10);
+  if (isNaN(tYear) || isNaN(tMonth)) return false;
+
+  if (typeof val === 'string') {
+    const s = val.trim();
+    if (!s) return false;
+    // Fast path: exact prefix match for YYYY-MM
+    if (s.startsWith(targetMonthStr.trim())) return true;
+
+    // Match YYYY.MM or YYYY-MM or YYYY/MM with flexible separators & spaces
+    const match = s.match(/^(\d{4})[.\-/]\s*(\d{1,2})/);
+    if (match) {
+      const y = parseInt(match[1], 10);
+      const m = parseInt(match[2], 10);
+      return y === tYear && m === tMonth;
+    }
+
+    // Try parsing as standard Date
+    const d = new Date(s);
+    if (!isNaN(d.getTime())) {
+      return d.getFullYear() === tYear && (d.getMonth() + 1) === tMonth;
+    }
+  } else if (val instanceof Date) {
+    if (isNaN(val.getTime())) return false;
+    return val.getFullYear() === tYear && (val.getMonth() + 1) === tMonth;
+  } else if (typeof val?.toDate === 'function') {
+    const d = val.toDate();
+    if (d instanceof Date && !isNaN(d.getTime())) {
+      return d.getFullYear() === tYear && (d.getMonth() + 1) === tMonth;
+    }
+  } else if (typeof val === 'number') {
+    const d = new Date(val);
+    if (!isNaN(d.getTime())) {
+      return d.getFullYear() === tYear && (d.getMonth() + 1) === tMonth;
+    }
+  }
+  return false;
+}
+
+/**
+ * Parses any flexible date string or object into a timestamp number (ms),
+ * or returns 0 if unparseable. Useful for chronological sorting.
+ */
+export function parseDateToTime(val: any): number {
+  if (!val) return 0;
+  if (typeof val === 'number') return val;
+  if (val instanceof Date) return isNaN(val.getTime()) ? 0 : val.getTime();
+  if (typeof val?.toDate === 'function') {
+    const d = val.toDate();
+    return d instanceof Date && !isNaN(d.getTime()) ? d.getTime() : 0;
+  }
+  if (typeof val === 'string') {
+    const s = val.trim();
+    if (!s) return 0;
+    // Check YYYY.MM.DD or YYYY-MM-DD
+    const match = s.match(/^(\d{4})[.\-/]\s*(\d{1,2})[.\-/]\s*(\d{1,2})/);
+    if (match) {
+      const y = parseInt(match[1], 10);
+      const m = parseInt(match[2], 10) - 1;
+      const d = parseInt(match[3], 10);
+      return new Date(y, m, d).getTime();
+    }
+    const d = new Date(s);
+    return isNaN(d.getTime()) ? 0 : d.getTime();
+  }
+  return 0;
+}
+

@@ -4,6 +4,7 @@ import { X, Download, ChevronLeft, FileText, AlertCircle, User, Calendar, MapPin
 import { Task, UserProfile } from '../types';
 import { PDFDocument, rgb } from 'pdf-lib';
 import fontkit from '@pdf-lib/fontkit';
+import { embedKoreanFont } from '../utils/pdfFontLoader';
 import { Buffer } from 'buffer';
 import { Document, Page, pdfjs } from 'react-pdf';
 import DatePicker, { registerLocale } from 'react-datepicker';
@@ -65,7 +66,7 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [pdfSourceType, setPdfSourceType] = useState<'writable_pdf' | 'built_in' | null>(null);
   const [pdfFallbackReason, setPdfFallbackReason] = useState<string | null>(null);
-  const [coordSourceType, setCoordSourceType] = useState<'published' | 'built_in' | null>(null);
+  const [coordSourceType, setCoordSourceType] = useState<'version' | 'published' | 'built_in' | null>(null);
   const [coordVersion, setCoordVersion] = useState<number | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [pdfGenerationError, setPdfGenerationError] = useState<string | null>(null);
@@ -108,13 +109,10 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
     setIsGenerating(true);
     setPdfGenerationError(null);
     try {
-      const [sourceResult, mappingResult, fontRes] = await Promise.all([
+      const [sourceResult, mappingResult] = await Promise.all([
         resolveProductionPdfSource("agency_confirmation"),
         resolveProductionPdfMapping("agency_confirmation"),
-        fetch(`/font/Batang.ttf?v=${Date.now()}`, { cache: 'no-store' })
       ]);
-
-      if (!fontRes.ok) throw new Error(`Font Fetch failed: ${fontRes.status}`);
 
       setPdfSourceType(sourceResult.sourceType);
       setPdfFallbackReason(sourceResult.fallbackReason || null);
@@ -125,8 +123,6 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
         console.warn(`업로드된 작성용 PDF를 불러오지 못해 기본 서식을 사용했습니다.\n사유: ${sourceResult.fallbackReason}`);
       }
 
-      const fontArrayBuffer = await fontRes.arrayBuffer();
-
       let pdfDoc;
       try {
         pdfDoc = await PDFDocument.load(sourceResult.bytes);
@@ -134,8 +130,7 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
         throw new Error('PDF 템플릿 파일의 형식이 올바르지 않습니다.');
       }
       
-      pdfDoc.registerFontkit(fontkit);
-      const customFont = await pdfDoc.embedFont(fontArrayBuffer, { subset: false });
+      const customFont = await embedKoreanFont(pdfDoc);
 
       const pages = pdfDoc.getPages();
       if (pages.length === 0) throw new Error('PDF 템플릿 페이지가 존재하지 않습니다.');

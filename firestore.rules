@@ -261,12 +261,17 @@ service cloud.firestore {
       }
     }
 
-    // Document Templates
+    // Document Templates & Form Versions
     match /document_templates {
       allow list: if isAuthenticated();
       match /{templateId} {
         allow read: if isAuthenticated();
         allow write: if isAdmin() || isManager();
+
+        match /versions/{versionId} {
+          allow read, list: if isAuthenticated();
+          allow write: if isAdmin() || isManager();
+        }
       }
     }
 

@@ -1,0 +1,877 @@
+import { PDFDocument } from "pdf-lib";
+import fontkit from "@pdf-lib/fontkit";
+import { embedKoreanFont } from "../utils/pdfFontLoader";
+import { doc, getDoc, updateDoc } from "firebase/firestore";
+import { db, auth } from "../firebase";
+import { resolveProductionPdfMapping } from "./pdfTemplateMappingService";
+import { resolveProductionPdfSource } from "./productionPdfTemplateService";
+import { renderPdfMappings, RenderPdfStats } from "../utils/renderPdfMappings";
+import { pdfTemplateRegistry, getPdfTemplateRegistryEntry } from "../config/pdfTemplateRegistry";
+import { UserProfile, Customer } from "../types";
+import { ensureJobSeekerFolder, uploadFileToDrive } from "./googleApiService";
+import {
+  addUnifiedFile,
+  saveOrphanUploadToLocalStorage,
+  UnifiedFilePayload,
+  UnifiedFileRecord
+} from "./unifiedFileService";
+
+export interface JobSeekerPdfGenerationOptions {
+  task?: any;
+  customer?: Customer | null;
+  profile?: UserProfile | null;
+  customFieldValues?: Record<string, any>;
+  applicationDate?: Date;
+}
+
+export interface GeneratedJobSeekerPdfResult {
+  pdfBytes: Uint8Array;
+  blob: Blob;
+  objectUrl: string;
+  pageCount: number;
+  fileName: string;
+  templateKey: string;
+  templateTitle: string;
+  activeVersionId?: string;
+  activeVersionNumber?: number;
+  sourceType: string;
+  stats: RenderPdfStats;
+  fieldValues: Record<string, any>;
+}
+
+/**
+ * Fetches the full document for 1 specific Job Seeker without full-collection subscriptions.
+ */
+export async function fetchSingleJobSeekerFullData(seekerId: string): Promise<any | null> {
+  if (!seekerId) return null;
+  try {
+    const seekerDocRef = doc(db, "foreign_job_seekers", seekerId);
+    const seekerSnap = await getDoc(seekerDocRef);
+    if (!seekerSnap.exists()) {
+      return null;
+    }
+    const seekerData: any = { id: seekerSnap.id, ...seekerSnap.data() };
+    
+    // Optionally fetch linked customer if present to ensure no data is missed
+    if (seekerData.customerId) {
+      try {
+        const custDocRef = doc(db, "customers", seekerData.customerId);
+        const custSnap = await getDoc(custDocRef);
+        if (custSnap.exists()) {
+          seekerData._linkedCustomer = { id: custSnap.id, ...custSnap.data() };
+        }
+      } catch (custErr) {
+        console.warn("[JobSeeker PDF] Single customer fetch warning:", custErr);
+      }
+    }
+
+    return seekerData;
+  } catch (err) {
+    console.error(`[JobSeeker PDF] Error fetching single job seeker (${seekerId}):`, err);
+    throw err;
+  }
+}
+
+/**
+ * Helper to format date parts (YYYY, MM, DD).
+ */
+function parseDateParts(dateVal: any): { year: string; month: string; day: string; formatted: string } {
+  if (!dateVal) return { year: "", month: "", day: "", formatted: "" };
+
+  let d: Date | null = null;
+  if (dateVal instanceof Date) {
+    d = dateVal;
+  } else if (typeof dateVal === "string") {
+    const cleaned = dateVal.trim().replace(/\./g, "-").replace(/\//g, "-");
+    const parsed = new Date(cleaned);
+    if (!isNaN(parsed.getTime())) {
+      d = parsed;
+    } else {
+      // Manual regex match for YYYY-MM-DD or YYYYMMDD
+      const m = cleaned.match(/^(\d{4})[-.]?(\d{1,2})[-.]?(\d{1,2})/);
+      if (m) {
+        return {
+          year: m[1],
+          month: m[2].padStart(2, "0"),
+          day: m[3].padStart(2, "0"),
+          formatted: `${m[1]}.${m[2].padStart(2, "0")}.${m[3].padStart(2, "0")}`
+        };
+      }
+    }
+  } else if (typeof dateVal === "object" && typeof dateVal.toDate === "function") {
+    // Firestore Timestamp
+    d = dateVal.toDate();
+  }
+
+  if (d && !isNaN(d.getTime())) {
+    const year = d.getFullYear().toString();
+    const month = (d.getMonth() + 1).toString().padStart(2, "0");
+    const day = d.getDate().toString().padStart(2, "0");
+    return { year, month, day, formatted: `${year}.${month}.${day}` };
+  }
+
+  return { year: "", month: "", day: "", formatted: String(dateVal || "") };
+}
+
+/**
+ * Number to Korean monetary text (e.g. 1500000 -> "일백오십만")
+ */
+function numberToKoreanMonetary(num: number): string {
+  if (!num || isNaN(num) || num <= 0) return "";
+  const units = ["", "만", "억", "조"];
+  const smallUnits = ["", "일", "이", "삼", "사", "오", "육", "칠", "팔", "구"];
+  const posUnits = ["", "십", "백", "천"];
+
+  let result = "";
+  let unitIdx = 0;
+  let temp = Math.floor(num);
+
+  while (temp > 0) {
+    const chunk = temp % 10000;
+    if (chunk > 0) {
+      let chunkStr = "";
+      let cTemp = chunk;
+      for (let i = 0; i < 4; i++) {
+        const digit = cTemp % 10;
+        if (digit > 0) {
+          chunkStr = smallUnits[digit] + posUnits[i] + chunkStr;
+        }
+        cTemp = Math.floor(cTemp / 10);
+      }
+      result = chunkStr + units[unitIdx] + " " + result;
+    }
+    unitIdx++;
+    temp = Math.floor(temp / 10000);
+  }
+
+  return result.trim() + "원정";
+}
+
+/**
+ * Extracts comprehensive fieldValues dictionary from Job Seeker data.
+ */
+export function buildJobSeekerPdfFieldValues(
+  jobSeeker: any,
+  options: JobSeekerPdfGenerationOptions = {}
+): Record<string, any> {
+  const s: any = jobSeeker || {};
+  const c: any = options.customer || s._linkedCustomer || {};
+  const t: any = options.task || {};
+  const p: any = options.profile || {};
+  const appDate = options.applicationDate || new Date();
+
+  const values: Record<string, any> = {};
+
+  // 1. Personal & Name
+  const rawEngName = (s.name || s.englishName || c.name || "").trim();
+  const rawKorName = (s.nameKor || s.koreanName || c.nameKor || "").trim();
+  const foreignerName = rawKorName || rawEngName || "";
+  const delegatorName = rawKorName || rawEngName || "";
+
+  // Split English surname / givenNames
+  let surname = "";
+  let givenNames = "";
+  if (rawEngName) {
+    const parts = rawEngName.split(" ").filter(Boolean);
+    if (parts.length > 1) {
+      surname = parts[0];
+      givenNames = parts.slice(1).join(" ");
+    } else {
+      surname = rawEngName;
+    }
+  }
+
+  values["name"] = rawEngName || rawKorName;
+  values["nameKor"] = rawKorName;
+  values["foreignerName"] = foreignerName;
+  values["delegatorName"] = delegatorName;
+  values["std_delegatorName"] = delegatorName;
+  values["std_delegatorName_bottom"] = delegatorName;
+  values["imm_delegatorName1"] = delegatorName;
+  values["imm_delegatorName2"] = delegatorName;
+  values["imm_delegatorName_bottom"] = delegatorName;
+  values["gapName"] = delegatorName;
+  values["gapName_noRep"] = delegatorName;
+  values["gapName_withRep"] = delegatorName;
+  values["gapName_sign_noRep"] = delegatorName;
+  values["gapName_sign_withRep"] = delegatorName;
+  values["surname"] = surname;
+  values["givenNames"] = givenNames;
+  values["signature_name"] = delegatorName;
+
+  // 2. Registration Number / Alien Reg No
+  const rawReg = (s.registrationNumber || s.alienRegistrationNumber || s.alienRegNo || c.registrationNumber || "").trim();
+  const cleanReg = rawReg.replace(/[^0-9]/g, "");
+  let regFront = "";
+  let regBack = "";
+  let regFormatted = rawReg;
+  if (cleanReg.length >= 6) {
+    regFront = cleanReg.substring(0, 6);
+    regBack = cleanReg.substring(6, 13);
+    regFormatted = regBack ? `${regFront}-${regBack}` : regFront;
+  }
+
+  values["registrationNumber"] = regFormatted;
+  values["alienRegistrationNumber"] = regFormatted;
+  values["foreignerRegistrationNumber"] = regFormatted;
+  values["alienRegNo"] = regFormatted;
+  values["foreignerAlienRegNo"] = regFormatted;
+  values["imm_alienRegNumber"] = regFormatted;
+  values["alienRegNo_1"] = regFront;
+  values["alienRegNo_2"] = regBack;
+
+  // 3. Birth Date
+  const rawBirth = s.birthDate || c.birthDate || (regFront ? `19${regFront.substring(0, 2)}-${regFront.substring(2, 4)}-${regFront.substring(4, 6)}` : "");
+  const birthParsed = parseDateParts(rawBirth);
+  values["birthDate"] = birthParsed.formatted;
+  values["birthYear"] = birthParsed.year;
+  values["birthMonth"] = birthParsed.month;
+  values["birthDay"] = birthParsed.day;
+  values["foreignerBirthDate"] = birthParsed.formatted;
+  values["delegatorBirthDate"] = birthParsed.formatted;
+  values["std_delegatorBirthDate"] = birthParsed.year
+    ? `${birthParsed.year}. ${birthParsed.month || "  "}. ${birthParsed.day || "  "}.`
+    : "";
+
+  // 4. Passport Info
+  const passportNo = (s.passportNumber || s.passportNo || c.passportNumber || "").trim();
+  values["passportNumber"] = passportNo;
+  values["passportNo"] = passportNo;
+  values["foreignerPassportNo"] = passportNo;
+
+  const passIssue = parseDateParts(s.passportIssueDate || c.passportIssueDate);
+  values["passportIssueDate"] = passIssue.formatted;
+  values["passportIssueYear"] = passIssue.year;
+  values["passportIssueMonth"] = passIssue.month;
+  values["passportIssueDay"] = passIssue.day;
+
+  const passExpiry = parseDateParts(s.passportExpiryDate || c.passportExpiryDate);
+  values["passportExpiryDate"] = passExpiry.formatted;
+  values["passportExpiryYear"] = passExpiry.year;
+  values["passportExpiryMonth"] = passExpiry.month;
+  values["passportExpiryDay"] = passExpiry.day;
+
+  // 5. Nationality & Gender
+  const nationality = (s.nationality || c.nationality || "").trim();
+  values["nationality"] = nationality;
+  values["country"] = nationality;
+
+  const rawGender = (s.gender || c.gender || "").toLowerCase();
+  const isMale = rawGender === "male" || rawGender === "남" || rawGender === "남성" || rawGender === "m";
+  const isFemale = rawGender === "female" || rawGender === "여" || rawGender === "여성" || rawGender === "f";
+  values["gender"] = isMale ? "남" : (isFemale ? "여" : "");
+  values["gender_male"] = isMale;
+  values["gender_female"] = isFemale;
+
+  // 6. Contact & Email
+  const contact = (s.contact || s.phone || s.cellPhone || c.contact || "").trim();
+  values["contact"] = contact;
+  values["phone"] = contact;
+  values["foreignerPhone"] = contact;
+  values["delegatorPhone"] = contact;
+  values["std_delegatorPhone"] = contact;
+  values["imm_delegatorPhone"] = contact;
+  values["email"] = (s.email || c.email || "").trim();
+
+  // 7. Address
+  const rawAddr = (s.residence || s.address || c.address || "").trim();
+  const rawDetailAddr = (s.detailedResidence || s.detailAddress || c.detailedAddress || "").trim();
+  const fullAddress = [rawAddr, rawDetailAddr].filter(Boolean).join(" ");
+  values["address"] = fullAddress;
+  values["residence"] = fullAddress;
+  values["detailedResidence"] = rawDetailAddr;
+  values["detailAddress"] = rawDetailAddr;
+  values["postalCode"] = (s.postalCode || s.zipCode || c.zipCode || "").trim();
+  values["delegatorAddress"] = fullAddress;
+  values["imm_delegatorAddress"] = fullAddress;
+  values["gapAddress"] = fullAddress;
+
+  // Split address into multi lines if needed
+  if (fullAddress) {
+    const words = fullAddress.split(" ");
+    let firstLine = "";
+    let secondLine = "";
+    for (const word of words) {
+      if (!secondLine && (firstLine === "" || firstLine.length + 1 + word.length <= 22)) {
+        firstLine += (firstLine ? " " : "") + word;
+      } else {
+        secondLine += (secondLine ? " " : "") + word;
+      }
+    }
+    if (secondLine) {
+      values["std_delegatorAddress_multi"] = [firstLine, secondLine];
+    } else {
+      values["std_delegatorAddress_single"] = firstLine;
+    }
+  }
+
+  // 8. Visa & Stay Status
+  const visaType = (s.visaType || c.visaType || "").trim();
+  values["visaType"] = visaType;
+  values["visaStatus"] = visaType;
+  values["foreignerVisaStatus"] = visaType;
+
+  const stayStart = parseDateParts(s.stayStartDate || c.stayStartDate);
+  values["stayStartDate"] = stayStart.formatted;
+  const stayExpiry = parseDateParts(s.visaExpiryDate || s.stayExpiryDate || c.visaExpiryDate);
+  values["visaExpiryDate"] = stayExpiry.formatted;
+  values["stayExpiryDate"] = stayExpiry.formatted;
+  values["periodOfStay"] = s.periodOfStay || c.periodOfStay || "";
+
+  // 9. Workplace / Employer
+  const workplace = (s.currentWorkplace || s.workplace || c.workplace || "").trim();
+  values["workplace"] = workplace;
+  values["currentWorkplace"] = workplace;
+  values["companyName"] = workplace;
+  values["businessNumber"] = s.businessNumber || c.businessNumber || "";
+  values["workplaceAddress"] = s.workplaceAddress || "";
+  values["workplaceContact"] = s.workplaceContact || "";
+  values["salary"] = s.salary || "";
+
+  // 10. Administrative Agent / Office (수임인/대리인)
+  const agentName = (p.agentName || p.representativeName || p.name || "행정사").trim();
+  const officeName = (p.officeName || p.companyName || "").trim();
+  const agentPhone = (p.officePhone || p.phone || p.contact || "").trim();
+  const agentAddress = (p.officeAddress || p.address || "").trim();
+  const agentLicenseNo = (p.licenseNumber || p.agentRegistrationNumber || "").trim();
+
+  values["delegateeName"] = agentName;
+  values["agentName"] = agentName;
+  values["std_delegateeName"] = agentName;
+  values["imm_delegateeName1"] = agentName;
+  values["imm_delegateeName2"] = agentName;
+  values["eulName"] = agentName;
+  values["eulRepresentative"] = agentName;
+  values["eulName_withRep"] = agentName;
+  values["eulName_sign_withRep"] = agentName;
+  values["eulRepresentative_sign"] = agentName;
+  values["eulAddress"] = agentAddress;
+  values["delegateePhone"] = agentPhone;
+  values["agentPhone"] = agentPhone;
+  values["std_delegateePhone"] = agentPhone;
+  values["imm_delegateePhone"] = agentPhone;
+  values["delegateeAddress"] = agentAddress;
+  values["agentAddress"] = agentAddress;
+  values["std_delegateeAddress_single"] = agentAddress;
+  values["imm_delegateeAddress"] = agentAddress;
+  values["officeName"] = officeName;
+  values["licenseNumber"] = agentLicenseNo;
+  values["relationToDelegator"] = "행정사(대행자)";
+  values["std_relationToDelegator"] = "행정사(대행자)";
+  values["imm_relationToDelegator"] = "행정사(대행자)";
+
+  const agentBirth = parseDateParts(p.birthDate);
+  values["delegateeBirthDate"] = agentBirth.formatted;
+  values["delegateeBirthYear"] = agentBirth.year;
+  values["delegateeBirthMonth"] = agentBirth.month;
+  values["delegateeBirthDay"] = agentBirth.day;
+  values["std_delegateeBirthDate"] = agentBirth.year
+    ? `${agentBirth.year}. ${agentBirth.month || "  "}. ${agentBirth.day || "  "}.`
+    : "";
+
+  // 11. Application / Contract Date
+  const dateParts = parseDateParts(appDate);
+  values["appDate"] = dateParts.formatted;
+  values["applicationDate"] = dateParts.formatted;
+  values["warrantDate"] = dateParts.formatted;
+  values["contractDate"] = dateParts.formatted;
+  values["fillDate"] = dateParts.formatted;
+  values["warrantYear"] = dateParts.year;
+  values["std_warrantYear"] = dateParts.year;
+  values["imm_warrantYear"] = dateParts.year;
+  values["contractYear"] = dateParts.year;
+  values["applicationYear"] = dateParts.year;
+  values["pDate_year"] = dateParts.year;
+  values["bDate_year"] = dateParts.year;
+
+  values["warrantMonth"] = dateParts.month;
+  values["std_warrantMonth"] = dateParts.month;
+  values["imm_warrantMonth"] = dateParts.month;
+  values["contractMonth"] = dateParts.month;
+  values["applicationMonth"] = dateParts.month;
+  values["pDate_month"] = dateParts.month;
+  values["bDate_month"] = dateParts.month;
+
+  values["warrantDay"] = dateParts.day;
+  values["std_warrantDay"] = dateParts.day;
+  values["imm_warrantDay"] = dateParts.day;
+  values["contractDay"] = dateParts.day;
+  values["applicationDay"] = dateParts.day;
+  values["pDate_day"] = dateParts.day;
+  values["bDate_day"] = dateParts.day;
+
+  // 12. Tasks / Application Matters
+  const taskTitle = (t.taskContent || t.title || s.desiredVisaType || visaType || "출입국 민원 대행").trim();
+  values["tasksStr"] = taskTitle;
+  values["std_delegatedMatters"] = [
+    { index: "1.", title: `${taskTitle} 및 관련 서류 작성·제출`, note: "" },
+    { index: "2.", title: "출입국·외국인청 접수 및 결과 수령", note: "" }
+  ];
+  values["imm_immigrationMatters"] = [
+    `[ V ] ${taskTitle}`,
+    `[ V ] 외국인등록 및 체류관리 제반 업무`
+  ];
+
+  // 13. Fees & Contracts
+  const totalFeeNum = Number(t.totalFee || s.totalFee || t.fee || 0);
+  if (totalFeeNum > 0) {
+    const formattedFee = totalFeeNum.toLocaleString();
+    const korFee = numberToKoreanMonetary(totalFeeNum);
+    values["amountStr"] = `일금 ${korFee} (₩${formattedFee})`;
+    values["totalFee"] = `₩${formattedFee}`;
+  } else {
+    values["amountStr"] = "";
+    values["totalFee"] = "";
+  }
+  values["article1"] = `${taskTitle} 업무 대행`;
+  values["article14"] = "특약사항: 상호 협의에 따라 업무를 성실히 수행함.";
+  values["payDateStr"] = dateParts.formatted;
+
+  // 14. Residence Provider defaults
+  values["relationshipText"] = "고용주 및 숙소제공자";
+  values["ownershipType_self"] = true;
+  values["housingType_house"] = true;
+
+  // 15. Job Seeker Checklist & Registration specific computed values
+  values["fillDate"] = s.fillDate || values["appDate"] || "";
+  values["managementNo"] = s.managementNo || s.taskNumber || t.taskNumber || "";
+  values["height"] = s.height ? `${s.height}` : "";
+  values["weight"] = s.weight ? `${s.weight}` : "";
+  values["desiredVisaType"] = s.desiredVisaType || "";
+
+  // Marital Status
+  const marital = (s.maritalStatus || "").trim();
+  values["maritalStatus"] = marital;
+  values["maritalStatus_single"] = marital === "single" || marital === "미혼";
+  values["maritalStatus_married"] = marital === "married" || marital === "기혼" || marital === "결혼";
+
+  // Education
+  const edu = (s.educationLevel || "").trim();
+  values["educationLevel"] = edu;
+  values["educationLevel_high"] = edu === "high" || edu === "고졸" || edu === "고등학교 졸업";
+  values["educationLevel_bachelor"] = edu === "bachelor" || edu === "학사" || edu === "대학교 졸업";
+  values["educationLevel_master"] = edu === "master" || edu === "석사" || edu === "대학원 석사";
+  values["educationLevel_doctor"] = edu === "doctor" || edu === "박사" || edu === "대학원 박사";
+  values["schoolName"] = s.schoolName || "";
+  values["residencePeriod"] = s.residencePeriod || "";
+  values["jobSeekExpiryDate"] = s.jobSeekExpiryDate || s.jobSeekingExpiryDate || "";
+
+  // Driver License
+  const rawLicense = s.hasDriverLicense;
+  const hasLic = rawLicense === "yes" || rawLicense === "유" || rawLicense === true;
+  const noLic = rawLicense === "no" || rawLicense === "무" || rawLicense === false;
+  values["hasDriverLicense"] = hasLic ? "유" : (noLic ? "무" : (typeof rawLicense === "string" ? rawLicense : ""));
+  values["hasDriverLicense_yes"] = hasLic;
+  values["hasDriverLicense_no"] = noLic;
+  values["certifications"] = s.certifications || "";
+
+  // Language Levels
+  values["topikLevel"] = s.topikLevel || "";
+  values["kiipLevel"] = s.kiipLevel || "";
+  const korEval = (s.koreanEvaluation || "").trim();
+  values["koreanEvaluation"] = korEval;
+  values["koreanEvaluation_high"] = korEval === "high" || korEval === "상" || korEval === "상 (능숙)";
+  values["koreanEvaluation_mid"] = korEval === "mid" || korEval === "중" || korEval === "중 (보통)";
+  values["koreanEvaluation_low"] = korEval === "low" || korEval === "하" || korEval === "하 (기초)";
+
+  // Current Workplace Details
+  values["currentManager"] = s.currentManager || "";
+  values["currentJobDescription"] = s.currentJobDescription || "";
+  values["currentWorkplaceContact"] = s.currentWorkplaceContact || "";
+  values["workPeriod"] = s.workPeriod || "";
+  values["currentSalary"] = s.currentSalary || "";
+  values["currentWorkplaceAddress"] = s.currentWorkplaceAddress || "";
+  values["currentWorkplaceDetailAddress"] = s.currentWorkplaceDetailAddress || "";
+  values["reasonForLeaving"] = s.reasonForLeaving || "";
+
+  // Previous Workplace 2 Details
+  const pw2 = Array.isArray(s.prevWorkplaces) && s.prevWorkplaces.length > 0 ? s.prevWorkplaces[0] : null;
+  values["prevCompany2_name"] = pw2?.companyName || s.prevWorkplace2Company || "";
+  values["prevCompany2_ceo"] = pw2?.ceo || s.prevWorkplace2Ceo || "";
+  values["prevCompany2_job"] = pw2?.job || s.prevWorkplace2Job || "";
+  values["prevCompany2_phone"] = pw2?.phone || s.prevWorkplace2Contact || "";
+  values["prevCompany2_period"] = pw2?.period || s.prevWorkplace2Period || "";
+  values["prevCompany2_wage"] = pw2?.salary || s.prevWorkplace2Salary || "";
+  values["prevCompany2_location"] = pw2?.address || s.prevWorkplace2Address || "";
+  values["prevCompany2_detailAddress"] = pw2?.detailAddress || s.prevWorkplace2DetailAddress || "";
+  values["prevCompany2_reason"] = pw2?.reasonForLeaving || s.prevWorkplace2ReasonForLeaving || "";
+
+  // Desired Conditions
+  values["desiredJobNotes"] = s.desiredJobNotes || "";
+  values["desiredLocation"] = s.desiredLocation || "";
+  values["availableStartDate"] = s.availableStartDate || "";
+  values["desiredSalary"] = s.desiredSalary || "";
+  values["desiredBonus"] = s.desiredBonus || "";
+  values["desiredWorkDaysPerWeek"] = s.desiredWorkDaysPerWeek || "";
+
+  const dnShift = (s.dayNightShift || "").trim();
+  values["dayNightShift"] = dnShift;
+  values["dayNightShift_day"] = dnShift === "day" || dnShift === "주간";
+  values["dayNightShift_night"] = dnShift === "night" || dnShift === "야간";
+  values["dayNightShift_none"] = dnShift === "none" || dnShift === "무관" || dnShift === "관계없음";
+
+  const shiftPoss = s.shiftWorkPossible;
+  const isShiftY = shiftPoss === "possible" || shiftPoss === "Y" || shiftPoss === "가능" || shiftPoss === true;
+  const isShiftN = shiftPoss === "impossible" || shiftPoss === "N" || shiftPoss === "불가" || shiftPoss === false;
+  values["shiftWorkPossible"] = isShiftY ? "가능" : (isShiftN ? "불가" : (typeof shiftPoss === "string" ? shiftPoss : ""));
+  values["shiftWorkPossible_y"] = isShiftY;
+  values["shiftWorkPossible_n"] = isShiftN;
+
+  const meals = Array.isArray(s.mealsProvided) ? s.mealsProvided.join(", ") : (s.mealsProvided || "");
+  values["mealsProvided"] = meals;
+  values["mealsProvided_breakfast"] = meals.includes("조식");
+  values["mealsProvided_lunch"] = meals.includes("중식");
+  values["mealsProvided_dinner"] = meals.includes("석식");
+
+  const dorm = s.dormitoryProvided;
+  const isDormY = dorm === "yes" || dorm === "유" || dorm === "희망" || dorm === true;
+  const isDormN = dorm === "no" || dorm === "무" || dorm === "불필요" || dorm === false;
+  values["dormitoryProvided"] = isDormY ? "유" : (isDormN ? "무" : (typeof dorm === "string" ? dorm : ""));
+  values["dormitoryProvided_yes"] = isDormY;
+  values["dormitoryProvided_no"] = isDormN;
+  values["holidays"] = s.holidays || "";
+
+  // Consultation
+  values["consultationDate"] = s.consultationDate || "";
+  values["consultant"] = s.consultant || "";
+  values["notes"] = s.notes || "";
+
+  // 16. Merge all raw seeker properties so custom fields match
+  Object.keys(s).forEach((key) => {
+    if (values[key] === undefined && s[key] !== undefined && s[key] !== null) {
+      values[key] = s[key];
+    }
+  });
+
+  // 17. Merge custom field overrides if provided
+  if (options.customFieldValues) {
+    Object.keys(options.customFieldValues).forEach((key) => {
+      values[key] = options.customFieldValues![key];
+    });
+  }
+
+  return values;
+}
+
+/**
+ * Generates filled PDF in-browser using active version of mapping & source.
+ * Strictly avoids falling back to unrelated templates if source loading fails.
+ */
+export async function generateJobSeekerFilledPdf(
+  templateKey: string,
+  jobSeeker: any,
+  options: JobSeekerPdfGenerationOptions = {}
+): Promise<GeneratedJobSeekerPdfResult> {
+  if (!templateKey) {
+    throw new Error("서식 키(templateKey)가 지정되지 않았습니다.");
+  }
+
+  const registryEntry = getPdfTemplateRegistryEntry(templateKey);
+  const templateTitle = registryEntry?.titleKo || templateKey;
+
+  // 1. Resolve Active Production PDF Mapping
+  const resolvedMapping = await resolveProductionPdfMapping(templateKey);
+  const mappingFields = resolvedMapping?.mapping?.fields || [];
+  if (!resolvedMapping || !resolvedMapping.mapping || mappingFields.length === 0) {
+    throw new Error(`서식 '${templateTitle}'에 대한 좌표 매핑 데이터가 존재하지 않거나 유효하지 않습니다.`);
+  }
+
+  // 2. Resolve Active Production PDF Source (Byte buffer)
+  const sourceResult = await resolveProductionPdfSource(templateKey);
+  if (!sourceResult || !sourceResult.bytes || sourceResult.bytes.length === 0) {
+    throw new Error(`서식 '${templateTitle}'의 PDF 원본 파일을 불러올 수 없습니다.`);
+  }
+
+  // 3. Load PDF in pdf-lib
+  let pdfDoc: PDFDocument;
+  try {
+    pdfDoc = await PDFDocument.load(sourceResult.bytes);
+  } catch (loadErr: any) {
+    throw new Error(`PDF 원본 파일 형식이 올바르지 않습니다: ${loadErr?.message || loadErr}`);
+  }
+
+  // 4. Register fontkit & embed Korean font
+  const customFont = await embedKoreanFont(pdfDoc);
+
+  // 5. Build field values from Job Seeker
+  const fieldValues = buildJobSeekerPdfFieldValues(jobSeeker, options);
+
+  // 6. Draw mappings onto PDF pages
+  const pages = pdfDoc.getPages();
+  const stats = renderPdfMappings(pages, mappingFields, fieldValues, customFont);
+
+  // 7. Save PDF and generate Blob
+  const savedBytes = await pdfDoc.save();
+  const blob = new Blob([savedBytes.buffer.slice(savedBytes.byteOffset, savedBytes.byteOffset + savedBytes.byteLength) as ArrayBuffer], {
+    type: "application/pdf"
+  });
+  const objectUrl = URL.createObjectURL(blob);
+
+  // Determine file name
+  const seekerName = (jobSeeker.nameKor || jobSeeker.name || "구직자").replace(/[^a-zA-Z0-9가-힣_]/g, "");
+  const cleanTemplateTitle = templateTitle.replace(/[^a-zA-Z0-9가-힣_]/g, "");
+  const todayStr = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+  const fileName = `${seekerName}_${cleanTemplateTitle}_${todayStr}.pdf`;
+
+  return {
+    pdfBytes: savedBytes,
+    blob,
+    objectUrl,
+    pageCount: pages.length,
+    fileName,
+    templateKey,
+    templateTitle,
+    activeVersionId: resolvedMapping.activeVersionId,
+    activeVersionNumber: resolvedMapping.activeVersionNumber,
+    sourceType: sourceResult.sourceType,
+    stats,
+    fieldValues
+  };
+}
+
+export interface SaveJobSeekerPdfToDriveParams {
+  jobSeeker: any;
+  generatedResult: GeneratedJobSeekerPdfResult;
+  customer?: any;
+  task?: any;
+  updaterProfile?: { uid: string; displayName: string };
+  onProgress?: (progressText: string, percent?: number) => void;
+  // In case user wants to retry with existing drive upload if firestore write failed
+  existingUpload?: {
+    driveFileId: string;
+    webViewLink: string;
+    driveFolderId: string;
+  };
+}
+
+export interface SaveJobSeekerPdfToDriveResult {
+  success: boolean;
+  driveFileId: string;
+  webViewLink: string;
+  driveFolderId: string;
+  taskFileRecord?: UnifiedFileRecord;
+  reusedDriveUpload?: boolean;
+  error?: string;
+  stage?: 'FOLDER_PREPARE' | 'DRIVE_UPLOAD' | 'METADATA_SAVE';
+  pendingUpload?: {
+    driveFileId: string;
+    webViewLink: string;
+    driveFolderId: string;
+  };
+}
+
+/**
+ * Saves a generated PDF to the job seeker's Google Drive folder and records it in unified task_files.
+ * - Reuses existing folder information without unnecessary re-queries.
+ * - If metadata recording fails after Drive upload, keeps track of the uploaded Drive file ID so retry will NOT duplicate upload.
+ * - Preserves all existing files (OCR originals, etc.) and does not replace or delete them.
+ */
+export async function saveJobSeekerPdfToDrive(
+  params: SaveJobSeekerPdfToDriveParams
+): Promise<SaveJobSeekerPdfToDriveResult> {
+  const {
+    jobSeeker,
+    generatedResult,
+    customer,
+    task,
+    updaterProfile,
+    onProgress,
+    existingUpload
+  } = params;
+
+  if (!jobSeeker) {
+    throw new Error("구직자 정보가 유효하지 않습니다.");
+  }
+  if (!generatedResult || !generatedResult.blob) {
+    throw new Error("저장할 PDF 데이터가 생성되지 않았습니다.");
+  }
+
+  // 1. Resolve / Ensure Job Seeker Drive Folder (reuse existing if already known)
+  let targetFolderId = existingUpload?.driveFolderId || jobSeeker.driveFolderId || "";
+
+  if (!targetFolderId) {
+    if (onProgress) onProgress("구글 드라이브 구직자 폴더 확인 중...", 10);
+    try {
+      const customerId = jobSeeker.customerId || customer?.id || "고객";
+      const managementNo = jobSeeker.managementNo || task?.managementNo || jobSeeker.id || "TEMP";
+      const folderRes = await ensureJobSeekerFolder(
+        customerId,
+        managementNo,
+        {
+          name: jobSeeker.name || "",
+          nameKor: jobSeeker.nameKor || "",
+          contact: jobSeeker.contact || "",
+        }
+      );
+
+      if (folderRes && folderRes.driveFolderId) {
+        targetFolderId = folderRes.driveFolderId;
+        // Update job seeker in Firestore if it exists so subsequent operations reuse it
+        if (jobSeeker.id) {
+          try {
+            await updateDoc(doc(db, "foreign_job_seekers", jobSeeker.id), {
+              driveFolderId: folderRes.driveFolderId,
+              driveFolderName: folderRes.driveFolderName,
+              driveFolderWebViewLink: folderRes.driveFolderWebViewLink,
+            });
+            jobSeeker.driveFolderId = folderRes.driveFolderId;
+            jobSeeker.driveFolderName = folderRes.driveFolderName;
+            jobSeeker.driveFolderWebViewLink = folderRes.driveFolderWebViewLink;
+          } catch (updateErr) {
+            console.warn("[JobSeeker PDF Drive] Failed to update seeker folder fields:", updateErr);
+          }
+        }
+      } else {
+        throw new Error("구직자 폴더 ID를 획득하지 못했습니다.");
+      }
+    } catch (folderErr: any) {
+      console.error("[JobSeeker PDF Drive] Folder resolution failed:", folderErr);
+      return {
+        success: false,
+        driveFileId: "",
+        webViewLink: "",
+        driveFolderId: "",
+        stage: "FOLDER_PREPARE",
+        error: folderErr?.message || "구글 드라이브 구직자 폴더 준비 실패"
+      };
+    }
+  }
+
+  // 2. Upload PDF file to Drive (or reuse existing upload on retry to prevent duplicate upload)
+  let driveFileId = existingUpload?.driveFileId || "";
+  let webViewLink = existingUpload?.webViewLink || "";
+  let reusedDriveUpload = false;
+
+  if (driveFileId) {
+    reusedDriveUpload = true;
+    if (onProgress) onProgress("기존 드라이브 업로드 파일 재사용 중...", 60);
+  } else {
+    if (onProgress) onProgress("구글 드라이브에 PDF 업로드 중...", 30);
+    try {
+      const file = new File([generatedResult.blob], generatedResult.fileName, {
+        type: "application/pdf"
+      });
+
+      const registryEntry = getPdfTemplateRegistryEntry(generatedResult.templateKey);
+      let category = "신청서";
+      if (registryEntry?.category === "위임/대행") {
+        category = "위임장";
+      } else if (registryEntry?.category === "계약/기타") {
+        category = "계약서";
+      }
+
+      const userName = jobSeeker.nameKor || jobSeeker.name || "구직자";
+
+      const uploadRes = await uploadFileToDrive(
+        file,
+        category,
+        userName,
+        (percent) => {
+          if (onProgress) onProgress(`드라이브 업로드 중... ${percent}%`, percent);
+        },
+        undefined,
+        undefined,
+        targetFolderId
+      );
+
+      driveFileId = uploadRes.id;
+      webViewLink = uploadRes.webViewLink || "";
+    } catch (uploadErr: any) {
+      console.error("[JobSeeker PDF Drive] File upload failed:", uploadErr);
+      return {
+        success: false,
+        driveFileId: "",
+        webViewLink: "",
+        driveFolderId: targetFolderId,
+        stage: "DRIVE_UPLOAD",
+        error: uploadErr?.message || "구글 드라이브 파일 업로드에 실패했습니다."
+      };
+    }
+  }
+
+  // 3. Save Unified File record with templateId & versionId in Firestore task_files
+  if (onProgress) onProgress("통합 파일 관리 및 메타데이터 저장 중...", 85);
+
+  const profile = updaterProfile || {
+    uid: auth.currentUser?.uid || "system",
+    displayName: auth.currentUser?.displayName || "담당자"
+  };
+
+  const versionId =
+    generatedResult.activeVersionId ||
+    (generatedResult.activeVersionNumber ? `v${generatedResult.activeVersionNumber}` : "v1");
+
+  const registryEntry = getPdfTemplateRegistryEntry(generatedResult.templateKey);
+  let fileCategory = "신청서";
+  if (registryEntry?.category === "위임/대행") {
+    fileCategory = "위임장";
+  } else if (registryEntry?.category === "계약/기타") {
+    fileCategory = "계약서";
+  }
+
+  const payload: UnifiedFilePayload = {
+    name: generatedResult.fileName,
+    size: generatedResult.blob.size,
+    type: "application/pdf",
+    data: webViewLink,
+    driveFileId: driveFileId,
+    driveFolderId: targetFolderId,
+    webViewLink: webViewLink,
+    category: fileCategory,
+    customerId: jobSeeker.customerId || customer?.id || "",
+    jobSeekerId: jobSeeker.id || "",
+    taskId: jobSeeker.taskId || task?.id || "",
+    managementNo: jobSeeker.managementNo || task?.managementNo || "",
+    fileScope: "JOB_SEEKER",
+    scopeKey: jobSeeker.id ? `JOB_SEEKER:${jobSeeker.id}` : undefined,
+    templateId: generatedResult.templateKey,
+    versionId: versionId,
+    templateTitle: generatedResult.templateTitle,
+    activeVersionNumber: generatedResult.activeVersionNumber,
+    metadata: {
+      templateId: generatedResult.templateKey,
+      versionId: versionId,
+      activeVersionNumber: generatedResult.activeVersionNumber,
+      templateTitle: generatedResult.templateTitle,
+      sourceType: generatedResult.sourceType,
+      pageCount: generatedResult.pageCount,
+      generatedAt: new Date().toISOString(),
+      source: "PDF_AUTO_FILL",
+      reusedDriveUpload
+    },
+    syncStatus: "SYNCED",
+    uploadedAt: new Date().toISOString()
+  };
+
+  try {
+    const taskFileRecord = await addUnifiedFile(payload, profile);
+    if (onProgress) onProgress("드라이브 및 메타데이터 저장 완료", 100);
+
+    return {
+      success: true,
+      driveFileId,
+      webViewLink,
+      driveFolderId: targetFolderId,
+      taskFileRecord,
+      reusedDriveUpload
+    };
+  } catch (firestoreErr: any) {
+    console.error("[JobSeeker PDF Drive] Metadata save failed after upload:", firestoreErr);
+    // Track orphan for retry so that retry will NOT re-upload to Google Drive
+    saveOrphanUploadToLocalStorage(payload, profile);
+
+    return {
+      success: false,
+      driveFileId,
+      webViewLink,
+      driveFolderId: targetFolderId,
+      stage: "METADATA_SAVE",
+      error: `드라이브 업로드는 완료되었으나 메타데이터 저장에 실패했습니다 (${firestoreErr?.message || firestoreErr}). 재시도 시 중복 업로드 없이 즉시 재등록됩니다.`,
+      pendingUpload: {
+        driveFileId,
+        webViewLink,
+        driveFolderId: targetFolderId
+      }
+    };
+  }
+}

@@ -136,7 +136,7 @@ import Toast from "./Toast";
 import SearchableSelect from "./SearchableSelect";
 import RequirementGroupSelect from "./RequirementGroupSelect";
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
-import PdfCoordinateEditorModal from "./admin/PdfCoordinateEditorModal";
+const PdfCoordinateEditorModal = React.lazy(() => import("./admin/PdfCoordinateEditorModal"));
 import { Sliders } from "lucide-react";
 
 const VISA_TASK_CONTENTS = [
@@ -902,14 +902,36 @@ const SortableTemplateItem = ({
       (template.fileName && entry.pdfPath.toLowerCase().endsWith("/" + template.fileName.toLowerCase().trim()))
   );
 
-  const isSupportedTemplate = registryEntry && [
-    "warrant_general",
-    "warrant_immigration",
-    "agency_confirmation",
-    "delegation_contract",
-    "residence_provider",
-    "integrated_application",
-  ].includes(registryEntry.templateKey);
+  const effectiveKey = template.templateKey || registryEntry?.templateKey || template.id;
+  const pdfFile = template.files?.find((f: any) => f.fileCategory === "write_pdf" || f.fileCategory === "pdf");
+  const pdfPath = registryEntry?.pdfPath || template.fileName || `${effectiveKey}.pdf`;
+
+  const handleOpenCoords = (e: React.MouseEvent) => {
+    e.stopPropagation();
+    e.preventDefault();
+    onOpenCoordinateEditor({
+      templateKey: effectiveKey,
+      displayName: template.name || registryEntry?.displayName || "서식",
+      templateName: template.name || registryEntry?.displayName || "서식",
+      category: template.category || registryEntry?.category || "출입국(VISA)",
+      pdfPath: pdfPath,
+      pageCount: registryEntry?.pageCount || 1,
+      fields: registryEntry?.mapping?.fields || [],
+      mapping: registryEntry?.mapping || {
+        templateKey: effectiveKey,
+        templateName: template.name || "서식",
+        version: "v1.0",
+        fields: [],
+      },
+      files: template.files || [],
+      id: template.id,
+      templateId: template.id,
+      fileName: pdfFile?.fileName || template.fileName,
+      fileData: pdfFile?.fileData || template.fileData,
+      driveFileId: pdfFile?.driveFileId || template.driveFileId,
+      driveFolderId: pdfFile?.driveFolderId || template.driveFolderId,
+    });
+  };
 
   return (
     <div
@@ -937,30 +959,21 @@ const SortableTemplateItem = ({
               e.preventDefault();
               handleOpenTemplateModal(template);
             }}
-            className="w-10 h-10 flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-600 transition-all duration-150"
+            className="w-9 h-9 flex items-center justify-center text-neutral-400 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-all duration-150"
             title="서식 수정"
             aria-label="서식 수정"
           >
             <Edit2 size={16} />
           </button>
 
-          {isSupportedTemplate && (
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                e.preventDefault();
-                onOpenCoordinateEditor({
-                  ...registryEntry,
-                  files: template.files || [],
-                });
-              }}
-              className="w-10 h-10 flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-600 transition-all duration-150"
-              title="좌표 편집"
-              aria-label="좌표 편집"
-            >
-              <Sliders size={16} />
-            </button>
-          )}
+          <button
+            onClick={handleOpenCoords}
+            className="w-9 h-9 flex items-center justify-center text-neutral-400 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-all duration-150"
+            title="좌표 편집"
+            aria-label="좌표 편집"
+          >
+            <Sliders size={16} />
+          </button>
 
           <button
             onClick={(e) => {
@@ -968,7 +981,7 @@ const SortableTemplateItem = ({
               e.preventDefault();
               setDeleteTemplateConfirmId(template.id);
             }}
-            className="w-10 h-10 flex items-center justify-center opacity-0 group-hover:opacity-100 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-600 transition-all duration-150"
+            className="w-9 h-9 flex items-center justify-center text-neutral-400 hover:text-red-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-all duration-150"
             title="서식 삭제"
             aria-label="서식 삭제"
           >
@@ -1002,16 +1015,27 @@ const SortableTemplateItem = ({
             )}
           </div>
         </div>
-        {isSupportedTemplate && (
-          <div className="flex justify-between items-center mt-0.5">
-            <span>작성용 PDF:</span>
-            {template.files?.some((f: any) => f.fileCategory === "write_pdf") ? (
-              <span className="text-emerald-600 dark:text-emerald-400 font-semibold">있음</span>
-            ) : (
-              <span className="text-neutral-400 dark:text-neutral-500">없음</span>
-            )}
-          </div>
-        )}
+        <div className="flex justify-between items-center mt-0.5">
+          <span>작성용 PDF:</span>
+          {template.files?.some((f: any) => f.fileCategory === "write_pdf") ? (
+            <span className="text-emerald-600 dark:text-emerald-400 font-semibold">있음</span>
+          ) : (
+            <span className="text-neutral-400 dark:text-neutral-500">기본/일반 PDF</span>
+          )}
+        </div>
+      </div>
+
+      {/* Always Visible Coordinate & Field Binding Button */}
+      <div className="mb-3 relative z-10 w-full">
+        <button
+          type="button"
+          onClick={handleOpenCoords}
+          className="w-full flex items-center justify-center gap-2 py-2 px-3.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 text-xs font-bold rounded-xl border border-blue-200/80 dark:border-blue-800 transition-all shadow-xs cursor-pointer"
+          title="서식 필드 연동 및 PDF 좌표 설정"
+        >
+          <Sliders size={14} className="shrink-0" />
+          <span>필드 연동 / 좌표 설정</span>
+        </button>
       </div>
 
       <div className="mt-auto relative z-10 flex flex-col gap-2 w-full">
@@ -12656,11 +12680,13 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       </AnimatePresence>
 
       {editorTemplateEntry && (
-        <PdfCoordinateEditorModal
-          isOpen={!!editorTemplateEntry}
-          onClose={() => setEditorTemplateEntry(null)}
-          entry={editorTemplateEntry}
-        />
+        <React.Suspense fallback={null}>
+          <PdfCoordinateEditorModal
+            isOpen={!!editorTemplateEntry}
+            onClose={() => setEditorTemplateEntry(null)}
+            entry={editorTemplateEntry}
+          />
+        </React.Suspense>
       )}
 
       {/* 요건 및 제출서류 전용 Excel 가져오기 모달 */}

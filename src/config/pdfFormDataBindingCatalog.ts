@@ -210,6 +210,109 @@ const integratedApplicationKeys = [
   ...integratedApplicationKeysBase.slice(10)
 ];
 
+// 7. Static keys used in Job Seeker Checklist (job_seeker_checklist)
+const jobSeekerChecklistKeys = [
+  // 상단 관리 및 신체조건
+  "fillDate",
+  "managementNo",
+  "height",
+  "weight",
+  
+  // 기본 인적사항
+  "name",
+  "nameKor",
+  "fullName",
+  "customerName",
+  "gender_male",
+  "gender_female",
+  "birthDate",
+  "birthYear",
+  "birthMonth",
+  "birthDay",
+  "registrationNumber",
+  "alienRegNo_1",
+  "alienRegNo_2",
+  "contact",
+  "nationality",
+  "maritalStatus",
+  "maritalStatus_single",
+  "maritalStatus_married",
+  "visaType",
+  "desiredVisaType",
+  "educationLevel",
+  "educationLevel_high",
+  "educationLevel_bachelor",
+  "educationLevel_master",
+  "educationLevel_doctor",
+  "schoolName",
+  "residencePeriod",
+  "visaExpiryDate",
+  "jobSeekExpiryDate",
+  "hasDriverLicense",
+  "hasDriverLicense_yes",
+  "hasDriverLicense_no",
+  "certifications",
+  "topikLevel",
+  "kiipLevel",
+  "koreanEvaluation",
+  "koreanEvaluation_high",
+  "koreanEvaluation_mid",
+  "koreanEvaluation_low",
+  "address",
+  "detailedResidence",
+  "postalCode",
+
+  // 직전 근무처
+  "currentWorkplace",
+  "currentManager",
+  "currentJobDescription",
+  "currentWorkplaceContact",
+  "workPeriod",
+  "currentSalary",
+  "currentWorkplaceAddress",
+  "currentWorkplaceDetailAddress",
+  "reasonForLeaving",
+
+  // 이전 근무처
+  "prevCompany2_name",
+  "prevCompany2_ceo",
+  "prevCompany2_job",
+  "prevCompany2_phone",
+  "prevCompany2_period",
+  "prevCompany2_wage",
+  "prevCompany2_location",
+  "prevCompany2_detailAddress",
+  "prevCompany2_reason",
+
+  // 근무처 희망조건
+  "desiredJobNotes",
+  "desiredLocation",
+  "availableStartDate",
+  "desiredSalary",
+  "desiredBonus",
+  "desiredWorkDaysPerWeek",
+  "dayNightShift",
+  "dayNightShift_day",
+  "dayNightShift_night",
+  "dayNightShift_none",
+  "shiftWorkPossible",
+  "shiftWorkPossible_y",
+  "shiftWorkPossible_n",
+  "mealsProvided",
+  "mealsProvided_breakfast",
+  "mealsProvided_lunch",
+  "mealsProvided_dinner",
+  "dormitoryProvided",
+  "dormitoryProvided_yes",
+  "dormitoryProvided_no",
+  "holidays",
+
+  // 특이사항 및 상담
+  "consultationDate",
+  "consultant",
+  "notes",
+];
+
 // Specific metadata overrides for fields that need custom labels or missing ones
 const customMetadataOverrides: Record<string, Partial<PdfFormDataBindingDefinition>> = {
   homeCountryAddress_fallback: {
@@ -228,7 +331,8 @@ const templateKeysMap: Record<string, string[]> = {
   agency_confirmation: agencyConfirmationKeys,
   delegation_contract: delegationContractKeys,
   residence_provider: residenceProviderKeys,
-  integrated_application: integratedApplicationKeys
+  integrated_application: integratedApplicationKeys,
+  job_seeker_checklist: jobSeekerChecklistKeys,
 };
 
 // Helper to resolve type classification for a binding key
@@ -256,7 +360,15 @@ function getBindingTypeInfo(key: string): {
     key === "middle" ||
     key === "high" ||
     key.startsWith("schoolType_") ||
-    key.startsWith("appType_")
+    key.startsWith("appType_") ||
+    key.startsWith("maritalStatus_") ||
+    key.startsWith("educationLevel_") ||
+    key.startsWith("hasDriverLicense_") ||
+    key.startsWith("koreanEvaluation_") ||
+    key.startsWith("dayNightShift_") ||
+    key.startsWith("shiftWorkPossible_") ||
+    key.startsWith("mealsProvided_") ||
+    key.startsWith("dormitoryProvided_")
   ) {
     return {
       valueType: "boolean",
@@ -323,7 +435,34 @@ Object.entries(templateKeysMap).forEach(([templateKey, keys]) => {
 export function getPdfFormDataBindings(templateKey: string): PdfFormDataBindingDefinition[] {
   if (!templateKey) return [];
   const normalizedKey = templateKey.trim();
-  return pdfFormDataBindingCatalog[normalizedKey] || [];
+  const direct = pdfFormDataBindingCatalog[normalizedKey];
+  if (direct && direct.length > 0) {
+    return direct;
+  }
+  // Check if key or name relates to job seeker checklist
+  const lowerKey = normalizedKey.toLowerCase();
+  if (
+    lowerKey.includes("job_seeker") ||
+    lowerKey.includes("checklist") ||
+    lowerKey.includes("체크리스트") ||
+    lowerKey.includes("구직자")
+  ) {
+    const checklistBindings = pdfFormDataBindingCatalog["job_seeker_checklist"];
+    if (checklistBindings && checklistBindings.length > 0) {
+      return checklistBindings;
+    }
+  }
+
+  // Return all known unique bindings for custom templates
+  const allBindingsMap = new Map<string, PdfFormDataBindingDefinition>();
+  Object.values(pdfFormDataBindingCatalog).forEach((bindings) => {
+    bindings.forEach((b) => {
+      if (!allBindingsMap.has(b.key)) {
+        allBindingsMap.set(b.key, b);
+      }
+    });
+  });
+  return Array.from(allBindingsMap.values());
 }
 
 /**

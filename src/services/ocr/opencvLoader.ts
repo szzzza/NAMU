@@ -7,7 +7,10 @@ export function loadOpenCv(): Promise<any> {
 
   cvPromise = (async () => {
     try {
-      const importedModule = await import('@techstark/opencv-js');
+      const modName = '@techstark/opencv-js';
+      const importedModule = (window as any).cv
+        ? (window as any).cv
+        : await (Function('m', 'return import(m)')(modName));
 
       const candidate: unknown =
         (importedModule as any).default ?? importedModule;

@@ -19,47 +19,46 @@ import {
   Send,
   ArrowDownToLine,
   Undo2,
+  Redo2,
+  Sparkles,
   Copy,
-  Trash2
+  Trash2,
+  Layers,
+  History,
+  ShieldCheck,
+  CheckCircle2,
+  AlertTriangle,
+  Zap,
+  Printer,
+  ChevronDown,
+  Upload,
+  Plus,
 } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
 import { PdfTemplateRegistryEntry } from "../../config/pdfTemplateRegistry";
-import { PdfFieldMapping, PdfTemplateMapping } from "../../types/pdfMapping";
+import { PdfFieldMapping, PdfTemplateMapping, PdfTemplateVersion } from "../../types/pdfMapping";
 import { screenToPdf, pdfToScreen } from "../../utils/pdfCoordinateTransform";
-
 import { renderPdfMappings } from "../../utils/renderPdfMappings";
-import { wrapText } from "../../utils/pdfTextLayout";
-
-let _canvas: HTMLCanvasElement | null = null;
-let _ctx: CanvasRenderingContext2D | null = null;
-
-const browserFontMeasurer = {
-  widthOfTextAtSize: (text: string, size: number) => {
-    if (typeof document === "undefined") return text.length * size * 0.6;
-    if (!_canvas) {
-      _canvas = document.createElement("canvas");
-      _ctx = _canvas.getContext("2d");
-    }
-    if (!_ctx) return text.length * size * 0.6;
-    _ctx.font = `${size}px monospace`;
-    return _ctx.measureText(text).width;
-  }
-};
-
-function getAvailableLines(maxHeight: number | undefined, fontSize: number, lineHeight: number): number {
-  if (maxHeight === undefined || maxHeight <= 0) return Infinity;
-  const val = Math.floor((maxHeight - fontSize) / lineHeight) + 1;
-  return Math.max(0, val);
-}
+import { wrapText, FontInterface } from "../../utils/pdfTextLayout";
+import { calculateAutoTextLayout, getFieldBoundingBox } from "../../utils/pdfTextAutoLayout";
 import { PDFDocument } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
+import { embedKoreanFont, getKoreanFontMeasurer, getCachedKoreanFontMeasurer } from "../../utils/pdfFontLoader";
 import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, AlignLeft, AlignCenter, AlignRight } from "lucide-react";
 import { Document, Page, pdfjs } from "react-pdf";
 
 import { cn } from "../../lib/utils";
 import { getPdfFieldMetadata } from "../../config/pdfFieldMetadata";
-import { getPdfFormDataBindings, isBindingTypeCompatible, getPdfFormDataBinding } from "../../config/pdfFormDataBindingCatalog";
+import { getPdfFormDataBindings, isBindingTypeCompatible, getPdfFormDataBinding, PdfFormDataBindingDefinition } from "../../config/pdfFormDataBindingCatalog";
 import {
+  listTemplateVersions,
+  getTemplateVersion,
+  updateVersionMapping,
+  confirmVersionMapping,
+  activateTemplateVersion,
+  createDraftVersionFromVersion,
+  enableVersionManagementForTemplate,
+  validatePdfTemplateMapping,
   loadMappingDraft,
   saveMappingDraft,
   publishMapping,
@@ -68,11 +67,29 @@ import {
   PublishedStatusInfo,
   findTemplateDocument,
 } from "../../services/pdfTemplateMappingService";
+import { auth } from "../../firebase";
+import PdfTemplateVersionDrawer from "./PdfTemplateVersionDrawer";
+import PdfNewVersionUploadModal from "./PdfNewVersionUploadModal";
+import PdfSimpleFieldList from "./PdfSimpleFieldList";
+import PdfCompletionModal from "./PdfCompletionModal";
+import PdfFloatingFieldToolbar from "./PdfFloatingFieldToolbar";
 
 // Set PDFJS worker
 // Using CDN matching the installed major version for stability
 pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
 pdfjs.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjs.version || pdfjsLib.version}/build/pdf.worker.min.mjs`;
+
+const browserFontMeasurer: FontInterface = {
+  widthOfTextAtSize: (text: string, size: number) => {
+    return getCachedKoreanFontMeasurer().widthOfTextAtSize(text, size);
+  }
+};
+
+function getAvailableLines(maxHeight: number | undefined, fontSize: number, lineHeight: number): number {
+  if (maxHeight === undefined || maxHeight <= 0) return Infinity;
+  const val = Math.floor((maxHeight - fontSize) / lineHeight) + 1;
+  return Math.max(0, val);
+}
 
 const BUILTIN_PDF_URLS: Record<string, string> = {
   warrant_general: "/contract/warrant.pdf",
@@ -102,8 +119,32 @@ export default function PdfCoordinateEditorModal({
   const [saveErrorMsg, setSaveErrorMsg] = useState<string | null>(null);
   const [statusInfo, setStatusInfo] = useState<PublishedStatusInfo | null>(null);
 
+  // Version management states
+  const [versionsList, setVersionsList] = useState<PdfTemplateVersion[]>([]);
+  const [selectedVersion, setSelectedVersion] = useState<PdfTemplateVersion | null>(null);
+  const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
+  const [isVersionDrawerOpen, setIsVersionDrawerOpen] = useState<boolean>(false);
+  const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
+  const [hasTestPrinted, setHasTestPrinted] = useState<boolean>(false);
+  const [isVersionInitialized, setIsVersionInitialized] = useState<boolean>(false);
+
   const [isLeftPanelOpen, setIsLeftPanelOpen] = useState<boolean>(true);
-  const [isRightPanelOpen, setIsRightPanelOpen] = useState<boolean>(true);
+  const [isRightPanelOpen, setIsRightPanelOpen] = useState<boolean>(false);
+  const [editorMode, setEditorMode] = useState<"simple" | "advanced">("simple");
+  const [activePlacingBinding, setActivePlacingBinding] = useState<PdfFormDataBindingDefinition | null>(null);
+  const [dragBox, setDragBox] = useState<{
+    startX: number;
+    startY: number;
+    currentX: number;
+    currentY: number;
+    isDragging: boolean;
+  } | null>(null);
+  const [historyStack, setHistoryStack] = useState<PdfTemplateMapping[]>([]);
+  const [redoStack, setRedoStack] = useState<PdfTemplateMapping[]>([]);
+  const [isCompletionModalOpen, setIsCompletionModalOpen] = useState<boolean>(false);
+  const [isActivating, setIsActivating] = useState<boolean>(false);
+  const [activationError, setActivationError] = useState<string | null>(null);
+
   const [editorPreviewValues, setEditorPreviewValues] = useState<Record<string, string>>({});
   const [showLivePreview, setShowLivePreview] = useState<boolean>(true);
   const [testPdfUrl, setTestPdfUrl] = useState<string | null>(null);
@@ -114,8 +155,26 @@ export default function PdfCoordinateEditorModal({
   const [testPdfZoom, setTestPdfZoom] = useState<number>(1.0);
   const [testPdfRenderError, setTestPdfRenderError] = useState<boolean>(false);
   const [testPdfGenerationError, setTestPdfGenerationError] = useState<string | null>(null);
-  const [displayMode, setDisplayMode] = useState<"selected" | "all">("selected");
+  const [displayMode, setDisplayMode] = useState<"selected" | "all">("all");
   const [testPdfMode, setTestPdfMode] = useState<"selected" | "all">("selected");
+
+  const [fontMeasurer, setFontMeasurer] = useState<FontInterface>(() => getCachedKoreanFontMeasurer());
+
+  useEffect(() => {
+    let isMounted = true;
+    getKoreanFontMeasurer()
+      .then((measurer) => {
+        if (isMounted) {
+          setFontMeasurer(measurer);
+        }
+      })
+      .catch((err) => {
+        console.warn("[PdfCoordinateEditorModal] Failed to load Korean font measurer:", err);
+      });
+    return () => {
+      isMounted = false;
+    };
+  }, []);
 
 
   const [selectedFieldId, setSelectedFieldId] = useState<string | null>(null);
@@ -153,6 +212,7 @@ export default function PdfCoordinateEditorModal({
   const objectUrlRef = useRef<string | null>(null);
 
   const testObjectUrlRef = useRef<string | null>(null);
+  const hasJustDraggedRef = useRef<boolean>(false);
 
   const cleanupTestObjectUrl = () => {
     if (testObjectUrlRef.current) {
@@ -182,21 +242,80 @@ export default function PdfCoordinateEditorModal({
     }
   };
 
+  const [loadedUpdatedAt, setLoadedUpdatedAt] = useState<string | null>(null);
+
   const fetchStatusInfo = async () => {
     try {
       const info = await getTemplateStatusInfo(entry.templateKey);
       setStatusInfo(info);
+      if (info.activeVersionId) {
+        setActiveVersionId(info.activeVersionId);
+      }
     } catch (err) {
       console.error("Failed to load status info:", err);
     }
   };
 
-  // 1. Deep clone default mapping on open
+  const fetchVersionsAndDraft = async () => {
+    setIsLoadingDraft(true);
+    try {
+      let vers = await listTemplateVersions(entry.templateKey);
+      
+      // If template has no versions yet, initialize v1 draft version ("needs_review")
+      if (vers.length === 0) {
+        const user = auth.currentUser;
+        const initRes = await enableVersionManagementForTemplate(
+          entry.templateKey,
+          user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined
+        );
+        if (initRes.success && initRes.initialVersion) {
+          vers = await listTemplateVersions(entry.templateKey);
+        }
+      }
+
+      setVersionsList(vers);
+      
+      const active = vers.find(v => v.status === "active");
+      if (active) {
+        setActiveVersionId(active.id);
+      } else {
+        setActiveVersionId(null);
+      }
+
+      if (vers.length > 0) {
+        setIsVersionInitialized(true);
+        // Default to current selected version if still in list, or active, or the latest
+        const currentId = selectedVersion?.id;
+        const matched = currentId ? vers.find(v => v.id === currentId) : null;
+        const initialVer = matched || active || vers[0];
+        
+        setSelectedVersion(initialVer);
+        setDraftMapping(JSON.parse(JSON.stringify(initialVer.mapping)));
+        setSavedMapping(JSON.parse(JSON.stringify(initialVer.mapping)));
+        setLoadedUpdatedAt(initialVer.updatedAt || initialVer.createdAt || null);
+      } else {
+        setIsVersionInitialized(false);
+        const savedDraft = await loadMappingDraft(entry.templateKey);
+        if (savedDraft) {
+          setDraftMapping(JSON.parse(JSON.stringify(savedDraft)));
+          setSavedMapping(JSON.parse(JSON.stringify(savedDraft)));
+        } else {
+          const cloned = JSON.parse(JSON.stringify(entry.mapping)) as PdfTemplateMapping;
+          setDraftMapping(cloned);
+          setSavedMapping(cloned);
+        }
+      }
+      await fetchStatusInfo();
+    } catch (err) {
+      console.error("Failed to load versions / draft:", err);
+    } finally {
+      setIsLoadingDraft(false);
+    }
+  };
+
+  // 1. Initialize versions and mappings on open
   useEffect(() => {
     if (isOpen) {
-      const cloned = JSON.parse(JSON.stringify(entry.mapping)) as PdfTemplateMapping;
-      setDraftMapping(cloned);
-      setSavedMapping(cloned);
       setSelectedFieldId(null);
       setPageIndex(0);
       setZoom(1.0);
@@ -205,30 +324,15 @@ export default function PdfCoordinateEditorModal({
       setSaveSuccessMsg(null);
       setSaveErrorMsg(null);
       setStatusInfo(null);
+      setHasTestPrinted(false);
 
       setPdfSource("builtin");
       setUploadedPdfError(null);
       setUseManualFallback(false);
 
-      const fetchDraft = async () => {
-        setIsLoadingDraft(true);
-        try {
-          const savedDraft = await loadMappingDraft(entry.templateKey);
-          if (savedDraft) {
-            setDraftMapping(JSON.parse(JSON.stringify(savedDraft)));
-            setSavedMapping(JSON.parse(JSON.stringify(savedDraft)));
-          }
-          await fetchStatusInfo();
-        } catch (err) {
-          console.error("Failed to load saved draft from Firestore:", err);
-        } finally {
-          setIsLoadingDraft(false);
-        }
-      };
-
-      fetchDraft();
+      fetchVersionsAndDraft();
     }
-  }, [isOpen, entry]);
+  }, [isOpen, entry.templateKey]);
 
   // Load PDF document
   useEffect(() => {
@@ -239,21 +343,48 @@ export default function PdfCoordinateEditorModal({
     setErrorMsg(null);
 
     const loadPdf = async () => {
-      // Find write_pdf first
-      const writePdfFile = entry.files?.find((f: any) => f.fileCategory === "write_pdf");
-      const writePdfName = writePdfFile ? (writePdfFile.fileName || "uploaded_write.pdf") : "";
+      // 1. Check selectedVersion's pdfSource first
       let primaryUrl = "";
-
-      if (writePdfFile) {
-        if (writePdfFile.driveFileId) {
-          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${writePdfFile.driveFileId}`;
-        } else if (writePdfFile.fileData) {
-          primaryUrl = writePdfFile.fileData;
+      let writePdfName = "uploaded_write.pdf";
+      if (selectedVersion?.pdfSource?.fileData) {
+        primaryUrl = selectedVersion.pdfSource.fileData;
+        writePdfName = selectedVersion.pdfSource.fileName || "version_write.pdf";
+      } else if (selectedVersion?.pdfSource?.driveFileId) {
+        primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${selectedVersion.pdfSource.driveFileId}`;
+        writePdfName = selectedVersion.pdfSource.fileName || "version_write.pdf";
+      } else {
+        const writePdfFile = entry.files?.find((f: any) => f.fileCategory === "write_pdf");
+        const standardPdfFile = entry.files?.find((f: any) => f.fileCategory === "pdf");
+        const targetPdf = writePdfFile || standardPdfFile;
+        if (targetPdf) {
+          writePdfName = targetPdf.fileName || "uploaded.pdf";
+          if (targetPdf.driveFileId) {
+            primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${targetPdf.driveFileId}`;
+          } else if (targetPdf.fileData) {
+            primaryUrl = targetPdf.fileData;
+          }
+        } else if ((entry as any).driveFileId) {
+          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${(entry as any).driveFileId}`;
+          writePdfName = (entry as any).fileName || "uploaded.pdf";
+        } else if ((entry as any).fileData) {
+          primaryUrl = (entry as any).fileData;
+          writePdfName = (entry as any).fileName || "uploaded.pdf";
         }
       }
 
-      const attemptLoad = async (url: string): Promise<any> => {
-        const loadingTask = pdfjsLib.getDocument(url);
+      const attemptLoad = async (urlOrData: string): Promise<any> => {
+        if (urlOrData.startsWith("data:application/pdf;base64,")) {
+          const base64Data = urlOrData.replace("data:application/pdf;base64,", "");
+          const raw = window.atob(base64Data);
+          const rawLength = raw.length;
+          const array = new Uint8Array(new ArrayBuffer(rawLength));
+          for (let i = 0; i < rawLength; i++) {
+            array[i] = raw.charCodeAt(i);
+          }
+          const loadingTask = pdfjsLib.getDocument({ data: array });
+          return await loadingTask.promise;
+        }
+        const loadingTask = pdfjsLib.getDocument(urlOrData);
         return await loadingTask.promise;
       };
 
@@ -267,27 +398,32 @@ export default function PdfCoordinateEditorModal({
 
       if (primaryUrl && !useManualFallback) {
         try {
-          console.log(`[PDF Load] Fetching Writable PDF bytes from: ${primaryUrl}`);
-          const response = await fetch(primaryUrl);
-          if (!response.ok) {
-            throw new Error(`HTTP status: ${response.status}`);
+          if (primaryUrl.startsWith("data:application/pdf;base64,")) {
+            pdf = await attemptLoad(primaryUrl);
+            displaySource = "write_pdf";
+          } else {
+            console.log(`[PDF Load] Fetching Writable PDF bytes from: ${primaryUrl}`);
+            const response = await fetch(primaryUrl);
+            if (!response.ok) {
+              throw new Error(`HTTP status: ${response.status}`);
+            }
+            const contentType = response.headers.get("content-type") || "";
+            console.log(`[PDF Load] Response Content-Type: ${contentType}`);
+
+            const buffer = await response.arrayBuffer();
+            if (buffer.byteLength === 0) {
+              throw new Error("Received empty file bytes");
+            }
+
+            const pdfBlob = new Blob([buffer], { type: "application/pdf" });
+            const objectUrl = URL.createObjectURL(pdfBlob);
+            objectUrlRef.current = objectUrl;
+
+            console.log(`[PDF Load] Created object URL: ${objectUrl}`);
+            pdf = await attemptLoad(objectUrl);
+            console.log("Successfully loaded primary 작성용 PDF!");
+            displaySource = "write_pdf";
           }
-          const contentType = response.headers.get("content-type") || "";
-          console.log(`[PDF Load] Response Content-Type: ${contentType}`);
-
-          const buffer = await response.arrayBuffer();
-          if (buffer.byteLength === 0) {
-            throw new Error("Received empty file bytes");
-          }
-
-          const pdfBlob = new Blob([buffer], { type: "application/pdf" });
-          const objectUrl = URL.createObjectURL(pdfBlob);
-          objectUrlRef.current = objectUrl;
-
-          console.log(`[PDF Load] Created object URL: ${objectUrl}`);
-          pdf = await attemptLoad(objectUrl);
-          console.log("Successfully loaded primary 작성용 PDF!");
-          displaySource = "write_pdf";
         } catch (primaryErr: any) {
           console.warn("Failed to load primary 작성용 PDF, falling back to default built-in PDF:", primaryErr);
           errorOccurred = {
@@ -334,7 +470,7 @@ export default function PdfCoordinateEditorModal({
     return () => {
       active = false;
     };
-  }, [isOpen, entry.templateKey, entry.pdfPath, entry.files, useManualFallback, retryCount]);
+  }, [isOpen, entry.templateKey, entry.pdfPath, entry.files, selectedVersion?.id, selectedVersion?.pdfSource?.fileData, selectedVersion?.pdfSource?.driveFileId, useManualFallback, retryCount]);
 
   // Clean up object URL on unmount or closing
   useEffect(() => {
@@ -481,6 +617,27 @@ export default function PdfCoordinateEditorModal({
     return meta.sampleValue || meta.shortLabelKo || meta.labelKo || field.fieldKey;
   };
 
+  const pushHistoryState = (mapping: PdfTemplateMapping) => {
+    setHistoryStack((prev) => [...prev.slice(-25), JSON.parse(JSON.stringify(mapping))]);
+    setRedoStack([]);
+  };
+
+  const handleUndo = () => {
+    if (historyStack.length === 0 || !draftMapping) return;
+    const prev = historyStack[historyStack.length - 1];
+    setRedoStack((r) => [...r, JSON.parse(JSON.stringify(draftMapping))]);
+    setHistoryStack((h) => h.slice(0, -1));
+    setDraftMapping(prev);
+  };
+
+  const handleRedo = () => {
+    if (redoStack.length === 0 || !draftMapping) return;
+    const next = redoStack[redoStack.length - 1];
+    setHistoryStack((h) => [...h, JSON.parse(JSON.stringify(draftMapping))]);
+    setRedoStack((r) => r.slice(0, -1));
+    setDraftMapping(next);
+  };
+
   // Handle direct coordinate updates
   const updateFieldCoords = (fieldId: string, x: number, y: number) => {
     if (!draftMapping) return;
@@ -506,6 +663,8 @@ export default function PdfCoordinateEditorModal({
     value: any
   ) => {
     if (!draftMapping) return;
+
+    pushHistoryState(draftMapping);
 
     setDraftMapping((prev) => {
       if (!prev) return null;
@@ -556,6 +715,10 @@ export default function PdfCoordinateEditorModal({
     };
 
     const handlePointerUp = () => {
+      hasJustDraggedRef.current = true;
+      setTimeout(() => {
+        hasJustDraggedRef.current = false;
+      }, 250);
       document.removeEventListener("pointermove", handlePointerMove);
       document.removeEventListener("pointerup", handlePointerUp);
       document.removeEventListener("pointercancel", handlePointerUp);
@@ -628,6 +791,10 @@ export default function PdfCoordinateEditorModal({
     };
 
     const handlePointerUp = () => {
+      hasJustDraggedRef.current = true;
+      setTimeout(() => {
+        hasJustDraggedRef.current = false;
+      }, 250);
       try {
         target.releasePointerCapture(e.pointerId);
       } catch (err) {}
@@ -643,6 +810,12 @@ export default function PdfCoordinateEditorModal({
 
   // Handle canvas container click to reposition or create coordinate mapping
   const handleCanvasContainerClick = (e: React.MouseEvent<HTMLDivElement>) => {
+    // If a drag operation was just performed, ignore the subsequent click event
+    if (hasJustDraggedRef.current) {
+      hasJustDraggedRef.current = false;
+      return;
+    }
+
     // If in placement mode:
     if (isPlacing && selectedBindingKey && selectedMappingType && draftMapping) {
       const isTargetCanvas =
@@ -722,9 +895,7 @@ export default function PdfCoordinateEditorModal({
       return;
     }
 
-    if (!selectedFieldId || !draftMapping) return;
-
-    // Only click to place if clicked directly on the canvas-container or canvas overlay,
+    // Only click to handle if clicked directly on the canvas-container or canvas overlay,
     // not on field markers or sidebar elements
     const isTargetCanvas =
       (e.target as HTMLElement).classList.contains("pdf-canvas-overlay") ||
@@ -732,25 +903,258 @@ export default function PdfCoordinateEditorModal({
 
     if (!isTargetCanvas) return;
 
-    const rect = e.currentTarget.getBoundingClientRect();
-    const screenX = e.clientX - rect.left;
-    const screenY = e.clientY - rect.top;
-
-    const { x, y } = screenToPdf(
-      screenX,
-      screenY,
-      renderedWidth,
-      renderedHeight,
-      pdfWidth,
-      pdfHeight
-    );
-
-    updateFieldCoords(selectedFieldId, x, y);
+    // Deselect if clicking on empty canvas space (do NOT teleport existing fields!)
+    if (selectedFieldId) {
+      setSelectedFieldId(null);
+    }
   };
 
-  // Keyboard controls for fine tuning coordinates (1pt / 5pt with Shift)
+  const handleCanvasPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!activePlacingBinding) return;
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId);
+    } catch (err) {}
+
+    const rect = e.currentTarget.getBoundingClientRect();
+    const screenX = Math.max(0, Math.min(renderedWidth, e.clientX - rect.left));
+    const screenY = Math.max(0, Math.min(renderedHeight, e.clientY - rect.top));
+
+    setDragBox({
+      startX: screenX,
+      startY: screenY,
+      currentX: screenX,
+      currentY: screenY,
+      isDragging: true,
+    });
+  };
+
+  const handleCanvasPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!dragBox?.isDragging) return;
+    const rect = e.currentTarget.getBoundingClientRect();
+    const screenX = Math.max(0, Math.min(renderedWidth, e.clientX - rect.left));
+    const screenY = Math.max(0, Math.min(renderedHeight, e.clientY - rect.top));
+
+    setDragBox((prev) => (prev ? { ...prev, currentX: screenX, currentY: screenY } : null));
+  };
+
+  const handleCanvasPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch (err) {}
+
+    if (!dragBox?.isDragging || !activePlacingBinding || !draftMapping) {
+      setDragBox(null);
+      return;
+    }
+
+    hasJustDraggedRef.current = true;
+    setTimeout(() => {
+      hasJustDraggedRef.current = false;
+    }, 250);
+
+    const startX = dragBox.startX;
+    const startY = dragBox.startY;
+    const currentX = dragBox.currentX;
+    const currentY = dragBox.currentY;
+
+    const boxLeft = Math.min(startX, currentX);
+    const boxRight = Math.max(startX, currentX);
+    const boxTop = Math.min(startY, currentY);
+    const boxBottom = Math.max(startY, currentY);
+
+    const dragWidth = boxRight - boxLeft;
+    const dragHeight = boxBottom - boxTop;
+
+    const isCheck =
+      activePlacingBinding.defaultMappingType === "check" ||
+      activePlacingBinding.valueType === "boolean";
+    const fontSize = isCheck ? 12 : 10;
+
+    // Convert screen coordinates to PDF coordinates
+    // In PDF space: (0,0) is bottom-left, pdfHeight is top
+    const pdfTop = screenToPdf(boxLeft, boxTop, renderedWidth, renderedHeight, pdfWidth, pdfHeight).y;
+    const pdfBottom = screenToPdf(boxLeft, boxBottom, renderedWidth, renderedHeight, pdfWidth, pdfHeight).y;
+    const pdfLeft = screenToPdf(boxLeft, boxTop, renderedWidth, renderedHeight, pdfWidth, pdfHeight).x;
+    const pdfRight = screenToPdf(boxRight, boxBottom, renderedWidth, renderedHeight, pdfWidth, pdfHeight).x;
+
+    let pdfX: number;
+    let pdfY: number;
+    let pdfMaxWidth: number | undefined;
+    let pdfMaxHeight: number | undefined;
+    let autoWrap = true;
+
+    if (dragWidth >= 10 && dragHeight >= 8) {
+      pdfX = Math.round(pdfLeft * 100) / 100;
+      // In PDF text rendering and outputAreaRect:
+      // pdfTop = field.y + fontSize
+      // Therefore, the text baseline field.y must be: pdfTop - fontSize
+      // For check marks, pdfY is the bottom of the check mark area
+      pdfY = Math.round((isCheck ? pdfBottom : (pdfTop - fontSize)) * 100) / 100;
+      pdfMaxWidth = Math.round(Math.abs(pdfRight - pdfLeft) * 100) / 100;
+      pdfMaxHeight = Math.round(Math.abs(pdfTop - pdfBottom) * 100) / 100;
+      autoWrap = isCheck ? false : true;
+    } else {
+      // Fallback if user clicked without dragging
+      pdfX = Math.round(pdfLeft * 100) / 100;
+      pdfY = Math.round((isCheck ? pdfBottom : (pdfTop - fontSize)) * 100) / 100;
+      pdfMaxWidth = isCheck ? 16 : 100;
+      pdfMaxHeight = isCheck ? 16 : 20;
+      autoWrap = isCheck ? false : true;
+    }
+
+    const uniqueId = typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+      ? crypto.randomUUID().split("-")[0]
+      : Math.random().toString(36).substring(2, 10);
+
+    const sanitizedTemplateKey = entry.templateKey.replace(/[^a-zA-Z0-9_]/g, "");
+    const sanitizedBindingKey = activePlacingBinding.key.replace(/[^a-zA-Z0-9_]/g, "");
+    const newFieldKey = `custom_${sanitizedTemplateKey}_${sanitizedBindingKey}_${uniqueId}`;
+
+    const newField: PdfFieldMapping = {
+      id: newFieldKey,
+      fieldKey: newFieldKey,
+      pageIndex: pageIndex,
+      x: pdfX,
+      y: pdfY,
+      maxWidth: pdfMaxWidth,
+      maxHeight: pdfMaxHeight,
+      fontSize: fontSize,
+      lineHeight: isCheck ? 14 : Math.round(fontSize * 1.25 * 10) / 10,
+      autoWrap: autoWrap,
+      enabled: true,
+      align: "left",
+      verticalAlign: isCheck ? undefined : "middle",
+      type: isCheck ? "check" : ((activePlacingBinding.defaultMappingType || "text") as any),
+      bindingKey: activePlacingBinding.key,
+      isCustom: true,
+    };
+
+    pushHistoryState(draftMapping);
+
+    setDraftMapping((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        fields: [...prev.fields, newField],
+      };
+    });
+
+    if (activePlacingBinding.sampleValue) {
+      setEditorPreviewValues((prev) => ({
+        ...prev,
+        [newFieldKey]: activePlacingBinding.sampleValue || "",
+      }));
+    }
+
+    setSelectedFieldId(newFieldKey);
+    setActivePlacingBinding(null);
+    setDragBox(null);
+  };
+
+  const handleConfirmAndActivate = async () => {
+    if (!selectedVersion) return;
+    setIsActivating(true);
+    setActivationError(null);
+    try {
+      if (isDirty && draftMapping) {
+        await updateVersionMapping(entry.templateKey, selectedVersion.id, draftMapping);
+      }
+      const confirmRes = await confirmVersionMapping(entry.templateKey, selectedVersion.id);
+      if (!confirmRes.success) {
+        throw new Error(confirmRes.error || "서식 매핑 검증에 실패했습니다.");
+      }
+      const actRes = await activateTemplateVersion(entry.templateKey, selectedVersion.id);
+      if (!actRes.success) {
+        throw new Error(actRes.error || "서식 버전 활성화에 실패했습니다.");
+      }
+
+      await fetchVersionsAndDraft();
+      await fetchStatusInfo();
+      setIsCompletionModalOpen(false);
+      setSaveSuccessMsg(`v${selectedVersion.versionNumber} 서식이 실제 출력용으로 활성화되었습니다!`);
+      setTimeout(() => setSaveSuccessMsg(null), 5000);
+    } catch (err: any) {
+      console.error("Failed to activate:", err);
+      setActivationError(err?.message || "활성화 중 오류가 발생했습니다.");
+    } finally {
+      setIsActivating(false);
+    }
+  };
+
+  const handleCompleteSetup = async () => {
+    if (isDirty && draftMapping) {
+      await handleSaveDraft();
+    }
+    await handleTestPdfPreview();
+    setIsCompletionModalOpen(true);
+  };
+
+  const handleDeleteFieldDirect = (fieldId: string) => {
+    if (!draftMapping) return;
+    pushHistoryState(draftMapping);
+    setDraftMapping((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        fields: prev.fields.filter((f) => f.id !== fieldId),
+      };
+    });
+    if (selectedFieldId === fieldId) {
+      setSelectedFieldId(null);
+    }
+  };
+
+  const selectedFieldBinding = useMemo(() => {
+    if (!selectedField) return null;
+    const bKey = selectedField.bindingKey || selectedField.fieldKey;
+    return getPdfFormDataBinding(entry.templateKey, bKey);
+  }, [selectedField, entry.templateKey]);
+
+  const handleUpdateFieldPartial = (fieldId: string, updated: Partial<PdfFieldMapping>) => {
+    if (!draftMapping) return;
+    pushHistoryState(draftMapping);
+    setDraftMapping((prev) => {
+      if (!prev) return null;
+      return {
+        ...prev,
+        fields: prev.fields.map((f) => {
+          if (f.id === fieldId) {
+            return { ...f, ...updated };
+          }
+          return f;
+        }),
+      };
+    });
+  };
+
+  // Keyboard controls for fine tuning coordinates and undo/redo
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
+      // Undo / Redo
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+        if (e.shiftKey) {
+          handleRedo();
+        } else {
+          handleUndo();
+        }
+        e.preventDefault();
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "y") {
+        handleRedo();
+        e.preventDefault();
+        return;
+      }
+
+      if (activePlacingBinding) {
+        if (e.key === "Escape") {
+          setActivePlacingBinding(null);
+          setDragBox(null);
+          e.preventDefault();
+        }
+        return;
+      }
+
       if (isPlacing) {
         if (e.key === "Escape") {
           setIsPlacing(false);
@@ -804,7 +1208,7 @@ export default function PdfCoordinateEditorModal({
     return () => {
       window.removeEventListener("keydown", handleKeyDown);
     };
-  }, [selectedFieldId, draftMapping, pdfWidth, pdfHeight, isPlacing]);
+  }, [selectedFieldId, draftMapping, pdfWidth, pdfHeight, isPlacing, activePlacingBinding, historyStack, redoStack]);
 
   // Duplicate selected coordinate mapping
   const handleDuplicateSelectedField = () => {
@@ -975,21 +1379,119 @@ ${warningText}`;
     return JSON.stringify(draftMapping) !== JSON.stringify(savedMapping);
   }, [draftMapping, savedMapping]);
 
+  const handleSelectVersion = (version: PdfTemplateVersion) => {
+    if (isDirty) {
+      if (!window.confirm("현재 편집 중인 미저장 변경사항이 있습니다. 버전을 전환하시겠습니까? (저장되지 않은 변경내용은 유실됩니다)")) {
+        return;
+      }
+    }
+    setSelectedVersion(version);
+    setDraftMapping(JSON.parse(JSON.stringify(version.mapping)));
+    setSavedMapping(JSON.parse(JSON.stringify(version.mapping)));
+    setLoadedUpdatedAt(version.updatedAt || version.createdAt || null);
+    setSelectedFieldId(null);
+    setPageIndex(0);
+    setHasTestPrinted(false);
+    setSaveSuccessMsg(null);
+    setSaveErrorMsg(null);
+  };
+
+  const handleCreateDraftVersion = async (fromVersion?: PdfTemplateVersion) => {
+    const baseVer = fromVersion || selectedVersion;
+    if (!baseVer) return;
+    setIsSaving(true);
+    setSaveSuccessMsg(null);
+    setSaveErrorMsg(null);
+    try {
+      const user = auth.currentUser;
+      const userParam = user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined;
+      const res = await createDraftVersionFromVersion(entry.templateKey, baseVer.id, {
+        currentUser: userParam,
+        mappingOverride: draftMapping || undefined,
+        memo: `v${baseVer.versionNumber} 기반 새 초안 버전`,
+        changeSummary: `v${baseVer.versionNumber}(${baseVer.status === "active" ? "운영 활성" : "보관"}) 복사본 생성`,
+      });
+      if (!res.success || !res.newVersion) {
+        throw new Error(res.error || "새 초안 버전 생성에 실패했습니다.");
+      }
+      const vers = await listTemplateVersions(entry.templateKey);
+      setVersionsList(vers);
+      setSelectedVersion(res.newVersion);
+      setDraftMapping(JSON.parse(JSON.stringify(res.newVersion.mapping)));
+      setSavedMapping(JSON.parse(JSON.stringify(res.newVersion.mapping)));
+      setLoadedUpdatedAt(res.newVersion.updatedAt || res.newVersion.createdAt || null);
+      setHasTestPrinted(false);
+      setSaveSuccessMsg(`새 초안 버전(v${res.newVersion.versionNumber})이 생성되었습니다! 기존 실사용 버전(v${baseVer.versionNumber})은 그대로 유지됩니다.`);
+      await fetchStatusInfo();
+      setTimeout(() => setSaveSuccessMsg(null), 5000);
+    } catch (err: any) {
+      setSaveErrorMsg(err.message || String(err));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
   const handleSaveDraft = async () => {
     if (!draftMapping) return;
     setIsSaving(true);
     setSaveSuccessMsg(null);
     setSaveErrorMsg(null);
     try {
-      const result = await saveMappingDraft(entry.templateKey, draftMapping);
-      if (result.success) {
+      const user = auth.currentUser;
+      const userParam = user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined;
+
+      if (selectedVersion) {
+        // Enforce Immutability: If editing active or archived version, prompt to create new draft
+        if (selectedVersion.status === "active" || selectedVersion.status === "archived") {
+          const wantNewDraft = window.confirm(
+            `현재 선택된 버전(v${selectedVersion.versionNumber})은 [${selectedVersion.status === "active" ? "운영 활성" : "보관"}] 상태로 불변성이 보장되어 직접 덮어쓸 수 없습니다.\n\n새 초안 버전(v${(versionsList.length || selectedVersion.versionNumber) + 1})을 생성하여 현재 편집한 좌표를 저장하시겠습니까?\n\n(확인 및 활성화 전까지 기존 실사용 서식은 전혀 영향받지 않고 그대로 유지됩니다)`
+          );
+          if (!wantNewDraft) {
+            setIsSaving(false);
+            return;
+          }
+          await handleCreateDraftVersion(selectedVersion);
+          return;
+        }
+
+        const res = await updateVersionMapping(
+          entry.templateKey,
+          selectedVersion.id,
+          draftMapping,
+          userParam,
+          undefined,
+          loadedUpdatedAt || undefined
+        );
+        if (!res.success) {
+          if (res.conflict) {
+            setSaveErrorMsg("⚠️ 다른 관리자가 이 버전의 매핑을 먼저 수정하여 저장했습니다. 최신 변경사항을 다시 불러온 후 편집해 주세요.");
+            return;
+          }
+          throw new Error(res.error || "버전 매핑 저장에 실패했습니다.");
+        }
         setSavedMapping(JSON.parse(JSON.stringify(draftMapping)));
-        setSaveSuccessMsg(`임시 좌표가 성공적으로 저장되었습니다. (버전: ${result.version})`);
-        await fetchStatusInfo();
-        setTimeout(() => setSaveSuccessMsg(null), 4000);
+        setHasTestPrinted(false);
+        setSaveSuccessMsg("매핑이 성공적으로 저장되었습니다. 시험 출력 및 확인을 진행해 주세요.");
+        
+        // Refresh versions
+        const vers = await listTemplateVersions(entry.templateKey);
+        setVersionsList(vers);
+        const updated = vers.find(v => v.id === selectedVersion.id);
+        if (updated) {
+          setSelectedVersion(updated);
+          setLoadedUpdatedAt(updated.updatedAt || updated.createdAt || null);
+        }
       } else {
-        setSaveErrorMsg(result.error || "저장 중 오류가 발생했습니다.");
+        const result = await saveMappingDraft(entry.templateKey, draftMapping);
+        if (result.success) {
+          setSavedMapping(JSON.parse(JSON.stringify(draftMapping)));
+          setSaveSuccessMsg(`임시 좌표가 성공적으로 저장되었습니다. (버전: ${result.version})`);
+        } else {
+          setSaveErrorMsg(result.error || "저장 중 오류가 발생했습니다.");
+        }
       }
+      await fetchStatusInfo();
+      setTimeout(() => setSaveSuccessMsg(null), 4000);
     } catch (err: any) {
       setSaveErrorMsg(err.message || String(err));
     } finally {
@@ -998,28 +1500,37 @@ ${warningText}`;
   };
 
   const handleReloadDraft = async () => {
-    if (!window.confirm("저장되어 있는 임시 좌표를 다시 불러오시겠습니까? 현재 변경 사항은 모두 유실됩니다.")) {
+    if (!window.confirm("저장되어 있는 좌표를 다시 불러오시겠습니까? 현재 변경 사항은 모두 유실됩니다.")) {
       return;
     }
     setIsLoadingDraft(true);
     setSaveSuccessMsg(null);
     setSaveErrorMsg(null);
     try {
-      const savedDraft = await loadMappingDraft(entry.templateKey);
-      if (savedDraft) {
-        setDraftMapping(JSON.parse(JSON.stringify(savedDraft)));
-        setSavedMapping(JSON.parse(JSON.stringify(savedDraft)));
-        setSaveSuccessMsg("저장된 좌표를 성공적으로 다시 불러왔습니다.");
-        await fetchStatusInfo();
-        setTimeout(() => setSaveSuccessMsg(null), 4000);
+      if (selectedVersion) {
+        const ver = await getTemplateVersion(entry.templateKey, selectedVersion.id);
+        if (ver) {
+          setSelectedVersion(ver);
+          setDraftMapping(JSON.parse(JSON.stringify(ver.mapping)));
+          setSavedMapping(JSON.parse(JSON.stringify(ver.mapping)));
+          setLoadedUpdatedAt(ver.updatedAt || ver.createdAt || null);
+          setSaveSuccessMsg("버전의 저장된 최신 좌표를 성공적으로 다시 불러왔습니다.");
+        }
       } else {
-        const clonedBuiltIn = JSON.parse(JSON.stringify(entry.mapping)) as PdfTemplateMapping;
-        setDraftMapping(clonedBuiltIn);
-        setSavedMapping(clonedBuiltIn);
-        setSaveSuccessMsg("저장된 좌표가 없어 기본 좌표를 불러왔습니다.");
-        await fetchStatusInfo();
-        setTimeout(() => setSaveSuccessMsg(null), 4000);
+        const savedDraft = await loadMappingDraft(entry.templateKey);
+        if (savedDraft) {
+          setDraftMapping(JSON.parse(JSON.stringify(savedDraft)));
+          setSavedMapping(JSON.parse(JSON.stringify(savedDraft)));
+          setSaveSuccessMsg("저장된 좌표를 성공적으로 다시 불러왔습니다.");
+        } else {
+          const clonedBuiltIn = JSON.parse(JSON.stringify(entry.mapping)) as PdfTemplateMapping;
+          setDraftMapping(clonedBuiltIn);
+          setSavedMapping(clonedBuiltIn);
+          setSaveSuccessMsg("저장된 좌표가 없어 기본 좌표를 불러왔습니다.");
+        }
       }
+      await fetchStatusInfo();
+      setTimeout(() => setSaveSuccessMsg(null), 4000);
     } catch (err: any) {
       setSaveErrorMsg(`불러오기 실패: ${err.message || String(err)}`);
     } finally {
@@ -1027,6 +1538,140 @@ ${warningText}`;
     }
   };
 
+  const handleConfirmVersionMapping = async () => {
+    if (!draftMapping || !selectedVersion) {
+      setSaveErrorMsg("확인할 버전이 선택되지 않았습니다.");
+      return;
+    }
+    if (isDirty) {
+      setSaveErrorMsg("저장되지 않은 변경사항이 있습니다. 먼저 [1. 매핑 저장]을 완료해 주세요.");
+      return;
+    }
+
+    // Strict validation
+    const validationErr = validatePdfTemplateMapping(
+      draftMapping,
+      entry.templateKey,
+      selectedVersion.pageCount || totalPages,
+      selectedVersion.pdfSource?.pageDimensions
+    );
+    if (validationErr) {
+      alert(`매핑 확인 실패 - 유효하지 않은 좌표 또는 페이지가 있습니다:\n\n${validationErr}`);
+      setSaveErrorMsg(`매핑 검증 실패: ${validationErr}`);
+      return;
+    }
+
+    const user = auth.currentUser;
+    setIsSaving(true);
+    setSaveSuccessMsg(null);
+    setSaveErrorMsg(null);
+
+    try {
+      const res = await confirmVersionMapping(
+        entry.templateKey,
+        selectedVersion.id,
+        user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined
+      );
+      if (!res.success) {
+        throw new Error(res.error || "확인 처리에 실패했습니다.");
+      }
+      setSaveSuccessMsg("매핑 확인이 완료되었습니다. 이제 [4. 서식 활성화]를 진행할 수 있습니다.");
+      
+      const vers = await listTemplateVersions(entry.templateKey);
+      setVersionsList(vers);
+      const updated = vers.find(v => v.id === selectedVersion.id);
+      if (updated) setSelectedVersion(updated);
+      await fetchStatusInfo();
+      setTimeout(() => setSaveSuccessMsg(null), 4000);
+    } catch (err: any) {
+      setSaveErrorMsg(err.message || String(err));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleActivateVersion = async (targetVersion?: PdfTemplateVersion) => {
+    const ver = targetVersion || selectedVersion;
+    if (!ver) {
+      setSaveErrorMsg("활성화할 버전이 없습니다.");
+      return;
+    }
+    if (isDirty) {
+      setSaveErrorMsg("저장되지 않은 변경사항이 있습니다. 먼저 [1. 매핑 저장]을 완료해 주세요.");
+      return;
+    }
+    if (!ver.isMappingConfirmed) {
+      setSaveErrorMsg("매핑 확인이 완료되지 않았습니다. [3. 매핑 확인] 절차를 먼저 완료해 주세요.");
+      return;
+    }
+
+    const confirmed = window.confirm(
+      `v${ver.versionNumber} 버전을 실제 출력 서식으로 활성화하시겠습니까?\n\n` +
+      `- 서식명: ${entry.displayName}\n` +
+      `- 버전 ID: ${ver.id}\n\n` +
+      `⚠️ 즉시 모든 구직자 및 사용자의 실제 PDF 출력에 이 버전과 매핑이 적용됩니다.`
+    );
+    if (!confirmed) return;
+
+    setIsSaving(true);
+    setSaveSuccessMsg(null);
+    setSaveErrorMsg(null);
+
+    try {
+      const user = auth.currentUser;
+      const res = await activateTemplateVersion(
+        entry.templateKey,
+        ver.id,
+        user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined
+      );
+      if (!res.success) {
+        throw new Error(res.error || "버전 활성화에 실패했습니다.");
+      }
+      setSaveSuccessMsg(`v${ver.versionNumber} 버전이 실제 출력 서식으로 활성화되었습니다!`);
+      setActiveVersionId(ver.id);
+
+      const vers = await listTemplateVersions(entry.templateKey);
+      setVersionsList(vers);
+      const updated = vers.find(v => v.id === ver.id);
+      if (updated) setSelectedVersion(updated);
+      await fetchStatusInfo();
+      setTimeout(() => setSaveSuccessMsg(null), 5000);
+    } catch (err: any) {
+      setSaveErrorMsg(err.message || String(err));
+    } finally {
+      setIsSaving(false);
+    }
+  };
+
+  const handleInitializeVersionManagement = async () => {
+    setIsSaving(true);
+    setSaveSuccessMsg(null);
+    setSaveErrorMsg(null);
+    try {
+      const user = auth.currentUser;
+      const res = await enableVersionManagementForTemplate(
+        entry.templateKey,
+        user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined
+      );
+      if (res.success && res.initialVersion) {
+        setIsVersionInitialized(true);
+        const vers = await listTemplateVersions(entry.templateKey);
+        setVersionsList(vers);
+        setSelectedVersion(res.initialVersion);
+        setActiveVersionId(res.initialVersion.id);
+        setDraftMapping(JSON.parse(JSON.stringify(res.initialVersion.mapping)));
+        setSavedMapping(JSON.parse(JSON.stringify(res.initialVersion.mapping)));
+        setSaveSuccessMsg("서식 버전 관리가 성공적으로 활성화되었습니다 (v1 생성됨).");
+        await fetchStatusInfo();
+      } else {
+        throw new Error(res.error || "버전 관리 활성화에 실패했습니다.");
+      }
+    } catch (err: any) {
+      setSaveErrorMsg(`버전 관리 활성화 실패: ${err.message || String(err)}`);
+    } finally {
+      setIsSaving(false);
+    }
+  };
   
   const handleTestPdfPreview = async () => {
     if (!draftMapping) return;
@@ -1041,36 +1686,55 @@ ${warningText}`;
       
       // Try to load primary if available
       let primaryUrl = "";
-      const writePdfFile = entry.files?.find((f: any) => f.fileCategory === "write_pdf");
-      if (writePdfFile) {
-        if (writePdfFile.driveFileId) {
-          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${writePdfFile.driveFileId}`;
-        } else if (writePdfFile.fileData) {
-          primaryUrl = writePdfFile.fileData;
+      if (selectedVersion?.pdfSource?.fileData) {
+        primaryUrl = selectedVersion.pdfSource.fileData;
+      } else if (selectedVersion?.pdfSource?.driveFileId) {
+        primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${selectedVersion.pdfSource.driveFileId}`;
+      } else {
+        const writePdfFile = entry.files?.find((f: any) => f.fileCategory === "write_pdf");
+        const standardPdfFile = entry.files?.find((f: any) => f.fileCategory === "pdf");
+        const targetPdf = writePdfFile || standardPdfFile;
+        if (targetPdf) {
+          if (targetPdf.driveFileId) {
+            primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${targetPdf.driveFileId}`;
+          } else if (targetPdf.fileData) {
+            primaryUrl = targetPdf.fileData;
+          }
+        } else if ((entry as any).driveFileId) {
+          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${(entry as any).driveFileId}`;
+        } else if ((entry as any).fileData) {
+          primaryUrl = (entry as any).fileData;
         }
       }
 
-      if (primaryUrl && pdfSource === "write_pdf" && !useManualFallback) {
-         try {
-             const res = await fetch(primaryUrl);
-             if (res.ok) {
-                 pdfBytes = await res.arrayBuffer();
-             } else {
-                 pdfBytes = await fetch(url).then(r => r.arrayBuffer());
-             }
-         } catch {
-             pdfBytes = await fetch(url).then(r => r.arrayBuffer());
-         }
+      if (primaryUrl && !useManualFallback) {
+        if (primaryUrl.startsWith("data:application/pdf;base64,")) {
+          const base64Data = primaryUrl.replace("data:application/pdf;base64,", "");
+          const binaryStr = window.atob(base64Data);
+          const len = binaryStr.length;
+          const bytes = new Uint8Array(len);
+          for (let i = 0; i < len; i++) {
+            bytes[i] = binaryStr.charCodeAt(i);
+          }
+          pdfBytes = bytes.buffer;
+        } else {
+          try {
+            const res = await fetch(primaryUrl);
+            if (res.ok) {
+              pdfBytes = await res.arrayBuffer();
+            } else {
+              pdfBytes = await fetch(url).then(r => r.arrayBuffer());
+            }
+          } catch {
+            pdfBytes = await fetch(url).then(r => r.arrayBuffer());
+          }
+        }
       } else {
-         pdfBytes = await fetch(url).then(r => r.arrayBuffer());
+        pdfBytes = await fetch(url).then(r => r.arrayBuffer());
       }
 
       const pdfDoc = await PDFDocument.load(pdfBytes);
-      pdfDoc.registerFontkit(fontkit);
-
-      const fontRes = await fetch(`/font/Batang.ttf?v=${Date.now()}`, { cache: 'no-store' });
-      const fontBytes = await fontRes.arrayBuffer();
-      const customFont = await pdfDoc.embedFont(fontBytes);
+      const customFont = await embedKoreanFont(pdfDoc);
 
       const pages = pdfDoc.getPages();
       const fieldValues: Record<string, string> = {};
@@ -1101,13 +1765,14 @@ ${warningText}`;
       renderPdfMappings(pages, draftMapping.fields, fieldValues, customFont);
       const savedBytes = await pdfDoc.save();
       
-      const blob = new Blob([savedBytes], { type: 'application/pdf' });
+      const blob = new Blob([savedBytes.buffer.slice(savedBytes.byteOffset, savedBytes.byteOffset + savedBytes.byteLength) as ArrayBuffer], { type: 'application/pdf' });
       const objectUrl = URL.createObjectURL(blob);
       cleanupTestObjectUrl();
       testObjectUrlRef.current = objectUrl;
       setTestPdfUrl(objectUrl);
       setTestPdfBlob(blob);
       setTestPdfCurrentPage(1);
+      setHasTestPrinted(true);
     } catch (e: any) {
       console.error(e);
       setTestPdfGenerationError(e instanceof Error ? e.message : String(e));
@@ -1278,15 +1943,29 @@ ${warningText}`;
   return (
     <div className="fixed inset-0 z-50 flex flex-col bg-neutral-100 dark:bg-neutral-950 font-sans text-neutral-900 dark:text-neutral-100">
       {/* 1. Header Toolbar */}
-      <header className="flex items-center justify-between px-6 py-4 bg-white dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 shadow-sm shrink-0">
+      <header className="flex items-center justify-between px-6 py-3 bg-white dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 shadow-sm shrink-0">
         <div className="flex items-center gap-3">
           <div className="p-2 bg-blue-50 dark:bg-blue-950/30 text-blue-600 dark:text-blue-400 rounded-xl">
             <Settings size={20} />
           </div>
           <div>
-            <h2 className="text-md font-bold tracking-tight">서식 좌표 미리보기 편집기</h2>
+            <div className="flex items-center gap-2">
+              <h2 className="text-md font-bold tracking-tight">서식 좌표 미리보기 편집기</h2>
+              {selectedVersion ? (
+                <span className={cn(
+                  "px-2 py-0.5 rounded-full text-[11px] font-bold border",
+                  selectedVersion.status === "active"
+                    ? "bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-400 border-green-200/50"
+                    : selectedVersion.isMappingConfirmed
+                      ? "bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-400 border-blue-200/50"
+                      : "bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border-amber-200/50"
+                )}>
+                  v{selectedVersion.versionNumber} {selectedVersion.status === "active" ? "(현재 활성)" : selectedVersion.isMappingConfirmed ? "(확인완료)" : "(매핑 확인 필요)"}
+                </span>
+              ) : null}
+            </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              {entry.displayName} ({entry.pdfPath.split("/").pop()})
+              {entry.displayName} ({selectedVersion?.pdfSource?.fileName || entry.pdfPath.split("/").pop()})
             </p>
           </div>
         </div>
@@ -1296,13 +1975,13 @@ ${warningText}`;
           {isLoadingDraft && (
             <div className="flex items-center gap-1.5 text-xs text-neutral-500">
               <RefreshCw size={14} className="animate-spin text-blue-500" />
-              <span>좌표를 불러오는 중...</span>
+              <span>정보를 불러오는 중...</span>
             </div>
           )}
           {isSaving && (
             <div className="flex items-center gap-1.5 text-xs text-neutral-500">
               <RefreshCw size={14} className="animate-spin text-blue-500" />
-              <span>좌표 저장 중...</span>
+              <span>처리 중...</span>
             </div>
           )}
           {saveSuccessMsg && (
@@ -1320,76 +1999,145 @@ ${warningText}`;
           {isDirty && !saveSuccessMsg && !saveErrorMsg && !isSaving && !isLoadingDraft && (
             <div className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-50 dark:bg-amber-950/20 border border-amber-200/50 dark:border-amber-900/30 rounded-lg text-xs text-amber-700 dark:text-amber-400 font-medium">
               <AlertCircle size={14} className="text-amber-500" />
-              <span>변경 사항 있음 (저장되지 않음)</span>
+              <span>미저장 변경사항 있음</span>
             </div>
           )}
         </div>
 
         <div className="flex items-center gap-2">
-          <button
-            onClick={handleReloadDraft}
-            disabled={isLoadingDraft || isSaving}
-            className="flex items-center gap-1.5 px-3 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-300 text-xs font-bold rounded-xl border border-neutral-200 dark:border-neutral-700 transition-colors disabled:opacity-50"
-            title="저장된 좌표 다시 불러오기"
-          >
-            <RefreshCw size={14} className={isLoadingDraft ? "animate-spin" : ""} />
-            저장본 불러오기
-          </button>
-          
-          <button
-            onClick={handleResetAllFields}
-            disabled={isLoadingDraft || isSaving}
-            className="flex items-center gap-1.5 px-3 py-2 bg-red-50 hover:bg-red-100 dark:bg-red-950/20 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 text-xs font-bold rounded-xl border border-red-200/30 dark:border-red-900/40 transition-colors disabled:opacity-50"
-            title="기본 좌표로 초기화"
-          >
-            <RotateCw size={14} />
-            기본값 복원
-          </button>
-
-          <button
-            onClick={handleSaveDraft}
-            disabled={isLoadingDraft || isSaving || !isDirty}
-            className={cn(
-              "flex items-center gap-1.5 px-4 py-2 text-xs font-bold rounded-xl transition-all disabled:opacity-50",
-              isDirty
-                ? "bg-blue-600 hover:bg-blue-700 text-white shadow-sm shadow-blue-500/20 cursor-pointer"
-                : "bg-neutral-100 dark:bg-neutral-800 text-neutral-400 dark:text-neutral-500 border border-neutral-200 dark:border-neutral-700 cursor-not-allowed"
-            )}
-            title="임시 좌표 저장"
-          >
-            <Save size={14} />
-            임시 좌표 저장
-          </button>
-
-          <div className="w-px h-6 bg-neutral-200 dark:bg-neutral-800 mx-1" />
-
-          {/* Display Mode Selection Control */}
-          <div className="flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl gap-1 border border-neutral-200/50 dark:border-neutral-700/50">
+          {/* Mode Switch: Simple (Non-Developer) vs Advanced */}
+          <div className="flex items-center bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl border border-neutral-200 dark:border-neutral-700">
             <button
-              onClick={() => setDisplayMode("selected")}
+              onClick={() => {
+                setEditorMode("simple");
+                setIsRightPanelOpen(false);
+              }}
               className={cn(
-                "px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1",
-                displayMode === "selected"
+                "px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5",
+                editorMode === "simple"
                   ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
                   : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300"
               )}
             >
-              <Eye size={13} />
-              <span>선택 필드만 보기</span>
+              <Sparkles size={13} className="text-amber-500" />
+              <span>간편 설정</span>
             </button>
             <button
-              onClick={() => setDisplayMode("all")}
+              onClick={() => {
+                setEditorMode("advanced");
+                setIsRightPanelOpen(true);
+              }}
               className={cn(
-                "px-2.5 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1",
-                displayMode === "all"
+                "px-3 py-1.5 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5",
+                editorMode === "advanced"
                   ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
                   : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300"
               )}
             >
               <Sliders size={13} />
-              <span>전체 필드 보기</span>
+              <span>고급 설정</span>
             </button>
           </div>
+
+          {/* Undo / Redo controls */}
+          <div className="flex items-center bg-neutral-100 dark:bg-neutral-800 p-0.5 rounded-xl border border-neutral-200 dark:border-neutral-700">
+            <button
+              onClick={handleUndo}
+              disabled={historyStack.length === 0}
+              className="p-1.5 text-neutral-600 dark:text-neutral-300 hover:bg-white dark:hover:bg-neutral-700 rounded-lg disabled:opacity-30 disabled:pointer-events-none transition-colors"
+              title="실행 취소 (Ctrl+Z)"
+            >
+              <Undo2 size={15} />
+            </button>
+            <button
+              onClick={handleRedo}
+              disabled={redoStack.length === 0}
+              className="p-1.5 text-neutral-600 dark:text-neutral-300 hover:bg-white dark:hover:bg-neutral-700 rounded-lg disabled:opacity-30 disabled:pointer-events-none transition-colors"
+              title="다시 실행 (Ctrl+Y)"
+            >
+              <Redo2 size={15} />
+            </button>
+          </div>
+
+          <div className="w-px h-6 bg-neutral-200 dark:bg-neutral-800 mx-0.5" />
+
+          {/* Advanced Mode extra actions */}
+          {editorMode === "advanced" && (
+            <>
+              <button
+                onClick={() => setIsVersionDrawerOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-400 text-xs font-bold rounded-xl border border-indigo-200/50 dark:border-indigo-900/40 transition-colors"
+                title="서식 버전 이력 및 관리"
+              >
+                <History size={14} />
+                <span>버전 관리</span>
+                {versionsList.length > 0 && (
+                  <span className="px-1.5 py-0.2 bg-indigo-200/60 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-300 rounded-full text-[10px]">
+                    {versionsList.length}
+                  </span>
+                )}
+              </button>
+
+              <button
+                onClick={() => setIsUploadModalOpen(true)}
+                className="flex items-center gap-1.5 px-3 py-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-900/40 text-blue-700 dark:text-blue-400 text-xs font-bold rounded-xl border border-blue-200/50 dark:border-blue-900/40 transition-colors"
+                title="새 PDF 서식 버전 업로드"
+              >
+                <Upload size={14} />
+                <span>+ 새 버전</span>
+              </button>
+
+              <button
+                onClick={handleResetAllFields}
+                disabled={isLoadingDraft || isSaving}
+                className="flex items-center gap-1.5 px-3 py-2 bg-red-50 hover:bg-red-100 dark:bg-red-950/20 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 text-xs font-bold rounded-xl border border-red-200/30 dark:border-red-900/40 transition-colors disabled:opacity-50"
+                title="기본 좌표로 초기화"
+              >
+                <RotateCw size={14} />
+                초기화
+              </button>
+
+              <div className="w-px h-6 bg-neutral-200 dark:bg-neutral-800 mx-0.5" />
+            </>
+          )}
+
+          {/* Primary Action 1: Temporary Save (임시 저장) */}
+          <button
+            onClick={handleSaveDraft}
+            disabled={isLoadingDraft || isSaving || !isDirty}
+            className={cn(
+              "flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl transition-all border",
+              isDirty
+                ? "bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 border-neutral-300 dark:border-neutral-600"
+                : "bg-neutral-50 dark:bg-neutral-800/50 text-neutral-400 dark:text-neutral-500 border-neutral-200 dark:border-neutral-700/50 cursor-not-allowed"
+            )}
+            title="현재 배치를 임시 저장합니다."
+          >
+            <Save size={14} />
+            <span>임시 저장</span>
+          </button>
+
+          {/* Primary Action 2: Print Preview (출력 미리보기) */}
+          <button
+            onClick={handleTestPdfPreview}
+            disabled={isLoadingDraft || isSaving}
+            className="flex items-center gap-1.5 px-3.5 py-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 border border-indigo-200 dark:border-indigo-800 rounded-xl text-xs font-bold transition-all shadow-sm"
+            title="실제 한글 데이터가 입력된 PDF 출력물을 미리 확인합니다."
+          >
+            <Printer size={14} />
+            <span>출력 미리보기</span>
+          </button>
+
+          {/* Primary Action 3: Complete Setup (설정 완료) */}
+          <button
+            onClick={handleCompleteSetup}
+            disabled={isLoadingDraft || isSaving}
+            className="flex items-center gap-1.5 px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white border border-blue-600 rounded-xl text-xs font-bold transition-all shadow-sm shadow-blue-500/25"
+            title="배치 상태를 검증하고 최종 확인 모달을 엽니다."
+          >
+            <Check size={14} />
+            <span>설정 완료</span>
+          </button>
 
           <div className="w-px h-6 bg-neutral-200 dark:bg-neutral-800 mx-1" />
 
@@ -1402,13 +2150,13 @@ ${warningText}`;
                 ? "text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 border-blue-200/50 dark:border-blue-900/30"
                 : "text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 bg-neutral-50 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700"
             )}
-            title={isLeftPanelOpen ? "왼쪽 패널 닫기" : "왼쪽 패널 열기"}
-            aria-label={isLeftPanelOpen ? "왼쪽 패널 닫기" : "왼쪽 패널 열기"}
+            title={isLeftPanelOpen ? "왼쪽 필드 목록 닫기" : "왼쪽 필드 목록 열기"}
+            aria-label={isLeftPanelOpen ? "왼쪽 필드 목록 닫기" : "왼쪽 필드 목록 열기"}
           >
             {isLeftPanelOpen ? <PanelLeftClose size={18} /> : <PanelLeftOpen size={18} />}
           </button>
 
-          {/* Right panel toggle */}
+          {/* Right panel toggle (only if advanced or user explicitly opens) */}
           <button
             onClick={() => setIsRightPanelOpen(!isRightPanelOpen)}
             className={cn(
@@ -1417,8 +2165,8 @@ ${warningText}`;
                 ? "text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-950/20 border-blue-200/50 dark:border-blue-900/30"
                 : "text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 bg-neutral-50 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700"
             )}
-            title={isRightPanelOpen ? "오른쪽 패널 닫기" : "오른쪽 패널 열기"}
-            aria-label={isRightPanelOpen ? "오른쪽 패널 닫기" : "오른쪽 패널 열기"}
+            title={isRightPanelOpen ? "오른쪽 상세속성 닫기" : "오른쪽 상세속성 열기"}
+            aria-label={isRightPanelOpen ? "오른쪽 상세속성 닫기" : "오른쪽 상세속성 열기"}
           >
             {isRightPanelOpen ? <PanelRightClose size={18} /> : <PanelRightOpen size={18} />}
           </button>
@@ -1428,8 +2176,8 @@ ${warningText}`;
           <button
             onClick={handleXClose}
             className="p-2 text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-all"
-            title="변경사항을 저장하지 않고 닫기"
-            aria-label="변경사항을 저장하지 않고 닫기"
+            title="닫기"
+            aria-label="닫기"
           >
             <X size={20} />
           </button>
@@ -1474,7 +2222,26 @@ ${warningText}`;
       <div className="flex-1 flex overflow-hidden">
         {/* Left Panel: Field List */}
         <aside className={cn("bg-white dark:bg-neutral-900 flex flex-col shrink-0 transition-all", isLeftPanelOpen ? "w-80 border-r border-neutral-200 dark:border-neutral-800" : "w-0 overflow-hidden border-r-0")}>
-          {isAddingField ? (
+          {editorMode === "simple" ? (
+            <PdfSimpleFieldList
+              templateKey={entry.templateKey}
+              placedFields={draftMapping?.fields || []}
+              activePlacingBinding={activePlacingBinding}
+              onSelectBindingForPlacement={(b) => {
+                setActivePlacingBinding(b);
+                setDragBox(null);
+              }}
+              onSelectExistingField={(id) => {
+                setSelectedFieldId(id);
+                const f = draftMapping?.fields.find((field) => field.id === id);
+                if (f) {
+                  setPageIndex(f.pageIndex);
+                }
+              }}
+              selectedFieldId={selectedFieldId}
+              currentPageIndex={pageIndex}
+            />
+          ) : isAddingField ? (
             <div className="flex-1 flex flex-col overflow-hidden bg-neutral-50 dark:bg-neutral-900/30">
               {/* Header */}
               <div className="p-4 border-b border-neutral-100 dark:border-neutral-800 bg-white dark:bg-neutral-900 space-y-2">
@@ -1735,7 +2502,30 @@ ${warningText}`;
 
         {/* Center Panel: PDF Stage */}
         <main className="flex-1 flex flex-col bg-neutral-100 dark:bg-neutral-950 overflow-hidden relative">
-          {isPlacing && (
+          {activePlacingBinding && (
+            <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-blue-600 dark:bg-blue-750 text-white px-5 py-2.5 rounded-2xl shadow-2xl flex items-center gap-3 z-50 text-xs font-bold border border-blue-400/40 backdrop-blur-md animate-in fade-in slide-in-from-top-2">
+              <span className="flex items-center gap-2">
+                <span className="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping" />
+                <span>
+                  PDF의 빈칸을 마우스로 드래그하여 입력 영역을 지정하세요:{" "}
+                  <span className="bg-blue-900/80 px-2 py-0.5 rounded-md ml-1 text-amber-300">
+                    {activePlacingBinding.labelKo}
+                  </span>
+                </span>
+              </span>
+              <button
+                onClick={() => {
+                  setActivePlacingBinding(null);
+                  setDragBox(null);
+                }}
+                className="bg-white/20 hover:bg-white/30 px-2.5 py-1 rounded-lg text-[11px] font-bold transition-colors ml-2"
+              >
+                취소 (Esc)
+              </button>
+            </div>
+          )}
+
+          {isPlacing && !activePlacingBinding && (
             <div className="absolute top-4 left-1/2 -translate-x-1/2 bg-indigo-600 dark:bg-indigo-700 text-white px-4 py-2.5 rounded-xl shadow-lg flex items-center gap-3 z-50 text-xs font-semibold border border-indigo-500/30">
               <span className="flex items-center gap-1.5 animate-pulse">
                 <span className="w-2 h-2 rounded-full bg-emerald-400" />
@@ -1912,11 +2702,33 @@ ${warningText}`;
                 className="relative bg-white shadow-xl select-none"
                 style={{ width: renderedWidth, height: renderedHeight }}
                 onClick={handleCanvasContainerClick}
+                onPointerDown={handleCanvasPointerDown}
+                onPointerMove={handleCanvasPointerMove}
+                onPointerUp={handleCanvasPointerUp}
               >
                 <canvas ref={canvasRef} className="block shadow-sm" />
 
                 {/* PDF Interactive Click Area and Marker Overlay Layer */}
-                <div className={cn("absolute inset-0 pdf-canvas-overlay", isPlacing ? "cursor-crosshair z-40" : "cursor-default")}>
+                <div className={cn("absolute inset-0 pdf-canvas-overlay", (isPlacing || activePlacingBinding) ? "cursor-crosshair z-40" : "cursor-default")}>
+                  {/* Realtime Drag-to-create preview box */}
+                  {dragBox?.isDragging && (
+                    <div
+                      style={{
+                        position: "absolute",
+                        left: Math.min(dragBox.startX, dragBox.currentX),
+                        top: Math.min(dragBox.startY, dragBox.currentY),
+                        width: Math.max(2, Math.abs(dragBox.currentX - dragBox.startX)),
+                        height: Math.max(2, Math.abs(dragBox.currentY - dragBox.startY)),
+                        pointerEvents: "none",
+                        zIndex: 60,
+                      }}
+                      className="border-2 border-dashed border-blue-600 bg-blue-500/20 rounded shadow-md flex items-center justify-center pointer-events-none"
+                    >
+                      <span className="text-[10px] font-bold text-blue-800 bg-white/95 px-2 py-0.5 rounded shadow-sm border border-blue-200">
+                        {activePlacingBinding?.labelKo || "영역 지정"}
+                      </span>
+                    </div>
+                  )}
                   {displayMode === "selected" && !selectedFieldId && !isPlacing && (
                     <div className="absolute inset-0 flex flex-col items-center justify-center bg-black/5 dark:bg-black/25 backdrop-blur-[1px] pointer-events-none p-6 text-center z-30">
                       <div className="bg-white/95 dark:bg-neutral-900/95 border border-neutral-200 dark:border-neutral-800 rounded-2xl px-5 py-4 shadow-xl max-w-xs flex flex-col items-center gap-2">
@@ -1953,46 +2765,28 @@ ${warningText}`;
                     const screenEraseHeight = (eraseHeight / pdfHeight) * renderedHeight;
 
                     const isCompatibleForWrap = field.type === undefined || field.type === "text" || field.type === "text-array";
-                    const isWrapActive = field.maxWidth !== undefined && field.maxHeight !== undefined && isCompatibleForWrap;
+                    const isWrapActive = field.maxWidth !== undefined && field.maxHeight !== undefined && field.maxHeight > 0 && isCompatibleForWrap;
 
                     const textVal = getFieldPreviewText(field);
-                    const wrappedLines = wrapText(
-                      textVal,
-                      field.autoWrap ? field.maxWidth : undefined,
-                      field.fontSize || 11,
-                      browserFontMeasurer
-                    );
-
-                    const availableLines = getAvailableLines(
-                      field.maxHeight,
-                      field.fontSize || 11,
-                      field.lineHeight || 12
-                    );
+                    const autoLayout = isWrapActive
+                      ? calculateAutoTextLayout(textVal, field, fontMeasurer)
+                      : null;
 
                     let outputAreaRect = null;
-                    let wrappingLeft = screenX;
-                    if (isWrapActive && isSelected) {
-                      const pdfTop = field.y + (field.fontSize || 11);
-                      let pdfLeft = field.x;
-                      if (field.align === "center") {
-                        pdfLeft = field.x - field.maxWidth! / 2;
-                      } else if (field.align === "right") {
-                        pdfLeft = field.x - field.maxWidth!;
-                      }
-
+                    if (isWrapActive && autoLayout && isSelected) {
                       const { x: sLeft, y: sTop } = pdfToScreen(
-                        pdfLeft,
-                        pdfTop,
+                        autoLayout.box.boxLeft,
+                        autoLayout.box.boxTop,
                         renderedWidth,
                         renderedHeight,
                         pdfWidth,
                         pdfHeight
                       );
-                      wrappingLeft = sLeft;
 
-                      const sWidth = (field.maxWidth! / pdfWidth) * renderedWidth;
-                      const sHeight = (field.maxHeight! / pdfHeight) * renderedHeight;
-                      const isOverflow = wrappedLines.length > availableLines;
+                      const sWidth = (autoLayout.box.boxWidth / pdfWidth) * renderedWidth;
+                      const sHeight = (autoLayout.box.boxHeight / pdfHeight) * renderedHeight;
+                      const sPadX = (autoLayout.paddingX / pdfWidth) * renderedWidth;
+                      const sPadY = (autoLayout.paddingY / pdfHeight) * renderedHeight;
 
                       outputAreaRect = (
                         <div
@@ -2005,42 +2799,71 @@ ${warningText}`;
                             pointerEvents: "auto",
                             zIndex: 35,
                           }}
+                          onPointerDown={(e) => {
+                            // Dragging anywhere on the box moves the field
+                            handlePointerDown(e, field.id);
+                          }}
+                          title="드래그하여 위치 이동, 모서리 핸들로 크기 조절"
                           className={cn(
-                            "border-2 border-dashed transition-colors",
-                            isOverflow
+                            "border-2 border-dashed transition-colors cursor-move",
+                            autoLayout.isOverflow
                               ? "border-red-500 bg-red-500/[0.04]"
                               : "border-blue-500/60 bg-blue-500/[0.03] dark:border-blue-400/60 dark:bg-blue-400/[0.03]"
                           )}
                         >
-                          {/* Wrapped Text Content */}
+                          {/* Wrapped and Vertically Centered Text Content */}
                           <div
                             style={{
                               width: "100%",
                               height: "100%",
                               boxSizing: "border-box",
-                              padding: "2px",
+                              padding: `${sPadY}px ${sPadX}px`,
                               display: "flex",
                               flexDirection: "column",
-                              alignItems: (() => {
-                                if (field.align === "center") return "center";
-                                if (field.align === "right") return "end";
-                                return "start";
-                              })(),
-                              textAlign: field.align || "left",
-                              fontSize: `${(field.fontSize || 11) * zoom}px`,
-                              lineHeight: `${(field.lineHeight || 12) * zoom}px`,
-                              color: isOverflow ? "#dc2626" : "#2563eb",
+                              justifyContent:
+                                field.verticalAlign === "top"
+                                  ? "flex-start"
+                                  : field.verticalAlign === "bottom"
+                                  ? "flex-end"
+                                  : "center",
+                              alignItems:
+                                field.align === "center"
+                                  ? "center"
+                                  : field.align === "right"
+                                  ? "flex-end"
+                                  : "flex-start",
+                              fontSize: `${autoLayout.fontSize * zoom}px`,
+                              lineHeight: `${autoLayout.lineHeight * zoom}px`,
+                              color: autoLayout.isOverflow ? "#dc2626" : "#2563eb",
                               overflow: "hidden",
                               pointerEvents: "none",
                             }}
                             className="font-mono leading-none"
                           >
-                            {wrappedLines.map((line, idx) => (
-                              <div key={idx} style={{ height: `${(field.lineHeight || 12) * zoom}px`, whiteSpace: "nowrap" }}>
+                            {autoLayout.lines.map((line, idx) => (
+                              <div
+                                key={idx}
+                                style={{
+                                  height: `${autoLayout.lineHeight * zoom}px`,
+                                  whiteSpace: "nowrap",
+                                  textAlign: field.align || "left",
+                                  width: "100%",
+                                }}
+                              >
                                 {line}
                               </div>
                             ))}
                           </div>
+
+                          {/* Overflow Warning Badge */}
+                          {autoLayout.isOverflow && (
+                            <div
+                              className="absolute -top-5 right-0 bg-red-600 text-white text-[9px] px-1.5 py-0.5 rounded font-bold shadow pointer-events-none"
+                              title={autoLayout.overflowWarning}
+                            >
+                              최소 글자 크기 초과
+                            </div>
+                          )}
 
                           {/* Drag Handles */}
                           <div
@@ -2198,8 +3021,8 @@ ${warningText}`;
                             className={cn(
                               "px-1.5 py-0.5 rounded text-[10px] font-bold select-none shadow-sm border pointer-events-none transition-all flex items-center gap-1",
                               isSelected
-                                ? "bg-blue-600 text-white border-blue-700 opacity-100"
-                                : "bg-neutral-50 dark:bg-neutral-800 text-neutral-500 border-neutral-200 dark:border-neutral-700 opacity-0 group-hover/anchor:opacity-100 transition-opacity"
+                                ? "bg-blue-600 text-white border-blue-700 opacity-100 shadow-md"
+                                : "bg-white/95 dark:bg-neutral-850/95 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 opacity-90"
                             )}
                           >
                             <span>
@@ -2216,6 +3039,18 @@ ${warningText}`;
                               <span className="text-[8px] opacity-60 font-mono">[{field.type}]</span>
                             )}
                           </div>
+
+                          {/* Floating Field Toolbar for selected field: quick binding change, font size, align, delete */}
+                          {isSelected && (
+                            <PdfFloatingFieldToolbar
+                              field={field}
+                              templateKey={entry.templateKey}
+                              onUpdateField={(updated) => handleUpdateFieldPartial(field.id, updated)}
+                              onDeleteField={() => handleDeleteFieldDirect(field.id)}
+                              onDuplicateField={handleDuplicateSelectedField}
+                              zoom={zoom}
+                            />
+                          )}
                         </div>
 
                         {/* 4.5. Text-Start Indicator for Output Area */}
@@ -2223,7 +3058,7 @@ ${warningText}`;
                           <div
                             style={{
                               position: "absolute",
-                              left: wrappingLeft,
+                              left: screenX,
                               top: screenY,
                               transform: "translate(-50%, -50%)",
                               pointerEvents: "none",
@@ -2234,9 +3069,79 @@ ${warningText}`;
                           />
                         )}
 
-                        {/* 5. Live Sample Preview & Text-Start Indicator */}
+                        {/* 5. Live Preview for Wrapped / Auto-Layout Fields (Unselected) */}
+                        {showLivePreview && !isSelected && isWrapActive && autoLayout && (
+                          (() => {
+                            const { x: sLeft, y: sTop } = pdfToScreen(
+                              autoLayout.box.boxLeft,
+                              autoLayout.box.boxTop,
+                              renderedWidth,
+                              renderedHeight,
+                              pdfWidth,
+                              pdfHeight
+                            );
+                            const sWidth = (autoLayout.box.boxWidth / pdfWidth) * renderedWidth;
+                            const sHeight = (autoLayout.box.boxHeight / pdfHeight) * renderedHeight;
+                            const sPadX = (autoLayout.paddingX / pdfWidth) * renderedWidth;
+                            const sPadY = (autoLayout.paddingY / pdfHeight) * renderedHeight;
+
+                            return (
+                              <div
+                                style={{
+                                  position: "absolute",
+                                  left: sLeft,
+                                  top: sTop,
+                                  width: sWidth,
+                                  height: sHeight,
+                                  padding: `${sPadY}px ${sPadX}px`,
+                                  display: "flex",
+                                  flexDirection: "column",
+                                  justifyContent:
+                                    field.verticalAlign === "top"
+                                      ? "flex-start"
+                                      : field.verticalAlign === "bottom"
+                                      ? "flex-end"
+                                      : "center",
+                                  alignItems:
+                                    field.align === "center"
+                                      ? "center"
+                                      : field.align === "right"
+                                      ? "flex-end"
+                                      : "flex-start",
+                                  fontSize: `${autoLayout.fontSize * zoom}px`,
+                                  lineHeight: `${autoLayout.lineHeight * zoom}px`,
+                                  color: autoLayout.isOverflow
+                                    ? "#dc2626"
+                                    : !field.enabled
+                                    ? "#dc2626"
+                                    : "#1e293b",
+                                  overflow: "hidden",
+                                  pointerEvents: "none",
+                                  zIndex: 18,
+                                }}
+                                className="font-mono leading-none select-none"
+                              >
+                                {autoLayout.lines.map((line, idx) => (
+                                  <div
+                                    key={idx}
+                                    style={{
+                                      height: `${autoLayout.lineHeight * zoom}px`,
+                                      whiteSpace: "nowrap",
+                                      textAlign: field.align || "left",
+                                      width: "100%",
+                                    }}
+                                  >
+                                    {line}
+                                  </div>
+                                ))}
+                              </div>
+                            );
+                          })()
+                        )}
+
+                        {/* 5.1. Live Sample Preview & Text-Start Indicator for Unconstrained Fields */}
                         {showLivePreview &&
-                          !(isSelected && isWrapActive) &&
+                          !isWrapActive &&
                           (field.type === undefined ||
                             field.type === "text" ||
                             field.type === "text-array" ||
@@ -2321,159 +3226,232 @@ ${warningText}`;
         </main>
 
         {/* Right Panel: Coordinate & Property Editor */}
-        <aside className={cn("bg-white dark:bg-neutral-900 flex flex-col shrink-0 overflow-y-auto transition-all", isRightPanelOpen ? "w-80 border-l border-neutral-200 dark:border-neutral-800" : "w-0 overflow-hidden border-l-0")}>
-          {/* 1. Production Publish Control & Status */}
+        <aside className={cn("bg-white dark:bg-neutral-900 flex flex-col shrink-0 overflow-y-auto transition-all", (isRightPanelOpen && editorMode === "advanced") ? "w-80 border-l border-neutral-200 dark:border-neutral-800" : "w-0 overflow-hidden border-l-0")}>
+          {/* 1. Version Workflow & Production Publish Control */}
           <div className="p-4 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/50 space-y-4">
-            <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500 flex items-center gap-1.5">
-              <Info size={14} />
-              실제 출력 게시 관리
-            </h3>
-
-            {/* Status Card */}
-            <div className="p-3 bg-white dark:bg-neutral-800 rounded-xl border border-neutral-200 dark:border-neutral-700/60 text-xs space-y-2">
-              <div className="flex justify-between items-center">
-                <span className="text-neutral-400 dark:text-neutral-500">임시 저장 버전</span>
-                <span className="font-mono font-bold bg-neutral-100 dark:bg-neutral-800 px-1.5 py-0.5 rounded text-[11px]">
-                  v{statusInfo?.mappingDraftVersion || 0}
-                </span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-neutral-400 dark:text-neutral-500">실제 적용 버전</span>
-                <span className="font-mono font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 px-1.5 py-0.5 rounded text-[11px] border border-blue-200/20">
-                  v{statusInfo?.mappingPublishedVersion || 0}
-                </span>
-              </div>
-
-              {/* Difference Indicator */}
-              <div className="pt-1.5 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between">
-                <span className="text-neutral-400 dark:text-neutral-500">출력 일치 여부</span>
-                {(() => {
-                  if (!statusInfo) return <span className="text-[10px] text-neutral-400">조회 중...</span>;
-                  const isDraftSameAsPublished = statusInfo.mappingPublished 
-                    ? (JSON.stringify(draftMapping) === JSON.stringify(statusInfo.mappingPublished))
-                    : false;
-
-                  if (isDraftSameAsPublished) {
-                    return (
-                      <span className="inline-flex items-center gap-1 text-[10px] text-green-600 dark:text-green-400 font-bold bg-green-50 dark:bg-green-950/20 px-1.5 py-0.5 rounded border border-green-200/20">
-                        현재 실제 출력과 동일
-                      </span>
-                    );
-                  } else {
-                    return (
-                      <span className="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400 font-bold bg-amber-50 dark:bg-amber-950/20 px-1.5 py-0.5 rounded border border-amber-200/20 animate-pulse">
-                        실제 출력과 차이 있음
-                      </span>
-                    );
-                  }
-                })()}
-              </div>
-
-              <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800/80 text-[10px] text-neutral-400 dark:text-neutral-500 space-y-1">
-                <div>
-                  <span className="block font-medium">마지막 게시 일시</span>
-                  <span className="font-mono text-neutral-600 dark:text-neutral-300">
-                    {statusInfo?.mappingPublishedAt 
-                      ? new Date(statusInfo.mappingPublishedAt).toLocaleString("ko-KR")
-                      : "게시 이력 없음"}
-                  </span>
-                </div>
-                <div>
-                  <span className="block font-medium">게시자 ID</span>
-                  <span className="font-mono text-neutral-600 dark:text-neutral-300 break-all">
-                    {statusInfo?.mappingPublishedBy || "-"}
-                  </span>
-                </div>
-              </div>
+            <div className="flex items-center justify-between">
+              <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 flex items-center gap-1.5">
+                <Layers size={14} className="text-indigo-600 dark:text-indigo-400" />
+                서식 버전 및 게시 워크플로우
+              </h3>
+              <button
+                onClick={() => setIsVersionDrawerOpen(true)}
+                className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold hover:underline flex items-center gap-0.5"
+              >
+                <History size={12} />
+                버전 목록
+              </button>
             </div>
 
-            {/* Actions Panel */}
-            <div className="space-y-2">
-              <button
-                onClick={handlePublishMapping}
-                disabled={isSaving || isLoadingDraft}
-                className={cn(
-                  "w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-bold rounded-xl transition-all shadow-sm border",
-                  isDirty
-                    ? "bg-amber-500 hover:bg-amber-600 text-white border-amber-600/20 cursor-not-allowed"
-                    : "bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-700/20 cursor-pointer disabled:opacity-50"
+            {/* Version Status Card */}
+            <div className="p-3 bg-white dark:bg-neutral-800 rounded-xl border border-neutral-200 dark:border-neutral-700/60 text-xs space-y-2">
+              <div className="flex justify-between items-center">
+                <span className="text-neutral-400 dark:text-neutral-500">선택된 버전</span>
+                <span className="font-mono font-bold bg-neutral-100 dark:bg-neutral-750 px-2 py-0.5 rounded text-[11px] flex items-center gap-1">
+                  v{selectedVersion?.versionNumber || 1}
+                  {selectedVersion?.status === "active" ? (
+                    <span className="text-[10px] text-green-600 font-bold bg-green-50 px-1 rounded">(활성)</span>
+                  ) : selectedVersion?.status === "archived" ? (
+                    <span className="text-[10px] text-neutral-500 font-bold bg-neutral-100 px-1 rounded">(보관됨)</span>
+                  ) : (
+                    <span className="text-[10px] text-amber-600 font-bold bg-amber-50 px-1 rounded">(초안)</span>
+                  )}
+                </span>
+              </div>
+
+              <div className="flex justify-between items-center">
+                <span className="text-neutral-400 dark:text-neutral-500">운영 활성 버전</span>
+                <span className="font-mono font-bold bg-green-50 dark:bg-green-950/40 text-green-700 dark:text-green-400 px-2 py-0.5 rounded text-[11px] border border-green-200/30">
+                  {versionsList.find(v => v.status === "active") ? `v${versionsList.find(v => v.status === "active")?.versionNumber}` : (statusInfo?.mappingPublishedVersion ? `v${statusInfo.mappingPublishedVersion}` : "v1")}
+                </span>
+              </div>
+
+              <div className="pt-1.5 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between">
+                <span className="text-neutral-400 dark:text-neutral-500">매핑 확인 여부</span>
+                {selectedVersion?.isMappingConfirmed ? (
+                  <span className="inline-flex items-center gap-1 text-[10px] text-green-600 dark:text-green-400 font-bold bg-green-50 dark:bg-green-950/20 px-1.5 py-0.5 rounded border border-green-200/20">
+                    <CheckCircle2 size={11} />
+                    확인 완료됨
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400 font-bold bg-amber-50 dark:bg-amber-950/20 px-1.5 py-0.5 rounded border border-amber-200/20 animate-pulse">
+                    <AlertTriangle size={11} />
+                    매핑 확인 필요
+                  </span>
                 )}
-                title={isDirty ? "변경 사항을 먼저 '임시 좌표 저장'해야 게시할 수 있습니다." : "현재 저장된 임시 좌표를 실제 인쇄/출력에 즉시 반영합니다."}
-              >
-                <Send size={14} />
-                실제 출력에 적용 (게시)
-              </button>
+              </div>
 
-              <div className="grid grid-cols-2 gap-2">
-                <button
-                  onClick={handleLoadPublishedMapping}
-                  disabled={isLoadingDraft || isSaving || !statusInfo?.mappingPublished}
-                  className="flex items-center justify-center gap-1.5 py-2 px-1 text-[11px] font-bold bg-white dark:bg-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-700/80 text-neutral-700 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700 rounded-xl transition-colors disabled:opacity-50"
-                  title="현재 실제 인쇄에 적용된 게시 좌표를 편집기로 불러옵니다."
-                >
-                  <ArrowDownToLine size={13} />
-                  게시 좌표 불러오기
-                </button>
+              {selectedVersion?.confirmedAt && (
+                <div className="text-[10px] text-neutral-400 dark:text-neutral-500 flex justify-between">
+                  <span>확인 일시:</span>
+                  <span className="font-mono text-neutral-600 dark:text-neutral-300">
+                    {new Date(selectedVersion.confirmedAt).toLocaleDateString("ko-KR")}
+                  </span>
+                </div>
+              )}
 
+              {/* Immutability Banner & Fork Action for Active / Archived */}
+              {(selectedVersion?.status === "active" || selectedVersion?.status === "archived") && (
+                <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 space-y-1.5">
+                  <div className="text-[10px] text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-900/60 p-2 rounded-lg border border-neutral-200/60 dark:border-neutral-800 leading-relaxed">
+                    🛡️ <span className="font-bold">{selectedVersion.status === "active" ? "운영 활성 버전" : "보관된 버전"}</span>은 불변성이 보장됩니다. 좌표를 수정하려면 새 초안 버전을 생성하세요.
+                  </div>
+                  <button
+                    onClick={() => handleCreateDraftVersion(selectedVersion)}
+                    disabled={isSaving || isLoadingDraft}
+                    className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 font-bold text-[11px] rounded-lg border border-indigo-200/50 transition-colors cursor-pointer"
+                  >
+                    <Plus size={13} />
+                    이 서식 기반 새 초안 버전 생성
+                  </button>
+                </div>
+              )}
+            </div>
+
+            {/* 4-Step Action Workflow Sequence */}
+            <div className="space-y-2 pt-1">
+              <div className="text-[10px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
+                단계별 적용 절차 (Workflow)
+              </div>
+
+              {/* Step 1: Save Draft */}
+              <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-neutral-800 border border-neutral-200/60 dark:border-neutral-700/40">
+                <div className="w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold text-[10px] shrink-0">
+                  1
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[11px] font-bold text-neutral-700 dark:text-neutral-200">좌표 임시 저장</div>
+                  <div className="text-[9px] text-neutral-400">편집 중인 좌표를 저장합니다.</div>
+                </div>
                 <button
-                  onClick={handleRollbackMapping}
-                  disabled={isLoadingDraft || isSaving || !statusInfo?.hasPreviousPublished}
-                  className="flex items-center justify-center gap-1.5 py-2 px-1 text-[11px] font-bold bg-red-50 dark:bg-red-950/25 hover:bg-red-100 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 border border-red-200/30 dark:border-red-900/30 rounded-xl transition-colors disabled:opacity-50"
-                  title="바로 이전의 실제 출시 좌표 버전으로 롤백합니다."
+                  onClick={handleSaveDraft}
+                  disabled={isLoadingDraft || isSaving || !isDirty}
+                  className={cn(
+                    "px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all",
+                    isDirty
+                      ? "bg-blue-600 hover:bg-blue-700 text-white shadow-xs"
+                      : "bg-neutral-100 dark:bg-neutral-750 text-neutral-400 cursor-not-allowed"
+                  )}
                 >
-                  <Undo2 size={13} />
-                  이전 버전 복원
+                  저장
                 </button>
               </div>
 
-              {/* Test PDF Section */}
-              <div className="mt-3 p-3 bg-neutral-50 dark:bg-neutral-850/40 rounded-xl border border-neutral-200/50 dark:border-neutral-700/30 text-xs space-y-2.5">
-                <span className="block font-bold text-[10px] text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
-                  테스트 PDF 미리보기
-                </span>
-                
-                {displayMode === "selected" && (
-                  <div className="space-y-1">
-                    <label className="text-[10px] text-neutral-400 block font-medium">테스트 범위</label>
-                    <div className="grid grid-cols-2 gap-1 p-0.5 bg-neutral-100 dark:bg-neutral-800 rounded-lg border border-neutral-200/30 dark:border-neutral-700/20">
-                      <button
-                        type="button"
-                        onClick={() => setTestPdfMode("selected")}
-                        className={cn(
-                          "py-1 text-[10px] font-bold rounded transition-all",
-                          testPdfMode === "selected"
-                            ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                            : "text-neutral-500 hover:text-neutral-700"
-                        )}
-                      >
-                        선택 필드만 테스트
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setTestPdfMode("all")}
-                        className={cn(
-                          "py-1 text-[10px] font-bold rounded transition-all",
-                          testPdfMode === "all"
-                            ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                            : "text-neutral-500 hover:text-neutral-700"
-                        )}
-                      >
-                        전체 필드 테스트
-                      </button>
-                    </div>
+              {/* Step 2: Test Print */}
+              <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-neutral-800 border border-neutral-200/60 dark:border-neutral-700/40">
+                <div className={cn(
+                  "w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0",
+                  hasTestPrinted
+                    ? "bg-green-100 dark:bg-green-950/50 text-green-600 dark:text-green-400"
+                    : "bg-neutral-100 dark:bg-neutral-750 text-neutral-500"
+                )}>
+                  2
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[11px] font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1">
+                    시험 출력
+                    {hasTestPrinted && <span className="text-[9px] text-green-600 font-normal">✓ 확인완료</span>}
                   </div>
-                )}
-
+                  <div className="text-[9px] text-neutral-400">샘플 데이터를 대입해 출력 확인</div>
+                </div>
                 <button
-                  type="button"
                   onClick={handleTestPdfPreview}
                   disabled={isSaving || isLoadingDraft}
-                  className="w-full flex items-center justify-center gap-2 py-2 px-3 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-bold rounded-xl transition-all shadow-sm shadow-blue-500/10 cursor-pointer"
+                  className="px-2.5 py-1 text-[11px] font-bold bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 rounded-lg border border-blue-200/40 transition-all cursor-pointer"
                 >
-                  <Eye size={14} />
-                  테스트 PDF 미리보기
+                  <Eye size={12} className="inline mr-1" />
+                  미리보기
                 </button>
               </div>
+
+              {/* Step 3: Confirm Mapping */}
+              <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-neutral-800 border border-neutral-200/60 dark:border-neutral-700/40">
+                <div className={cn(
+                  "w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0",
+                  selectedVersion?.isMappingConfirmed
+                    ? "bg-green-100 dark:bg-green-950/50 text-green-600 dark:text-green-400"
+                    : "bg-neutral-100 dark:bg-neutral-750 text-neutral-500"
+                )}>
+                  3
+                </div>
+                <div className="flex-1 min-w-0">
+                  <div className="text-[11px] font-bold text-neutral-700 dark:text-neutral-200">매핑 확인 완료</div>
+                  <div className="text-[9px] text-neutral-400">
+                    {isDirty ? "저장 후 확인 가능" : (selectedVersion?.isMappingConfirmed ? "검증 통과됨" : "좌표 검증 및 승인")}
+                  </div>
+                </div>
+                <button
+                  onClick={handleConfirmVersionMapping}
+                  disabled={isSaving || isLoadingDraft || isDirty}
+                  className={cn(
+                    "px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all",
+                    selectedVersion?.isMappingConfirmed && !isDirty
+                      ? "bg-green-50 text-green-700 dark:bg-green-950/40 dark:text-green-400 border border-green-200/40"
+                      : isDirty
+                        ? "bg-neutral-100 dark:bg-neutral-750 text-neutral-400 cursor-not-allowed"
+                        : "bg-amber-500 hover:bg-amber-600 text-white shadow-xs"
+                  )}
+                >
+                  {selectedVersion?.isMappingConfirmed && !isDirty ? "완료됨" : "확인"}
+                </button>
+              </div>
+
+              {/* Step 4: Activate Version */}
+              <div className="p-2.5 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/30 space-y-2">
+                <div className="flex items-center gap-2">
+                  <div className={cn(
+                    "w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0",
+                    selectedVersion?.status === "active"
+                      ? "bg-green-600 text-white"
+                      : "bg-indigo-600 text-white"
+                  )}>
+                    4
+                  </div>
+                  <div className="flex-1 min-w-0">
+                    <div className="text-[11px] font-bold text-neutral-800 dark:text-neutral-100">
+                      실제 출력 활성화
+                    </div>
+                    <div className="text-[9px] text-neutral-500 dark:text-neutral-400">
+                      {selectedVersion?.status === "active"
+                        ? "현재 운영에 활성화된 버전입니다"
+                        : "구직자 출력/제출서류에 즉시 적용"}
+                    </div>
+                  </div>
+                </div>
+
+                <button
+                  onClick={() => selectedVersion && handleActivateVersion(selectedVersion)}
+                  disabled={
+                    isSaving ||
+                    isLoadingDraft ||
+                    isDirty ||
+                    !selectedVersion?.isMappingConfirmed ||
+                    selectedVersion?.status === "active"
+                  }
+                  className={cn(
+                    "w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-bold rounded-xl transition-all shadow-sm border",
+                    selectedVersion?.status === "active"
+                      ? "bg-green-600 text-white border-green-700/20 cursor-default opacity-80"
+                      : selectedVersion?.isMappingConfirmed && !isDirty
+                        ? "bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-700/20 cursor-pointer"
+                        : "bg-neutral-200 dark:bg-neutral-800 text-neutral-400 border-neutral-300 dark:border-neutral-700 cursor-not-allowed opacity-60"
+                  )}
+                >
+                  <Send size={14} />
+                  {selectedVersion?.status === "active" ? "현재 활성화 상태" : "이 버전 활성화 (운영 적용)"}
+                </button>
+              </div>
+
+              {/* Version initialization helper button if versions list is empty */}
+              {versionsList.length === 0 && (
+                <button
+                  onClick={handleInitializeVersionManagement}
+                  disabled={isSaving || isLoadingDraft}
+                  className="w-full mt-2 py-2 px-3 text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/30 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 rounded-xl border border-indigo-200 dark:border-indigo-900 transition-colors"
+                >
+                  이 서식을 버전 관리 시스템으로 전환
+                </button>
+              )}
             </div>
           </div>
 
@@ -2900,7 +3878,7 @@ ${warningText}`;
                           aria-label="왼쪽 정렬"
                         >
                           <AlignLeft size={16} />
-                          <span>왼쪽 정렬</span>
+                          <span>왼쪽</span>
                         </button>
                         <button
                           type="button"
@@ -2915,7 +3893,7 @@ ${warningText}`;
                           aria-label="가운데 정렬"
                         >
                           <AlignCenter size={16} />
-                          <span>가운데 정렬</span>
+                          <span>가운데</span>
                         </button>
                         <button
                           type="button"
@@ -2930,7 +3908,52 @@ ${warningText}`;
                           aria-label="오른쪽 정렬"
                         >
                           <AlignRight size={16} />
-                          <span>오른쪽 정렬</span>
+                          <span>오른쪽</span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">세로 정렬 (Vertical Alignment)</label>
+                      <div className="grid grid-cols-3 gap-1 p-1 bg-neutral-100 dark:bg-neutral-800 rounded-lg text-[10px] font-bold">
+                        <button
+                          type="button"
+                          onClick={() => updateFieldProperty(selectedField.id, "verticalAlign", "top")}
+                          className={cn(
+                            "py-1.5 rounded-md transition-all text-center",
+                            selectedField.verticalAlign === "top"
+                              ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                              : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300"
+                          )}
+                          title="상단 정렬"
+                        >
+                          상단
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateFieldProperty(selectedField.id, "verticalAlign", "middle")}
+                          className={cn(
+                            "py-1.5 rounded-md transition-all text-center",
+                            selectedField.verticalAlign === "middle" || !selectedField.verticalAlign
+                              ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                              : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300"
+                          )}
+                          title="세로 중앙 정렬 (기본)"
+                        >
+                          중앙
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => updateFieldProperty(selectedField.id, "verticalAlign", "bottom")}
+                          className={cn(
+                            "py-1.5 rounded-md transition-all text-center",
+                            selectedField.verticalAlign === "bottom"
+                              ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                              : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300"
+                          )}
+                          title="하단 정렬"
+                        >
+                          하단
                         </button>
                       </div>
                     </div>
@@ -2941,9 +3964,8 @@ ${warningText}`;
                       if (!isCompatibleForWrap) return null;
 
                       const textVal = getFieldPreviewText(selectedField);
-                      const wLines = wrapText(textVal, selectedField.autoWrap ? selectedField.maxWidth : undefined, selectedField.fontSize || 11, browserFontMeasurer);
-                      const aLines = getAvailableLines(selectedField.maxHeight, selectedField.fontSize || 11, selectedField.lineHeight || 12);
-                      const isOver = selectedField.maxHeight !== undefined && wLines.length > aLines;
+                      const autoLayout = calculateAutoTextLayout(textVal, selectedField, fontMeasurer);
+                      const isOver = autoLayout.isOverflow;
 
                       return (
                         <div className="space-y-3.5 pt-4 border-t border-dashed border-neutral-200 dark:border-neutral-800">
@@ -3055,24 +4077,35 @@ ${warningText}`;
 
                           {/* Output statistics */}
                           <div className={cn(
-                            "p-2.5 rounded-xl border text-[11px] space-y-1",
+                            "p-2.5 rounded-xl border text-[11px] space-y-1.5",
                             isOver
-                              ? "bg-red-50 dark:bg-red-950/20 border-red-200 dark:border-red-900/30 animate-pulse"
+                              ? "bg-red-50 dark:bg-red-950/20 border-red-200 dark:border-red-900/30"
                               : "bg-neutral-50 dark:bg-neutral-800/30 border-neutral-200/50 dark:border-neutral-700/30"
                           )}>
-                            <div className="flex justify-between">
-                              <span className="text-neutral-400 dark:text-neutral-500">필요한 줄 수 (Required):</span>
-                              <span className="font-bold text-neutral-700 dark:text-neutral-300">{wLines.length} 줄</span>
-                            </div>
-                            <div className="flex justify-between">
-                              <span className="text-neutral-400 dark:text-neutral-500">출력 가능한 줄 수 (Available):</span>
-                              <span className="font-bold text-neutral-700 dark:text-neutral-300">
-                                {aLines === Infinity ? "제한 없음" : `${aLines} 줄`}
+                            <div className="flex justify-between items-center">
+                              <span className="text-neutral-400 dark:text-neutral-500">자동 계산 글자 크기:</span>
+                              <span className="font-bold text-neutral-700 dark:text-neutral-200 font-mono">
+                                {autoLayout.fontSize} pt
+                                {autoLayout.fontSize < (selectedField.fontSize || 10) && (
+                                  <span className="text-[10px] text-blue-600 dark:text-blue-400 ml-1 font-normal">
+                                    (최대 {selectedField.fontSize || 10}pt에서 자동 축소)
+                                  </span>
+                                )}
                               </span>
                             </div>
-                            {isOver && (
+                            <div className="flex justify-between items-center">
+                              <span className="text-neutral-400 dark:text-neutral-500">배치된 줄 수:</span>
+                              <span className="font-bold text-neutral-700 dark:text-neutral-200">
+                                {autoLayout.lines.length} 줄
+                              </span>
+                            </div>
+                            {isOver ? (
                               <p className="text-red-600 dark:text-red-400 font-bold text-[10px] pt-1 border-t border-dashed border-red-200/50 dark:border-red-900/20">
-                                ⚠️ 입력 내용이 설정된 출력영역 높이를 초과합니다.
+                                ⚠️ {autoLayout.overflowWarning || "입력 내용이 설정된 출력영역 높이를 초과합니다."}
+                              </p>
+                            ) : (
+                              <p className="text-emerald-600 dark:text-emerald-400 font-medium text-[10px] pt-1 border-t border-dashed border-neutral-200/50 dark:border-neutral-700/30">
+                                ✓ 출력 영역 내 정상 배치 (세로 중앙 정렬)
                               </p>
                             )}
                           </div>
@@ -3381,6 +4414,49 @@ ${warningText}`;
           </div>
         </div>
       )}
+
+      {/* Version Management Drawer */}
+      <PdfTemplateVersionDrawer
+        isOpen={isVersionDrawerOpen}
+        onClose={() => setIsVersionDrawerOpen(false)}
+        versions={versionsList}
+        selectedVersionId={selectedVersion?.id || null}
+        activeVersionId={activeVersionId}
+        onSelectVersion={handleSelectVersion}
+        onReactivateVersion={handleActivateVersion}
+        onOpenUploadNewVersion={() => {
+          setIsVersionDrawerOpen(false);
+          setIsUploadModalOpen(true);
+        }}
+        isLoading={isLoadingDraft}
+      />
+
+      {/* New Version Upload Modal */}
+      <PdfNewVersionUploadModal
+        isOpen={isUploadModalOpen}
+        onClose={() => setIsUploadModalOpen(false)}
+        templateKey={entry.templateKey}
+        templateName={entry.displayName}
+        onSuccess={(newVer) => {
+          handleSelectVersion(newVer);
+          setIsUploadModalOpen(false);
+          setSaveSuccessMsg(`새 버전 v${newVer.versionNumber}이 등록되었습니다. 매핑 확인 후 활성화하세요.`);
+          setTimeout(() => setSaveSuccessMsg(null), 5000);
+        }}
+      />
+
+      {/* 3-Step Setup Completion Modal (Verify & Activate Safely) */}
+      <PdfCompletionModal
+        isOpen={isCompletionModalOpen}
+        onClose={() => setIsCompletionModalOpen(false)}
+        templateDisplayName={entry.displayName}
+        versionNumber={selectedVersion?.versionNumber || 1}
+        pdfBlobUrl={testPdfUrl}
+        placedFields={draftMapping?.fields || []}
+        onConfirmAndActivate={handleConfirmAndActivate}
+        isActivating={isActivating}
+        errorMsg={activationError}
+      />
     </div>
   );
 }

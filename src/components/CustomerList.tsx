@@ -40,8 +40,10 @@ import {
   FileText,
   Upload,
   Eye,
-  RefreshCw
+  RefreshCw,
+  Paperclip
 } from 'lucide-react';
+import DaumPostcodeEmbed from 'react-daum-postcode';
 import { motion, AnimatePresence } from 'motion/react';
 import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';

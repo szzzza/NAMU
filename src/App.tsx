@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, Suspense } from 'react';
 // Deployment trigger comment - v2
 import { 
   onAuthStateChanged, 
@@ -78,24 +78,27 @@ import {
 
 // Components
 import Dashboard from './components/Dashboard';
-import CustomerList from './components/CustomerList';
-import TaskList from './components/TaskList';
-import SNSCalendar from './components/SNSCalendar';
-import AdminSettings from './components/AdminSettings';
-import ProfileSettings from './components/ProfileSettings';
-import ConsultationLogList from './components/ConsultationLogList';
-import TaskProcessingLogList from './components/TaskProcessingLogList';
-import Messenger from './components/Messenger';
-import TaskGuide from './components/TaskGuide';
-import ImmigrationTaskGuide from './components/ImmigrationTaskGuide';
-import PointsCalculator from './components/PointsCalculator';
-import ImmigrationTasksJobs from './components/ImmigrationTasksJobs';
-import ImmigrationTasksForeigners from './components/ImmigrationTasksForeigners';
-import TaskTransferList from './components/TaskTransferList';
-import ConfirmModal from './components/ConfirmModal';
+import type { FinanceTab } from './components/FinanceManagement';
+
+const CustomerList = React.lazy(() => import('./components/CustomerList'));
+const TaskList = React.lazy(() => import('./components/TaskList'));
+const SNSCalendar = React.lazy(() => import('./components/SNSCalendar'));
+const AdminSettings = React.lazy(() => import('./components/AdminSettings'));
+const ProfileSettings = React.lazy(() => import('./components/ProfileSettings'));
+const ConsultationLogList = React.lazy(() => import('./components/ConsultationLogList'));
+const TaskProcessingLogList = React.lazy(() => import('./components/TaskProcessingLogList'));
+const Messenger = React.lazy(() => import('./components/Messenger'));
+const TaskGuide = React.lazy(() => import('./components/TaskGuide'));
+const ImmigrationTaskGuide = React.lazy(() => import('./components/ImmigrationTaskGuide'));
+const PointsCalculator = React.lazy(() => import('./components/PointsCalculator'));
+const ImmigrationTasksJobs = React.lazy(() => import('./components/ImmigrationTasksJobs'));
+const ImmigrationTasksForeigners = React.lazy(() => import('./components/ImmigrationTasksForeigners'));
+const TaskTransferList = React.lazy(() => import('./components/TaskTransferList'));
+const ConfirmModal = React.lazy(() => import('./components/ConfirmModal'));
+const NotificationSettings = React.lazy(() => import('./components/NotificationSettings'));
+const FinanceManagement = React.lazy(() => import('./components/FinanceManagement'));
+
 import Toast from './components/Toast';
-import NotificationSettings from './components/NotificationSettings';
-import FinanceManagement, { FinanceTab } from './components/FinanceManagement';
 import ImmigrationFloatingSubmenu from './components/ImmigrationFloatingSubmenu';
 import { playNamuNotificationSound, playNamuMessageSound } from './utils/sound';
 
@@ -1260,7 +1263,8 @@ export default function App() {
               exit={{ opacity: 0, y: -10 }}
               transition={{ duration: 0.2 }}
             >
-              {activeNav === 'dashboard' && (
+              <Suspense fallback={<div className="p-8 flex items-center justify-center min-h-[300px]"><div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin"></div></div>}>
+                {activeNav === 'dashboard' && (
                 <Dashboard 
                   profile={profile!} 
                   theme={theme} 
@@ -1358,21 +1362,26 @@ export default function App() {
                 <NotificationSettings profile={profile} />
               )}
               {activeNav === 'settings' && (profile?.role === 'admin' ? <AdminSettings profile={profile} /> : <NotificationSettings profile={profile!} />)}
+              </Suspense>
             </motion.div>
           </AnimatePresence>
         </div>
       </main>
 
-      <Messenger profile={profile!} />
+      <Suspense fallback={null}>
+        <Messenger profile={profile!} />
+      </Suspense>
 
       <AnimatePresence>
         {isProfileSettingsOpen && (
-          <ProfileSettings 
-            profile={profile!} 
-            onClose={() => setIsProfileSettingsOpen(false)} 
-            onLogout={handleLogout}
-            onUpdateProfile={handleUpdateProfile}
-          />
+          <Suspense fallback={null}>
+            <ProfileSettings 
+              profile={profile!} 
+              onClose={() => setIsProfileSettingsOpen(false)} 
+              onLogout={handleLogout}
+              onUpdateProfile={handleUpdateProfile}
+            />
+          </Suspense>
         )}
       </AnimatePresence>
       <AnimatePresence>

@@ -1,5 +1,10 @@
 import { auth } from "../firebase";
-import { PdfTemplateMapping } from "../types/pdfMapping";
+import {
+  PdfTemplateMapping,
+  PdfTemplateVersion,
+  PdfSourceInfo,
+  PdfTemplateVersionStatus
+} from "../types/pdfMapping";
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
 import { getPdfFormDataBindings, isBindingTypeCompatible } from "../config/pdfFormDataBindingCatalog";
 import { PdfTemplateMappingRepository, FirestorePdfTemplateMappingRepository } from "./pdfTemplateMappingRepository";
@@ -10,7 +15,12 @@ const defaultRepository = new FirestorePdfTemplateMappingRepository();
  * Validates a PdfTemplateMapping according to strict save rules.
  * Returns null if valid, or a string error message if invalid.
  */
-export function validatePdfTemplateMapping(mapping: PdfTemplateMapping, expectedTemplateKey: string): string | null {
+export function validatePdfTemplateMapping(
+  mapping: PdfTemplateMapping,
+  expectedTemplateKey: string,
+  pageCount?: number,
+  pageDimensions?: { pageIndex: number; width: number; height: number }[]
+): string | null {
   if (!mapping) {
     return "매핑 데이터가 존재하지 않습니다.";
   }
@@ -69,20 +79,34 @@ export function validatePdfTemplateMapping(mapping: PdfTemplateMapping, expected
       }
     }
 
-    // 2. Coordinates and font sizes must be finite numbers
-    if (typeof field.x !== "number" || !Number.isFinite(field.x)) {
-      return `필드 '${field.id}'의 X 좌표가 유효한 숫자가 아닙니다.`;
+    // 2. Coordinates and font sizes must be finite numbers and non-negative
+    if (typeof field.x !== "number" || !Number.isFinite(field.x) || field.x < 0) {
+      return `필드 '${field.fieldKey || field.id}'의 X 좌표가 유효하지 않습니다 (0 이상의 숫자 필요).`;
     }
-    if (typeof field.y !== "number" || !Number.isFinite(field.y)) {
-      return `필드 '${field.id}'의 Y 좌표가 유효한 숫자가 아닙니다.`;
+    if (typeof field.y !== "number" || !Number.isFinite(field.y) || field.y < 0) {
+      return `필드 '${field.fieldKey || field.id}'의 Y 좌표가 유효하지 않습니다 (0 이상의 숫자 필요).`;
     }
-    if (typeof field.fontSize !== "number" || !Number.isFinite(field.fontSize)) {
-      return `필드 '${field.id}'의 폰트 크기가 유효한 숫자가 아닙니다.`;
+    if (typeof field.fontSize !== "number" || !Number.isFinite(field.fontSize) || field.fontSize <= 0) {
+      return `필드 '${field.fieldKey || field.id}'의 폰트 크기가 유효하지 않습니다 (0보다 큰 숫자 필요).`;
     }
 
-    // 3. pageIndex must be a non-negative integer
+    // 3. pageIndex must be a non-negative integer and within valid page bounds
     if (typeof field.pageIndex !== "number" || !Number.isInteger(field.pageIndex) || field.pageIndex < 0) {
-      return `필드 '${field.id}'의 페이지 인덱스가 유효하지 않습니다: ${field.pageIndex}`;
+      return `필드 '${field.fieldKey || field.id}'의 페이지 인덱스가 유효하지 않습니다: ${field.pageIndex}`;
+    }
+    if (pageCount !== undefined && pageCount > 0 && field.pageIndex >= pageCount) {
+      return `필드 '${field.fieldKey || field.id}'의 페이지 번호(${field.pageIndex + 1}페이지)가 서식 전체 페이지 수(${pageCount}페이지)를 초과합니다.`;
+    }
+
+    // Check page dimensions boundaries if provided
+    if (pageDimensions && pageDimensions[field.pageIndex]) {
+      const dim = pageDimensions[field.pageIndex];
+      if (dim.width > 0 && field.x > dim.width) {
+        return `필드 '${field.fieldKey || field.id}'의 X 좌표(${field.x}pt)가 페이지 너비(${dim.width}pt)를 초과합니다.`;
+      }
+      if (dim.height > 0 && field.y > dim.height) {
+        return `필드 '${field.fieldKey || field.id}'의 Y 좌표(${field.y}pt)가 페이지 높이(${dim.height}pt)를 초과합니다.`;
+      }
     }
 
     // 4. Mapping types must be supported
@@ -108,6 +132,9 @@ export function validatePdfTemplateMapping(mapping: PdfTemplateMapping, expected
     }
     if (field.autoWrap !== undefined && typeof field.autoWrap !== "boolean") {
       return `필드 '${field.id}'의 자동 줄바꿈 설정이 올바르지 않습니다.`;
+    }
+    if (field.verticalAlign !== undefined && !["top", "middle", "bottom"].includes(field.verticalAlign)) {
+      return `필드 '${field.id}'의 세로 정렬 설정이 올바르지 않습니다. ('top', 'middle', 'bottom' 중 하나여야 합니다)`;
     }
   }
 
@@ -208,6 +235,11 @@ export interface PublishedStatusInfo {
   mappingPublishedFromDraftVersion: number | null;
   hasPreviousPublished: boolean;
   mappingPublished?: PdfTemplateMapping | null;
+  versionManagementEnabled?: boolean;
+  activeVersionId?: string | null;
+  activeVersionNumber?: number | null;
+  latestVersionNumber?: number;
+  hasPendingReviewVersion?: boolean;
 }
 
 export async function getTemplateStatusInfo(
@@ -225,6 +257,11 @@ export async function getTemplateStatusInfo(
     mappingPublishedFromDraftVersion: d.mappingPublishedFromDraftVersion || null,
     hasPreviousPublished: !!d.mappingPreviousPublished,
     mappingPublished: d.mappingPublished || null,
+    versionManagementEnabled: !!d.versionManagementEnabled,
+    activeVersionId: d.activeVersionId || null,
+    activeVersionNumber: d.activeVersionNumber || null,
+    latestVersionNumber: d.latestVersionNumber || null,
+    hasPendingReviewVersion: !!d.hasPendingReviewVersion,
   };
 }
 
@@ -338,11 +375,578 @@ export async function rollbackMapping(
   }
 }
 
+// ==========================================
+// FORM VERSION MANAGEMENT SERVICE FUNCTIONS
+// ==========================================
+
+/**
+ * Enables version management for a template.
+ * Converted manually by an administrator without automatic forced migration.
+ */
+export async function enableVersionManagementForTemplate(
+  templateId: string,
+  currentUser?: { uid: string; displayName?: string },
+  repository: PdfTemplateMappingRepository = defaultRepository
+): Promise<{ success: boolean; initialVersion?: PdfTemplateVersion; error?: string }> {
+  try {
+    const docInfo = await repository.load(templateId);
+    const existingData = docInfo?.data || {};
+
+    if (existingData.versionManagementEnabled && existingData.activeVersionId) {
+      const activeVer = await repository.loadVersion(templateId, existingData.activeVersionId);
+      if (activeVer) {
+        return { success: true, initialVersion: activeVer };
+      }
+    }
+
+    const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === templateId);
+
+    // 1. Resolve initial base mapping
+    let baseMapping: PdfTemplateMapping;
+    if (existingData.mappingPublished) {
+      baseMapping = JSON.parse(JSON.stringify(existingData.mappingPublished));
+    } else if (existingData.mappingDraft) {
+      baseMapping = JSON.parse(JSON.stringify(existingData.mappingDraft));
+    } else if (registryEntry) {
+      baseMapping = JSON.parse(JSON.stringify(registryEntry.mapping));
+    } else {
+      baseMapping = { templateKey: templateId, version: 1, fields: [] };
+    }
+
+    // 2. Resolve initial PDF Source
+    let initialPdfSource: PdfSourceInfo;
+    const firstPdfFile = (existingData.files || []).find((f: any) => f.fileCategory === "pdf" || f.fileCategory === "write_pdf");
+    const driveFileId = firstPdfFile?.driveFileId || existingData.driveFileId;
+    const fileName = firstPdfFile?.fileName || existingData.fileName || registryEntry?.pdfPath.split("/").pop() || `${templateId}.pdf`;
+
+    if (driveFileId) {
+      initialPdfSource = {
+        fileType: "drive",
+        fileName,
+        driveFileId,
+        driveFolderId: firstPdfFile?.driveFolderId || existingData.driveFolderId || null,
+        pageCount: registryEntry?.pageCount || 1,
+        uploadedAt: existingData.createdAt || new Date().toISOString(),
+        uploadedBy: currentUser?.uid || "admin",
+        uploadedByName: currentUser?.displayName || "관리자",
+      };
+    } else {
+      initialPdfSource = {
+        fileType: "builtin",
+        fileName,
+        pageCount: registryEntry?.pageCount || 1,
+        uploadedAt: existingData.createdAt || new Date().toISOString(),
+        uploadedBy: currentUser?.uid || "system",
+        uploadedByName: currentUser?.displayName || "기본 시스템",
+      };
+    }
+
+    const now = new Date().toISOString();
+    const userId = currentUser?.uid || auth.currentUser?.uid || "admin";
+    const userName = currentUser?.displayName || "관리자";
+
+    const isBuiltInWithPreset = !!registryEntry && Array.isArray(registryEntry.mapping?.fields) && registryEntry.mapping.fields.length > 0;
+    const initialStatus = isBuiltInWithPreset ? "active" : "needs_review";
+    const isConfirmed = isBuiltInWithPreset;
+
+    const initialVersion: PdfTemplateVersion = {
+      id: "v1",
+      templateId,
+      versionNumber: 1,
+      status: initialStatus,
+      isMappingConfirmed: isConfirmed,
+      confirmedAt: isConfirmed ? now : null,
+      confirmedBy: isConfirmed ? userId : null,
+      confirmedByName: isConfirmed ? userName : null,
+      activatedAt: isConfirmed ? now : null,
+      activatedBy: isConfirmed ? userId : null,
+      activatedByName: isConfirmed ? userName : null,
+      pdfSource: initialPdfSource,
+      mapping: baseMapping,
+      pageCount: initialPdfSource.pageCount,
+      memo: isBuiltInWithPreset ? "초기 버전 (버전 관리 전환)" : "초기 초안 (매핑 확인 필요)",
+      changeSummary: isBuiltInWithPreset ? "기존 서식 매핑 및 원본 파일을 v1으로 전환 등록" : "등록된 PDF 기반 초기 초안 생성 (매핑 확인 필요)",
+      baseVersionId: null,
+      baseVersionNumber: null,
+      isProtected: isBuiltInWithPreset,
+      createdAt: now,
+      createdBy: userId,
+      createdByName: userName,
+      updatedAt: now,
+      updatedBy: userId,
+    };
+
+    const parentMeta = {
+      templateKey: templateId,
+      name: existingData.name || registryEntry?.displayName || templateId,
+      fileName: initialPdfSource.fileName,
+      category: existingData.category || "출입국(VISA)",
+      order: existingData.order ?? 99,
+      versionManagementEnabled: true,
+      activeVersionId: isBuiltInWithPreset ? "v1" : null,
+      activeVersionNumber: isBuiltInWithPreset ? 1 : null,
+      latestVersionNumber: 1,
+      versionCount: 1,
+      hasPendingReviewVersion: !isBuiltInWithPreset,
+      activeVersionMapping: isBuiltInWithPreset ? baseMapping : null,
+      activeVersionPdfSource: isBuiltInWithPreset ? initialPdfSource : null,
+      updatedAt: now,
+      updatedBy: userId,
+    };
+
+    await repository.enableVersionManagement(templateId, initialVersion, parentMeta);
+    invalidateProductionPdfMappingCache(templateId);
+
+    return { success: true, initialVersion };
+  } catch (err: any) {
+    console.error(`Failed to enable version management for ${templateId}:`, err);
+    return { success: false, error: err.message || String(err) };
+  }
+}
+
+/**
+ * Uploads a new PDF version for a template.
+ * Copies the active version's field mapping, sets status to 'needs_review' (매핑 확인 필요).
+ * Keeps current active version untouched and active.
+ */
+export async function uploadNewTemplateVersion(
+  templateId: string,
+  pdfSource: PdfSourceInfo,
+  options?: {
+    memo?: string;
+    changeSummary?: string;
+    currentUser?: { uid: string; displayName?: string };
+  },
+  repository: PdfTemplateMappingRepository = defaultRepository
+): Promise<{ success: boolean; newVersion?: PdfTemplateVersion; error?: string }> {
+  try {
+    const docInfo = await repository.load(templateId);
+    let parentData = docInfo?.data;
+
+    // If version management was not enabled, enable it with v1 first
+    if (!parentData || !parentData.versionManagementEnabled) {
+      const initRes = await enableVersionManagementForTemplate(templateId, options?.currentUser, repository);
+      if (!initRes.success) {
+        return { success: false, error: `버전 관리 초기화 실패: ${initRes.error}` };
+      }
+      const refreshedDoc = await repository.load(templateId);
+      parentData = refreshedDoc?.data;
+    }
+
+    // 1. Resolve base mapping from current active version
+    let baseMapping: PdfTemplateMapping | null = null;
+    let baseVersionId: string | null = parentData?.activeVersionId || null;
+    let baseVersionNumber: number | null = parentData?.activeVersionNumber || null;
+
+    if (baseVersionId) {
+      const activeVer = await repository.loadVersion(templateId, baseVersionId);
+      if (activeVer && activeVer.mapping) {
+        baseMapping = JSON.parse(JSON.stringify(activeVer.mapping));
+      }
+    }
+
+    if (!baseMapping) {
+      if (parentData?.activeVersionMapping) {
+        baseMapping = JSON.parse(JSON.stringify(parentData.activeVersionMapping));
+      } else if (parentData?.mappingPublished) {
+        baseMapping = JSON.parse(JSON.stringify(parentData.mappingPublished));
+      } else {
+        const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === templateId);
+        baseMapping = registryEntry ? JSON.parse(JSON.stringify(registryEntry.mapping)) : { templateKey: templateId, version: 1, fields: [] };
+      }
+    }
+
+    // 2. Clone mapping fields
+    const clonedFields = (baseMapping?.fields || []).map((f) => ({
+      ...f,
+      id: `f_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    }));
+
+    const currentLatest = parentData?.latestVersionNumber || parentData?.activeVersionNumber || 1;
+    const nextVersionNumber = currentLatest + 1;
+    const newVersionId = `v${nextVersionNumber}`;
+
+    const newMapping: PdfTemplateMapping = {
+      templateKey: templateId,
+      version: nextVersionNumber,
+      fields: clonedFields,
+    };
+
+    const now = new Date().toISOString();
+    const userId = options?.currentUser?.uid || auth.currentUser?.uid || "admin";
+    const userName = options?.currentUser?.displayName || "관리자";
+
+    const newVersion: PdfTemplateVersion = {
+      id: newVersionId,
+      templateId,
+      versionNumber: nextVersionNumber,
+      status: "needs_review", // 매핑 확인 필요
+      isMappingConfirmed: false,
+      confirmedAt: null,
+      confirmedBy: null,
+      confirmedByName: null,
+      activatedAt: null,
+      activatedBy: null,
+      activatedByName: null,
+      pdfSource: {
+        ...pdfSource,
+        uploadedAt: now,
+        uploadedBy: userId,
+        uploadedByName: userName,
+      },
+      mapping: newMapping,
+      pageCount: pdfSource.pageCount || 1,
+      memo: options?.memo || `새 버전 업로드 (${pdfSource.fileName})`,
+      changeSummary: options?.changeSummary || `v${baseVersionNumber || 1}의 매핑 복사 및 매핑 확인 필요 상태로 생성`,
+      baseVersionId,
+      baseVersionNumber,
+      isProtected: true,
+      createdAt: now,
+      createdBy: userId,
+      createdByName: userName,
+      updatedAt: now,
+      updatedBy: userId,
+    };
+
+    // Save version
+    await repository.saveVersion(templateId, newVersion);
+
+    // Update parent doc with new latest version and pending review flag
+    const currentCount = parentData?.versionCount || (nextVersionNumber - 1);
+    await repository.saveDraft(
+      templateId,
+      {
+        latestVersionNumber: nextVersionNumber,
+        hasPendingReviewVersion: true,
+        versionCount: currentCount + 1,
+        updatedAt: now,
+        updatedBy: userId,
+      },
+      undefined,
+      docInfo?.ref
+    );
+
+    return { success: true, newVersion };
+  } catch (err: any) {
+    console.error(`Failed to upload new version for ${templateId}:`, err);
+    return { success: false, error: err.message || String(err) };
+  }
+}
+
+/**
+ * Creates a new draft version copied from an existing version (active or archived).
+ * Leaves the source version completely immutable and untouched.
+ */
+export async function createDraftVersionFromVersion(
+  templateId: string,
+  baseVersionId: string,
+  options?: {
+    memo?: string;
+    changeSummary?: string;
+    currentUser?: { uid: string; displayName?: string };
+    mappingOverride?: PdfTemplateMapping;
+  },
+  repository: PdfTemplateMappingRepository = defaultRepository
+): Promise<{ success: boolean; newVersion?: PdfTemplateVersion; error?: string }> {
+  try {
+    const docInfo = await repository.load(templateId);
+    let parentData = docInfo?.data;
+
+    // If version management was not enabled, enable it first
+    if (!parentData || !parentData.versionManagementEnabled) {
+      const initRes = await enableVersionManagementForTemplate(templateId, options?.currentUser, repository);
+      if (!initRes.success) {
+        return { success: false, error: `버전 관리 초기화 실패: ${initRes.error}` };
+      }
+      const refreshedDoc = await repository.load(templateId);
+      parentData = refreshedDoc?.data;
+    }
+
+    const baseVersion = await repository.loadVersion(templateId, baseVersionId);
+    if (!baseVersion) {
+      return { success: false, error: `기준 버전(${baseVersionId})을 찾을 수 없습니다.` };
+    }
+
+    const baseMapping = options?.mappingOverride || baseVersion.mapping;
+    const clonedFields = (baseMapping?.fields || []).map((f) => ({
+      ...f,
+      id: f.id.startsWith("f_") ? f.id : `f_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    }));
+
+    const currentLatest = parentData?.latestVersionNumber || parentData?.activeVersionNumber || baseVersion.versionNumber || 1;
+    const nextVersionNumber = currentLatest + 1;
+    const newVersionId = `v${nextVersionNumber}`;
+
+    const newMapping: PdfTemplateMapping = {
+      templateKey: templateId,
+      version: nextVersionNumber,
+      fields: clonedFields,
+    };
+
+    const now = new Date().toISOString();
+    const userId = options?.currentUser?.uid || auth.currentUser?.uid || "admin";
+    const userName = options?.currentUser?.displayName || "관리자";
+
+    const newVersion: PdfTemplateVersion = {
+      id: newVersionId,
+      templateId,
+      versionNumber: nextVersionNumber,
+      status: "needs_review", // 새 초안 버전은 반드시 매핑 확인 필요
+      isMappingConfirmed: false,
+      confirmedAt: null,
+      confirmedBy: null,
+      confirmedByName: null,
+      activatedAt: null,
+      activatedBy: null,
+      activatedByName: null,
+      pdfSource: {
+        ...baseVersion.pdfSource,
+        uploadedAt: now,
+        uploadedBy: userId,
+        uploadedByName: userName,
+      },
+      mapping: newMapping,
+      pageCount: baseVersion.pageCount || 1,
+      memo: options?.memo || `v${baseVersion.versionNumber} 기반 새 초안 버전`,
+      changeSummary: options?.changeSummary || `v${baseVersion.versionNumber}의 서식 및 매핑을 기반으로 초안 생성`,
+      baseVersionId: baseVersion.id,
+      baseVersionNumber: baseVersion.versionNumber,
+      isProtected: true,
+      createdAt: now,
+      createdBy: userId,
+      createdByName: userName,
+      updatedAt: now,
+      updatedBy: userId,
+    };
+
+    // Save new draft version
+    await repository.saveVersion(templateId, newVersion);
+
+    // Update parent document
+    const currentCount = parentData?.versionCount || (nextVersionNumber - 1);
+    await repository.saveDraft(
+      templateId,
+      {
+        latestVersionNumber: nextVersionNumber,
+        hasPendingReviewVersion: true,
+        versionCount: currentCount + 1,
+        updatedAt: now,
+        updatedBy: userId,
+      },
+      undefined,
+      docInfo?.ref
+    );
+
+    return { success: true, newVersion };
+  } catch (err: any) {
+    console.error(`Failed to create draft version from ${baseVersionId} for ${templateId}:`, err);
+    return { success: false, error: err.message || String(err) };
+  }
+}
+
+/**
+ * Updates mapping for a specific draft version.
+ * Active and archived versions are completely immutable and cannot be directly modified.
+ * Checks for concurrent modification conflicts using expectedUpdatedAt.
+ */
+export async function updateVersionMapping(
+  templateId: string,
+  versionId: string,
+  mapping: PdfTemplateMapping,
+  currentUser?: { uid: string; displayName?: string },
+  repository: PdfTemplateMappingRepository = defaultRepository,
+  expectedUpdatedAt?: string
+): Promise<{ success: boolean; error?: string; conflict?: boolean; currentVersion?: PdfTemplateVersion }> {
+  const validationError = validatePdfTemplateMapping(mapping, templateId);
+  if (validationError) {
+    return { success: false, error: validationError };
+  }
+
+  try {
+    const version = await repository.loadVersion(templateId, versionId);
+    if (!version) {
+      return { success: false, error: `버전(${versionId}) 문서를 찾을 수 없습니다.` };
+    }
+
+    // Enforce Immutability: Active and Archived versions cannot be directly modified
+    if (version.status === "archived") {
+      return {
+        success: false,
+        error: "보관된 이전 버전은 불변성이 보장되어 직접 수정할 수 없습니다. 새 초안 버전을 생성해 주세요."
+      };
+    }
+
+    if (version.status === "active") {
+      return {
+        success: false,
+        error: "실사용 중인 활성 버전은 직접 수정할 수 없습니다. 실사용 안정성을 위해 [새 초안 버전 생성]을 통해 수정해 주세요."
+      };
+    }
+
+    // Optimistic Concurrency Control: Check if another admin saved changes concurrently
+    if (expectedUpdatedAt && version.updatedAt && version.updatedAt !== expectedUpdatedAt) {
+      return {
+        success: false,
+        conflict: true,
+        currentVersion: version,
+        error: "다른 관리자가 매핑을 먼저 수정하여 저장했습니다. 최신 변경사항을 다시 불러온 후 편집해 주세요."
+      };
+    }
+
+    const now = new Date().toISOString();
+    const userId = currentUser?.uid || auth.currentUser?.uid || "admin";
+
+    const isMappingModified = JSON.stringify(version.mapping) !== JSON.stringify(mapping);
+    const updates: Partial<PdfTemplateVersion> = {
+      mapping,
+      updatedAt: now,
+      updatedBy: userId,
+    };
+
+    // If confirmed previously and mapping was modified, reset confirmation so re-verification is required
+    if (isMappingModified && version.isMappingConfirmed) {
+      updates.isMappingConfirmed = false;
+      updates.confirmedAt = null;
+      updates.confirmedBy = null;
+      updates.confirmedByName = null;
+      updates.status = "needs_review";
+    }
+
+    await repository.updateVersion(templateId, versionId, updates);
+
+    return { success: true };
+  } catch (err: any) {
+    console.error(`Failed to update version mapping for ${templateId} ${versionId}:`, err);
+    return { success: false, error: err.message || String(err) };
+  }
+}
+
+/**
+ * Confirms mapping verification for a version.
+ */
+export async function confirmVersionMapping(
+  templateId: string,
+  versionId: string,
+  currentUser?: { uid: string; displayName?: string },
+  repository: PdfTemplateMappingRepository = defaultRepository
+): Promise<{ success: boolean; error?: string }> {
+  try {
+    const version = await repository.loadVersion(templateId, versionId);
+    if (!version) {
+      return { success: false, error: `버전(${versionId}) 문서를 찾을 수 없습니다.` };
+    }
+
+    const validationError = validatePdfTemplateMapping(
+      version.mapping,
+      templateId,
+      version.pageCount,
+      version.pdfSource?.pageDimensions
+    );
+    if (validationError) {
+      return { success: false, error: `매핑 검증 실패: ${validationError}` };
+    }
+
+    const now = new Date().toISOString();
+    const userId = currentUser?.uid || auth.currentUser?.uid || "admin";
+    const userName = currentUser?.displayName || "관리자";
+
+    await repository.updateVersion(templateId, versionId, {
+      isMappingConfirmed: true,
+      confirmedAt: now,
+      confirmedBy: userId,
+      confirmedByName: userName,
+      updatedAt: now,
+      updatedBy: userId,
+    });
+
+    return { success: true };
+  } catch (err: any) {
+    console.error(`Failed to confirm version mapping for ${templateId} ${versionId}:`, err);
+    return { success: false, error: err.message || String(err) };
+  }
+}
+
+/**
+ * Activates a verified version as the current production version.
+ * Uses atomic transactions to prevent concurrent activation conflicts.
+ */
+export async function activateTemplateVersion(
+  templateId: string,
+  versionId: string,
+  currentUser?: { uid: string; displayName?: string },
+  repository: PdfTemplateMappingRepository = defaultRepository
+): Promise<{ success: boolean; error?: string; activeVersion?: PdfTemplateVersion }> {
+  try {
+    const version = await repository.loadVersion(templateId, versionId);
+    if (!version) {
+      return { success: false, error: `버전(${versionId}) 문서를 찾을 수 없습니다.` };
+    }
+
+    // 1. Strict validation of coordinates and page bounds
+    const validationError = validatePdfTemplateMapping(
+      version.mapping,
+      templateId,
+      version.pageCount,
+      version.pdfSource?.pageDimensions
+    );
+    if (validationError) {
+      return { success: false, error: `활성화 차단 - 잘못된 좌표 또는 페이지 번호: ${validationError}` };
+    }
+
+    // 2. Must be confirmed before activation
+    if (!version.isMappingConfirmed) {
+      return {
+        success: false,
+        error: "매핑 확인이 완료되지 않았습니다. 먼저 '확인 완료' 절차를 진행해 주세요."
+      };
+    }
+
+    const userId = currentUser?.uid || auth.currentUser?.uid || "admin";
+    const userName = currentUser?.displayName || "관리자";
+
+    const result = await repository.activateVersionTransaction(templateId, versionId, userId, userName);
+    if (result.success) {
+      invalidateProductionPdfMappingCache(templateId);
+    }
+    return result;
+  } catch (err: any) {
+    console.error(`Failed to activate version for ${templateId} ${versionId}:`, err);
+    return { success: false, error: err.message || String(err) };
+  }
+}
+
+/**
+ * Lists all versions for a template (loaded strictly on-demand).
+ */
+export async function listTemplateVersions(
+  templateId: string,
+  repository: PdfTemplateMappingRepository = defaultRepository
+): Promise<PdfTemplateVersion[]> {
+  return repository.listVersions(templateId);
+}
+
+/**
+ * Loads a single version for a template.
+ */
+export async function getTemplateVersion(
+  templateId: string,
+  versionId: string,
+  repository: PdfTemplateMappingRepository = defaultRepository
+): Promise<PdfTemplateVersion | null> {
+  return repository.loadVersion(templateId, versionId);
+}
+
+// ==========================================
+// RESOLVE PRODUCTION MAPPINGS & SOURCES
+// ==========================================
+
 export interface ResolvedPdfMapping {
   templateKey: string;
   mapping: PdfTemplateMapping;
-  sourceType: "published" | "built_in";
+  sourceType: "version" | "published" | "built_in";
   publishedVersion?: number;
+  activeVersionId?: string;
+  activeVersionNumber?: number;
   fallbackReason?: string;
 }
 
@@ -363,33 +967,66 @@ export async function resolveProductionPdfMapping(
     return resolvedMappingCache[templateKey].data;
   }
 
-  // 1. Resolve from Firestore mappingPublished
   let fallbackReason: string | undefined;
+
   try {
     const docInfo = await repository.load(templateKey);
-    if (docInfo && docInfo.data && docInfo.data.mappingPublished) {
-      const published = docInfo.data.mappingPublished as PdfTemplateMapping;
+    const docData = docInfo?.data;
+
+    // 1. Check if version management is enabled
+    if (docData && docData.versionManagementEnabled && (docData.activeVersionMapping || docData.activeVersionId)) {
+      let activeMapping = docData.activeVersionMapping as PdfTemplateMapping | undefined;
+
+      if (!activeMapping && docData.activeVersionId) {
+        const verDoc = await repository.loadVersion(templateKey, docData.activeVersionId);
+        if (verDoc && verDoc.mapping) {
+          activeMapping = verDoc.mapping;
+        }
+      }
+
+      if (activeMapping) {
+        const validationError = validatePdfTemplateMapping(activeMapping, templateKey);
+        if (!validationError) {
+          const result: ResolvedPdfMapping = {
+            templateKey,
+            mapping: activeMapping,
+            sourceType: "version",
+            activeVersionId: docData.activeVersionId,
+            activeVersionNumber: docData.activeVersionNumber || 1,
+            publishedVersion: docData.activeVersionNumber || 1,
+          };
+          resolvedMappingCache[templateKey] = { data: result, timestamp: now };
+          return result;
+        } else {
+          fallbackReason = `Active version mapping validation failed: ${validationError}`;
+        }
+      }
+    }
+
+    // 2. Resolve from Firestore mappingPublished (Compatibility mode)
+    if (docData && docData.mappingPublished) {
+      const published = docData.mappingPublished as PdfTemplateMapping;
       const validationError = validatePdfTemplateMapping(published, templateKey);
       if (!validationError) {
         const result: ResolvedPdfMapping = {
           templateKey,
           mapping: published,
           sourceType: "published",
-          publishedVersion: docInfo.data.mappingPublishedVersion || 0,
+          publishedVersion: docData.mappingPublishedVersion || 0,
         };
         resolvedMappingCache[templateKey] = { data: result, timestamp: now };
         return result;
       } else {
         fallbackReason = `Published mapping validation failed: ${validationError}`;
       }
-    } else {
+    } else if (!fallbackReason) {
       fallbackReason = "No published mapping found in Firestore";
     }
   } catch (err: any) {
     fallbackReason = `Firestore error: ${err.message || String(err)}`;
   }
 
-  // 2. Fallback to built-in mapping from pdfTemplateRegistry
+  // 3. Fallback to built-in mapping from pdfTemplateRegistry
   const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === templateKey);
   if (!registryEntry) {
     throw new Error(`Critical: Canonical templateKey '${templateKey}' not found in registry.`);
@@ -403,5 +1040,43 @@ export async function resolveProductionPdfMapping(
   };
   resolvedMappingCache[templateKey] = { data: result, timestamp: now };
   return result;
+}
+
+/**
+ * Resolves the active PDF source info for a template.
+ */
+export async function resolveProductionPdfSource(
+  templateKey: string,
+  repository: PdfTemplateMappingRepository = defaultRepository
+): Promise<PdfSourceInfo | null> {
+  try {
+    const docInfo = await repository.load(templateKey);
+    const docData = docInfo?.data;
+
+    if (docData?.versionManagementEnabled && docData?.activeVersionPdfSource) {
+      return docData.activeVersionPdfSource as PdfSourceInfo;
+    }
+
+    if (docData?.versionManagementEnabled && docData?.activeVersionId) {
+      const ver = await repository.loadVersion(templateKey, docData.activeVersionId);
+      if (ver && ver.pdfSource) {
+        return ver.pdfSource;
+      }
+    }
+
+    const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === templateKey);
+    if (registryEntry) {
+      return {
+        fileType: "builtin",
+        fileName: registryEntry.pdfPath.split("/").pop() || `${templateKey}.pdf`,
+        pageCount: registryEntry.pageCount || 1,
+        uploadedAt: new Date().toISOString(),
+        uploadedBy: "system",
+      };
+    }
+  } catch (err) {
+    console.error(`Error resolving PDF source for ${templateKey}:`, err);
+  }
+  return null;
 }
 

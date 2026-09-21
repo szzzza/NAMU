@@ -19,6 +19,7 @@ import { residenceProviderMapping } from '../config/pdfMappings/residenceProvide
 import { resolveProductionPdfSource } from '../services/productionPdfTemplateService';
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
 import fontkit from '@pdf-lib/fontkit';
+import { embedKoreanFont } from '../utils/pdfFontLoader';
 import { Buffer } from 'buffer';
 import { Document, Page, pdfjs } from 'react-pdf';
 
@@ -41,7 +42,7 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
   const [pdfBlob, setPdfBlob] = useState<Blob | null>(null);
   const [pdfSourceType, setPdfSourceType] = useState<'writable_pdf' | 'built_in' | null>(null);
   const [pdfFallbackReason, setPdfFallbackReason] = useState<string | null>(null);
-  const [coordSourceType, setCoordSourceType] = useState<'published' | 'built_in' | null>(null);
+  const [coordSourceType, setCoordSourceType] = useState<'version' | 'published' | 'built_in' | null>(null);
   const [coordVersion, setCoordVersion] = useState<number | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
 
@@ -97,13 +98,10 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
   const generatePdf = async () => {
     setIsGenerating(true);
     try {
-      const [sourceResult, mappingResult, fontRes] = await Promise.all([
+      const [sourceResult, mappingResult] = await Promise.all([
         resolveProductionPdfSource("residence_provider"),
         resolveProductionPdfMapping("residence_provider"),
-        fetch(`/font/Batang.ttf?v=${Date.now()}`, { cache: 'no-store' })
       ]);
-
-      if (!fontRes.ok) throw new Error(`Font Fetch failed: ${fontRes.status}`);
 
       setPdfSourceType(sourceResult.sourceType);
       setPdfFallbackReason(sourceResult.fallbackReason || null);
@@ -114,12 +112,8 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
         console.warn(`업로드된 작성용 PDF를 불러오지 못해 기본 서식을 사용했습니다.\n사유: ${sourceResult.fallbackReason}`);
       }
 
-      const fontArrayBuffer = await fontRes.arrayBuffer();
-
       const pdfDoc = await PDFDocument.load(sourceResult.bytes);
-      pdfDoc.registerFontkit(fontkit);
-      
-      const customFont = await pdfDoc.embedFont(fontArrayBuffer, { subset: false });
+      const customFont = await embedKoreanFont(pdfDoc);
 
       const pages = pdfDoc.getPages();
 
@@ -170,7 +164,7 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
       renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
       
       const pdfBytes = await pdfDoc.save();
-      const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+      const blob = new Blob([pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer], { type: 'application/pdf' });
       
       if (pdfUrl) URL.revokeObjectURL(pdfUrl);
       const url = URL.createObjectURL(blob);

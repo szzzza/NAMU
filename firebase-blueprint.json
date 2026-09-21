@@ -155,10 +155,46 @@
         "fileName": { "type": "string" },
         "fileType": { "type": "string" },
         "fileData": { "type": "string", "description": "Base64 encoded file content" },
+        "versionManagementEnabled": { "type": "boolean" },
+        "activeVersionId": { "type": "string" },
+        "activeVersionNumber": { "type": "integer" },
+        "latestVersionNumber": { "type": "integer" },
+        "versionCount": { "type": "integer" },
+        "hasPendingReviewVersion": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["name", "fileName", "fileData"]
+      "required": ["name", "fileName"]
+    },
+    "DocumentTemplateVersion": {
+      "title": "DocumentTemplateVersion",
+      "description": "Versioned PDF source, page info, coordinate mappings, and verification status",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "templateId": { "type": "string" },
+        "versionNumber": { "type": "integer" },
+        "status": { "type": "string", "enum": ["draft", "needs_review", "active", "archived"] },
+        "isMappingConfirmed": { "type": "boolean" },
+        "confirmedAt": { "type": "string", "format": "date-time" },
+        "confirmedBy": { "type": "string" },
+        "confirmedByName": { "type": "string" },
+        "activatedAt": { "type": "string", "format": "date-time" },
+        "activatedBy": { "type": "string" },
+        "activatedByName": { "type": "string" },
+        "pageCount": { "type": "integer" },
+        "memo": { "type": "string" },
+        "changeSummary": { "type": "string" },
+        "baseVersionId": { "type": "string" },
+        "baseVersionNumber": { "type": "integer" },
+        "isProtected": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdBy": { "type": "string" },
+        "createdByName": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["templateId", "versionNumber", "status", "isMappingConfirmed", "createdAt", "createdBy"]
     },
     "TaskChecklist": {
       "title": "TaskChecklist",
@@ -427,6 +463,10 @@
     "/document_templates/{templateId}": {
       "schema": "DocumentTemplate",
       "description": "Common document templates"
+    },
+    "/document_templates/{templateId}/versions/{versionId}": {
+      "schema": "DocumentTemplateVersion",
+      "description": "PDF form version history and mappings"
     }
   }
 }

@@ -28,6 +28,7 @@ import {
 } from '../services/jobSeekerStatusMappingService';
 import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks } from '../services/jobSeekerTaskSyncService';
 import ForeignJobSeekerFormFields from './ForeignJobSeekerFormFields';
+import JobSeekerPdfAutoFillModal from './JobSeekerPdfAutoFillModal';
 import { PhotoPreviewModal } from './PhotoPreviewModal';
 import DocumentViewerModal from './DocumentViewerModal';
 import Toast from './Toast';
@@ -413,6 +414,8 @@ export default function ImmigrationTasksForeigners() {
     return ['전체', ...currentStatusOptions];
   }, [currentStatusOptions]);
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isPdfAutoFillModalOpen, setIsPdfAutoFillModalOpen] = useState(false);
+  const [selectedPdfSeeker, setSelectedPdfSeeker] = useState<any>(null);
   const [toast, setToast] = useState<{ message: string; type?: 'success' | 'error' | 'info' } | null>(null);
 
   // 기존 등록된 구직자 데이터 중 체류자격 미표준화(예: E9 -> E-9, E74R -> E-7-4R) 문서 자동 보정 및 Firestore 저장
@@ -1715,7 +1718,7 @@ export default function ImmigrationTasksForeigners() {
   const handleCustomerSelect = (customerId: string) => {
     const customer = customers.find(c => c.id === customerId);
     if (customer) {
-      setFormData(prev => ({
+      setFormData((prev: any) => ({
         ...prev,
         customerId: customer.id,
         name: customer.name || prev.name || '',
@@ -2014,7 +2017,6 @@ export default function ImmigrationTasksForeigners() {
             `- 현재 체류자격: ${formData.visaType || '미입력'}`,
             hasDesiredVisa ? `- 희망 체류자격: ${formData.desiredVisaType}` : '',
             autoTaskContent ? `- 주업무: ${autoTaskContent}` : '',
-            hasDualTask ? `- 추가업무: ${secondaryTaskContent}` : '',
             staffName ? `- 담당 직원: ${staffName}` : '',
             formData.desiredJob1 ? `- 희망직종 1지망: ${formData.desiredJob1}` : '',
             formData.desiredJob2 ? `- 희망직종 2지망: ${formData.desiredJob2}` : '',
@@ -2049,7 +2051,7 @@ export default function ImmigrationTasksForeigners() {
 
             type: '출입국(VISA)' as const,
             taskContent: autoTaskContent,
-            status: initialTaskStatus as TaskStatus,
+            status: initialTaskStatus as any,
             contractDate: formData.consultationDate || todayStr,
             receptionDate: formData.consultationDate || todayStr,
             totalFee: formData.totalFee || 0,
@@ -2264,7 +2266,7 @@ export default function ImmigrationTasksForeigners() {
             customerId: finalCustomerId,
             ...(formData.downPaymentDate ? {
               contractDate: formData.downPaymentDate,
-              ...(matchedLinkedTask?.status === 'consultation' || matchedLinkedTask?.status === 'reception' || matchedLinkedTask?.status === '접수'
+              ...(matchedLinkedTask?.status === 'consultation' || (matchedLinkedTask?.status as any) === 'reception' || (matchedLinkedTask?.status as any) === '접수'
                 ? { status: 'contract' }
                 : {})
             } : {}),
@@ -2850,12 +2852,12 @@ export default function ImmigrationTasksForeigners() {
                 const finalItemizedFees = resolveFeeArray(seeker.itemizedFees, linkedTask?.itemizedFees);
                 const finalSchedules = (linkedTask?.schedules !== undefined && linkedTask.schedules.length > 0)
                   ? linkedTask.schedules
-                  : (seeker.schedules || []);
+                  : ((seeker as any).schedules || []);
 
-                const loadedAccounts = (seeker.accounts && seeker.accounts.length > 0)
-                  ? seeker.accounts
-                  : (seeker.jobSearchInfo?.accounts && seeker.jobSearchInfo.accounts.length > 0)
-                    ? seeker.jobSearchInfo.accounts
+                const loadedAccounts = ((seeker as any).accounts && (seeker as any).accounts.length > 0)
+                  ? (seeker as any).accounts
+                  : ((seeker as any).jobSearchInfo?.accounts && (seeker as any).jobSearchInfo.accounts.length > 0)
+                    ? (seeker as any).jobSearchInfo.accounts
                     : (linkedTask?.jobSearchInfo?.accounts && linkedTask.jobSearchInfo.accounts.length > 0)
                       ? linkedTask.jobSearchInfo.accounts
                       : [{ id: 'acc-1', title: '', username: '', password: '' }];
@@ -2879,7 +2881,7 @@ export default function ImmigrationTasksForeigners() {
                   prevWorkplaces: loadedPrevWorkplaces,
                   manualExperience: manualExps,
                   accounts: loadedAccounts,
-                  consent: seeker.consent ?? seeker.jobSearchInfo?.consent ?? linkedTask?.jobSearchInfo?.consent ?? false,
+                  consent: seeker.consent ?? (seeker as any).jobSearchInfo?.consent ?? linkedTask?.jobSearchInfo?.consent ?? false,
                 } as any);
                 setIsFeeEditing(false);
                 setProfilePhotoFile(null);
@@ -2913,7 +2915,7 @@ export default function ImmigrationTasksForeigners() {
                   ) as any;
 
                   const candidatePhotoUrl =
-                    seeker.photoUrl ||
+                    (seeker as any).photoUrl ||
                     matchedCustomer?.photoUrl ||
                     (seeker.customerId && profileFilePhotos[seeker.customerId]) ||
                     (seeker.id && profileFilePhotos[seeker.id]) ||
@@ -3041,8 +3043,20 @@ export default function ImmigrationTasksForeigners() {
                 </div>
               </div>
 
-              {/* 5. 제일 오른쪽 삭제 아이콘 (1컬럼) */}
-              <div className="md:col-span-1 flex items-center justify-end">
+              {/* 5. 제일 오른쪽 서식 자동작성 및 삭제 아이콘 (1컬럼) */}
+              <div className="md:col-span-1 flex items-center justify-end gap-1">
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSelectedPdfSeeker(seeker);
+                    setIsPdfAutoFillModalOpen(true);
+                  }}
+                  className="p-2 text-neutral-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors"
+                  title="PDF 서식 자동작성 (활성 버전 매핑)"
+                >
+                  <FileText size={16} />
+                </button>
                 <button
                   type="button"
                   onClick={(e) => {
@@ -3127,6 +3141,20 @@ export default function ImmigrationTasksForeigners() {
                       ))}
                     </select>
                   </div>
+
+                  {/* PDF 자동작성 버튼 */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedPdfSeeker(formData);
+                      setIsPdfAutoFillModalOpen(true);
+                    }}
+                    className="px-2.5 py-1.5 text-xs font-bold text-blue-600 bg-blue-50 dark:bg-blue-900/20 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800/60 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
+                    title="선택한 서식의 활성 버전으로 구직자 정보 PDF 자동작성"
+                  >
+                    <FileText size={15} />
+                    <span className="hidden sm:inline">PDF 자동작성</span>
+                  </button>
 
                   {/* 수정하기 버튼 */}
                   {isViewMode && (
@@ -3216,6 +3244,10 @@ export default function ImmigrationTasksForeigners() {
                     onOpenPostcode={handleOpenPostcode}
                     onOpenChecklistOcr={() => setIsChecklistOcrModalOpen(true)}
                     onOpenFilePreview={handleOpenFilePreview}
+                    onOpenPdfAutoFill={() => {
+                      setSelectedPdfSeeker(formData);
+                      setIsPdfAutoFillModalOpen(true);
+                    }}
                   />
                 </form>
               </div>
@@ -3333,10 +3365,26 @@ export default function ImmigrationTasksForeigners() {
         subtitle={previewPhotoData?.subtitle}
       />
 
-      <DocumentViewerModal
-        isOpen={!!previewViewerFiles}
-        onClose={() => setPreviewViewerFiles(null)}
-        files={previewViewerFiles || []}
+      {previewViewerFiles && previewViewerFiles.length > 0 && (
+        <DocumentViewerModal
+          onClose={() => setPreviewViewerFiles(null)}
+          files={previewViewerFiles}
+        />
+      )}
+
+      {/* 구직자 PDF 자동작성 모달 */}
+      <JobSeekerPdfAutoFillModal
+        isOpen={isPdfAutoFillModalOpen}
+        onClose={() => {
+          setIsPdfAutoFillModalOpen(false);
+          setSelectedPdfSeeker(null);
+        }}
+        jobSeeker={selectedPdfSeeker || formData}
+        onJobSeekerUpdate={(updatedSeeker) => {
+          if (formData && (formData as any).id === updatedSeeker.id) {
+            setFormData((prev: any) => ({ ...prev, ...updatedSeeker }));
+          }
+        }}
       />
 
       {toast && (

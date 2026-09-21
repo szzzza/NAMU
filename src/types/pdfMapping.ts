@@ -32,6 +32,8 @@ export type PdfFieldMapping = {
   indentWidth?: number;
   eraseRect?: { width: number; height: number };
   bindingKey?: string;
+  checkConditionValue?: string;
+  checkStyle?: "check" | "circle" | "cross" | "box";
   isCustom?: boolean;
   isDuplicate?: boolean;
 };
@@ -41,3 +43,65 @@ export type PdfTemplateMapping = {
   version: number;
   fields: PdfFieldMapping[];
 };
+
+export type PdfTemplateVersionStatus = "draft" | "needs_review" | "active" | "archived";
+
+export interface PdfPageDimension {
+  pageIndex: number;
+  width: number;
+  height: number;
+  rotation?: number;
+}
+
+export interface PdfSourceInfo {
+  fileType: "drive" | "builtin" | "storage" | "data_url";
+  fileName: string;
+  driveFileId?: string;
+  driveFolderId?: string;
+  fileData?: string;
+  webViewLink?: string;
+  pageCount: number;
+  pageDimensions?: PdfPageDimension[];
+  fileSize?: number;
+  uploadedAt: string;
+  uploadedBy: string;
+  uploadedByName?: string;
+}
+
+export interface PdfTemplateVersion {
+  id: string; // e.g. "v1", "v2", or specific version ID
+  templateId: string;
+  versionNumber: number;
+  status: PdfTemplateVersionStatus;
+  isMappingConfirmed: boolean;
+  confirmedAt?: string | null;
+  confirmedBy?: string | null;
+  confirmedByName?: string | null;
+  activatedAt?: string | null;
+  activatedBy?: string | null;
+  activatedByName?: string | null;
+  pdfSource: PdfSourceInfo;
+  mapping: PdfTemplateMapping;
+  pageCount: number;
+  memo?: string;
+  changeSummary?: string;
+  baseVersionId?: string | null;
+  baseVersionNumber?: number | null;
+  isProtected?: boolean;
+  createdAt: string;
+  createdBy: string;
+  createdByName?: string;
+  updatedAt: string;
+  updatedBy: string;
+}
+
+export interface DocumentTemplateVersionMeta {
+  versionManagementEnabled?: boolean;
+  activeVersionId?: string | null;
+  activeVersionNumber?: number | null;
+  latestVersionNumber?: number;
+  hasPendingReviewVersion?: boolean;
+  versionCount?: number;
+  activeVersionMapping?: PdfTemplateMapping | null;
+  activeVersionPdfSource?: PdfSourceInfo | null;
+}

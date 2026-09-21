@@ -1,9 +1,10 @@
 @import "tailwindcss";
+@import "react-datepicker/dist/react-datepicker.css";
+@source "../src";
+@source "../index.html";
 @plugin "@tailwindcss/typography";
 
 @variant dark (&:where(.dark, .dark *));
-
-@import "react-datepicker/dist/react-datepicker.css";
 
 html, body {
   overflow: hidden;

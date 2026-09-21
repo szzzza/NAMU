@@ -26,6 +26,11 @@ export interface UnifiedFileRecord {
   isDriveMissing?: boolean;
   lastSyncError?: string;
   lastSyncAttemptAt?: string;
+  templateId?: string;
+  versionId?: string;
+  templateTitle?: string;
+  activeVersionNumber?: number;
+  metadata?: Record<string, any>;
   [key: string]: any;
 }
 
@@ -54,6 +59,11 @@ export interface UnifiedFilePayload {
   isDriveMissing?: boolean;
   lastSyncError?: string;
   lastSyncAttemptAt?: string;
+  templateId?: string;
+  versionId?: string;
+  templateTitle?: string;
+  activeVersionNumber?: number;
+  metadata?: Record<string, any>;
   // Link hints
   customerId?: string;
   jobSeekerId?: string;
@@ -590,7 +600,12 @@ export async function addUnifiedFile(
       fileScope: targetFileScope,
       scopeKey: targetScopeKey,
       syncStatus: payload.syncStatus || 'SYNCED',
-      lastSyncAttemptAt: payload.lastSyncAttemptAt || new Date().toISOString()
+      lastSyncAttemptAt: payload.lastSyncAttemptAt || new Date().toISOString(),
+      templateId: payload.templateId || '',
+      versionId: payload.versionId || '',
+      templateTitle: payload.templateTitle || '',
+      activeVersionNumber: payload.activeVersionNumber !== undefined ? payload.activeVersionNumber : null,
+      metadata: payload.metadata || {}
     };
 
     if (payload.lastSyncError) {

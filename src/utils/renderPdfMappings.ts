@@ -1,6 +1,7 @@
 import { PDFPage, PDFFont, rgb } from "pdf-lib";
 import { PdfFieldMapping } from "../types/pdfMapping";
 import { wrapText } from "./pdfTextLayout";
+import { calculateAutoTextLayout } from "./pdfTextAutoLayout";
 import { resolvePdfMappingValue } from "./pdfMappingValueResolver";
 
 export type RenderPdfStats = {
@@ -66,7 +67,24 @@ export const renderPdfMappings = (
 
     if (mapping.type === "text-array" && Array.isArray(value)) {
       const isAutoWrap = mapping.autoWrap === true && mapping.maxWidth !== undefined && mapping.maxWidth > 0;
-      if (isAutoWrap) {
+      if (isAutoWrap && mapping.maxHeight !== undefined && mapping.maxHeight > 0) {
+        const combined = value
+          .filter((item: any) => item !== undefined && item !== null)
+          .map((item: any) => String(item))
+          .join("\n");
+        const layout = calculateAutoTextLayout(combined, mapping, customFont);
+        for (const placement of layout.linePlacements) {
+          if (!placement.isWithinBox) continue;
+          page.drawText(placement.text, {
+            x: placement.x,
+            y: placement.y,
+            size: layout.fontSize,
+            font: customFont,
+            color: rgb(0, 0, 0),
+          });
+        }
+        stats.renderedCount++;
+      } else if (isAutoWrap) {
         const lineHeight = mapping.lineHeight || 14;
         const allWrappedLines: string[] = [];
         value.forEach((item: any) => {
@@ -170,8 +188,53 @@ export const renderPdfMappings = (
       }
     } else if (mapping.type === "check") {
       if (value) {
-        page.drawLine({ start: { x: mapping.x, y: mapping.y + 4 }, end: { x: mapping.x + 3, y: mapping.y + 1 }, thickness: 1.5, color: rgb(0, 0, 0) });
-        page.drawLine({ start: { x: mapping.x + 3, y: mapping.y + 1 }, end: { x: mapping.x + 8, y: mapping.y + 8 }, thickness: 1.5, color: rgb(0, 0, 0) });
+        const checkStyle = mapping.checkStyle || "check";
+        const checkSize = mapping.fontSize || 10;
+        if (checkStyle === "circle") {
+          page.drawCircle({
+            x: mapping.x + checkSize / 2,
+            y: mapping.y + checkSize / 2,
+            size: checkSize / 2,
+            borderWidth: 1.5,
+            borderColor: rgb(0, 0, 0),
+          });
+        } else if (checkStyle === "cross") {
+          page.drawLine({
+            start: { x: mapping.x, y: mapping.y },
+            end: { x: mapping.x + checkSize, y: mapping.y + checkSize },
+            thickness: 1.5,
+            color: rgb(0, 0, 0),
+          });
+          page.drawLine({
+            start: { x: mapping.x, y: mapping.y + checkSize },
+            end: { x: mapping.x + checkSize, y: mapping.y },
+            thickness: 1.5,
+            color: rgb(0, 0, 0),
+          });
+        } else if (checkStyle === "box") {
+          page.drawRectangle({
+            x: mapping.x,
+            y: mapping.y,
+            width: checkSize,
+            height: checkSize,
+            color: rgb(0, 0, 0),
+          });
+        } else {
+          // Standard check (v)
+          const scale = checkSize / 10;
+          page.drawLine({
+            start: { x: mapping.x, y: mapping.y + 4 * scale },
+            end: { x: mapping.x + 3 * scale, y: mapping.y + 1 * scale },
+            thickness: 1.5,
+            color: rgb(0, 0, 0),
+          });
+          page.drawLine({
+            start: { x: mapping.x + 3 * scale, y: mapping.y + 1 * scale },
+            end: { x: mapping.x + 8 * scale, y: mapping.y + 8 * scale },
+            thickness: 1.5,
+            color: rgb(0, 0, 0),
+          });
+        }
         stats.renderedCount++;
       }
     } else if (mapping.type === "numbered-list" && Array.isArray(value)) {
@@ -227,7 +290,21 @@ export const renderPdfMappings = (
     } else if (mapping.type === "text" || !mapping.type) {
       if (typeof value === "string" || typeof value === "number") {
         const isAutoWrap = mapping.autoWrap === true && mapping.maxWidth !== undefined && mapping.maxWidth > 0;
-        if (isAutoWrap) {
+        if (isAutoWrap && mapping.maxHeight !== undefined && mapping.maxHeight > 0) {
+          const layout = calculateAutoTextLayout(String(value), mapping, customFont);
+          for (const placement of layout.linePlacements) {
+            // Guard: do not print outside bounding box
+            if (!placement.isWithinBox) continue;
+            page.drawText(placement.text, {
+              x: placement.x,
+              y: placement.y,
+              size: layout.fontSize,
+              font: customFont,
+              color: rgb(0, 0, 0),
+            });
+          }
+          stats.renderedCount++;
+        } else if (isAutoWrap) {
           const lines = wrapText(String(value), mapping.maxWidth, size, customFont);
           const lineHeight = mapping.lineHeight || 14;
           lines.forEach((line, idx) => {

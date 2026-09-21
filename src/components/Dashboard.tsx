@@ -49,7 +49,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import { UserProfile, Task, Customer, Announcement, SNSPost, DashboardSettings } from '../types';
-import { formatCurrency, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists, getTaskCustomerDisplayName } from '../lib/utils';
+import { formatCurrency, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists, getTaskCustomerDisplayName, isDateInMonth, parseDateToTime } from '../lib/utils';
 import CalendarView from './CalendarView';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
@@ -90,15 +90,27 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     dashboardSummaryJobSeekers,
     tasksIsFull,
     customersIsFull,
+    jobSeekersIsFull,
     announcements, 
     snsPosts,
-    loadDashboardSummary
+    loadDashboardSummary,
+    subscribeTasks,
+    subscribeCustomers,
+    subscribeJobSeekers
   } = useData();
 
-  // 대시보드 마운트 시 필요한 최소 요약만 읽기 (전체 데이터와 엄격히 분리)
+  // 대시보드 마운트 시 필요한 데이터 구독 및 요약 로드
   useEffect(() => {
     loadDashboardSummary();
-  }, [loadDashboardSummary]);
+    const unsubTasks = subscribeTasks();
+    const unsubCust = subscribeCustomers();
+    const unsubSeekers = subscribeJobSeekers();
+    return () => {
+      unsubTasks();
+      unsubCust();
+      unsubSeekers();
+    };
+  }, [loadDashboardSummary, subscribeTasks, subscribeCustomers, subscribeJobSeekers]);
 
   const [stats, setStats] = useState({
     totalCustomers: 0,
@@ -400,6 +412,57 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     [users]
   );
 
+  // Helper to calculate revenue for a specific month from a task
+  const getTaskRevenueForMonth = (t: Task, monthStr: string) => {
+    if (t.isDeleted) return 0;
+    let sum = 0;
+    
+    // Down payment
+    const dpAmount = Number(t.downPayment ?? (t as any).downPaymentAmount ?? 0);
+    const isDpPaid = t.isDownPaymentPaid || (!t.downPaymentDate && dpAmount > 0 && t.contractDate);
+    if (isDpPaid) {
+      const dpDate = t.downPaymentDate || t.contractDate || t.createdAt || '';
+      if (isDateInMonth(dpDate, monthStr)) {
+        sum += dpAmount;
+      }
+    }
+    
+    // Balance
+    const balAmount = Number(t.balance ?? (t as any).balanceAmount ?? 0);
+    if (t.isBalancePaid) {
+      const balDate = t.balanceDate || t.completedAt || t.contractDate || '';
+      if (isDateInMonth(balDate, monthStr)) {
+        sum += balAmount;
+      }
+    }
+    
+    // Itemized fees
+    if (Array.isArray(t.itemizedFees)) {
+      t.itemizedFees.forEach(item => {
+        const itemAny = item as any;
+        if (item.isPaid || itemAny.paidAt || item.date) {
+          const itemDate = itemAny.paidAt || item.date || t.contractDate || '';
+          if (isDateInMonth(itemDate, monthStr)) {
+            sum += Number(item.amount || 0);
+          }
+        }
+      });
+    }
+
+    // Billing items (if any legacy tasks have them)
+    if (Array.isArray((t as any).billingItems)) {
+      (t as any).billingItems.forEach((item: any) => {
+        if (item.isPaid && item.paidAt) {
+          if (isDateInMonth(item.paidAt, monthStr)) {
+            sum += Number(item.amount || 0);
+          }
+        }
+      });
+    }
+    
+    return sum;
+  };
+
   // 1. 전체 통계 서버 집계 (Full 데이터가 아직 로드되지 않은 상태일 때만 실행)
   useEffect(() => {
     // customers와 tasks가 모두 Full 데이터라면 클라이언트 인메모리 계산(아래 useEffect)이 처리하므로 실행 안 함
@@ -410,9 +473,20 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     const fetchServerAggregateStats = async () => {
       try {
         const promises: Promise<any>[] = [];
+        const [yearStr, monthStr] = selectedMonth.split('-');
+        const year = parseInt(yearStr, 10);
+        const month = parseInt(monthStr, 10);
+        let lastMonthVal = month - 1;
+        let lastYearVal = year;
+        if (lastMonthVal === 0) {
+          lastMonthVal = 12;
+          lastYearVal -= 1;
+        }
+        const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
 
-        // 전체 고객 수 집계 (문서 본문을 읽지 않고 count만 가져옴)
+        // 1-1. 고객 수 집계 (전체 고객, 당월 등록 고객, 전월 등록 고객)
         if (!customersIsFull) {
+          // 전체 고객 수
           promises.push(
             getCountFromServer(collection(db, 'customers')).then(snap => {
               if (isMounted) {
@@ -421,31 +495,72 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
               }
             }).catch(e => console.warn('[Dashboard] Customer count error:', e))
           );
+
+          // 당월 신규 고객 등록수
+          const qCurMonthCust = query(
+            collection(db, 'customers'),
+            where('createdAt', '>=', `${selectedMonth}-01`),
+            where('createdAt', '<=', `${selectedMonth}-31\uf8ff`)
+          );
+          promises.push(
+            getCountFromServer(qCurMonthCust).then(snap => {
+              if (isMounted) {
+                const monthly = snap.data().count;
+                setStats(prev => ({ ...prev, monthlyCustomers: monthly }));
+              }
+            }).catch(e => console.warn('[Dashboard] Cur month customer count error:', e))
+          );
+
+          // 전월 신규 고객 등록수 (트렌드 비교용)
+          const qLastMonthCust = query(
+            collection(db, 'customers'),
+            where('createdAt', '>=', `${lastMonthStr}-01`),
+            where('createdAt', '<=', `${lastMonthStr}-31\uf8ff`)
+          );
+          promises.push(
+            getCountFromServer(qLastMonthCust).then(snap => {
+              if (isMounted) {
+                const lastMonth = snap.data().count;
+                setStats(prev => ({ ...prev, lastMonthCustomers: lastMonth }));
+              }
+            }).catch(e => console.warn('[Dashboard] Last month customer count error:', e))
+          );
         }
 
-        // 진행 업무 수 및 월간 매출/완료 건수 집계
+        // 1-2. 진행 업무 수 및 월간 매출/완료 건수 집계
         if (!tasksIsFull) {
+          // 진행 중 업무 수 (상담 및 완료 제외, 진행 중 상태인 업무만 카운팅)
+          const activeStatuses = ['contract', 'preparation', 'submission', 'supplement', '계약', '서류준비', '접수', '보완'];
+          const qActiveTasks = query(
+            collection(db, 'tasks'),
+            where('isDeleted', '==', false),
+            where('status', 'in', activeStatuses)
+          );
           promises.push(
-            getCountFromServer(query(collection(db, 'tasks'), where('isDeleted', '==', false))).then(snap => {
+            getCountFromServer(qActiveTasks).then(snap => {
               if (isMounted) {
                 const activeCount = snap.data().count;
                 setStats(prev => ({ ...prev, activeTasks: activeCount }));
               }
-            }).catch(e => console.warn('[Dashboard] Tasks count error:', e))
+            }).catch(err => console.warn('[Dashboard] Active tasks count query error:', err))
           );
 
-          // 당월 및 전월 매출/완료 업무 집계 (선택된 월의 계약건만 조회하여 정확한 통계 산출, 과거 전체 수만건 조회 금지)
-          const [yearStr, monthStr] = selectedMonth.split('-');
-          const year = parseInt(yearStr, 10);
-          const month = parseInt(monthStr, 10);
-          let lastMonthVal = month - 1;
-          let lastYearVal = year;
-          if (lastMonthVal === 0) {
-            lastMonthVal = 12;
-            lastYearVal -= 1;
-          }
-          const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+          // 전월 신규 진행 업무 수 (트렌드 비교용)
+          const qLastMonthActiveTasks = query(
+            collection(db, 'tasks'),
+            where('isDeleted', '==', false),
+            where('contractDate', '>=', `${lastMonthStr}-01`),
+            where('contractDate', '<=', `${lastMonthStr}-31\uf8ff`)
+          );
+          promises.push(
+            getCountFromServer(qLastMonthActiveTasks).then(snap => {
+              if (isMounted) {
+                setStats(prev => ({ ...prev, lastMonthActiveTasks: snap.data().count }));
+              }
+            }).catch(e => console.warn('[Dashboard] Last month active tasks count error:', e))
+          );
 
+          // 당월 및 전월 매출/완료 업무 집계
           const qCurMonth = query(
             collection(db, 'tasks'),
             where('contractDate', '>=', `${selectedMonth}-01`),
@@ -461,13 +576,12 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
             getDocs(qCurMonth).then(snap => {
               if (isMounted) {
                 const curTasks = snap.docs.map(d => d.data() as Task).filter(t => !t.isDeleted);
-                const curRev = curTasks.reduce((acc, t) => {
-                  const dp = t.isDownPaymentPaid ? (t.downPayment || 0) : 0;
-                  const bal = t.isBalancePaid ? (t.balance || 0) : 0;
-                  const itemizedPaid = t.itemizedFees?.reduce((sum, item) => sum + ((item.isPaid || item.date) ? (item.amount || 0) : 0), 0) || 0;
-                  return acc + dp + bal + itemizedPaid;
-                }, 0);
-                const curComp = curTasks.filter(t => t.completedAt && t.completedAt.startsWith(selectedMonth)).length;
+                const curRev = curTasks.reduce((acc, t) => acc + getTaskRevenueForMonth(t, selectedMonth), 0);
+                const curComp = curTasks.filter(t => {
+                  const compDate = t.completedAt || t.contractDate || '';
+                  const normStatus = normalizeTaskStatus(t.status);
+                  return (normStatus === 'completion' || (t.status as string) === '완료') && isDateInMonth(compDate, selectedMonth);
+                }).length;
                 setStats(prev => ({ ...prev, revenue: curRev, completedTasks: curComp }));
               }
             }).catch(e => console.warn('[Dashboard] Cur month revenue error:', e))
@@ -477,13 +591,12 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
             getDocs(qLastMonth).then(snap => {
               if (isMounted) {
                 const lastTasks = snap.docs.map(d => d.data() as Task).filter(t => !t.isDeleted);
-                const lastRev = lastTasks.reduce((acc, t) => {
-                  const dp = t.isDownPaymentPaid ? (t.downPayment || 0) : 0;
-                  const bal = t.isBalancePaid ? (t.balance || 0) : 0;
-                  const itemizedPaid = t.itemizedFees?.reduce((sum, item) => sum + ((item.isPaid || item.date) ? (item.amount || 0) : 0), 0) || 0;
-                  return acc + dp + bal + itemizedPaid;
-                }, 0);
-                const lastComp = lastTasks.filter(t => t.completedAt && t.completedAt.startsWith(lastMonthStr)).length;
+                const lastRev = lastTasks.reduce((acc, t) => acc + getTaskRevenueForMonth(t, lastMonthStr), 0);
+                const lastComp = lastTasks.filter(t => {
+                  const compDate = t.completedAt || t.contractDate || '';
+                  const normStatus = normalizeTaskStatus(t.status);
+                  return (normStatus === 'completion' || (t.status as string) === '완료') && isDateInMonth(compDate, lastMonthStr);
+                }).length;
                 setStats(prev => ({ ...prev, lastMonthRevenue: lastRev, lastMonthCompletedTasks: lastComp }));
               }
             }).catch(e => console.warn('[Dashboard] Last month revenue error:', e))
@@ -517,7 +630,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       viewableCustomers = customers.filter(c => ownCustomerKeys.includes(`${c.name}_${c.contact}`));
     }
 
-    const monthlyCount = viewableCustomers.filter(c => c.createdAt && c.createdAt.startsWith(selectedMonth)).length;
+    const monthlyCount = viewableCustomers.filter(c => c.createdAt && isDateInMonth(c.createdAt, selectedMonth)).length;
 
     // Calculate previous month registration count
     const [yearStr, monthStr] = selectedMonth.split('-');
@@ -530,7 +643,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       lastYearVal -= 1;
     }
     const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
-    const lastMonthCount = viewableCustomers.filter(c => c.createdAt && c.createdAt.startsWith(lastMonthStr)).length;
+    const lastMonthCount = viewableCustomers.filter(c => c.createdAt && isDateInMonth(c.createdAt, lastMonthStr)).length;
 
     // Update stats
     setStats(prev => ({ 
@@ -643,18 +756,12 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     const completed = viewableTasks.filter(t => {
       if (!isTaskAllowedAsCompleted(t)) return false;
       const compDate = getTaskCompletionDate(t);
-      return compDate && compDate.startsWith(selectedMonth);
+      return compDate && isDateInMonth(compDate, selectedMonth);
     }).length;
     
     // Admin revenue calculation always uses all tasks, while others only see zero or don't see the card anyway. Wait, the card is adminOnly.
     const revenueTasks = profile.role === 'admin' ? allTasks : viewableTasks;
-    const monthlyRevenueTasks = revenueTasks.filter(t => !t.isDeleted && t.contractDate && t.contractDate.startsWith(selectedMonth));
-    const revenue = monthlyRevenueTasks.reduce((acc, t) => {
-      const dp = t.isDownPaymentPaid ? (t.downPayment || 0) : 0;
-      const bal = t.isBalancePaid ? (t.balance || 0) : 0;
-      const itemizedPaid = t.itemizedFees?.reduce((sum, item) => sum + ((item.isPaid || item.date) ? (item.amount || 0) : 0), 0) || 0;
-      return acc + dp + bal + itemizedPaid;
-    }, 0);
+    const revenue = revenueTasks.reduce((acc, t) => acc + getTaskRevenueForMonth(t, selectedMonth), 0);
 
     // Calculate last month stats
     const [yearStr, monthStr] = selectedMonth.split('-');
@@ -671,20 +778,22 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     const lastMonthCompleted = viewableTasks.filter(t => {
       if (!isTaskAllowedAsCompleted(t)) return false;
       const compDate = getTaskCompletionDate(t);
-      return compDate && compDate.startsWith(lastMonthStr);
+      return compDate && isDateInMonth(compDate, lastMonthStr);
     }).length;
 
-    const lastMonthRevenueTasks = revenueTasks.filter(t => !t.isDeleted && t.contractDate && t.contractDate.startsWith(lastMonthStr));
-    const lastMonthRevenue = lastMonthRevenueTasks.reduce((acc, t) => {
-      const dp = t.isDownPaymentPaid ? (t.downPayment || 0) : 0;
-      const bal = t.isBalancePaid ? (t.balance || 0) : 0;
-      const itemizedPaid = t.itemizedFees?.reduce((sum, item) => sum + ((item.isPaid || item.date) ? (item.amount || 0) : 0), 0) || 0;
-      return acc + dp + bal + itemizedPaid;
-    }, 0);
+    const lastMonthActive = viewableTasks.filter(t => {
+      if (t.isDeleted) return false;
+      const date = t.contractDate || t.createdAt || '';
+      const normStatus = normalizeTaskStatus(t.status);
+      return isDateInMonth(date, lastMonthStr) && !isTaskConsultation(normStatus, currentStatuses) && isTaskActive(normStatus, currentStatuses);
+    }).length;
+
+    const lastMonthRevenue = revenueTasks.reduce((acc, t) => acc + getTaskRevenueForMonth(t, lastMonthStr), 0);
     
     setStats(prev => ({ 
       ...prev, 
       activeTasks: active, 
+      lastMonthActiveTasks: lastMonthActive,
       completedTasks: completed,
       lastMonthCompletedTasks: lastMonthCompleted, 
       revenue,
@@ -741,9 +850,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
     // Recent Tasks
     const sortedTasks = [...viewableTasks].sort((a, b) => {
-      const dateA = a.contractDate || a.createdAt || '';
-      const dateB = b.contractDate || b.createdAt || '';
-      return dateB.localeCompare(dateA);
+      const timeA = parseDateToTime(a.contractDate || a.createdAt);
+      const timeB = parseDateToTime(b.contractDate || b.createdAt);
+      return timeB - timeA;
     });
     const filteredTasks = sortedTasks; // viewableTasks already filters by roles
     setRecentTasks(filteredTasks.slice(0, 5));
@@ -805,16 +914,25 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     allTasks.forEach(t => {
       if (t.assignedStaffId === profile.uid && !t.isDeleted) {
         let thisMonthPayment = 0;
-        if (t.isDownPaymentPaid && (!t.downPaymentDate || t.downPaymentDate.startsWith(selectedMonth))) {
-          thisMonthPayment += t.downPayment || 0;
+        const dpAmount = Number(t.downPayment ?? (t as any).downPaymentAmount ?? 0);
+        const isDpPaid = t.isDownPaymentPaid || (!t.downPaymentDate && dpAmount > 0 && t.contractDate);
+        const dpDate = (t.downPaymentDate || t.contractDate || '').trim();
+        if (isDpPaid && (!dpDate || isDateInMonth(dpDate, selectedMonth))) {
+          thisMonthPayment += dpAmount;
         }
-        if (t.isBalancePaid && (!t.balanceDate || t.balanceDate.startsWith(selectedMonth))) {
-          thisMonthPayment += t.balance || 0;
+
+        const balAmount = Number(t.balance ?? (t as any).balanceAmount ?? 0);
+        const balDate = (t.balanceDate || '').trim();
+        if (t.isBalancePaid && (!balDate || isDateInMonth(balDate, selectedMonth))) {
+          thisMonthPayment += balAmount;
         }
+
         if (t.itemizedFees) {
           t.itemizedFees.forEach(item => {
-            if ((item.isPaid || item.date) && (!item.date || item.date.startsWith(selectedMonth))) {
-              thisMonthPayment += item.amount || 0;
+            const itemAny = item as any;
+            const itemDate = (itemAny.paidAt || item.date || '').trim();
+            if ((item.isPaid || itemAny.paidAt || item.date) && (!itemDate || isDateInMonth(itemDate, selectedMonth))) {
+              thisMonthPayment += Number(item.amount || 0);
             }
           });
         }

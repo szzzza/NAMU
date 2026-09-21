@@ -245,8 +245,8 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
       const sortedTasks = [...tasks]
         .filter(t => !t.isDeleted)
         .sort((a, b) => {
-          const dateA = a.updatedAt || a.createdAt || '';
-          const dateB = b.updatedAt || b.createdAt || '';
+          const dateA = (a as any).updatedAt || a.createdAt || '';
+          const dateB = (b as any).updatedAt || b.createdAt || '';
           return dateB.localeCompare(dateA);
         });
 
@@ -352,7 +352,7 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
         registrationNumber: selectedT.registrationNumber || '',
         address: selectedT.customerAddress || '',
         createdAt: selectedT.createdAt || '',
-        updatedAt: selectedT.updatedAt || ''
+        updatedAt: (selectedT as any).updatedAt || ''
       };
       setSelectedCustomer(virtCust);
       setSelectedCustomerOption('');
