@@ -205,32 +205,8 @@ export function getSharedJobSeekerTaskFields(
     sharedTaskUpdates.customerPhotoUrl = seekerData.photoUrl;
   }
 
-  // Major schedules (주요 일정)
-  if (seekerData.schedules !== undefined) {
-    sharedTaskUpdates.schedules = seekerData.schedules;
-  } else if (existingTaskData?.schedules !== undefined) {
-    sharedTaskUpdates.schedules = existingTaskData.schedules;
-  }
-
-  // Fee information sync (구직 외국인 <-> 업무카드 연동)
-  if (
-    seekerData.totalFee !== undefined ||
-    seekerData.downPayment !== undefined ||
-    seekerData.balance !== undefined ||
-    seekerData.itemizedFees !== undefined
-  ) {
-    sharedTaskUpdates.totalFee = seekerData.totalFee ?? 0;
-    sharedTaskUpdates.downPayment = seekerData.downPayment ?? 0;
-    sharedTaskUpdates.downPaymentDate = seekerData.downPaymentDate || '';
-    sharedTaskUpdates.isDownPaymentPaid = !!seekerData.downPaymentDate;
-    sharedTaskUpdates.balance = seekerData.balance ?? 0;
-    sharedTaskUpdates.balanceDate = seekerData.balanceDate || '';
-    sharedTaskUpdates.isBalancePaid = !!seekerData.balanceDate;
-    sharedTaskUpdates.itemizedFees = seekerData.itemizedFees || [];
-    if (seekerData.downPaymentDate) {
-      sharedTaskUpdates.contractDate = seekerData.downPaymentDate;
-    }
-  }
+  // Fees, contracts, schedules, and taskContent belong strictly to each independent Task.
+  // They must NEVER be synced across tasks or overwritten by foreign_job_seekers records.
 
   return removeUndefinedDeep(sharedTaskUpdates);
 }
@@ -444,22 +420,7 @@ export function extractCommonFieldsFromTask(
     commonUpdates.photoUrl = photo;
   }
 
-  // 14. Fee information sync (업무카드 -> 구직 외국인 연동)
-  if (
-    taskData.totalFee !== undefined ||
-    taskData.downPayment !== undefined ||
-    taskData.balance !== undefined ||
-    taskData.itemizedFees !== undefined
-  ) {
-    commonUpdates.totalFee = taskData.totalFee ?? 0;
-    commonUpdates.downPayment = taskData.downPayment ?? 0;
-    commonUpdates.downPaymentDate = taskData.downPaymentDate || '';
-    commonUpdates.isDownPaymentPaid = !!taskData.downPaymentDate;
-    commonUpdates.balance = taskData.balance ?? 0;
-    commonUpdates.balanceDate = taskData.balanceDate || '';
-    commonUpdates.isBalancePaid = !!taskData.balanceDate;
-    commonUpdates.itemizedFees = taskData.itemizedFees || [];
-  }
+  // Note: Fees, payments, and balances belong strictly to each task and are NOT copied to foreign_job_seekers.
 
   // Clean undefined keys recursively
   return removeUndefinedDeep(commonUpdates);
@@ -993,33 +954,8 @@ export async function updateLinkedActiveTasks(
         };
       }
 
-      // Fee information sync (구직 외국인 <-> 업무카드 연동)
-      if (
-        seekerData &&
-        (seekerData.totalFee !== undefined ||
-          seekerData.downPayment !== undefined ||
-          seekerData.balance !== undefined ||
-          seekerData.itemizedFees !== undefined)
-      ) {
-        sanitizedUpdates.totalFee = seekerData.totalFee ?? 0;
-        sanitizedUpdates.downPayment = seekerData.downPayment ?? 0;
-        sanitizedUpdates.downPaymentDate = seekerData.downPaymentDate || '';
-        sanitizedUpdates.isDownPaymentPaid = !!seekerData.downPaymentDate;
-        sanitizedUpdates.balance = seekerData.balance ?? 0;
-        sanitizedUpdates.balanceDate = seekerData.balanceDate || '';
-        sanitizedUpdates.isBalancePaid = !!seekerData.balanceDate;
-        sanitizedUpdates.itemizedFees = seekerData.itemizedFees || [];
-        if (seekerData.downPaymentDate) {
-          sanitizedUpdates.contractDate = seekerData.downPaymentDate;
-          if (taskData.status === 'consultation' || taskData.status === 'reception' || taskData.status === '접수') {
-            sanitizedUpdates.status = 'contract';
-          }
-        }
-      }
-
-      if (seekerData && seekerData.schedules !== undefined) {
-        sanitizedUpdates.schedules = seekerData.schedules;
-      }
+      // Note: Do NOT sync totalFee, downPayment, balance, itemizedFees, contractDate, status, or schedules across tasks.
+      // Each task has its own independent contract, status, and fee accounting.
 
       batch.update(taskRef, removeUndefinedDeep(sanitizedUpdates));
       updatedCount++;

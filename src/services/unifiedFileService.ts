@@ -122,7 +122,16 @@ export function getUploadFileScopeAndKey(
     };
   }
 
-  // 2. JOB_SEEKER Scope: 체크리스트, 구직체크리스트, 이력서, 자기소개서, 자격증 등
+  // 2. TASK Scope: 특정 업무에 종속되는 모든 첨부파일 (체크리스트, 신청서, 접수증, 계약서, 영수증 등)
+  // 업무 등록 및 관리 모달에서 업로드되는 파일은 taskId에 종속되어야 다른 업무에 누출되지 않음
+  if (taskId) {
+    return {
+      fileScope: 'TASK',
+      scopeKey: `TASK:${taskId}`
+    };
+  }
+
+  // 3. JOB_SEEKER Scope: 구직 외국인 등록 화면에서 직접 업로드된 체크리스트, 이력서, 자기소개서, 자격증 등 (taskId가 없는 경우)
   const isJobSeekerCategory = [
     '체크리스트',
     '구직체크리스트',
@@ -148,14 +157,6 @@ export function getUploadFileScopeAndKey(
     return {
       fileScope: 'JOB_SEEKER',
       scopeKey: `JOB_SEEKER:${jobSeekerId}`
-    };
-  }
-
-  // 3. TASK Scope: 특정 업무에 종속되는 계약서, 영수증, 신청서, 접수증 등 및 기타 업무관리 첨부파일
-  if (taskId) {
-    return {
-      fileScope: 'TASK',
-      scopeKey: `TASK:${taskId}`
     };
   }
 
@@ -237,20 +238,6 @@ export async function resolveFileEntityLinks(hints: FileEntityLinks & {
           const sData = sDoc.data();
           if (!jobSeekerId) jobSeekerId = sDoc.id;
           if (!customerId && sData.customerId) customerId = sData.customerId;
-          if (!taskId && sData.taskId) taskId = sData.taskId;
-        }
-      }
-      if (!taskId) {
-        const qTask = query(collection(db, 'tasks'), where('managementNo', '==', managementNo));
-        const snapTask = await getDocs(qTask);
-        if (!snapTask.empty) {
-          const tDoc = snapTask.docs[0];
-          const tData = tDoc.data();
-          taskId = tDoc.id;
-          if (!customerId && tData.customerId) customerId = tData.customerId;
-          if (!jobSeekerId && (tData.jobSeekerId || tData.foreignJobSeekerId)) {
-            jobSeekerId = tData.jobSeekerId || tData.foreignJobSeekerId;
-          }
         }
       }
     } catch (e) {
@@ -258,32 +245,16 @@ export async function resolveFileEntityLinks(hints: FileEntityLinks & {
     }
   }
 
-  // 4. Resolve from customerId if jobSeekerId/taskId missing
-  if (customerId && (!jobSeekerId || !taskId || !managementNo)) {
+  // 4. Resolve from customerId if jobSeekerId/managementNo missing
+  if (customerId && (!jobSeekerId || !managementNo)) {
     try {
-      if (!jobSeekerId || !managementNo) {
-        const qSeeker = query(collection(db, 'foreign_job_seekers'), where('customerId', '==', customerId));
-        const snapSeeker = await getDocs(qSeeker);
-        if (snapSeeker.docs.length === 1) { // Only if unambiguous single seeker
-          const sDoc = snapSeeker.docs[0];
-          const sData = sDoc.data();
-          if (!jobSeekerId) jobSeekerId = sDoc.id;
-          if (!managementNo && sData.managementNo) managementNo = sData.managementNo;
-          if (!taskId && sData.taskId) taskId = sData.taskId;
-        }
-      }
-      if (!taskId) {
-        const qTask = query(collection(db, 'tasks'), where('customerId', '==', customerId));
-        const snapTask = await getDocs(qTask);
-        if (snapTask.docs.length === 1) { // Only if unambiguous single task
-          const tDoc = snapTask.docs[0];
-          const tData = tDoc.data();
-          taskId = tDoc.id;
-          if (!managementNo && tData.managementNo) managementNo = tData.managementNo;
-          if (!jobSeekerId && (tData.jobSeekerId || tData.foreignJobSeekerId)) {
-            jobSeekerId = tData.jobSeekerId || tData.foreignJobSeekerId;
-          }
-        }
+      const qSeeker = query(collection(db, 'foreign_job_seekers'), where('customerId', '==', customerId));
+      const snapSeeker = await getDocs(qSeeker);
+      if (snapSeeker.docs.length === 1) { // Only if unambiguous single seeker
+        const sDoc = snapSeeker.docs[0];
+        const sData = sDoc.data();
+        if (!jobSeekerId) jobSeekerId = sDoc.id;
+        if (!managementNo && sData.managementNo) managementNo = sData.managementNo;
       }
     } catch (e) {
       console.warn('resolveFileEntityLinks: Failed to fetch by customerId', e);
@@ -937,6 +908,7 @@ export function subscribeUnifiedFiles(
     jobSeekerId?: string;
     foreignJobSeekerId?: string;
     managementNo?: string;
+    taskOnly?: boolean;
   },
   callback: (files: UnifiedFileRecord[]) => void,
   onError?: (err: any) => void
@@ -944,6 +916,34 @@ export function subscribeUnifiedFiles(
   const taskId = links.taskId?.trim() || '';
   const customerId = links.customerId?.trim() || '';
   const jobSeekerId = links.jobSeekerId?.trim() || links.foreignJobSeekerId?.trim() || '';
+
+  // If taskOnly is requested and taskId is provided:
+  // Query strictly by taskId so that files from other tasks or general job seeker registration NEVER leak into this task.
+  if (links.taskOnly && taskId) {
+    const q = query(
+      collection(db, 'task_files'),
+      where('taskId', '==', taskId)
+    );
+
+    const unsub = onSnapshot(
+      q,
+      (snap) => {
+        const records = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as UnifiedFileRecord));
+        records.sort((a, b) => {
+          if (a.uploadedAt && b.uploadedAt) {
+            return b.uploadedAt.localeCompare(a.uploadedAt);
+          }
+          return (a.name || '').localeCompare(b.name || '');
+        });
+        callback(records);
+      },
+      (err) => {
+        console.error('subscribeUnifiedFiles task-only error:', err);
+        if (onError) onError(err);
+      }
+    );
+    return unsub;
+  }
 
   const scopeKeys: string[] = [];
   if (customerId) {
@@ -1000,10 +1000,32 @@ export async function getUnifiedFiles(links: {
   jobSeekerId?: string;
   foreignJobSeekerId?: string;
   managementNo?: string;
+  taskOnly?: boolean;
 }): Promise<UnifiedFileRecord[]> {
   const taskId = links.taskId?.trim() || '';
   const customerId = links.customerId?.trim() || '';
   const jobSeekerId = links.jobSeekerId?.trim() || links.foreignJobSeekerId?.trim() || '';
+
+  if (links.taskOnly && taskId) {
+    try {
+      const q = query(
+        collection(db, 'task_files'),
+        where('taskId', '==', taskId)
+      );
+      const snap = await getDocs(q);
+      const records = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as UnifiedFileRecord));
+      records.sort((a, b) => {
+        if (a.uploadedAt && b.uploadedAt) {
+          return b.uploadedAt.localeCompare(a.uploadedAt);
+        }
+        return (a.name || '').localeCompare(b.name || '');
+      });
+      return records;
+    } catch (err) {
+      console.error('getUnifiedFiles task-only query error:', err);
+      return [];
+    }
+  }
 
   const scopeKeys: string[] = [];
   if (customerId) {

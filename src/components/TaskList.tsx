@@ -1816,6 +1816,20 @@ export default function TaskList({
       }
       if (seekerData) {
         const sharedFields = getSharedJobSeekerTaskFields(seekerData);
+        // Exclude all fee, payment, and task-specific properties
+        delete (sharedFields as any).totalFee;
+        delete (sharedFields as any).downPayment;
+        delete (sharedFields as any).downPaymentDate;
+        delete (sharedFields as any).isDownPaymentPaid;
+        delete (sharedFields as any).balance;
+        delete (sharedFields as any).balanceDate;
+        delete (sharedFields as any).isBalancePaid;
+        delete (sharedFields as any).itemizedFees;
+        delete (sharedFields as any).contractDate;
+        delete (sharedFields as any).schedules;
+        delete (sharedFields as any).taskContent;
+        delete (sharedFields as any).status;
+
         setFormData(prev => ({
           ...prev,
           ...sharedFields,
@@ -1823,6 +1837,20 @@ export default function TaskList({
           foreignJobSeekerId: seekerData.id,
           managementNo: seekerData.managementNo || prev.managementNo,
           isJobSeeker: true,
+          // When creating a new task, explicitly ensure fees and task fields remain fresh!
+          ...(!selectedTask ? {
+            totalFee: 0,
+            downPayment: 0,
+            downPaymentDate: "",
+            isDownPaymentPaid: false,
+            balance: 0,
+            balanceDate: "",
+            isBalancePaid: false,
+            itemizedFees: [],
+            taskContent: prev.taskContent || "",
+            schedules: prev.schedules || [],
+            status: prev.status || "consultation"
+          } : {})
         }));
       }
     } catch (err) {
@@ -1863,6 +1891,20 @@ export default function TaskList({
       schoolName: candidate.schoolName || prev.schoolName,
       residenceProvider: candidate.residenceProvider || prev.residenceProvider,
       identityGuarantor: candidate.identityGuarantor || prev.identityGuarantor,
+      // For a new task registration, always keep fresh fee and task states
+      ...(!selectedTask ? {
+        totalFee: 0,
+        downPayment: 0,
+        downPaymentDate: "",
+        isDownPaymentPaid: false,
+        balance: 0,
+        balanceDate: "",
+        isBalancePaid: false,
+        itemizedFees: [],
+        taskContent: prev.taskContent || "",
+        schedules: prev.schedules || [],
+        status: prev.status || "consultation"
+      } : {})
     }));
     setCustomerCandidates([]);
     setIsNewCustomerSelected(false);
@@ -1885,9 +1927,7 @@ export default function TaskList({
     if (selectedTask) {
       const links = {
         taskId: selectedTask.id,
-        customerId: selectedTask.customerId || formData.customerId,
-        jobSeekerId: selectedTask.jobSeekerId || (selectedTask as any).foreignJobSeekerId || formData.jobSeekerId || (formData as any).foreignJobSeekerId,
-        managementNo: selectedTask.managementNo || formData.managementNo
+        taskOnly: true
       };
 
       const unsubscribe = subscribeUnifiedFiles(
@@ -1903,17 +1943,7 @@ export default function TaskList({
     } else {
       setTaskFiles([]);
     }
-  }, [
-    selectedTask?.id,
-    selectedTask?.customerId,
-    selectedTask?.jobSeekerId,
-    (selectedTask as any)?.foreignJobSeekerId,
-    selectedTask?.managementNo,
-    formData.customerId,
-    formData.jobSeekerId,
-    (formData as any)?.foreignJobSeekerId,
-    formData.managementNo
-  ]);
+  }, [selectedTask?.id]);
 
   useEffect(() => {
     const fetchLinkedDocs = async () => {
@@ -2233,6 +2263,18 @@ export default function TaskList({
               setFormData((prev) => ({
                 ...prev,
                 ...shared,
+                // Strictly preserve this specific task's fees, contract, and content
+                totalFee: task.totalFee ?? prev.totalFee ?? 0,
+                downPayment: task.downPayment ?? prev.downPayment ?? 0,
+                downPaymentDate: task.downPaymentDate ?? prev.downPaymentDate ?? "",
+                isDownPaymentPaid: task.isDownPaymentPaid ?? prev.isDownPaymentPaid ?? false,
+                balance: task.balance ?? prev.balance ?? 0,
+                balanceDate: task.balanceDate ?? prev.balanceDate ?? "",
+                isBalancePaid: task.isBalancePaid ?? prev.isBalancePaid ?? false,
+                itemizedFees: task.itemizedFees ?? prev.itemizedFees ?? [],
+                contractDate: task.contractDate ?? prev.contractDate,
+                taskContent: task.taskContent ?? prev.taskContent,
+                status: normalizeTaskStatus(task.status, prev.status || "consultation"),
                 jobSeekerId: seekerData.id,
                 foreignJobSeekerId: seekerData.id,
                 managementNo: seekerData.managementNo || prev.managementNo,
