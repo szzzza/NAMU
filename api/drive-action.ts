@@ -179,11 +179,41 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           );
         }
 
-        response.data
-          .on("end", () => {})
+        const stream = response.data;
+        const cleanup = () => {
+          if (stream && !stream.destroyed && typeof stream.destroy === "function") {
+            stream.destroy();
+          }
+        };
+
+        req.on("close", cleanup);
+        res.on("close", cleanup);
+
+        stream
+          .on("end", () => {
+            req.off?.("close", cleanup);
+            res.off?.("close", cleanup);
+          })
           .on("error", (err: any) => {
-            console.error("Error streaming drive file:", err);
-            if (!res.headersSent) {
+            req.off?.("close", cleanup);
+            res.off?.("close", cleanup);
+            cleanup();
+
+            const isAbort =
+              err?.message === "aborted" ||
+              err?.message?.includes?.("aborted") ||
+              err?.code === "ERR_STREAM_PREMATURE_CLOSE" ||
+              err?.code === "ECONNRESET" ||
+              err?.name === "AbortError" ||
+              req.destroyed ||
+              res.destroyed ||
+              res.writableEnded;
+
+            if (!isAbort) {
+              console.error("Error streaming drive file:", err);
+            }
+
+            if (!res.headersSent && !res.destroyed && !res.writableEnded) {
               res.statusCode = 500;
               res.end("Error streaming file");
             }

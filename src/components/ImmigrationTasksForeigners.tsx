@@ -379,6 +379,8 @@ export default function ImmigrationTasksForeigners() {
     customers: allContextCustomers, 
     tasks: allContextTasks,
     subscribeJobSeekers,
+    subscribeCustomers,
+    subscribeTasks,
     jobSeekers: contextJobSeekers
   } = useData();
   const [seekers, setSeekers] = useState<JobSeeker[]>(() => (contextJobSeekers || []) as JobSeeker[]);
@@ -1378,14 +1380,19 @@ export default function ImmigrationTasksForeigners() {
   };
 
   useEffect(() => {
-    // 구직자관리 진입 -> foreign_job_seekers 구독 시작, 나가면 해제
-    const unsubscribe = subscribeJobSeekers();
+    // 구직자관리 진입 -> foreign_job_seekers, customers, tasks 구독 시작, 나가면 해제
+    const unsubSeekers = subscribeJobSeekers();
+    const unsubCustomers = subscribeCustomers();
+    const unsubTasks = subscribeTasks();
 
-    fetchCustomers();
     getJobSeekerTypes().then(types => setSeekerTypeItems(types));
 
-    return () => unsubscribe();
-  }, [subscribeJobSeekers]);
+    return () => {
+      unsubSeekers();
+      unsubCustomers();
+      unsubTasks();
+    };
+  }, [subscribeJobSeekers, subscribeCustomers, subscribeTasks]);
 
   const fetchSeekers = async () => {
     setLoading(true);
@@ -3105,6 +3112,22 @@ export default function ImmigrationTasksForeigners() {
                   : "max-w-4xl max-h-[90vh] rounded-2xl"
               )}
             >
+              {/* 등록 및 수정 저장 진행 시 전체 모달(헤더, 본문 스크롤 영역, 푸터)을 일괄 차단 및 커버하는 풀사이즈 오버레이 */}
+              {submitting && (
+                <div className="absolute inset-0 z-50 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-xs flex flex-col items-center justify-center gap-4 select-none pointer-events-auto">
+                  <div className="p-6 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl border border-neutral-200/80 dark:border-neutral-700 flex items-center gap-4 animate-in fade-in zoom-in-95 duration-200 max-w-md mx-4">
+                    <Loader2 size={28} className="animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">
+                        {uploadStatusMsg || ((formData as any).id ? '구직자 정보 수정 저장 중...' : '신규 구직자 등록 중...')}
+                      </span>
+                      <span className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
+                        저장 및 등록 작업이 진행 중입니다. 잠시만 기다려주세요.
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
               <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between shrink-0">
                 <h3 className="text-xl font-bold dark:text-white flex items-center gap-2">
                   <UserPlus className="text-blue-500" size={24} />
@@ -3200,21 +3223,6 @@ export default function ImmigrationTasksForeigners() {
               </div>
               
               <div className="flex-1 overflow-y-auto p-6 relative">
-                {submitting && (
-                  <div className="absolute inset-0 z-50 bg-white/75 dark:bg-neutral-900/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-4 select-none pointer-events-auto rounded-3xl">
-                    <div className="p-5 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl border border-neutral-200/80 dark:border-neutral-700 flex items-center gap-3.5 animate-in fade-in zoom-in-95 duration-200">
-                      <Loader2 size={24} className="animate-spin text-blue-600 dark:text-blue-400" />
-                      <div className="flex flex-col">
-                        <span className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">
-                          {uploadStatusMsg || ((formData as any).id ? '구직자 정보 수정 저장 중...' : '신규 구직자 등록 중...')}
-                        </span>
-                        <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                          저장 및 등록 작업이 진행 중입니다. 잠시만 기다려주세요.
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
                 <form id="foreign-job-seeker-form" onSubmit={handleSubmit} className="space-y-8">
                   <ForeignJobSeekerFormFields
                     formData={formData}

@@ -2326,11 +2326,43 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         res.setHeader('Content-Disposition', `attachment; filename*=UTF-8''${encodedFileName}`);
       }
 
-      response.data
-        .on("end", () => {})
-        .on("error", (err) => {
-          console.error("Error downloading file:", err);
-          res.status(500).send("Error downloading file");
+      const stream = response.data;
+      const cleanup = () => {
+        if (stream && !stream.destroyed && typeof stream.destroy === "function") {
+          stream.destroy();
+        }
+      };
+
+      req.on("close", cleanup);
+      res.on("close", cleanup);
+
+      stream
+        .on("end", () => {
+          req.off("close", cleanup);
+          res.off("close", cleanup);
+        })
+        .on("error", (err: any) => {
+          req.off("close", cleanup);
+          res.off("close", cleanup);
+          cleanup();
+
+          const isAbort =
+            err?.message === "aborted" ||
+            err?.message?.includes?.("aborted") ||
+            err?.code === "ERR_STREAM_PREMATURE_CLOSE" ||
+            err?.code === "ECONNRESET" ||
+            err?.name === "AbortError" ||
+            req.destroyed ||
+            res.destroyed ||
+            res.writableEnded;
+
+          if (!isAbort) {
+            console.error("Error downloading file:", err);
+          }
+
+          if (!res.headersSent && !res.destroyed && !res.writableEnded) {
+            res.status(500).send("Error downloading file");
+          }
         })
         .pipe(res);
     } catch (error: any) {

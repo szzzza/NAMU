@@ -424,15 +424,21 @@ export default function TaskList({
     customers,
     loading,
     subscribeTasks,
+    subscribeCustomers,
+    subscribeJobSeekers,
   } = useData();
 
-  // 업무관리 진입 -> tasks 구독 시작, 나가면 해제
+  // 업무관리 진입 -> tasks, customers, jobSeekers 구독 시작, 나가면 해제
   useEffect(() => {
-    const unsub = subscribeTasks();
+    const unsubTasks = subscribeTasks();
+    const unsubCustomers = subscribeCustomers();
+    const unsubSeekers = subscribeJobSeekers();
     return () => {
-      unsub();
+      unsubTasks();
+      unsubCustomers();
+      unsubSeekers();
     };
-  }, [subscribeTasks]);
+  }, [subscribeTasks, subscribeCustomers, subscribeJobSeekers]);
 
   const getWritableTemplateKey = (item: any, resolvedTemplateId?: string): string | null => {
     const matchedTemplate = resolvedTemplateId
@@ -6551,8 +6557,23 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white dark:bg-neutral-900 w-full max-w-4xl rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800"
+              className="bg-white dark:bg-neutral-900 w-full max-w-4xl rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 relative"
             >
+              {isSaving && (
+                <div className="absolute inset-0 z-50 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-xs flex flex-col items-center justify-center gap-4 select-none pointer-events-auto">
+                  <div className="p-6 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl border border-neutral-200/80 dark:border-neutral-700 flex items-center gap-3.5 animate-in fade-in zoom-in-95 duration-200">
+                    <Loader2 size={26} className="animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
+                    <div className="flex flex-col">
+                      <span className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">
+                        {selectedTask ? "업무 변경사항 저장 중..." : "신규 업무 등록 중..."}
+                      </span>
+                      <span className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
+                        저장 및 등록 작업이 진행 중입니다. 잠시만 기다려주세요.
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              )}
               <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
                 <h3 className="text-xl font-bold dark:text-white flex items-center gap-3">
                   {isReadOnly
@@ -6627,21 +6648,6 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                 onDrop={handleDrop}
                 className="p-6 space-y-6 max-h-[80vh] overflow-y-auto relative"
               >
-                {isSaving && (
-                  <div className="absolute inset-0 z-50 bg-white/75 dark:bg-neutral-900/75 backdrop-blur-[2px] flex flex-col items-center justify-center gap-4 select-none pointer-events-auto rounded-3xl">
-                    <div className="p-5 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl border border-neutral-200/80 dark:border-neutral-700 flex items-center gap-3.5 animate-in fade-in zoom-in-95 duration-200">
-                      <Loader2 size={24} className="animate-spin text-blue-600 dark:text-blue-400" />
-                      <div className="flex flex-col">
-                        <span className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">
-                          {selectedTask ? "업무 변경사항 저장 중..." : "신규 업무 등록 중..."}
-                        </span>
-                        <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                          저장 및 등록 작업이 진행 중입니다. 잠시만 기다려주세요.
-                        </span>
-                      </div>
-                    </div>
-                  </div>
-                )}
                 <fieldset disabled={isSaving || isReadOnly || formData.isDeleted} className={cn("space-y-6", isSaving && "pointer-events-none select-none")}>
                 {isDragging && !isReadOnly && (
                   <div className="absolute inset-0 z-50 bg-blue-500/10 backdrop-blur-[2px] border-2 border-dashed border-blue-500 m-2 rounded-3xl flex flex-col items-center justify-center pointer-events-none">

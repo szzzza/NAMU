@@ -36,7 +36,8 @@ import DriveSyncStatusBadge from './DriveSyncStatusBadge';
 import { useData } from '../contexts/DataContext';
 import { useDriveSyncState } from '../services/driveAutoSyncService';
 import { checkDriveStatus } from '../services/googleApiService';
-import { auth } from '../firebase';
+import { auth, db } from '../firebase';
+import { doc, getDoc } from 'firebase/firestore';
 import { TaskSchedule, Customer } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 import {
@@ -251,14 +252,32 @@ export default function ForeignJobSeekerFormFields({
 
   // Initial sync with existing customer if formData.customerId is already set
   useEffect(() => {
-    if (formData.customerId && customers.length > 0) {
-      const existing = customers.find(c => c.id === formData.customerId);
-      if (existing) {
-        setMatchedCustomerInfo(existing);
-      }
-    } else if (!formData.customerId) {
+    if (!formData.customerId) {
       setMatchedCustomerInfo(null);
+      return;
     }
+
+    const existing = (customers || []).find(c => c.id === formData.customerId);
+    if (existing) {
+      setMatchedCustomerInfo(existing);
+      return;
+    }
+
+    // Direct fallback fetch from firestore if customers list is still loading or missing
+    let isSubscribed = true;
+    getDoc(doc(db, 'customers', formData.customerId))
+      .then(snap => {
+        if (isSubscribed && snap.exists()) {
+          setMatchedCustomerInfo({ id: snap.id, ...snap.data() } as Customer);
+        }
+      })
+      .catch(err => {
+        console.warn('[ForeignJobSeeker] Failed to fetch customer for ID:', formData.customerId, err);
+      });
+
+    return () => {
+      isSubscribed = false;
+    };
   }, [formData.customerId, customers]);
 
   // Reset isNewCustomerSelected when user changes name or contact
@@ -841,6 +860,43 @@ export default function ForeignJobSeekerFormFields({
   const isFormDisabled = isViewMode || isReadOnly;
   const canEditFee = !isFormDisabled;
 
+  // Memoized options for SearchableSelect to guarantee readable name even when customers list is delayed
+  const customerSelectOptions = React.useMemo(() => {
+    const list: { value: string; label: string; description?: string }[] = [
+      { value: '', label: '직접 입력하기' }
+    ];
+
+    let hasMatchedCurrent = false;
+    (customers || []).forEach(c => {
+      if (c.id === formData.customerId) {
+        hasMatchedCurrent = true;
+      }
+      const labelText = (c.name || '') + (c.nameKor ? ` (${c.nameKor})` : '');
+      list.push({
+        value: c.id,
+        label: labelText.trim() || '이름 없음',
+        description: c.contact || c.registrationNumber || ''
+      });
+    });
+
+    // If formData.customerId exists but is not found in customers list yet,
+    // generate a fallback option with seeker/customer name so the raw ID is never displayed
+    if (formData.customerId && !hasMatchedCurrent) {
+      const fallbackName = matchedCustomerInfo
+        ? ((matchedCustomerInfo.name || '') + (matchedCustomerInfo.nameKor ? ` (${matchedCustomerInfo.nameKor})` : ''))
+        : ([formData.name, formData.nameKor ? `(${formData.nameKor})` : ''].filter(Boolean).join(' '));
+
+      const labelText = fallbackName.trim() || '연동된 고객 정보';
+      list.push({
+        value: formData.customerId,
+        label: labelText,
+        description: matchedCustomerInfo?.contact || formData.contact || ''
+      });
+    }
+
+    return list;
+  }, [customers, formData.customerId, matchedCustomerInfo, formData.name, formData.nameKor, formData.contact]);
+
   return (
     <fieldset disabled={isFormDisabled} className={cn("job-seeker-form-theme space-y-8", isFormDisabled && "[&_input]:bg-neutral-100 dark:[&_input]:bg-neutral-800/50 [&_select]:bg-neutral-100 dark:[&_select]:bg-neutral-800/50 [&_textarea]:bg-neutral-100 dark:[&_textarea]:bg-neutral-800/50 [&_input]:opacity-70 [&_select]:opacity-70 [&_textarea]:opacity-70 [&_button]:opacity-70 [&_button]:pointer-events-none [&_input]:text-neutral-500 dark:[&_input]:text-neutral-400 [&_select]:text-neutral-500 dark:[&_select]:text-neutral-400 [&_textarea]:text-neutral-500 dark:[&_textarea]:text-neutral-400 [&_*]:cursor-default pointer-events-none select-none")}>
       
@@ -849,16 +905,20 @@ export default function ForeignJobSeekerFormFields({
         <div className="mb-6 bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-xl border border-blue-100 dark:border-blue-800/30">
           <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">고객 불러오기 (선택)</label>
           <SearchableSelect disabled={isFormDisabled}
-            options={[{ value: '', label: '직접 입력하기' }, ...customers.map(c => ({
-              value: c.id,
-              label: c.name + (c.nameKor ? ` (${c.nameKor})` : ''),
-              description: c.contact
-            }))]}
+            options={customerSelectOptions}
             value={formData.customerId || ''}
             onChange={(val) => {
               if (val) {
-                const found = customers.find(c => c.id === val);
-                if (found) applyMatchedCustomer(found);
+                const found = (customers || []).find(c => c.id === val) || (matchedCustomerInfo?.id === val ? matchedCustomerInfo : null);
+                if (found) {
+                  applyMatchedCustomer(found);
+                } else {
+                  getDoc(doc(db, 'customers', val)).then(snap => {
+                    if (snap.exists()) {
+                      applyMatchedCustomer({ id: snap.id, ...snap.data() } as Customer);
+                    }
+                  }).catch(err => console.warn('[ForeignJobSeeker] getDoc error:', err));
+                }
               } else {
                 handleUnlinkCustomer();
               }

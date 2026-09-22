@@ -46,11 +46,23 @@ export default function SearchableSelect({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
+  // Helper to determine if a string is a raw document ID or random hash
+  const isDocId = (val: unknown): boolean => {
+    return typeof val === 'string' && /^[a-zA-Z0-9_-]{16,}$/.test(val.trim());
+  };
+
   // Sync search term with value when closed
   useEffect(() => {
     if (!isOpen) {
       const selectedOption = options.find(opt => opt.value === value);
-      setSearchTerm(selectedOption ? selectedOption.label : value);
+      if (selectedOption) {
+        setSearchTerm(selectedOption.label);
+      } else if (!value) {
+        setSearchTerm('');
+      } else {
+        // If not found in options and value looks like a document ID / hash, don't display raw hash to user
+        setSearchTerm(isDocId(value) ? '' : value);
+      }
     } else {
       setHighlightedIndex(-1);
     }
@@ -117,8 +129,8 @@ export default function SearchableSelect({
           type="text"
           className={`w-full outline-none transition-all dark:text-white truncate ${inputClassName}`}
           placeholder={placeholder}
-          title={isOpen ? searchTerm : (options.find(opt => opt.value === value)?.label || value)}
-          value={isOpen ? searchTerm : (options.find(opt => opt.value === value)?.label || value)}
+          title={isOpen ? searchTerm : (options.find(opt => opt.value === value)?.label || (isDocId(value) ? '' : value))}
+          value={isOpen ? searchTerm : (options.find(opt => opt.value === value)?.label || (isDocId(value) ? '' : value))}
           onChange={(e) => {
             setSearchTerm(e.target.value);
             onChange(e.target.value); // Allow custom input
