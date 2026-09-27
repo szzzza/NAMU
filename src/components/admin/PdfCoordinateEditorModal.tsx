@@ -2811,6 +2811,22 @@ ${warningText}`;
                               : "border-blue-500/60 bg-blue-500/[0.03] dark:border-blue-400/60 dark:bg-blue-400/[0.03]"
                           )}
                         >
+                          {/* Floating Field Toolbar rendered comfortably above the top of the box */}
+                          <PdfFloatingFieldToolbar
+                            field={field}
+                            templateKey={entry.templateKey}
+                            onUpdateField={(updated) => handleUpdateFieldPartial(field.id, updated)}
+                            onDeleteField={() => handleDeleteFieldDirect(field.id)}
+                            onDuplicateField={handleDuplicateSelectedField}
+                            zoom={zoom}
+                            style={{
+                              position: "absolute",
+                              left: "50%",
+                              top: "-38px",
+                              transform: "translateX(-50%)",
+                            }}
+                          />
+
                           {/* Wrapped and Vertically Centered Text Content */}
                           <div
                             style={{
@@ -2838,7 +2854,7 @@ ${warningText}`;
                               overflow: "hidden",
                               pointerEvents: "none",
                             }}
-                            className="font-mono leading-none"
+                            className="font-mono leading-none font-medium"
                           >
                             {autoLayout.lines.map((line, idx) => (
                               <div
@@ -2976,7 +2992,11 @@ ${warningText}`;
                           onPointerDown={(e) => handlePointerDown(e, field.id)}
                           className={cn(
                             "group/anchor cursor-move transition-opacity duration-150",
-                            isSelected ? "opacity-100" : "opacity-45 hover:opacity-100"
+                            isSelected
+                              ? "opacity-100"
+                              : showLivePreview
+                              ? "opacity-0 hover:opacity-100 focus-within:opacity-100"
+                              : "opacity-40 hover:opacity-100"
                           )}
                           title={[
                             `한글명: ${
@@ -2993,55 +3013,58 @@ ${warningText}`;
                           {/* Circle Handle */}
                           <div
                             className={cn(
-                              "w-4 h-4 rounded-full border-2 bg-white flex items-center justify-center transition-all duration-150 shadow-md",
-                              isSelected
-                                ? "border-blue-600 scale-125 ring-4 ring-blue-100 dark:ring-blue-900/30"
-                                : "border-neutral-450 hover:border-blue-500 hover:scale-110",
+                              "rounded-full border-2 bg-white flex items-center justify-center transition-all duration-150 shadow-md",
+                              isWrapActive
+                                ? (isSelected ? "w-2.5 h-2.5 border-blue-500 bg-blue-500 ring-2 ring-blue-200" : "w-2 h-2 border-neutral-400 bg-neutral-400")
+                                : (isSelected
+                                    ? "w-4 h-4 border-blue-600 scale-125 ring-4 ring-blue-100 dark:ring-blue-900/30"
+                                    : "w-3.5 h-3.5 border-neutral-400 hover:border-blue-500"),
                               !field.enabled && "border-red-400 bg-red-50 dark:bg-red-950/20 border-dashed"
                             )}
                           >
-                            {/* Inner dot representing actual micro-point precision */}
+                            {!isWrapActive && (
+                              <div
+                                className={cn(
+                                  "w-1 h-1 rounded-full",
+                                  isSelected ? "bg-blue-600" : "bg-neutral-500",
+                                  !field.enabled && "bg-red-500"
+                                )}
+                              />
+                            )}
+                          </div>
+
+                          {/* Floating Side Label (Only shown on hover for unselected fields) */}
+                          {!isSelected && (
                             <div
+                              style={{
+                                position: "absolute",
+                                left: "14px",
+                                top: "-10px",
+                                whiteSpace: "nowrap",
+                              }}
                               className={cn(
-                                "w-1 h-1 rounded-full",
-                                isSelected ? "bg-blue-600" : "bg-neutral-500",
-                                !field.enabled && "bg-red-500"
+                                "px-1.5 py-0.5 rounded text-[10px] font-bold select-none shadow-md border pointer-events-none transition-all flex items-center gap-1",
+                                "bg-white/95 dark:bg-neutral-850/95 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 opacity-0 group-hover/anchor:opacity-100"
                               )}
-                            />
-                          </div>
+                            >
+                              <span>
+                                {(() => {
+                                  if (field.isCustom) {
+                                    const binding = getPdfFormDataBinding(entry.templateKey, field.bindingKey || "");
+                                    return binding ? (binding.labelKo) : (field.bindingKey || "사용자 추가");
+                                  }
+                                  const meta = getPdfFieldMetadata(entry.templateKey, field.fieldKey);
+                                  return meta.shortLabelKo || meta.labelKo;
+                                })()}
+                              </span>
+                              {field.type && (
+                                <span className="text-[8px] opacity-60 font-mono">[{field.type}]</span>
+                              )}
+                            </div>
+                          )}
 
-                          {/* Floating Side Label (positioned securely beside anchor point) */}
-                          <div
-                            style={{
-                              position: "absolute",
-                              left: "14px",
-                              top: "-10px",
-                              whiteSpace: "nowrap",
-                            }}
-                            className={cn(
-                              "px-1.5 py-0.5 rounded text-[10px] font-bold select-none shadow-sm border pointer-events-none transition-all flex items-center gap-1",
-                              isSelected
-                                ? "bg-blue-600 text-white border-blue-700 opacity-100 shadow-md"
-                                : "bg-white/95 dark:bg-neutral-850/95 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 opacity-90"
-                            )}
-                          >
-                            <span>
-                              {(() => {
-                                if (field.isCustom) {
-                                  const binding = getPdfFormDataBinding(entry.templateKey, field.bindingKey || "");
-                                  return binding ? (binding.labelKo) : (field.bindingKey || "사용자 추가");
-                                }
-                                const meta = getPdfFieldMetadata(entry.templateKey, field.fieldKey);
-                                return meta.shortLabelKo || meta.labelKo;
-                              })()}
-                            </span>
-                            {field.type && (
-                              <span className="text-[8px] opacity-60 font-mono">[{field.type}]</span>
-                            )}
-                          </div>
-
-                          {/* Floating Field Toolbar for selected field: quick binding change, font size, align, delete */}
-                          {isSelected && (
+                          {/* Floating Field Toolbar for selected standard (non-wrapped) field */}
+                          {isSelected && !isWrapActive && (
                             <PdfFloatingFieldToolbar
                               field={field}
                               templateKey={entry.templateKey}
@@ -3049,6 +3072,12 @@ ${warningText}`;
                               onDeleteField={() => handleDeleteFieldDirect(field.id)}
                               onDuplicateField={handleDuplicateSelectedField}
                               zoom={zoom}
+                              style={{
+                                position: "absolute",
+                                left: "50%",
+                                top: "-42px",
+                                transform: "translateX(-50%)",
+                              }}
                             />
                           )}
                         </div>
@@ -3119,7 +3148,7 @@ ${warningText}`;
                                   pointerEvents: "none",
                                   zIndex: 18,
                                 }}
-                                className="font-mono leading-none select-none"
+                                className="font-mono leading-none select-none font-medium"
                               >
                                 {autoLayout.lines.map((line, idx) => (
                                   <div
@@ -3139,7 +3168,7 @@ ${warningText}`;
                           })()
                         )}
 
-                        {/* 5.1. Live Sample Preview & Text-Start Indicator for Unconstrained Fields */}
+                        {/* 5.1. Live Sample Preview for Unconstrained Fields */}
                         {showLivePreview &&
                           !isWrapActive &&
                           (field.type === undefined ||
@@ -3171,26 +3200,25 @@ ${warningText}`;
                                 `폰트 크기: ${field.fontSize || 11}pt`
                               ].join("\n")}
                               className={cn(
-                                "font-mono transition-all select-none flex items-center relative",
+                                "font-mono transition-all select-none flex items-center relative font-medium",
                                 isSelected
                                   ? (!field.enabled
-                                      ? "text-red-600 dark:text-red-400 font-medium"
-                                      : "text-blue-600 dark:text-blue-400 font-medium")
-                                  : "text-neutral-700/80 dark:text-neutral-300/80"
+                                      ? "text-red-600 dark:text-red-400 font-bold"
+                                      : "text-blue-600 dark:text-blue-400 font-bold")
+                                  : "text-neutral-800 dark:text-neutral-200"
                               )}
                             >
-                              {/* Text Start Indicator */}
-                              <div
-                                className={cn(
-                                  "absolute top-1/2 -translate-y-1/2 w-[2px] h-[1.2em] rounded-sm",
-                                  isSelected ? "bg-blue-600 dark:bg-blue-400 animate-pulse" : "bg-neutral-400"
-                                )}
-                                style={{
-                                  left: 0,
-                                  transform: "translate(-50%, -50%)",
-                                }}
-                                title="글자 시작점 (Text Start)"
-                              />
+                              {/* Text Start Indicator - Only shown when selected */}
+                              {isSelected && (
+                                <div
+                                  className="absolute top-1/2 -translate-y-1/2 w-[2px] h-[1.2em] rounded-sm bg-blue-600 dark:bg-blue-400 animate-pulse"
+                                  style={{
+                                    left: 0,
+                                    transform: "translate(-50%, -50%)",
+                                  }}
+                                  title="글자 시작점 (Text Start)"
+                                />
+                              )}
                               <span>
                                 {getFieldPreviewText(field)}
                               </span>

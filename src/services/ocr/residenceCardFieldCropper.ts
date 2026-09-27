@@ -1,12 +1,10 @@
-import { ResidenceDocumentType, ResidenceDocumentSide, getResidenceRegions } from "../../config/residenceCardOcrRegions";
+import { ResidenceDocumentType, ResidenceDocumentSide, getResidenceRegions, OcrRegion } from "../../config/residenceCardOcrRegions";
 
 export interface FieldCropResult {
   fieldName: string;
   blob: Blob;
   rect: { x: number; y: number; width: number; height: number };
 }
-
-import { OcrRegion } from "../../config/residenceCardOcrRegions";
 
 export async function cropResidenceCardFields(
   normalizedImage: Blob,

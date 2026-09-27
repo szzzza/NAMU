@@ -1,9 +1,9 @@
+import React, { useState, useEffect, useRef } from "react";
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
 import { subscribeUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder } from "../services/unifiedFileService";
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
-import { ResidenceCardUploadModal } from "./document-ocr/ResidenceCardUploadModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
 import { findExistingCustomer, findAllMatchingCustomers, mergeCustomerPayload, cleanDigits, cleanAlphaNum, compactName, CustomerMatchCandidate } from "../utils/customerMatcher";
@@ -13,9 +13,7 @@ import { isFileDirty } from "../utils/fileDirtyUtils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
 import DriveSyncStatusBadge from "./DriveSyncStatusBadge";
-import { WorkChecklistUploadOcrModal } from "./document-ocr/WorkChecklistUploadOcrModal";
 import { PhotoPreviewModal } from "./PhotoPreviewModal";
-import React, { useState, useEffect, useRef } from "react";
 import {
   uploadFileToDrive,
   deleteFileFromDrive,
@@ -104,8 +102,6 @@ import AgencyReceiptLedgerModal from "./AgencyReceiptLedgerModal";
 import DocumentViewerModal from "./DocumentViewerModal";
 import { DocumentOcrButton } from "./document-ocr/DocumentOcrButton";
 import { Sparkles } from "lucide-react";
-
-registerLocale("ko", ko);
 import { useData } from "../contexts/DataContext";
 import {
   Task,
@@ -148,6 +144,11 @@ import {
   resolveGenderFromMrz,
   getTaskCustomerDisplayName,
 } from "../lib/utils";
+
+registerLocale("ko", ko);
+
+const ResidenceCardUploadModal = React.lazy(() => import("./document-ocr/ResidenceCardUploadModal").then(m => ({ default: m.ResidenceCardUploadModal })));
+const WorkChecklistUploadOcrModal = React.lazy(() => import("./document-ocr/WorkChecklistUploadOcrModal").then(m => ({ default: m.WorkChecklistUploadOcrModal })));
 
 interface TaskListProps {
   profile: UserProfile;
@@ -10172,11 +10173,15 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         )}
       </AnimatePresence>
 
-      <WorkChecklistUploadOcrModal
-        isOpen={isChecklistOcrModalOpen}
-        onClose={() => setIsChecklistOcrModalOpen(false)}
-        onApply={handleChecklistOcrApply}
-      />
+      <React.Suspense fallback={null}>
+        {isChecklistOcrModalOpen && (
+          <WorkChecklistUploadOcrModal
+            isOpen={isChecklistOcrModalOpen}
+            onClose={() => setIsChecklistOcrModalOpen(false)}
+            onApply={handleChecklistOcrApply}
+          />
+        )}
+      </React.Suspense>
       <ConfirmModal
         isOpen={isCancelConfirmOpen}
         title="업무 등록 취소"
@@ -10826,23 +10831,27 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         )}
       </AnimatePresence>
 
-      <ResidenceCardUploadModal
-        isOpen={showResidenceCardModal}
-        onClose={() => setShowResidenceCardModal(false)}
-        onSave={handleResidenceCardSave}
-        frontStatus={frontStatus}
-        backStatus={backStatus}
-        setFrontStatus={setFrontStatus}
-        setBackStatus={setBackStatus}
-        existingValues={{
-          customerName: formData.customerName,
-          customerBirthDate: formData.customerBirthDate,
-          nationality: formData.nationality,
-          registrationNumber: formData.registrationNumber,
-          visaType: formData.visaType,
-          stayEndDate: formData.stayEndDate,
-        }}
-      />
+      <React.Suspense fallback={null}>
+        {showResidenceCardModal && (
+          <ResidenceCardUploadModal
+            isOpen={showResidenceCardModal}
+            onClose={() => setShowResidenceCardModal(false)}
+            onSave={handleResidenceCardSave}
+            frontStatus={frontStatus}
+            backStatus={backStatus}
+            setFrontStatus={setFrontStatus}
+            setBackStatus={setBackStatus}
+            existingValues={{
+              customerName: formData.customerName,
+              customerBirthDate: formData.customerBirthDate,
+              nationality: formData.nationality,
+              registrationNumber: formData.registrationNumber,
+              visaType: formData.visaType,
+              stayEndDate: formData.stayEndDate,
+            }}
+          />
+        )}
+      </React.Suspense>
       <OcrProgressModal
         isOpen={isOcrAnalyzing}
         step={ocrStep}

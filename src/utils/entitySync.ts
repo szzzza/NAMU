@@ -428,24 +428,37 @@ export async function syncFromTask(taskData: {
           updates.desiredJobNotes = taskData.jobSearchInfo.desiredJobConditions.desiredJobType;
           updates.desiredJob1 = taskData.jobSearchInfo.desiredJobConditions.desiredJobType;
         }
-        if (taskId) updates.taskId = taskId;
-        if (taskData.serialNumber) updates.taskSerialNumber = taskData.serialNumber;
+
+        const isCurrentLinkedTask = 
+          (existingSeekerData?.taskId && existingSeekerData.taskId === taskId) ||
+          (existingSeekerData?.taskSerialNumber && taskData.serialNumber && existingSeekerData.taskSerialNumber === taskData.serialNumber) ||
+          (taskData.jobSeekerId && taskData.jobSeekerId === sId) ||
+          (taskData.foreignJobSeekerId && taskData.foreignJobSeekerId === sId);
+
+        const hasNoLinkedTask = !existingSeekerData?.taskId && !existingSeekerData?.taskSerialNumber;
+
+        // Only assign taskId/taskSerialNumber and fee info if this task IS the linked task or the seeker has no linked task yet!
+        if (isCurrentLinkedTask || hasNoLinkedTask) {
+          if (taskId) updates.taskId = taskId;
+          if (taskData.serialNumber) updates.taskSerialNumber = taskData.serialNumber;
+
+          if (taskData.totalFee !== undefined) {
+            updates.totalFee = taskData.totalFee || 0;
+            updates.downPayment = taskData.downPayment || 0;
+            updates.downPaymentDate = taskData.downPaymentDate || '';
+            updates.isDownPaymentPaid = !!taskData.downPaymentDate;
+            updates.balance = taskData.balance || 0;
+            updates.balanceDate = taskData.balanceDate || '';
+            updates.isBalancePaid = !!taskData.balanceDate;
+            updates.itemizedFees = taskData.itemizedFees || [];
+          }
+
+          if (taskData.schedules !== undefined) {
+            updates.schedules = taskData.schedules;
+          }
+        }
+
         if (customerId) updates.customerId = customerId;
-
-        if (taskData.totalFee !== undefined) {
-          updates.totalFee = taskData.totalFee || 0;
-          updates.downPayment = taskData.downPayment || 0;
-          updates.downPaymentDate = taskData.downPaymentDate || '';
-          updates.isDownPaymentPaid = !!taskData.downPaymentDate;
-          updates.balance = taskData.balance || 0;
-          updates.balanceDate = taskData.balanceDate || '';
-          updates.isBalancePaid = !!taskData.balanceDate;
-          updates.itemizedFees = taskData.itemizedFees || [];
-        }
-
-        if (taskData.schedules !== undefined) {
-          updates.schedules = taskData.schedules;
-        }
 
         batch.update(seekerRef, updates);
       }

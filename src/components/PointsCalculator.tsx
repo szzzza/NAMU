@@ -1,3 +1,25 @@
+import React, { useState, useMemo } from 'react';
+import { 
+  Calculator, 
+  Award, 
+  CheckCircle2, 
+  XCircle, 
+  Info, 
+  RotateCcw, 
+  Printer, 
+  Sparkles, 
+  TrendingUp, 
+  Coins, 
+  BookOpen, 
+  User, 
+  GraduationCap, 
+  Building2, 
+  ShieldAlert, 
+  FileText,
+  ChevronRight
+} from 'lucide-react';
+import { UserProfile } from '../types';
+
 export interface PointsCalculatorItem {
   id: string;
   visaCode: string;
@@ -34,28 +56,6 @@ const DEFAULT_CALCULATORS: PointsCalculatorItem[] = [
     updatedAt: "2026-08-07T08:00:00.000Z"
   }
 ];
-
-import React, { useState, useMemo } from 'react';
-import { 
-  Calculator, 
-  Award, 
-  CheckCircle2, 
-  XCircle, 
-  Info, 
-  RotateCcw, 
-  Printer, 
-  Sparkles, 
-  TrendingUp, 
-  Coins, 
-  BookOpen, 
-  User, 
-  GraduationCap, 
-  Building2, 
-  ShieldAlert, 
-  FileText,
-  ChevronRight
-} from 'lucide-react';
-import { UserProfile } from '../types';
 
 interface Props {
   profile?: UserProfile;

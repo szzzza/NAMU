@@ -7,13 +7,12 @@ import { ko } from 'date-fns/locale';
 import { db } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import * as XLSX from 'xlsx';
-import { cn } from '../lib/utils';
-
-registerLocale('ko', ko);
+import { cn, formatDate, getTaskCustomerDisplayName } from '../lib/utils';
 import { TaskProcessingLog, UserProfile, Task, Customer } from '../types';
-import { formatDate, getTaskCustomerDisplayName } from '../lib/utils';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
+
+registerLocale('ko', ko);
 
 interface TaskProcessingLogListProps {
   profile: UserProfile;

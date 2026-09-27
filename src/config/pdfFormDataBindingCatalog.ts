@@ -216,7 +216,9 @@ const jobSeekerChecklistKeys = [
   "fillDate",
   "managementNo",
   "height",
+  "bodyHeight",
   "weight",
+  "bodyWeight",
   
   // 기본 인적사항
   "name",

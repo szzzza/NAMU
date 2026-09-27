@@ -62,8 +62,6 @@ import {
   replaceUnifiedFile, 
   UnifiedFileRecord 
 } from '../services/unifiedFileService';
-
-registerLocale('ko', ko);
 import { useData } from '../contexts/DataContext';
 import { Customer, UserProfile, Task } from '../types';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
@@ -76,6 +74,8 @@ import { prepareImageForOcr } from '../utils/ocrImageResizer';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
 import SearchableSelect from './SearchableSelect';
+
+registerLocale('ko', ko);
 
 interface CustomerListProps {
   profile: UserProfile;

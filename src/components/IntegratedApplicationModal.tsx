@@ -22,6 +22,7 @@ import { cn, formatRegistrationNumber } from '../lib/utils';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import { format } from 'date-fns';
 import { ko } from 'date-fns/locale/ko';
+import SearchableSelect from './SearchableSelect';
 
 registerLocale('ko', ko);
 
@@ -77,8 +78,6 @@ const VISA_TASK_CONTENTS = [
   '근무처변경·추가 (Change or Addition of Workplace)',
   '재입국 허가(단수, 복수) (Re-entry Permit (Single, Multiple))'
 ] as const;
-
-import SearchableSelect from './SearchableSelect';
 
 export default function IntegratedApplicationModal({ isOpen, onClose, task, profile }: IntegratedApplicationModalProps) {
   const { users, visaTaskContents, taskChecklists, visaTypes, nationalities, badgeDescriptions } = useData();

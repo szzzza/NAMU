@@ -11,7 +11,6 @@ import DaumPostcodeEmbed from 'react-daum-postcode';
 import { format } from 'date-fns';
 import { ko } from 'date-fns/locale';
 import { useData } from '../contexts/DataContext';
-import { WorkChecklistUploadOcrModal } from './document-ocr/WorkChecklistUploadOcrModal';
 import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus, ensureTaskFolderInDrive } from '../services/googleApiService';
 import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, reconcileDriveFolder } from '../services/unifiedFileService';
 import { parseBilingualName } from '../utils/checklistOcrMapper';
@@ -27,12 +26,20 @@ import {
   normalizeTaskStatus 
 } from '../services/jobSeekerStatusMappingService';
 import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks } from '../services/jobSeekerTaskSyncService';
-import ForeignJobSeekerFormFields from './ForeignJobSeekerFormFields';
-import JobSeekerPdfAutoFillModal from './JobSeekerPdfAutoFillModal';
-import { PhotoPreviewModal } from './PhotoPreviewModal';
-import DocumentViewerModal from './DocumentViewerModal';
+import { getJobSeekerTemplateConfig } from '../services/jobSeekerTemplateConfigService';
+import { findTemplateDocument } from '../services/pdfTemplateMappingService';
 import Toast from './Toast';
 import { normalizeVisaType } from '../utils/visaNormalizer';
+
+const ForeignJobSeekerFormFields = React.lazy(() => import('./ForeignJobSeekerFormFields'));
+const WorkChecklistUploadOcrModal = React.lazy(() => 
+  import('./document-ocr/WorkChecklistUploadOcrModal').then(m => ({ default: m.WorkChecklistUploadOcrModal }))
+);
+const JobSeekerPdfAutoFillModal = React.lazy(() => import('./JobSeekerPdfAutoFillModal'));
+const DocumentViewerModal = React.lazy(() => import('./DocumentViewerModal'));
+const PhotoPreviewModal = React.lazy(() => 
+  import('./PhotoPreviewModal').then(m => ({ default: m.PhotoPreviewModal }))
+);
 
 registerLocale('ko', ko);
 
@@ -381,7 +388,8 @@ export default function ImmigrationTasksForeigners() {
     subscribeJobSeekers,
     subscribeCustomers,
     subscribeTasks,
-    jobSeekers: contextJobSeekers
+    jobSeekers: contextJobSeekers,
+    templates
   } = useData();
   const [seekers, setSeekers] = useState<JobSeeker[]>(() => (contextJobSeekers || []) as JobSeeker[]);
   const [customers, setCustomers] = useState<Customer[]>(() => allContextCustomers || []);
@@ -418,6 +426,9 @@ export default function ImmigrationTasksForeigners() {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isPdfAutoFillModalOpen, setIsPdfAutoFillModalOpen] = useState(false);
   const [selectedPdfSeeker, setSelectedPdfSeeker] = useState<any>(null);
+  const [selectedPdfTemplateKey, setSelectedPdfTemplateKey] = useState<string | undefined>(undefined);
+  const [selectedPdfTemplateDoc, setSelectedPdfTemplateDoc] = useState<any>(null);
+  const [pdfAutoFillMode, setPdfAutoFillMode] = useState<'auto' | 'manual'>('manual');
   const [toast, setToast] = useState<{ message: string; type?: 'success' | 'error' | 'info' } | null>(null);
 
   // 기존 등록된 구직자 데이터 중 체류자격 미표준화(예: E9 -> E-9, E74R -> E-7-4R) 문서 자동 보정 및 Firestore 저장
@@ -708,6 +719,8 @@ export default function ImmigrationTasksForeigners() {
 
       const matchedTask = (allContextTasks || []).find(t => 
         ((formData as any).taskId && t.id === (formData as any).taskId) ||
+        ((formData as any).taskSerialNumber && t.serialNumber === (formData as any).taskSerialNumber)
+      ) || (allContextTasks || []).find(t =>
         (formData.managementNo && t.managementNo === formData.managementNo) ||
         (seekerId && (t.foreignJobSeekerId === seekerId || t.jobSeekerId === seekerId)) ||
         (formData.customerId && t.customerId === formData.customerId) ||
@@ -1836,9 +1849,53 @@ export default function ImmigrationTasksForeigners() {
       fetchCustomers();
 
       setToast({
-        message: "새로운 구직자 등록이 완료되었습니다.",
+        message: isEdit ? "구직자 정보가 수정되었습니다." : "새로운 구직자 등록이 완료되었습니다.",
         type: "success"
       });
+
+      // 신규 구직자 등록 시 관리자 설정(admin_settings/job_seeker_template_config)에서 지정된 연동 서식이 있으면 자동작성 모달 즉시 실행
+      if (!isEdit) {
+        try {
+          // 1. 관리자 설정 조회 (forceRefresh=true로 최신 저장값 반영)
+          const templateConfig = await getJobSeekerTemplateConfig(true);
+          if (
+            templateConfig &&
+            templateConfig.enabled &&
+            templateConfig.templateId &&
+            templateConfig.autoOpenOnRegistration !== false
+          ) {
+            const newlyRegisteredSeeker = {
+              ...fullFormData,
+              id: result?.savedSeekerId || '',
+              customerId: result?.customerId || fullFormData.customerId || '',
+              managementNo: result?.managementNo || fullFormData.managementNo || '',
+            };
+
+            // 2. templateId에 해당하는 documentTemplate 조회 (메모리 우선 검색, 없을 시 단일 문서 조회)
+            let targetTemplateDoc = (templates || []).find(
+              (t: any) => t.id === templateConfig.templateId || t.templateKey === templateConfig.templateId
+            );
+
+            if (!targetTemplateDoc) {
+              const docInfo = await findTemplateDocument(templateConfig.templateId);
+              if (docInfo && docInfo.data) {
+                targetTemplateDoc = { ...docInfo.data, id: docInfo.id };
+              }
+            }
+
+            const effectiveKey = targetTemplateDoc?.templateKey || targetTemplateDoc?.id || templateConfig.templateId;
+
+            // 3. 서식 및 구직자 정보를 모달에 전달하여 자동작성 모드로 실행
+            setSelectedPdfSeeker(newlyRegisteredSeeker);
+            setSelectedPdfTemplateKey(effectiveKey);
+            setSelectedPdfTemplateDoc(targetTemplateDoc || null);
+            setPdfAutoFillMode('auto');
+            setIsPdfAutoFillModalOpen(true);
+          }
+        } catch (configErr) {
+          console.warn('[JobSeeker Registration] Auto-open PDF template notice:', configErr);
+        }
+      }
     } catch (error: any) {
       console.error('Error adding/saving job seeker:', error);
       const isQuota = error?.message?.includes('Quota limit exceeded') || error?.message?.includes('Quota exceeded');
@@ -2164,6 +2221,8 @@ export default function ImmigrationTasksForeigners() {
       const matchedLinkedTask = (allContextTasks || []).find(t => 
         (createdTaskId && t.id === createdTaskId) ||
         ((formData as any).taskId && t.id === (formData as any).taskId) ||
+        ((formData as any).taskSerialNumber && t.serialNumber === (formData as any).taskSerialNumber)
+      ) || (allContextTasks || []).find(t =>
         (finalManagementNo && t.managementNo === finalManagementNo) ||
         (seekerId && (t.foreignJobSeekerId === seekerId || t.jobSeekerId === seekerId)) ||
         (finalCustomerId && t.customerId === finalCustomerId) ||
@@ -2834,6 +2893,8 @@ export default function ImmigrationTasksForeigners() {
                 // Check for linked task to synchronize fee and task info
                 const linkedTask = (allContextTasks || []).find(t => 
                   (seeker.taskId && t.id === seeker.taskId) ||
+                  (seeker.taskSerialNumber && t.serialNumber === seeker.taskSerialNumber)
+                ) || (allContextTasks || []).find(t =>
                   (seeker.managementNo && t.managementNo === seeker.managementNo) ||
                   (seeker.id && (t.foreignJobSeekerId === seeker.id || t.jobSeekerId === seeker.id)) ||
                   (seeker.customerId && t.customerId === seeker.customerId) ||
@@ -3057,6 +3118,8 @@ export default function ImmigrationTasksForeigners() {
                   onClick={(e) => {
                     e.stopPropagation();
                     setSelectedPdfSeeker(seeker);
+                    setSelectedPdfTemplateKey(undefined);
+                    setPdfAutoFillMode('manual');
                     setIsPdfAutoFillModalOpen(true);
                   }}
                   className="p-2 text-neutral-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors"
@@ -3170,6 +3233,8 @@ export default function ImmigrationTasksForeigners() {
                     type="button"
                     onClick={() => {
                       setSelectedPdfSeeker(formData);
+                      setSelectedPdfTemplateKey(undefined);
+                      setPdfAutoFillMode('manual');
                       setIsPdfAutoFillModalOpen(true);
                     }}
                     className="px-2.5 py-1.5 text-xs font-bold text-blue-600 bg-blue-50 dark:bg-blue-900/20 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800/60 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
@@ -3224,39 +3289,48 @@ export default function ImmigrationTasksForeigners() {
               
               <div className="flex-1 overflow-y-auto p-6 relative">
                 <form id="foreign-job-seeker-form" onSubmit={handleSubmit} className="space-y-8">
-                  <ForeignJobSeekerFormFields
-                    formData={formData}
-                    setFormData={setFormData}
-                    isViewMode={isViewMode || submitting}
-                    isReadOnly={isViewMode || submitting}
-                    isEmbedded={false}
-                    customers={customers}
-                    onCustomerSelect={handleCustomerSelect}
-                    profilePhotoFile={profilePhotoFile}
-                    setProfilePhotoFile={setProfilePhotoFile}
-                    passportFile={passportFile}
-                    setPassportFile={setPassportFile}
-                    arcFile={arcFile}
-                    setArcFile={setArcFile}
-                    checklistFile={checklistFile}
-                    setChecklistFile={setChecklistFile}
-                    additionalFiles={additionalFiles}
-                    setAdditionalFiles={setAdditionalFiles}
-                    existingFiles={existingFiles}
-                    handleDeleteSingleFile={handleDeleteSingleFile}
-                    deletingFileId={deletingFileId}
-                    isDriveConnected={isDriveConnected}
-                    isSyncingDrive={isSyncingDrive}
-                    handleDriveSync={handleDriveSync}
-                    uploadStatusMsg={uploadStatusMsg}
-                    onOpenPostcode={handleOpenPostcode}
-                    onOpenChecklistOcr={() => setIsChecklistOcrModalOpen(true)}
-                    onOpenFilePreview={handleOpenFilePreview}
-                    onOpenPdfAutoFill={() => {
-                      setSelectedPdfSeeker(formData);
-                      setIsPdfAutoFillModalOpen(true);
-                    }}
-                  />
+                  <React.Suspense fallback={
+                    <div className="flex flex-col items-center justify-center py-24 text-neutral-500">
+                      <Loader2 size={36} className="animate-spin mb-3 text-blue-500" />
+                      <p className="text-sm font-medium">입력 서식을 불러오는 중입니다...</p>
+                    </div>
+                  }>
+                    <ForeignJobSeekerFormFields
+                      formData={formData}
+                      setFormData={setFormData}
+                      isViewMode={isViewMode || submitting}
+                      isReadOnly={isViewMode || submitting}
+                      isEmbedded={false}
+                      customers={customers}
+                      onCustomerSelect={handleCustomerSelect}
+                      profilePhotoFile={profilePhotoFile}
+                      setProfilePhotoFile={setProfilePhotoFile}
+                      passportFile={passportFile}
+                      setPassportFile={setPassportFile}
+                      arcFile={arcFile}
+                      setArcFile={setArcFile}
+                      checklistFile={checklistFile}
+                      setChecklistFile={setChecklistFile}
+                      additionalFiles={additionalFiles}
+                      setAdditionalFiles={setAdditionalFiles}
+                      existingFiles={existingFiles}
+                      handleDeleteSingleFile={handleDeleteSingleFile}
+                      deletingFileId={deletingFileId}
+                      isDriveConnected={isDriveConnected}
+                      isSyncingDrive={isSyncingDrive}
+                      handleDriveSync={handleDriveSync}
+                      uploadStatusMsg={uploadStatusMsg}
+                      onOpenPostcode={handleOpenPostcode}
+                      onOpenChecklistOcr={() => setIsChecklistOcrModalOpen(true)}
+                      onOpenFilePreview={handleOpenFilePreview}
+                      onOpenPdfAutoFill={() => {
+                        setSelectedPdfSeeker(formData);
+                        setSelectedPdfTemplateKey(undefined);
+                        setPdfAutoFillMode('manual');
+                        setIsPdfAutoFillModalOpen(true);
+                      }}
+                    />
+                  </React.Suspense>
                 </form>
               </div>
 
@@ -3342,58 +3416,73 @@ export default function ImmigrationTasksForeigners() {
         )}
       </AnimatePresence>
 
-      <WorkChecklistUploadOcrModal
-        isOpen={isChecklistOcrModalOpen}
-        onClose={() => setIsChecklistOcrModalOpen(false)}
-        initialFile={checklistFile}
-        customerData={{
-          name: formData.name,
-          contact: formData.contact,
-          nationality: formData.nationality,
-          visaType: formData.visaType,
-          address: formData.residence,
-          birthDate: formData.birthDate,
-          gender: formData.gender,
-        }}
-        jobSearchInfo={{
-          desiredJobConditions: {
-            desiredJobType: formData.desiredJobNotes || formData.desiredJob1,
-            desiredWorkArea: formData.desiredLocation,
-            desiredSalary: formData.desiredSalary,
-          }
-        } as any}
-        onApply={handleChecklistOcrApply}
-      />
+      <React.Suspense fallback={null}>
+        {isChecklistOcrModalOpen && (
+          <WorkChecklistUploadOcrModal
+            isOpen={isChecklistOcrModalOpen}
+            onClose={() => setIsChecklistOcrModalOpen(false)}
+            initialFile={checklistFile}
+            customerData={{
+              name: formData.name,
+              contact: formData.contact,
+              nationality: formData.nationality,
+              visaType: formData.visaType,
+              address: formData.residence,
+              birthDate: formData.birthDate,
+              gender: formData.gender,
+            }}
+            jobSearchInfo={{
+              desiredJobConditions: {
+                desiredJobType: formData.desiredJobNotes || formData.desiredJob1,
+                desiredWorkArea: formData.desiredLocation,
+                desiredSalary: formData.desiredSalary,
+              }
+            } as any}
+            onApply={handleChecklistOcrApply}
+          />
+        )}
 
-      <PhotoPreviewModal
-        isOpen={!!previewPhotoData}
-        onClose={() => setPreviewPhotoData(null)}
-        photoUrl={previewPhotoData?.url || ''}
-        title={previewPhotoData?.title}
-        subtitle={previewPhotoData?.subtitle}
-      />
+        {previewPhotoData && (
+          <PhotoPreviewModal
+            isOpen={!!previewPhotoData}
+            onClose={() => setPreviewPhotoData(null)}
+            photoUrl={previewPhotoData?.url || ''}
+            title={previewPhotoData?.title}
+            subtitle={previewPhotoData?.subtitle}
+          />
+        )}
 
-      {previewViewerFiles && previewViewerFiles.length > 0 && (
-        <DocumentViewerModal
-          onClose={() => setPreviewViewerFiles(null)}
-          files={previewViewerFiles}
-        />
-      )}
+        {previewViewerFiles && previewViewerFiles.length > 0 && (
+          <DocumentViewerModal
+            onClose={() => setPreviewViewerFiles(null)}
+            files={previewViewerFiles}
+          />
+        )}
 
-      {/* 구직자 PDF 자동작성 모달 */}
-      <JobSeekerPdfAutoFillModal
-        isOpen={isPdfAutoFillModalOpen}
-        onClose={() => {
-          setIsPdfAutoFillModalOpen(false);
-          setSelectedPdfSeeker(null);
-        }}
-        jobSeeker={selectedPdfSeeker || formData}
-        onJobSeekerUpdate={(updatedSeeker) => {
-          if (formData && (formData as any).id === updatedSeeker.id) {
-            setFormData((prev: any) => ({ ...prev, ...updatedSeeker }));
-          }
-        }}
-      />
+        {/* 구직자 PDF 자동작성 모달 */}
+        {isPdfAutoFillModalOpen && (
+          <JobSeekerPdfAutoFillModal
+            isOpen={isPdfAutoFillModalOpen}
+            mode={pdfAutoFillMode}
+            hideTemplateSelector={pdfAutoFillMode === "auto"}
+            onClose={() => {
+              setIsPdfAutoFillModalOpen(false);
+              setSelectedPdfSeeker(null);
+              setSelectedPdfTemplateKey(undefined);
+              setSelectedPdfTemplateDoc(null);
+              setPdfAutoFillMode("manual");
+            }}
+            jobSeeker={selectedPdfSeeker || formData}
+            initialTemplateKey={selectedPdfTemplateKey}
+            initialTemplateDoc={selectedPdfTemplateDoc}
+            onJobSeekerUpdate={(updatedSeeker) => {
+              if (formData && (formData as any).id === updatedSeeker.id) {
+                setFormData((prev: any) => ({ ...prev, ...updatedSeeker }));
+              }
+            }}
+          />
+        )}
+      </React.Suspense>
 
       {toast && (
         <Toast

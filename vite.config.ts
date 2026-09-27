@@ -48,6 +48,23 @@ export default defineConfig(({mode}) => {
       ],
       dedupe: ['react', 'react-dom'],
     },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-datepicker',
+        'date-fns',
+        'date-fns/locale',
+        'motion/react',
+        'recharts',
+        'react-markdown',
+        'react-daum-postcode',
+        'pdf-lib',
+        '@pdf-lib/fontkit',
+      ],
+    },
     server: {
       // HMR is disabled in AI Studio via DISABLE_HMR env var.
       // Do not modifyâfile watching is disabled to prevent flickering during agent edits.

@@ -47,7 +47,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import { UserProfile, Task, Customer } from '../types';
-import { FinancialTransaction } from '../types/finance';
+import { FinancialTransaction, FinanceTab } from '../types/finance';
 import { cn, formatCurrency, formatDate } from '../lib/utils';
 import * as XLSX from 'xlsx';
 import {
@@ -59,8 +59,14 @@ import {
   CartesianGrid,
   Tooltip as RechartsTooltip
 } from 'recharts';
+import {
+  DEFAULT_INCOME_CATEGORIES,
+  DEFAULT_EXPENSE_CATEGORIES,
+  getFinanceCategoriesSync,
+  subscribeFinanceCategories
+} from '../services/financeCategoryService';
 
-export type FinanceTab = 'income' | 'expense' | 'receivables' | 'settlement';
+export type { FinanceTab };
 
 interface FinanceManagementProps {
   profile: UserProfile;
@@ -68,33 +74,6 @@ interface FinanceManagementProps {
   onNavigateSubTab?: (tab: FinanceTab) => void;
   onNavigateToTask?: (taskId: string) => void;
 }
-
-const DEFAULT_INCOME_CATEGORIES = [
-  '업무 수임료 (착수금)',
-  '업무 수임료 (잔금)',
-  '업무 수임료 (완납)',
-  '서류 작성 대행료',
-  '출입국 자문료',
-  '번역/공증 수수료',
-  '기타 수입'
-];
-
-const DEFAULT_EXPENSE_CATEGORIES = [
-  '정산 지출 (협력사/타사)',
-  '수수료 정산 지출',
-  '인지대 / 증지대 (출입국)',
-  '번역 및 공증비',
-  '공과금 및 세금',
-  '사무실 임대료 / 관리비',
-  '인건비 / 급여',
-  '여비교통비 (출장/외근)',
-  '식대 및 복리후생',
-  '통신비 및 인터넷',
-  '사무용품 및 비품비',
-  '마케팅 / 광고홍보비',
-  '소프트웨어 / 시스템 이용료',
-  '기타 경비'
-];
 
 export default function FinanceManagement({
   profile,
@@ -116,6 +95,67 @@ export default function FinanceManagement({
   const [currentTab, setCurrentTab] = useState<FinanceTab>(activeSubTab);
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
   const [loading, setLoading] = useState(true);
+
+  // Dynamic Income / Expense Categories
+  const [incomeCategories, setIncomeCategories] = useState<string[]>(
+    () => getFinanceCategoriesSync().incomeCategories || [...DEFAULT_INCOME_CATEGORIES]
+  );
+  const [expenseCategories, setExpenseCategories] = useState<string[]>(
+    () => getFinanceCategoriesSync().expenseCategories || [...DEFAULT_EXPENSE_CATEGORIES]
+  );
+
+  useEffect(() => {
+    const unsub = subscribeFinanceCategories((cfg) => {
+      if (cfg.incomeCategories && cfg.incomeCategories.length > 0) {
+        setIncomeCategories(cfg.incomeCategories);
+      }
+      if (cfg.expenseCategories && cfg.expenseCategories.length > 0) {
+        setExpenseCategories(cfg.expenseCategories);
+      }
+    });
+    return () => unsub();
+  }, []);
+
+  // Helper to resolve customer name with Korean name as default
+  const getDisplayCustomerName = (tx: FinancialTransaction) => {
+    if (tx.customerNameKor?.trim()) {
+      return tx.customerNameKor.trim();
+    }
+    if (tx.taskId) {
+      const linkedTask = tasks.find(t => t.id === tx.taskId);
+      if (linkedTask?.customerNameKor?.trim()) {
+        return linkedTask.customerNameKor.trim();
+      }
+    }
+    if (tx.customerId) {
+      const linkedCustomer = customers.find(c => c.id === tx.customerId);
+      if (linkedCustomer?.nameKor?.trim()) {
+        return linkedCustomer.nameKor.trim();
+      }
+    }
+    if (tx.jobSeekerId) {
+      const linkedSeeker = jobSeekers.find(s => s.id === tx.jobSeekerId);
+      if (linkedSeeker?.nameKor?.trim()) {
+        return linkedSeeker.nameKor.trim();
+      }
+    }
+    if (tx.customerName) {
+      const foundCust = customers.find(c => c.name === tx.customerName || c.nameKor === tx.customerName);
+      if (foundCust?.nameKor?.trim()) {
+        return foundCust.nameKor.trim();
+      }
+      const foundTask = tasks.find(t => t.customerName === tx.customerName && t.customerNameKor?.trim());
+      if (foundTask?.customerNameKor?.trim()) {
+        return foundTask.customerNameKor.trim();
+      }
+      const foundSeeker = jobSeekers.find(s => s.name === tx.customerName && s.nameKor?.trim());
+      if (foundSeeker?.nameKor?.trim()) {
+        return foundSeeker.nameKor.trim();
+      }
+      return tx.customerName;
+    }
+    return '-';
+  };
 
   // 재무관리는 정확한 전체 업무 데이터가 필요함
   // tasksIsFull === false 이면 subscribeTasks() 실행
@@ -179,6 +219,7 @@ export default function FinanceManagement({
     taskContent: '',
     customerId: '',
     customerName: '',
+    customerNameKor: '',
     status: 'completed' as 'completed' | 'pending' | 'cancelled' | 'CANCELLED'
   });
 
@@ -249,7 +290,7 @@ export default function FinanceManagement({
       setEditingTransaction(tx);
       setFormData({
         type: tx.type,
-        category: tx.category || (type === 'income' ? DEFAULT_INCOME_CATEGORIES[0] : DEFAULT_EXPENSE_CATEGORIES[0]),
+        category: tx.category || (type === 'income' ? incomeCategories[0] : expenseCategories[0]),
         amount: tx.amount || 0,
         date: tx.date || new Date().toISOString().split('T')[0],
         paymentMethod: tx.paymentMethod || 'bank_transfer',
@@ -260,13 +301,14 @@ export default function FinanceManagement({
         taskContent: tx.taskContent || '',
         customerId: tx.customerId || '',
         customerName: tx.customerName || '',
+        customerNameKor: tx.customerNameKor || '',
         status: tx.status || 'completed'
       });
     } else {
       setEditingTransaction(null);
       setFormData({
         type,
-        category: type === 'income' ? DEFAULT_INCOME_CATEGORIES[0] : DEFAULT_EXPENSE_CATEGORIES[0],
+        category: type === 'income' ? incomeCategories[0] : expenseCategories[0],
         amount: 0,
         date: new Date().toISOString().split('T')[0],
         paymentMethod: 'bank_transfer',
@@ -277,6 +319,7 @@ export default function FinanceManagement({
         taskContent: '',
         customerId: '',
         customerName: '',
+        customerNameKor: '',
         status: 'completed'
       });
     }
@@ -306,6 +349,7 @@ export default function FinanceManagement({
         taskContent: formData.taskContent || null,
         customerId: formData.customerId || null,
         customerName: formData.customerName || null,
+        customerNameKor: formData.customerNameKor || null,
         updatedAt: new Date().toISOString()
       };
 
@@ -351,19 +395,24 @@ export default function FinanceManagement({
         taskSerialNumber: '',
         taskContent: '',
         customerId: '',
-        customerName: ''
+        customerName: '',
+        customerNameKor: ''
       }));
       return;
     }
     const found = tasks.find(t => t.id === taskId);
     if (found) {
+      const preferredName = (found.customerNameKor && found.customerNameKor.trim())
+        ? found.customerNameKor.trim()
+        : (found.customerName || '');
       setFormData(prev => ({
         ...prev,
         taskId: found.id,
         taskSerialNumber: found.serialNumber || '',
         taskContent: found.taskContent || '',
         customerId: found.customerId || '',
-        customerName: found.customerName || '',
+        customerName: preferredName,
+        customerNameKor: found.customerNameKor || '',
         amount: prev.amount === 0 ? (found.balance || found.totalFee || 0) : prev.amount
       }));
     }
@@ -389,7 +438,8 @@ export default function FinanceManagement({
       // Search term
       if (searchTerm.trim()) {
         const query = searchTerm.toLowerCase().trim();
-        const matchName = (t.customerName || '').toLowerCase().includes(query);
+        const displayName = getDisplayCustomerName(t).toLowerCase();
+        const matchName = (t.customerName || '').toLowerCase().includes(query) || displayName.includes(query);
         const matchContent = (t.taskContent || '').toLowerCase().includes(query);
         const matchMemo = (t.memo || '').toLowerCase().includes(query);
         const matchCat = (t.category || '').toLowerCase().includes(query);
@@ -463,7 +513,7 @@ export default function FinanceManagement({
               sourceId: t.id,
               serialNumber: t.serialNumber || '',
               managementNo: t.managementNo || '',
-              customerName: t.customerName || '고객 미상',
+              customerName: (t.customerNameKor && t.customerNameKor.trim()) ? t.customerNameKor.trim() : (t.customerName || '고객 미상'),
               taskContent: t.taskContent || t.type || '업무',
               feeLabel: it.label || '미수금',
               amount: Number(it.amount) || 0,
@@ -504,7 +554,7 @@ export default function FinanceManagement({
               sourceId: s.id,
               serialNumber: s.serialNumber || '',
               managementNo: s.managementNo || '',
-              customerName: s.name || s.nameKor || s.customerName || '구직자',
+              customerName: (s.nameKor && s.nameKor.trim()) ? s.nameKor.trim() : (s.name || s.customerName || '구직자'),
               taskContent: s.desiredJob1 || s.desiredJob2 || '구직자 등록 관리',
               feeLabel: it.label || '미수금',
               amount: Number(it.amount) || 0,
@@ -650,7 +700,7 @@ export default function FinanceManagement({
         '카테고리': t.category,
         '금액(원)': t.amount,
         '결제수단': t.paymentMethod === 'bank_transfer' ? '계좌이체' : t.paymentMethod === 'card' ? '카드' : t.paymentMethod === 'cash' ? '현금' : '기타',
-        '고객/거래처명': t.customerName || '',
+        '고객명': t.type === 'income' ? getDisplayCustomerName(t) : (t.customerName || ''),
         '업무내용': t.taskContent || '',
         '업무번호': t.taskSerialNumber || '',
         '비고/메모': t.memo || '',
@@ -979,7 +1029,7 @@ export default function FinanceManagement({
               className="p-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white font-medium"
             >
               <option value="all">전체 카테고리</option>
-              {(currentTab === 'income' ? DEFAULT_INCOME_CATEGORIES : DEFAULT_EXPENSE_CATEGORIES).map((cat, cIdx) => (
+              {(currentTab === 'income' ? incomeCategories : expenseCategories).map((cat, cIdx) => (
                 <option key={`fin-cat-flt-${cat}-${cIdx}`} value={cat}>{cat}</option>
               ))}
             </select>
@@ -1029,7 +1079,7 @@ export default function FinanceManagement({
                 <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
                   <th className="py-3 px-4">거래일자</th>
                   <th className="py-3 px-4">카테고리</th>
-                  <th className="py-3 px-4">고객 / 의뢰인</th>
+                  <th className="py-3 px-4">고객명</th>
                   <th className="py-3 px-4">연동 업무</th>
                   <th className="py-3 px-4">결제수단</th>
                   <th className="py-3 px-4 text-right">금액</th>
@@ -1049,7 +1099,7 @@ export default function FinanceManagement({
                       </span>
                     </td>
                     <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white">
-                      {tx.customerName || '-'}
+                      {getDisplayCustomerName(tx)}
                     </td>
                     <td className="py-3.5 px-4">
                       {tx.taskId ? (
@@ -1644,7 +1694,7 @@ export default function FinanceManagement({
                       setFormData(prev => ({
                         ...prev,
                         type: 'income',
-                        category: DEFAULT_INCOME_CATEGORIES[0]
+                        category: incomeCategories[0] || '업무 수임료 (착수금)'
                       }));
                     }}
                     className={cn(
@@ -1660,7 +1710,7 @@ export default function FinanceManagement({
                       setFormData(prev => ({
                         ...prev,
                         type: 'expense',
-                        category: DEFAULT_EXPENSE_CATEGORIES[0]
+                        category: expenseCategories[0] || '기타 경비'
                       }));
                     }}
                     className={cn(
@@ -1693,9 +1743,12 @@ export default function FinanceManagement({
                       onChange={(e) => setFormData({ ...formData, category: e.target.value })}
                       className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white font-medium"
                     >
-                      {(formData.type === 'income' ? DEFAULT_INCOME_CATEGORIES : DEFAULT_EXPENSE_CATEGORIES).map((cat, cIdx) => (
+                      {(formData.type === 'income' ? incomeCategories : expenseCategories).map((cat, cIdx) => (
                         <option key={`form-fin-cat-${cat}-${cIdx}`} value={cat}>{cat}</option>
                       ))}
+                      {formData.category && !(formData.type === 'income' ? incomeCategories : expenseCategories).includes(formData.category) && (
+                        <option value={formData.category}>{formData.category} (기존)</option>
+                      )}
                     </select>
                   </div>
                 </div>
@@ -1749,7 +1802,7 @@ export default function FinanceManagement({
                     <option value="">연동할 업무를 선택하세요</option>
                     {tasks.map((t, tIdx) => (
                       <option key={t.id ? `fin-task-${t.id}-${tIdx}` : `fin-task-${tIdx}`} value={t.id}>
-                        [{t.serialNumber || '번호없음'}] {t.customerName} - {t.taskContent || '업무'} (총 {formatCurrency(t.totalFee || 0)})
+                        [{t.serialNumber || '번호없음'}] {(t.customerNameKor && t.customerNameKor.trim()) ? t.customerNameKor : t.customerName} - {t.taskContent || '업무'} (총 {formatCurrency(t.totalFee || 0)})
                       </option>
                     ))}
                   </select>

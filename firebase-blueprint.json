@@ -397,9 +397,31 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["status"]
+    },
+    "FinanceCategoriesSetting": {
+      "title": "FinanceCategoriesSetting",
+      "description": "Customizable income and expense categories for finance accounting",
+      "type": "object",
+      "properties": {
+        "incomeCategories": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "expenseCategories": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedBy": { "type": "string" }
+      },
+      "required": ["incomeCategories", "expenseCategories"]
     }
   },
   "firestore": {
+    "/settings/{settingId}": {
+      "schema": "FinanceCategoriesSetting",
+      "description": "Application settings documents such as financeCategories"
+    },
     "/work24_jobs/{jobId}": {
       "schema": "Work24Job",
       "description": "Work24 collected recruitment job postings"

@@ -78,7 +78,10 @@ import {
 
 // Components
 import Dashboard from './components/Dashboard';
-import type { FinanceTab } from './components/FinanceManagement';
+import type { FinanceTab } from './types/finance';
+import Toast from './components/Toast';
+import ImmigrationFloatingSubmenu from './components/ImmigrationFloatingSubmenu';
+import { playNamuNotificationSound, playNamuMessageSound } from './utils/sound';
 
 const CustomerList = React.lazy(() => import('./components/CustomerList'));
 const TaskList = React.lazy(() => import('./components/TaskList'));
@@ -97,10 +100,6 @@ const TaskTransferList = React.lazy(() => import('./components/TaskTransferList'
 const ConfirmModal = React.lazy(() => import('./components/ConfirmModal'));
 const NotificationSettings = React.lazy(() => import('./components/NotificationSettings'));
 const FinanceManagement = React.lazy(() => import('./components/FinanceManagement'));
-
-import Toast from './components/Toast';
-import ImmigrationFloatingSubmenu from './components/ImmigrationFloatingSubmenu';
-import { playNamuNotificationSound, playNamuMessageSound } from './utils/sound';
 
 type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'messenger' | 'settings' | 'admin-settings' | 'admin-settings-ocr' | 'notification-settings';
 
@@ -386,6 +385,18 @@ export default function App() {
       }).catch((e) => {
         console.error('[Auto-Healer] Failed to auto-retry orphan uploads:', e);
       });
+
+      // Background prefetching for instant page transitions
+      const prefetchTimer = setTimeout(() => {
+        import('./components/ImmigrationTasksForeigners');
+        import('./components/ImmigrationTasksJobs');
+        import('./components/TaskList');
+        import('./components/CustomerList');
+        import('./components/ImmigrationTaskGuide');
+        import('./components/ConsultationLogList');
+        import('./components/TaskProcessingLogList');
+      }, 800);
+      return () => clearTimeout(prefetchTimer);
     }
   }, [user, profile]);
 

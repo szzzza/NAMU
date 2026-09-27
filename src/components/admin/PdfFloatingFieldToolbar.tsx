@@ -27,6 +27,8 @@ interface PdfFloatingFieldToolbarProps {
   onDeleteField: () => void;
   onDuplicateField: () => void;
   zoom: number;
+  style?: React.CSSProperties;
+  className?: string;
 }
 
 export default function PdfFloatingFieldToolbar({
@@ -36,6 +38,8 @@ export default function PdfFloatingFieldToolbar({
   onDeleteField,
   onDuplicateField,
   zoom,
+  style,
+  className,
 }: PdfFloatingFieldToolbarProps) {
   const [isBindingPickerOpen, setIsBindingPickerOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState("");
@@ -88,11 +92,15 @@ export default function PdfFloatingFieldToolbar({
       style={{
         position: "absolute",
         left: "50%",
-        top: "-38px",
+        top: "-42px",
         transform: "translateX(-50%)",
         zIndex: 60,
+        ...style,
       }}
-      className="flex items-center gap-1 bg-neutral-900/95 text-white px-2 py-1 rounded-lg shadow-xl border border-neutral-700/80 text-[11px] whitespace-nowrap select-none backdrop-blur-md animate-in fade-in zoom-in-95 duration-100"
+      className={cn(
+        "flex items-center gap-1 bg-neutral-900/90 hover:bg-neutral-900 text-white px-2 py-1 rounded-lg shadow-xl border border-neutral-700/80 text-[11px] whitespace-nowrap select-none backdrop-blur-md animate-in fade-in zoom-in-95 duration-100",
+        className
+      )}
       onPointerDown={(e) => e.stopPropagation()}
       onClick={(e) => e.stopPropagation()}
     >

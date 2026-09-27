@@ -28,7 +28,8 @@ import {
   RotateCw,
   HardDrive,
   Cloud,
-  Loader2
+  Loader2,
+  Sliders
 } from "lucide-react";
 import { useData } from "../contexts/DataContext";
 import { auth } from "../firebase";
@@ -41,10 +42,94 @@ import {
   saveJobSeekerPdfToDrive
 } from "../services/jobSeekerPdfFillService";
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
+import { invalidateProductionPdfMappingCache } from "../services/pdfTemplateMappingService";
+
+const PdfCoordinateEditorModal = React.lazy(() => import("./admin/PdfCoordinateEditorModal"));
 
 // PDF.js worker configuration
 if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
   pdfjsLib.GlobalWorkerOptions.workerSrc = `//unpkg.com/pdfjs-dist@${pdfjsLib.version}/build/pdf.worker.min.mjs`;
+}
+
+export type JobSeekerPdfErrorType =
+  | "NO_TEMPLATE_ID"       // templateId 없음 -> 연계서식 설정 필요
+  | "NO_DOCUMENT_TEMPLATE" // documentTemplate 없음 -> 지정된 서식이 존재하지 않음
+  | "NO_PDF_SOURCE"        // PDF 원본 없음 -> 서식 원본 파일 없음
+  | "NO_ACTIVE_MAPPING"    // activeMapping 없음 -> 좌표 매핑 필요
+  | "GENERAL_ERROR";
+
+export interface JobSeekerPdfErrorInfo {
+  type: JobSeekerPdfErrorType;
+  title: string;
+  message: string;
+}
+
+export function classifyPdfError(
+  err: any,
+  templateKey?: string,
+  templateDoc?: any
+): JobSeekerPdfErrorInfo {
+  const errMsg = err?.message || String(err || "");
+
+  // 1. templateId 없음 -> 연계서식 설정 필요
+  if (!templateKey || templateKey.trim() === "" || errMsg.includes("templateKey가 지정되지 않았습니다")) {
+    return {
+      type: "NO_TEMPLATE_ID",
+      title: "연계서식 설정이 필요합니다.",
+      message: "구직자 등록 시 자동으로 작성할 연계서식이 설정되어 있지 않습니다.\n관리자 설정 > 출입국(VISA) 설정에서 연계 서식을 지정해 주세요."
+    };
+  }
+
+  // 2. documentTemplate 없음 -> 지정된 서식이 존재하지 않음
+  if (
+    errMsg.includes("등록된 서식을 찾을 수 없습니다") ||
+    errMsg.includes("not found in registry") ||
+    errMsg.includes("지정된 서식이 존재하지 않")
+  ) {
+    return {
+      type: "NO_DOCUMENT_TEMPLATE",
+      title: "지정된 서식이 존재하지 않습니다.",
+      message: `관리자 설정에서 지정된 서식(${templateKey})을 찾을 수 없습니다.\n해당 서식이 삭제되었거나 유효하지 않습니다.`
+    };
+  }
+
+  // 3. PDF 원본 없음 -> 서식 원본 파일 없음
+  if (
+    errMsg.includes("PDF 원본 파일") ||
+    errMsg.includes("PDF 원본") ||
+    errMsg.includes("불러올 수 없습니다") ||
+    errMsg.includes("파일 형식이 올바르지 않습니다")
+  ) {
+    const tName = templateDoc?.name || templateKey;
+    return {
+      type: "NO_PDF_SOURCE",
+      title: "서식 원본 파일이 없습니다.",
+      message: `선택된 서식('${tName}')의 PDF 원본 파일(작성용 PDF)을 불러올 수 없습니다.\n관리자 설정의 [서식 관리]에서 PDF 원본 파일 등록 상태를 확인해 주세요.`
+    };
+  }
+
+  // 4. activeMapping 없음 -> 좌표 매핑 필요
+  if (
+    errMsg.includes("활성 매핑 좌표") ||
+    errMsg.includes("좌표 매핑") ||
+    errMsg.includes("매핑 데이터가 존재하지 않") ||
+    errMsg.includes("active version mapping") ||
+    errMsg.includes("mapping validation failed") ||
+    errMsg.includes("좌표 설정")
+  ) {
+    return {
+      type: "NO_ACTIVE_MAPPING",
+      title: "서식 좌표 매핑이 필요합니다.",
+      message: "현재 관리자 설정에서 선택한 서식의\n활성 좌표 매핑이 없습니다.\n관리자 설정에서 좌표 매핑을 완료한 후 다시 시도해주세요."
+    };
+  }
+
+  // 5. 기타 일반 오류
+  return {
+    type: "GENERAL_ERROR",
+    title: "서식 자동작성 처리 오류",
+    message: errMsg || "PDF 서식 생성 도중 오류가 발생했습니다."
+  };
 }
 
 export interface JobSeekerPdfAutoFillModalProps {
@@ -52,14 +137,25 @@ export interface JobSeekerPdfAutoFillModalProps {
   onClose: () => void;
   jobSeeker: any;
   onJobSeekerUpdate?: (updatedSeeker: any) => void;
+  initialTemplateKey?: string;
+  initialTemplateDoc?: any;
+  mode?: "auto" | "manual";
+  hideTemplateSelector?: boolean;
+  onOpenCoordinateEditor?: (entry: any) => void;
 }
 
 export default function JobSeekerPdfAutoFillModal({
   isOpen,
   onClose,
   jobSeeker,
-  onJobSeekerUpdate
+  onJobSeekerUpdate,
+  initialTemplateKey,
+  initialTemplateDoc,
+  mode = "manual",
+  hideTemplateSelector = false,
+  onOpenCoordinateEditor
 }: JobSeekerPdfAutoFillModalProps) {
+  const isAutoMode = mode === "auto" || hideTemplateSelector;
   const { users, taskChecklists, templates, tasks, customers } = useData();
 
   // 1. Data State
@@ -68,19 +164,26 @@ export default function JobSeekerPdfAutoFillModal({
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
 
   // 2. Template Selection State
-  const [selectedTemplateKey, setSelectedTemplateKey] = useState<string>("integrated_application");
+  const [selectedTemplateKey, setSelectedTemplateKey] = useState<string>(
+    initialTemplateKey || (isAutoMode ? "" : "integrated_application")
+  );
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
 
   // 3. PDF Generation & Preview State
   const [generating, setGenerating] = useState(false);
   const [generationError, setGenerationError] = useState<string | null>(null);
+  const [errorInfo, setErrorInfo] = useState<JobSeekerPdfErrorInfo | null>(null);
   const [generatedResult, setGeneratedResult] = useState<GeneratedJobSeekerPdfResult | null>(null);
   const [currentPage, setCurrentPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [zoom, setZoom] = useState(1.0);
   const [isMaximized, setIsMaximized] = useState(false);
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
+
+  // Coordinate Editor Modal state
+  const [isCoordinateEditorOpen, setIsCoordinateEditorOpen] = useState(false);
+  const [coordinateEditorEntry, setCoordinateEditorEntry] = useState<any | null>(null);
 
   // 4. Google Drive Saving & Retry State
   const [isSavingDrive, setIsSavingDrive] = useState(false);
@@ -242,12 +345,72 @@ export default function JobSeekerPdfAutoFillModal({
     };
   }, [cleanupObjectUrl]);
 
+  // Coordinate Editor Handlers
+  const handleOpenCoordinateEditor = useCallback(() => {
+    const effectiveKey = selectedTemplateKey;
+    if (!effectiveKey) return;
+    const tDoc =
+      initialTemplateDoc ||
+      (templates || []).find((t: any) => t.id === effectiveKey || t.templateKey === effectiveKey);
+    const regEntry = pdfTemplateRegistry.find((r) => r.templateKey === effectiveKey);
+    const writePdfFile = tDoc?.files?.find((f: any) => f.fileCategory === "write_pdf" || f.fileCategory === "pdf");
+    const pdfPath = writePdfFile?.fileName || tDoc?.fileName || regEntry?.pdfPath || `${effectiveKey}.pdf`;
+
+    const entry: any = {
+      templateKey: effectiveKey,
+      displayName: tDoc?.name || regEntry?.displayName || effectiveKey,
+      templateName: tDoc?.name || regEntry?.displayName || effectiveKey,
+      titleKo: tDoc?.name || regEntry?.titleKo || effectiveKey,
+      category: tDoc?.category || regEntry?.category || "출입국(VISA)",
+      pdfPath: pdfPath,
+      pageCount: regEntry?.pageCount || 1,
+      fields: tDoc?.activeVersionMapping?.fields || regEntry?.mapping?.fields || [],
+      mapping: tDoc?.activeVersionMapping || regEntry?.mapping || {
+        templateKey: effectiveKey,
+        templateName: tDoc?.name || effectiveKey,
+        version: "v1.0",
+        fields: []
+      },
+      files: tDoc?.files || []
+    };
+
+    if (onOpenCoordinateEditor) {
+      onOpenCoordinateEditor(entry);
+    } else {
+      setCoordinateEditorEntry(entry);
+      setIsCoordinateEditorOpen(true);
+    }
+  }, [selectedTemplateKey, initialTemplateDoc, templates, onOpenCoordinateEditor]);
+
+  const handleCloseCoordinateEditor = useCallback(() => {
+    setIsCoordinateEditorOpen(false);
+    setCoordinateEditorEntry(null);
+    if (selectedTemplateKey) {
+      invalidateProductionPdfMappingCache(selectedTemplateKey);
+      triggerPdfGeneration(selectedTemplateKey, currentSeeker);
+    }
+  }, [selectedTemplateKey, currentSeeker]);
+
   // Generate PDF trigger
   const triggerPdfGeneration = useCallback(
     async (tKey: string, seekerData: any) => {
-      if (!tKey || !seekerData) return;
+      if (!tKey || tKey.trim() === "") {
+        const classified = classifyPdfError(
+          new Error("templateKey가 지정되지 않았습니다."),
+          tKey,
+          initialTemplateDoc
+        );
+        setErrorInfo(classified);
+        setGenerationError(classified.message);
+        setGeneratedResult(null);
+        pdfJsDocRef.current = null;
+        setGenerating(false);
+        return;
+      }
+
       setGenerating(true);
       setGenerationError(null);
+      setErrorInfo(null);
       setCurrentPage(1);
 
       try {
@@ -262,6 +425,7 @@ export default function JobSeekerPdfAutoFillModal({
         objectUrlRef.current = result.objectUrl;
         setGeneratedResult(result);
         setTotalPages(result.pageCount);
+        setErrorInfo(null);
 
         // Load into PDF.js
         const loadingTask = pdfjsLib.getDocument({ data: result.pdfBytes });
@@ -272,20 +436,35 @@ export default function JobSeekerPdfAutoFillModal({
         console.error("[JobSeeker PDF] PDF Generation Failed:", err);
         setGeneratedResult(null);
         pdfJsDocRef.current = null;
-        setGenerationError(err?.message || "서식 원본 파일 또는 매핑 데이터를 불러오지 못했습니다.");
+        const targetDoc =
+          initialTemplateDoc ||
+          (templates || []).find((t: any) => t.id === tKey || t.templateKey === tKey);
+        const classified = classifyPdfError(err, tKey, targetDoc);
+        setErrorInfo(classified);
+        setGenerationError(classified.message);
       } finally {
         setGenerating(false);
       }
     },
-    [linkedCustomer, linkedTask, adminProfile, cleanupObjectUrl]
+    [linkedCustomer, linkedTask, adminProfile, cleanupObjectUrl, initialTemplateDoc, templates]
   );
 
   // Auto-generate on modal open or template change
   useEffect(() => {
-    if (isOpen && selectedTemplateKey && currentSeeker) {
-      triggerPdfGeneration(selectedTemplateKey, currentSeeker);
+    if (isOpen) {
+      if (!selectedTemplateKey || selectedTemplateKey.trim() === "") {
+        const classified = classifyPdfError(
+          new Error("templateKey가 지정되지 않았습니다."),
+          "",
+          initialTemplateDoc
+        );
+        setErrorInfo(classified);
+        setGenerationError(classified.message);
+      } else if (currentSeeker) {
+        triggerPdfGeneration(selectedTemplateKey, currentSeeker);
+      }
     }
-  }, [isOpen, selectedTemplateKey, currentSeeker?.id]);
+  }, [isOpen, selectedTemplateKey, currentSeeker?.id, triggerPdfGeneration, initialTemplateDoc]);
 
   // Render current PDF page to canvas
   useEffect(() => {
@@ -343,12 +522,49 @@ export default function JobSeekerPdfAutoFillModal({
     };
   }, [currentPage, zoom, generating, generationError, generatedResult]);
 
-  // Filter templates list
+  // Sync initial template key when provided
+  useEffect(() => {
+    if (isOpen) {
+      if (initialTemplateKey) {
+        setSelectedTemplateKey(initialTemplateKey);
+      } else if (isAutoMode) {
+        setSelectedTemplateKey("");
+      }
+    }
+  }, [isOpen, initialTemplateKey, isAutoMode]);
+
+  // Filter templates list (combines built-in registry and registered document_templates)
   const filteredTemplates = useMemo(() => {
-    let list: (PdfTemplateRegistryEntry & { isRecommended?: boolean })[] = pdfTemplateRegistry.map((item) => ({
+    const registryKeys = new Set(pdfTemplateRegistry.map((item) => item.templateKey));
+    let list: (PdfTemplateRegistryEntry & { isRecommended?: boolean; isCustomTemplate?: boolean })[] = pdfTemplateRegistry.map((item) => ({
       ...item,
       isRecommended: recommendedTemplateKeys.includes(item.templateKey)
     }));
+
+    if (templates && templates.length > 0) {
+      templates.forEach((t: any) => {
+        const key = t.templateKey || t.id;
+        if (!registryKeys.has(key)) {
+          registryKeys.add(key);
+          const isRec =
+            recommendedTemplateKeys.includes(key) ||
+            t.name?.includes("체크리스트") ||
+            t.name?.includes("구직자");
+          list.push({
+            templateKey: key,
+            displayName: t.name || key,
+            titleKo: t.name || key,
+            pdfPath: t.fileData || "",
+            mapping: t.activeVersionMapping || { fields: [] },
+            version: t.activeVersionNumber || 1,
+            category: t.category || "출입국(VISA)",
+            descriptionKo: `등록 서식 (${t.fileName || t.name})`,
+            isRecommended: isRec,
+            isCustomTemplate: true
+          });
+        }
+      });
+    }
 
     if (searchQuery.trim()) {
       const q = searchQuery.toLowerCase().trim();
@@ -369,12 +585,42 @@ export default function JobSeekerPdfAutoFillModal({
 
     // Sort recommended items first
     return list.sort((a, b) => (b.isRecommended ? 1 : 0) - (a.isRecommended ? 1 : 0));
-  }, [searchQuery, selectedCategory, recommendedTemplateKeys]);
+  }, [searchQuery, selectedCategory, recommendedTemplateKeys, templates]);
 
   // Active template metadata
   const currentTemplateMeta = useMemo(() => {
-    return pdfTemplateRegistry.find((t) => t.templateKey === selectedTemplateKey);
-  }, [selectedTemplateKey]);
+    // 1. If initialTemplateDoc was passed directly from admin settings load
+    if (initialTemplateDoc && (initialTemplateDoc.id === selectedTemplateKey || initialTemplateDoc.templateKey === selectedTemplateKey)) {
+      return {
+        templateKey: initialTemplateDoc.templateKey || initialTemplateDoc.id,
+        displayName: initialTemplateDoc.name,
+        titleKo: initialTemplateDoc.name,
+        pdfPath: initialTemplateDoc.fileData || "",
+        mapping: initialTemplateDoc.activeVersionMapping || { fields: [] },
+        version: initialTemplateDoc.activeVersionNumber || 1,
+        category: initialTemplateDoc.category || "출입국(VISA)",
+        descriptionKo: `연계 서식 (${initialTemplateDoc.fileName || initialTemplateDoc.name})`
+      };
+    }
+    const foundReg = pdfTemplateRegistry.find((t) => t.templateKey === selectedTemplateKey);
+    if (foundReg) return foundReg;
+    if (templates) {
+      const custom = templates.find((t) => t.id === selectedTemplateKey || t.templateKey === selectedTemplateKey);
+      if (custom) {
+        return {
+          templateKey: custom.templateKey || custom.id,
+          displayName: custom.name,
+          titleKo: custom.name,
+          pdfPath: custom.fileData || "",
+          mapping: custom.activeVersionMapping || { fields: [] },
+          version: custom.activeVersionNumber || 1,
+          category: custom.category || "출입국(VISA)",
+          descriptionKo: `등록 서식 (${custom.fileName || custom.name})`
+        };
+      }
+    }
+    return undefined;
+  }, [selectedTemplateKey, templates, initialTemplateDoc]);
 
   // Download Handler
   const handleDownload = () => {
@@ -510,10 +756,18 @@ export default function JobSeekerPdfAutoFillModal({
             <div className="min-w-0">
               <div className="flex items-center gap-2">
                 <h2 className="text-base sm:text-lg font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                  구직자 서식 자동작성 (PDF)
+                  {isAutoMode ? "구직자 등록 서식 자동작성 (PDF)" : "구직자 서식 자동작성 (PDF)"}
                 </h2>
-                <span className="px-2 py-0.5 rounded-full text-xs font-semibold bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300">
-                  활성 버전 실시간 매핑
+                <span
+                  className={`px-2 py-0.5 rounded-full text-xs font-semibold ${
+                    isAutoMode
+                      ? "bg-emerald-100 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800"
+                      : "bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300"
+                  }`}
+                >
+                  {isAutoMode
+                    ? `연계 서식 자동작성 (${currentTemplateMeta?.titleKo || currentTemplateMeta?.displayName || "설정 서식"})`
+                    : "활성 버전 실시간 매핑"}
                 </span>
               </div>
               <div className="flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 truncate mt-0.5">
@@ -584,137 +838,139 @@ export default function JobSeekerPdfAutoFillModal({
 
         {/* Main Content Layout (Split Left Sidebar: Templates Search & Selection, Right: Live PDF Preview) */}
         <div className="flex-1 flex flex-col md:flex-row overflow-hidden min-h-0">
-          {/* Left Column: Template Selection UI */}
-          <div
-            id="job-seeker-pdf-template-selector-panel"
-            className="w-full md:w-80 lg:w-96 border-b md:border-b-0 md:border-r border-neutral-200 dark:border-neutral-800 flex flex-col shrink-0 bg-neutral-50/50 dark:bg-neutral-900/40"
-          >
-            {/* Search and Category Filter */}
-            <div className="p-3.5 border-b border-neutral-200 dark:border-neutral-800 space-y-2.5">
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
-                <input
-                  type="text"
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="서식명, 업무 키워드 검색..."
-                  className="w-full pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
-                />
-                {searchQuery && (
-                  <button
-                    type="button"
-                    onClick={() => setSearchQuery("")}
-                    className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600"
-                  >
-                    <X size={12} />
-                  </button>
+          {/* Left Column: Template Selection UI (Hidden in Auto Mode) */}
+          {!isAutoMode && (
+            <div
+              id="job-seeker-pdf-template-selector-panel"
+              className="w-full md:w-80 lg:w-96 border-b md:border-b-0 md:border-r border-neutral-200 dark:border-neutral-800 flex flex-col shrink-0 bg-neutral-50/50 dark:bg-neutral-900/40"
+            >
+              {/* Search and Category Filter */}
+              <div className="p-3.5 border-b border-neutral-200 dark:border-neutral-800 space-y-2.5">
+                <div className="relative">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+                  <input
+                    type="text"
+                    value={searchQuery}
+                    onChange={(e) => setSearchQuery(e.target.value)}
+                    placeholder="서식명, 업무 키워드 검색..."
+                    className="w-full pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg text-neutral-900 dark:text-neutral-100 placeholder-neutral-400 focus:outline-none focus:ring-1 focus:ring-blue-500"
+                  />
+                  {searchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setSearchQuery("")}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Category Filter Pills */}
+                <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar text-xs">
+                  {[
+                    { id: "all", label: "전체" },
+                    { id: "recommended", label: "⭐ 추천 서식" },
+                    { id: "출입국/비자", label: "출입국/비자" },
+                    { id: "위임/대행", label: "위임/대행" },
+                    { id: "계약/기타", label: "계약/기타" }
+                  ].map((tab) => (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      onClick={() => setSelectedCategory(tab.id)}
+                      className={`px-2.5 py-1 rounded-full whitespace-nowrap transition-colors font-medium ${
+                        selectedCategory === tab.id
+                          ? "bg-blue-600 text-white shadow-xs"
+                          : "bg-white dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100"
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Template List */}
+              <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
+                {filteredTemplates.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-neutral-400 dark:text-neutral-500">
+                    <FileText size={28} className="mx-auto mb-2 opacity-40" />
+                    검색 조건에 일치하는 서식이 없습니다.
+                  </div>
+                ) : (
+                  filteredTemplates.map((t) => {
+                    const isSelected = selectedTemplateKey === t.templateKey;
+                    return (
+                      <div
+                        key={t.templateKey}
+                        onClick={() => {
+                          if (selectedTemplateKey !== t.templateKey) {
+                            setSelectedTemplateKey(t.templateKey);
+                          }
+                        }}
+                        className={`p-3 rounded-xl border transition-all cursor-pointer text-left relative ${
+                          isSelected
+                            ? "bg-blue-50/80 dark:bg-blue-950/40 border-blue-500 dark:border-blue-500/80 shadow-xs ring-1 ring-blue-500/30"
+                            : "bg-white dark:bg-neutral-800/80 border-neutral-200 dark:border-neutral-700/80 hover:border-neutral-300 dark:hover:border-neutral-600"
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="flex items-center gap-2 min-w-0">
+                            <div
+                              className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
+                                isSelected
+                                  ? "bg-blue-600 text-white"
+                                  : "bg-neutral-100 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300"
+                              }`}
+                            >
+                              <FileText size={15} />
+                            </div>
+                            <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate">
+                              {t.displayName}
+                            </span>
+                          </div>
+
+                          <div className="flex items-center gap-1 shrink-0">
+                            {t.isRecommended && (
+                              <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
+                                추천
+                              </span>
+                            )}
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-neutral-100 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400">
+                              v{t.version}
+                            </span>
+                          </div>
+                        </div>
+
+                        {t.descriptionKo && (
+                          <p className="text-[11px] text-neutral-500 dark:text-neutral-400 line-clamp-2 mt-1.5 leading-relaxed">
+                            {t.descriptionKo}
+                          </p>
+                        )}
+
+                        <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-neutral-100 dark:border-neutral-700/60 text-[10px] text-neutral-400">
+                          <span>분류: {t.category || "일반"}</span>
+                          {isSelected && (
+                            <span className="flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400">
+                              <CheckCircle2 size={12} />
+                              작성 및 미리보기 중
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
                 )}
               </div>
 
-              {/* Category Filter Pills */}
-              <div className="flex items-center gap-1.5 overflow-x-auto pb-0.5 no-scrollbar text-xs">
-                {[
-                  { id: "all", label: "전체" },
-                  { id: "recommended", label: "⭐ 추천 서식" },
-                  { id: "출입국/비자", label: "출입국/비자" },
-                  { id: "위임/대행", label: "위임/대행" },
-                  { id: "계약/기타", label: "계약/기타" }
-                ].map((tab) => (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setSelectedCategory(tab.id)}
-                    className={`px-2.5 py-1 rounded-full whitespace-nowrap transition-colors font-medium ${
-                      selectedCategory === tab.id
-                        ? "bg-blue-600 text-white shadow-xs"
-                        : "bg-white dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100"
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                ))}
+              {/* Bottom Recommendation Tip */}
+              <div className="p-3 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-100/50 dark:bg-neutral-900/60 text-[11px] text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
+                <ShieldCheck size={14} className="text-blue-600 shrink-0" />
+                <span>관리자 설정에서 검증 및 활성화된 최신 버전을 기준으로 자동 입력됩니다.</span>
               </div>
             </div>
-
-            {/* Template List */}
-            <div className="flex-1 overflow-y-auto p-2.5 space-y-2">
-              {filteredTemplates.length === 0 ? (
-                <div className="py-12 text-center text-xs text-neutral-400 dark:text-neutral-500">
-                  <FileText size={28} className="mx-auto mb-2 opacity-40" />
-                  검색 조건에 일치하는 서식이 없습니다.
-                </div>
-              ) : (
-                filteredTemplates.map((t) => {
-                  const isSelected = selectedTemplateKey === t.templateKey;
-                  return (
-                    <div
-                      key={t.templateKey}
-                      onClick={() => {
-                        if (selectedTemplateKey !== t.templateKey) {
-                          setSelectedTemplateKey(t.templateKey);
-                        }
-                      }}
-                      className={`p-3 rounded-xl border transition-all cursor-pointer text-left relative ${
-                        isSelected
-                          ? "bg-blue-50/80 dark:bg-blue-950/40 border-blue-500 dark:border-blue-500/80 shadow-xs ring-1 ring-blue-500/30"
-                          : "bg-white dark:bg-neutral-800/80 border-neutral-200 dark:border-neutral-700/80 hover:border-neutral-300 dark:hover:border-neutral-600"
-                      }`}
-                    >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2 min-w-0">
-                          <div
-                            className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 ${
-                              isSelected
-                                ? "bg-blue-600 text-white"
-                                : "bg-neutral-100 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300"
-                            }`}
-                          >
-                            <FileText size={15} />
-                          </div>
-                          <span className="text-xs font-bold text-neutral-900 dark:text-neutral-100 truncate">
-                            {t.displayName}
-                          </span>
-                        </div>
-
-                        <div className="flex items-center gap-1 shrink-0">
-                          {t.isRecommended && (
-                            <span className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800">
-                              추천
-                            </span>
-                          )}
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-medium bg-neutral-100 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400">
-                            v{t.version}
-                          </span>
-                        </div>
-                      </div>
-
-                      {t.descriptionKo && (
-                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 line-clamp-2 mt-1.5 leading-relaxed">
-                          {t.descriptionKo}
-                        </p>
-                      )}
-
-                      <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-neutral-100 dark:border-neutral-700/60 text-[10px] text-neutral-400">
-                        <span>분류: {t.category || "일반"}</span>
-                        {isSelected && (
-                          <span className="flex items-center gap-1 font-semibold text-blue-600 dark:text-blue-400">
-                            <CheckCircle2 size={12} />
-                            작성 및 미리보기 중
-                          </span>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })
-              )}
-            </div>
-
-            {/* Bottom Recommendation Tip */}
-            <div className="p-3 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-100/50 dark:bg-neutral-900/60 text-[11px] text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
-              <ShieldCheck size={14} className="text-blue-600 shrink-0" />
-              <span>관리자 설정에서 검증 및 활성화된 최신 버전을 기준으로 자동 입력됩니다.</span>
-            </div>
-          </div>
+          )}
 
           {/* Right Column: PDF Preview Stage & Action Toolbar */}
           <div
@@ -1040,35 +1296,67 @@ export default function JobSeekerPdfAutoFillModal({
               )}
 
               {/* 2. Error State (STRICT: Report error clearly without falling back to unrelated templates) */}
-              {generationError && (
+              {(generationError || errorInfo) && (
                 <div className="max-w-md my-auto p-6 bg-white dark:bg-neutral-900 rounded-2xl shadow-xl border border-red-200 dark:border-red-900/60 text-center animate-in fade-in zoom-in-95 duration-200">
                   <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto mb-3.5">
                     <AlertTriangle size={24} />
                   </div>
-                  <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100 mb-1">
-                    서식 원본 또는 매핑 로딩 실패
+                  <h3 className="text-sm font-bold text-neutral-900 dark:text-neutral-100 mb-2">
+                    {errorInfo?.title || "서식 로딩 실패"}
                   </h3>
-                  <p className="text-xs text-red-600 dark:text-red-400 mb-3 bg-red-50 dark:bg-red-950/30 p-2.5 rounded-lg text-left leading-relaxed">
-                    {generationError}
-                  </p>
-                  <p className="text-[11px] text-neutral-500 dark:text-neutral-400 mb-4 leading-relaxed">
-                    관리자 설정의 [서식 관리]에서 해당 서식의 원본 PDF 파일 및 좌표 매핑 활성화 상태를 확인해 주세요.
-                  </p>
-                  <div className="flex items-center justify-center gap-2">
+                  <div className="text-xs text-neutral-700 dark:text-neutral-300 mb-5 bg-neutral-50 dark:bg-neutral-850 p-3.5 rounded-xl border border-neutral-200 dark:border-neutral-800 text-center whitespace-pre-line leading-relaxed font-medium">
+                    {errorInfo?.message || generationError}
+                  </div>
+                  <div className="flex items-center justify-center gap-2 flex-wrap">
+                    {/* [다시 시도] */}
+                    {errorInfo?.type !== "NO_TEMPLATE_ID" && (
+                      <button
+                        type="button"
+                        onClick={() => triggerPdfGeneration(selectedTemplateKey, currentSeeker)}
+                        className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors shadow-sm flex items-center gap-1.5"
+                      >
+                        <RotateCw size={13} />
+                        다시 시도
+                      </button>
+                    )}
+
+                    {/* [좌표 매핑 설정] - 활성 좌표 매핑이 없을 경우 즉시 에디터 실행 */}
+                    {errorInfo?.type === "NO_ACTIVE_MAPPING" && (
+                      <button
+                        type="button"
+                        onClick={handleOpenCoordinateEditor}
+                        className="px-4 py-2 text-xs font-semibold text-white bg-amber-600 hover:bg-amber-700 rounded-xl transition-colors shadow-sm flex items-center gap-1.5"
+                      >
+                        <Sliders size={13} />
+                        좌표 매핑 설정
+                      </button>
+                    )}
+
+                    {/* [기본 통합신청서로 보기] - 수동 모드에서만 선택적으로 표시 (자동 모드에서는 절대 표시하지 않음) */}
+                    {!isAutoMode && selectedTemplateKey !== "integrated_application" && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedTemplateKey("integrated_application")}
+                        className="px-3.5 py-2 text-xs font-semibold text-neutral-700 dark:text-neutral-200 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 rounded-xl transition-colors"
+                      >
+                        기본 통합신청서로 보기
+                      </button>
+                    )}
+
+                    {/* [닫기] */}
                     <button
                       type="button"
-                      onClick={() => triggerPdfGeneration(selectedTemplateKey, currentSeeker)}
-                      className="px-4 py-2 text-xs font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-colors shadow-sm flex items-center gap-1.5"
+                      onClick={onClose}
+                      className="px-4 py-2 text-xs font-semibold text-neutral-700 dark:text-neutral-300 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 rounded-xl transition-colors"
                     >
-                      <RotateCw size={13} />
-                      다시 시도
+                      닫기
                     </button>
                   </div>
                 </div>
               )}
 
               {/* 3. Canvas for crisp PDF Page Rendering */}
-              {!generationError && (
+              {!generationError && !errorInfo && (
                 <div className="bg-white shadow-2xl rounded-lg overflow-hidden border border-neutral-300 dark:border-neutral-700 max-w-full">
                   <canvas ref={canvasRef} className="block mx-auto max-w-full h-auto" />
                 </div>
@@ -1095,6 +1383,17 @@ export default function JobSeekerPdfAutoFillModal({
           </div>
         </div>
       </div>
+
+      {/* 좌표 매핑 에디터 모달 (오류 화면의 [좌표 매핑 설정] 클릭 시 즉시 실행) */}
+      {isCoordinateEditorOpen && coordinateEditorEntry && (
+        <React.Suspense fallback={null}>
+          <PdfCoordinateEditorModal
+            isOpen={isCoordinateEditorOpen}
+            onClose={handleCloseCoordinateEditor}
+            entry={coordinateEditorEntry}
+          />
+        </React.Suspense>
+      )}
     </div>
   );
 }

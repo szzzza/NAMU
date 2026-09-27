@@ -11,6 +11,7 @@ export interface FinancialTransaction {
   taskContent?: string; // 업무 내용
   customerId?: string; // 고객 연동 ID
   customerName?: string; // 고객/거래처명
+  customerNameKor?: string; // 고객 한글명
   
   // 상세 정보
   paymentMethod: 'cash' | 'bank_transfer' | 'card' | 'other'; // 결제수단 (현금, 계좌이체, 카드, 기타)
@@ -58,6 +59,7 @@ export interface FinancialReceivable {
   id: string;
   customerId?: string;
   customerName?: string;
+  customerNameKor?: string;
   taskId?: string;
   jobSeekerId?: string;
   managementNo?: string;
@@ -78,4 +80,6 @@ export interface FinancialReceivable {
   isDeleted?: boolean;
   isActive?: boolean;
 }
+
+export type FinanceTab = 'income' | 'expense' | 'receivables' | 'settlement';
 

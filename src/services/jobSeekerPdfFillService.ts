@@ -3,7 +3,7 @@ import fontkit from "@pdf-lib/fontkit";
 import { embedKoreanFont } from "../utils/pdfFontLoader";
 import { doc, getDoc, updateDoc } from "firebase/firestore";
 import { db, auth } from "../firebase";
-import { resolveProductionPdfMapping } from "./pdfTemplateMappingService";
+import { resolveProductionPdfMapping, findTemplateDocument } from "./pdfTemplateMappingService";
 import { resolveProductionPdfSource } from "./productionPdfTemplateService";
 import { renderPdfMappings, RenderPdfStats } from "../utils/renderPdfMappings";
 import { pdfTemplateRegistry, getPdfTemplateRegistryEntry } from "../config/pdfTemplateRegistry";
@@ -163,8 +163,8 @@ export function buildJobSeekerPdfFieldValues(
   const values: Record<string, any> = {};
 
   // 1. Personal & Name
-  const rawEngName = (s.name || s.englishName || c.name || "").trim();
-  const rawKorName = (s.nameKor || s.koreanName || c.nameKor || "").trim();
+  const rawEngName = (s.englishName || s.fullName || s.name || c.englishName || c.name || "").trim();
+  const rawKorName = (s.nameKor || s.koreanName || c.nameKor || c.koreanName || "").trim();
   const foreignerName = rawKorName || rawEngName || "";
   const delegatorName = rawKorName || rawEngName || "";
 
@@ -182,7 +182,10 @@ export function buildJobSeekerPdfFieldValues(
   }
 
   values["name"] = rawEngName || rawKorName;
+  values["fullName"] = rawEngName || rawKorName;
+  values["englishName"] = rawEngName;
   values["nameKor"] = rawKorName;
+  values["koreanName"] = rawKorName;
   values["foreignerName"] = foreignerName;
   values["delegatorName"] = delegatorName;
   values["std_delegatorName"] = delegatorName;
@@ -217,8 +220,13 @@ export function buildJobSeekerPdfFieldValues(
   values["alienRegNo"] = regFormatted;
   values["foreignerAlienRegNo"] = regFormatted;
   values["imm_alienRegNumber"] = regFormatted;
+  values["rrn"] = regFormatted;
+  values["arcNumber"] = regFormatted;
+  values["arc"] = regFormatted;
   values["alienRegNo_1"] = regFront;
   values["alienRegNo_2"] = regBack;
+  values["rrn_1"] = regFront;
+  values["rrn_2"] = regBack;
 
   // 3. Birth Date
   const rawBirth = s.birthDate || c.birthDate || (regFront ? `19${regFront.substring(0, 2)}-${regFront.substring(2, 4)}-${regFront.substring(4, 6)}` : "");
@@ -264,13 +272,17 @@ export function buildJobSeekerPdfFieldValues(
   values["gender_female"] = isFemale;
 
   // 6. Contact & Email
-  const contact = (s.contact || s.phone || s.cellPhone || c.contact || "").trim();
+  const contact = (s.contact || s.phone || s.cellPhone || s.mobile || s.phoneNumber || c.contact || "").trim();
   values["contact"] = contact;
   values["phone"] = contact;
+  values["mobile"] = contact;
+  values["phoneNumber"] = contact;
+  values["cellPhone"] = contact;
   values["foreignerPhone"] = contact;
   values["delegatorPhone"] = contact;
   values["std_delegatorPhone"] = contact;
   values["imm_delegatorPhone"] = contact;
+  values["emergencyContact"] = s.emergencyContact || s.emergencyPhone || "";
   values["email"] = (s.email || c.email || "").trim();
 
   // 7. Address
@@ -435,8 +447,12 @@ export function buildJobSeekerPdfFieldValues(
   // 15. Job Seeker Checklist & Registration specific computed values
   values["fillDate"] = s.fillDate || values["appDate"] || "";
   values["managementNo"] = s.managementNo || s.taskNumber || t.taskNumber || "";
-  values["height"] = s.height ? `${s.height}` : "";
-  values["weight"] = s.weight ? `${s.weight}` : "";
+  const bodyH = s.bodyHeight || s.height || "";
+  const bodyW = s.bodyWeight || s.weight || "";
+  values["height"] = bodyH ? `${bodyH}` : "";
+  values["bodyHeight"] = bodyH ? `${bodyH}` : "";
+  values["weight"] = bodyW ? `${bodyW}` : "";
+  values["bodyWeight"] = bodyW ? `${bodyW}` : "";
   values["desiredVisaType"] = s.desiredVisaType || "";
 
   // Marital Status
@@ -567,7 +583,15 @@ export async function generateJobSeekerFilledPdf(
   }
 
   const registryEntry = getPdfTemplateRegistryEntry(templateKey);
-  const templateTitle = registryEntry?.titleKo || templateKey;
+  let templateTitle = registryEntry?.titleKo || "";
+  if (!templateTitle) {
+    try {
+      const docInfo = await findTemplateDocument(templateKey);
+      templateTitle = docInfo?.data?.name || templateKey;
+    } catch {
+      templateTitle = templateKey;
+    }
+  }
 
   // 1. Resolve Active Production PDF Mapping
   const resolvedMapping = await resolveProductionPdfMapping(templateKey);

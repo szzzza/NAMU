@@ -31,8 +31,6 @@ import { motion, AnimatePresence } from 'motion/react';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import { ko } from 'date-fns/locale';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-
-registerLocale('ko', ko);
 import { SNSPost, UserProfile, SNSChannel, SNSPostStatus } from '../types';
 import { formatDate, parseDate, cn } from '../lib/utils';
 import ConfirmModal from './ConfirmModal';
@@ -49,6 +47,8 @@ import {
   addMonths, 
   subMonths 
 } from 'date-fns';
+
+registerLocale('ko', ko);
 
 interface SNSCalendarProps {
   profile: UserProfile;

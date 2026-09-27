@@ -5,6 +5,8 @@ import { createPortal } from "react-dom";
 import { processAlienCardOcr, processAlienCardBackOcr } from "../../services/ocr/alienCardOcrService";
 import { correctResidenceCardPerspective, normalizeResidenceCardDimensions, applyManualPerspectiveCorrection } from "../../services/ocr/residenceCardPerspectiveCorrection";
 import * as pdfjsLib from "pdfjs-dist";
+// @ts-ignore
+import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { OcrSession } from "../../services/ocr/ocrWorkerService";
 import { cropResidenceCardFields } from "../../services/ocr/residenceCardFieldCropper";
 import { loadOpenCv } from "../../services/ocr/opencvLoader";
@@ -105,8 +107,6 @@ function extractAddressFromRow(row: string): string {
 
 
 // Set PDFJS worker matching the installed major version for stability
-// @ts-ignore
-import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
 export type ArcStatus = 

@@ -1156,8 +1156,22 @@ export async function syncTaskToJobSeeker(taskData: {
       // Strict check: make sure connection keys are preserved
       if (!seekerUpdates.customerId && taskData.customerId) seekerUpdates.customerId = taskData.customerId;
       if (!seekerUpdates.managementNo && taskData.managementNo) seekerUpdates.managementNo = taskData.managementNo;
-      if (!seekerUpdates.taskId) seekerUpdates.taskId = taskId;
-      if (!seekerUpdates.taskSerialNumber && taskData.serialNumber) seekerUpdates.taskSerialNumber = taskData.serialNumber;
+
+      const isCurrentLinkedTask = 
+        (existingSeekerData?.taskId && existingSeekerData.taskId === taskId) ||
+        (existingSeekerData?.taskSerialNumber && taskData.serialNumber && existingSeekerData.taskSerialNumber === taskData.serialNumber) ||
+        (taskData.jobSeekerId && taskData.jobSeekerId === seekerId) ||
+        (taskData.foreignJobSeekerId && taskData.foreignJobSeekerId === seekerId);
+      const hasNoLinkedTask = !existingSeekerData?.taskId && !existingSeekerData?.taskSerialNumber;
+
+      if (isCurrentLinkedTask || hasNoLinkedTask) {
+        if (!seekerUpdates.taskId) seekerUpdates.taskId = taskId;
+        if (!seekerUpdates.taskSerialNumber && taskData.serialNumber) seekerUpdates.taskSerialNumber = taskData.serialNumber;
+      } else {
+        // Keep existing link intact
+        if (existingSeekerData?.taskId) seekerUpdates.taskId = existingSeekerData.taskId;
+        if (existingSeekerData?.taskSerialNumber) seekerUpdates.taskSerialNumber = existingSeekerData.taskSerialNumber;
+      }
 
       // 3. Update foreign_job_seekers
       if (seekerDocSnap.exists()) {

@@ -25,7 +25,8 @@ import {
   Loader2,
   Film,
   File,
-  AlertCircle
+  AlertCircle,
+  Search,
 } from 'lucide-react';
 import DatePicker from 'react-datepicker';
 import { format } from 'date-fns';
@@ -37,7 +38,7 @@ import { useData } from '../contexts/DataContext';
 import { useDriveSyncState } from '../services/driveAutoSyncService';
 import { checkDriveStatus } from '../services/googleApiService';
 import { auth, db } from '../firebase';
-import { doc, getDoc } from 'firebase/firestore';
+import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { TaskSchedule, Customer } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 import {
@@ -249,6 +250,101 @@ export default function ForeignJobSeekerFormFields({
   const [matchedCustomerInfo, setMatchedCustomerInfo] = useState<Customer | null>(null);
   const [isNewCustomerSelected, setIsNewCustomerSelected] = useState<boolean>(false);
   const prevInputRef = React.useRef({ name: formData.name, nameKor: formData.nameKor, contact: formData.contact });
+
+  // Task linking modal state
+  const [isTaskLinkModalOpen, setIsTaskLinkModalOpen] = useState(false);
+  const [taskLinkSearch, setTaskLinkSearch] = useState('');
+  const [syncFeeWithSelectedTask, setSyncFeeWithSelectedTask] = useState(true);
+  const [isRelinkingTask, setIsRelinkingTask] = useState(false);
+  const [relinkSuccessMsg, setRelinkSuccessMsg] = useState<string | null>(null);
+
+  const handleSelectTaskToLink = async (targetTask: any) => {
+    setIsRelinkingTask(true);
+    try {
+      const updates: any = {
+        taskId: targetTask.id,
+        taskSerialNumber: targetTask.serialNumber || '',
+        taskContent: targetTask.taskContent || '',
+      };
+
+      if (syncFeeWithSelectedTask) {
+        updates.totalFee = targetTask.totalFee !== undefined ? targetTask.totalFee : 0;
+        updates.downPayment = targetTask.downPayment !== undefined ? targetTask.downPayment : 0;
+        updates.downPaymentDate = targetTask.downPaymentDate || '';
+        updates.isDownPaymentPaid = !!targetTask.downPaymentDate;
+        updates.balance = targetTask.balance !== undefined ? targetTask.balance : 0;
+        updates.balanceDate = targetTask.balanceDate || '';
+        updates.isBalancePaid = !!targetTask.balanceDate;
+        updates.itemizedFees = targetTask.itemizedFees || [];
+      }
+
+      setFormData(prev => ({
+        ...prev,
+        ...updates,
+      }));
+
+      // If this seeker is an existing document in Firestore, persist immediately
+      const seekerDocId = (formData as any).id;
+      if (seekerDocId) {
+        await updateDoc(doc(db, 'foreign_job_seekers', seekerDocId), updates);
+        try {
+          await updateDoc(doc(db, 'tasks', targetTask.id), {
+            foreignJobSeekerId: seekerDocId,
+            jobSeekerId: seekerDocId,
+            ...(formData.managementNo ? { managementNo: formData.managementNo } : {}),
+          });
+        } catch (tErr) {
+          console.warn('Failed to update task backlink:', tErr);
+        }
+      }
+
+      setRelinkSuccessMsg(`연동 업무가 [${targetTask.serialNumber}] (${targetTask.taskContent || ''})로 변경되었습니다.`);
+      setTimeout(() => {
+        setRelinkSuccessMsg(null);
+        setIsTaskLinkModalOpen(false);
+      }, 1000);
+    } catch (err) {
+      console.error('Failed to relink task:', err);
+      alert('업무 연동 변경 중 오류가 발생했습니다.');
+    } finally {
+      setIsRelinkingTask(false);
+    }
+  };
+
+  const candidateTasks = React.useMemo(() => {
+    const all = (tasks || []).filter((t: any) => !t.isDeleted);
+    const search = taskLinkSearch.trim().toLowerCase();
+
+    if (search) {
+      return all.filter((t: any) => 
+        (t.serialNumber && t.serialNumber.toLowerCase().includes(search)) ||
+        (t.taskContent && t.taskContent.toLowerCase().includes(search)) ||
+        (t.customerName && t.customerName.toLowerCase().includes(search)) ||
+        (t.managementNo && t.managementNo.toLowerCase().includes(search))
+      );
+    }
+
+    // Default: Tasks belonging to this customer, or with matching name/registrationNumber
+    const customerId = formData.customerId;
+    const name = formData.name?.trim().toLowerCase();
+    const regNo = formData.registrationNumber?.replace(/-/g, '');
+
+    const customerTasks = all.filter((t: any) => {
+      if (customerId && t.customerId === customerId) return true;
+      if (name && t.customerName && t.customerName.trim().toLowerCase() === name) return true;
+      if (regNo && t.registrationNumber && t.registrationNumber.replace(/-/g, '') === regNo) return true;
+      if (formData.managementNo && t.managementNo === formData.managementNo) return true;
+      if ((formData as any).id && (t.foreignJobSeekerId === (formData as any).id || t.jobSeekerId === (formData as any).id)) return true;
+      return false;
+    });
+
+    // Sort: most recent serial first
+    return customerTasks.sort((a: any, b: any) => {
+      const aSerial = a.serialNumber || '';
+      const bSerial = b.serialNumber || '';
+      return bSerial.localeCompare(aSerial);
+    });
+  }, [tasks, taskLinkSearch, formData.customerId, formData.name, formData.registrationNumber, formData.managementNo, (formData as any).id]);
 
   // Initial sync with existing customer if formData.customerId is already set
   useEffect(() => {
@@ -2676,24 +2772,56 @@ export default function ForeignJobSeekerFormFields({
       {!isEmbedded && (() => {
         const linkedTask = (tasks || []).find((t: any) => 
           ((formData as any).taskId && t.id === (formData as any).taskId) ||
+          ((formData as any).taskSerialNumber && t.serialNumber === (formData as any).taskSerialNumber)
+        ) || (tasks || []).find((t: any) => 
           (formData.managementNo && t.managementNo === formData.managementNo) ||
           ((formData as any).id && (t.foreignJobSeekerId === (formData as any).id || t.jobSeekerId === (formData as any).id)) ||
           (formData.customerId && t.customerId === formData.customerId) ||
           (formData.name && t.customerName && t.customerName.trim() === formData.name.trim())
         );
-        const serial = linkedTask?.serialNumber || (formData as any).taskSerialNumber;
+        const serial = (formData as any).taskSerialNumber || linkedTask?.serialNumber;
 
         return (
           <section className="space-y-4 pt-4 border-t border-neutral-100 dark:border-neutral-800">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
-              <div className="flex items-center gap-3">
+              <div className="flex items-center gap-3 flex-wrap">
                 <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
                   <Coins className="text-blue-500" size={20} /> 수임료 정보
                 </h4>
-                {serial && (
-                  <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 flex items-center gap-1.5">
-                    <Link size={13} /> 연동 업무: {serial} {linkedTask?.taskContent ? `(${linkedTask.taskContent})` : ''}
-                  </span>
+                {serial ? (
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 flex items-center gap-1.5">
+                      <Link size={13} /> 연동 업무: {serial} {linkedTask?.taskContent ? `(${linkedTask.taskContent})` : ''}
+                    </span>
+                    {!isReadOnly && !isViewMode && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setTaskLinkSearch('');
+                          setIsTaskLinkModalOpen(true);
+                        }}
+                        className="text-xs font-bold text-blue-700 dark:text-blue-300 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/40 dark:hover:bg-blue-900/60 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-700 flex items-center gap-1 transition-all cursor-pointer shadow-xs"
+                        title="연동할 업무 카드를 변경합니다"
+                      >
+                        <RefreshCw size={11} className="text-blue-600 dark:text-blue-400" />
+                        <span>연동 업무 변경</span>
+                      </button>
+                    )}
+                  </div>
+                ) : (
+                  !isReadOnly && !isViewMode && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setTaskLinkSearch('');
+                        setIsTaskLinkModalOpen(true);
+                      }}
+                      className="text-xs font-semibold text-neutral-600 dark:text-neutral-400 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 px-2.5 py-1 rounded-lg border border-neutral-300 dark:border-neutral-600 flex items-center gap-1 transition-all cursor-pointer shadow-xs"
+                    >
+                      <Link size={12} className="text-blue-500" />
+                      <span>업무 연동하기</span>
+                    </button>
+                  )
                 )}
               </div>
               <div className="flex items-center gap-2">
@@ -3182,6 +3310,225 @@ export default function ForeignJobSeekerFormFields({
             )}
           </div>
         </section>
+      )}
+
+      {/* 연동 업무 변경 모달 */}
+      {isTaskLinkModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs animate-in fade-in duration-200">
+          <div className="bg-white dark:bg-neutral-900 rounded-2xl max-w-2xl w-full max-h-[85vh] shadow-2xl border border-neutral-200 dark:border-neutral-700 flex flex-col overflow-hidden">
+            {/* Modal Header */}
+            <div className="p-4 sm:p-5 border-b border-neutral-200 dark:border-neutral-700 flex items-center justify-between bg-neutral-50/50 dark:bg-neutral-800/50">
+              <div className="flex items-center gap-2.5">
+                <div className="p-2 bg-blue-100 dark:bg-blue-900/40 rounded-xl text-blue-600 dark:text-blue-400">
+                  <Link size={18} />
+                </div>
+                <div>
+                  <h3 className="text-base font-bold text-neutral-900 dark:text-white">
+                    구직 외국인 연동 업무 변경
+                  </h3>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    이 구직 외국인 카드와 수임료 및 진행상황을 동기화할 출입국 업무 카드를 선택합니다.
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsTaskLinkModalOpen(false)}
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div className="p-4 sm:p-5 space-y-4 overflow-y-auto flex-1">
+              {relinkSuccessMsg && (
+                <div className="p-3 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-xl text-xs font-bold text-emerald-700 dark:text-emerald-300 flex items-center gap-2">
+                  <CheckCircle2 size={16} className="text-emerald-500 shrink-0" />
+                  <span>{relinkSuccessMsg}</span>
+                </div>
+              )}
+
+              {/* 현재 연동 상태 */}
+              <div className="px-3.5 py-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50 flex items-center justify-between gap-2.5 text-xs">
+                <div className="flex items-center gap-2 min-w-0">
+                  <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0" />
+                  <span className="text-[11px] font-semibold text-blue-800 dark:text-blue-300 shrink-0">
+                    현재 연동:
+                  </span>
+                  {((formData as any).taskSerialNumber || (formData as any).taskId) ? (
+                    <div className="flex items-center gap-1.5 truncate">
+                      <span className="font-mono font-bold text-blue-600 dark:text-blue-400 shrink-0">
+                        [{(formData as any).taskSerialNumber || (formData as any).taskId}]
+                      </span>
+                      <span className="font-medium text-neutral-800 dark:text-neutral-200 truncate">
+                        {(formData as any).taskContent || '(업무 내용)'}
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="text-neutral-400 italic">현재 연동된 업무가 없습니다.</span>
+                  )}
+                </div>
+                {formData.totalFee !== undefined && formData.totalFee > 0 && (
+                  <span className="text-[11px] font-medium text-neutral-600 dark:text-neutral-300 shrink-0 bg-white/80 dark:bg-neutral-800/80 px-2 py-0.5 rounded-md border border-blue-100/80 dark:border-blue-900/40">
+                    수임료 {Number(formData.totalFee).toLocaleString()}원
+                  </span>
+                )}
+              </div>
+
+              {/* 검색창 및 동기화 옵션 (컴팩트 인라인 배치) */}
+              <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+                <div className="relative flex-1">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+                  <input
+                    type="text"
+                    value={taskLinkSearch}
+                    onChange={(e) => setTaskLinkSearch(e.target.value)}
+                    placeholder="업무 일련번호(예: 2609170031), 업무명, 고객명으로 검색..."
+                    className="w-full pl-8.5 pr-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs outline-none focus:ring-2 focus:ring-blue-500 text-neutral-800 dark:text-white"
+                  />
+                </div>
+
+                {/* 컴팩트 체크박스 옵션 */}
+                <label
+                  className={cn(
+                    "flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs font-semibold cursor-pointer select-none transition-all shrink-0",
+                    syncFeeWithSelectedTask
+                      ? "bg-blue-50 dark:bg-blue-950/40 border-blue-200 dark:border-blue-800 text-blue-700 dark:text-blue-300 shadow-2xs"
+                      : "bg-neutral-50 dark:bg-neutral-800/70 border-neutral-200 dark:border-neutral-700 text-neutral-500 hover:bg-neutral-100 dark:hover:bg-neutral-750"
+                  )}
+                  title="체크 시 연동할 업무의 총 수임료, 계약금, 잔금을 구직 외국인 카드에 즉시 동기화합니다"
+                >
+                  <input
+                    type="checkbox"
+                    checked={syncFeeWithSelectedTask}
+                    onChange={(e) => setSyncFeeWithSelectedTask(e.target.checked)}
+                    className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 cursor-pointer accent-blue-600"
+                  />
+                  <span className="whitespace-nowrap">수임료 정보 동기화</span>
+                </label>
+              </div>
+
+              {/* 업무 목록 */}
+              <div className="space-y-2">
+                <div className="text-xs font-bold text-neutral-500 dark:text-neutral-400 flex items-center justify-between">
+                  <span>
+                    {taskLinkSearch.trim() ? '검색된 업무 목록' : '연동 가능한 업무 목록'}
+                  </span>
+                  <span className="text-[11px] font-normal text-neutral-400">
+                    원하는 업무의 [이 업무로 연동] 버튼을 클릭하세요
+                  </span>
+                </div>
+
+                <div className="space-y-2 max-h-[320px] overflow-y-auto pr-1">
+                  {candidateTasks.length === 0 ? (
+                    <div className="py-8 text-center text-xs text-neutral-400 border border-dashed border-neutral-200 dark:border-neutral-800 rounded-xl">
+                      연동 가능한 업무가 없습니다. 상단 검색창에 일련번호(예: 2609170031)를 직접 입력해보세요.
+                    </div>
+                  ) : (
+                    candidateTasks.map((t: any) => {
+                      const isCurrent =
+                        ((formData as any).taskSerialNumber && t.serialNumber === (formData as any).taskSerialNumber) ||
+                        ((formData as any).taskId && t.id === (formData as any).taskId);
+
+                      const formattedDate = t.createdAt
+                        ? (typeof t.createdAt === 'string'
+                            ? t.createdAt.slice(0, 10)
+                            : t.createdAt?.toDate ? format(t.createdAt.toDate(), 'yyyy-MM-dd') : '')
+                        : '';
+
+                      return (
+                        <div
+                          key={t.id}
+                          className={cn(
+                            "p-3.5 rounded-xl border transition-all flex flex-col sm:flex-row sm:items-center justify-between gap-3",
+                            isCurrent
+                              ? "bg-blue-50/40 dark:bg-blue-950/20 border-blue-300 dark:border-blue-800"
+                              : "bg-white dark:bg-neutral-800/70 border-neutral-200 dark:border-neutral-700 hover:border-blue-300 dark:hover:border-blue-700"
+                          )}
+                        >
+                          <div className="space-y-1.5 flex-1 min-w-0">
+                            <div className="flex items-center gap-2 flex-wrap">
+                              <span className="px-2 py-0.5 rounded-md font-mono font-bold text-xs bg-neutral-100 dark:bg-neutral-700 text-neutral-800 dark:text-neutral-200 border border-neutral-300 dark:border-neutral-600">
+                                {t.serialNumber || '번호 없음'}
+                              </span>
+                              <span className="text-xs font-bold text-neutral-900 dark:text-white truncate">
+                                {t.taskContent || '(업무 내용 없음)'}
+                              </span>
+                              {isCurrent && (
+                                <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                                  현재 연동 중
+                                </span>
+                              )}
+                            </div>
+
+                            <div className="flex items-center gap-3 text-xs text-neutral-500 dark:text-neutral-400 flex-wrap">
+                              <span>고객: <strong>{t.customerName || '-'}</strong></span>
+                              {t.totalFee !== undefined && (
+                                <span>총 수임료: <strong className="text-blue-600 dark:text-blue-400">{Number(t.totalFee).toLocaleString()}원</strong></span>
+                              )}
+                              {t.downPayment !== undefined && t.downPayment > 0 && (
+                                <span className="text-[11px]">계약금: {Number(t.downPayment).toLocaleString()}원</span>
+                              )}
+                              {t.balance !== undefined && t.balance > 0 && (
+                                <span className="text-[11px]">잔금: {Number(t.balance).toLocaleString()}원</span>
+                              )}
+                              {t.status && (
+                                <span className="text-[11px] px-1.5 py-0.5 bg-neutral-100 dark:bg-neutral-700 rounded text-neutral-600 dark:text-neutral-300">
+                                  {t.status}
+                                </span>
+                              )}
+                              {formattedDate && (
+                                <span className="text-[11px] text-neutral-400">등록일: {formattedDate}</span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="shrink-0 flex items-center">
+                            {isCurrent ? (
+                              <button
+                                type="button"
+                                disabled
+                                className="text-xs font-semibold text-neutral-400 bg-neutral-100 dark:bg-neutral-800 px-3 py-1.5 rounded-lg border border-neutral-200 dark:border-neutral-700 cursor-not-allowed"
+                              >
+                                연동 중
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled={isRelinkingTask}
+                                onClick={() => handleSelectTaskToLink(t)}
+                                className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 px-3.5 py-1.5 rounded-lg transition-all shadow-xs cursor-pointer flex items-center gap-1 disabled:opacity-50"
+                              >
+                                {isRelinkingTask ? (
+                                  <Loader2 size={13} className="animate-spin" />
+                                ) : (
+                                  <CheckCircle2 size={13} />
+                                )}
+                                <span>이 업무로 연동</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-3.5 sm:p-4 border-t border-neutral-200 dark:border-neutral-700 bg-neutral-50/50 dark:bg-neutral-800/50 flex items-center justify-end">
+              <button
+                type="button"
+                onClick={() => setIsTaskLinkModalOpen(false)}
+                className="px-4 py-2 text-xs font-bold text-neutral-700 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-xl transition-all cursor-pointer"
+              >
+                닫기
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
     </fieldset>

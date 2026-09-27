@@ -31,6 +31,22 @@ import {
   Zap,
   Hand
 } from "lucide-react";
+import { motion, AnimatePresence } from "motion/react";
+import { doc, getDoc } from "firebase/firestore";
+import { db } from "../../firebase";
+import { cn } from "../../lib/utils";
+import { Customer, JobSearchInfo } from "../../types";
+import { 
+  TASK_FORM_FIELDS, 
+  DEFAULT_CHECKLIST_REGIONS, 
+  TaskFormFieldDefinition, 
+  OcrRegionNormalized 
+} from "./WorkChecklistOcrSettings";
+import { cropRegionToCanvas, testSingleRegionRecognition, OcrTestFieldResult } from "../../utils/ocrRegionTester";
+import { mapChecklistOcrToJobSearchInfo, parseBilingualName } from "../../utils/checklistOcrMapper";
+import { prepareImageForOcr } from "../../utils/ocrImageResizer";
+import { useData } from "../../contexts/DataContext";
+import { normalizeVisaType } from "../../utils/visaNormalizer";
 
 export type OcrEngineMode =
   | "fast_vision"
@@ -81,22 +97,6 @@ export const OCR_ENGINES = [
     color: "bg-indigo-600 text-white shadow-indigo-500/20",
   },
 ];
-import { motion, AnimatePresence } from "motion/react";
-import { doc, getDoc } from "firebase/firestore";
-import { db } from "../../firebase";
-import { cn } from "../../lib/utils";
-import { Customer, JobSearchInfo } from "../../types";
-import { 
-  TASK_FORM_FIELDS, 
-  DEFAULT_CHECKLIST_REGIONS, 
-  TaskFormFieldDefinition, 
-  OcrRegionNormalized 
-} from "./WorkChecklistOcrSettings";
-import { cropRegionToCanvas, testSingleRegionRecognition, OcrTestFieldResult } from "../../utils/ocrRegionTester";
-import { mapChecklistOcrToJobSearchInfo, parseBilingualName } from "../../utils/checklistOcrMapper";
-import { prepareImageForOcr } from "../../utils/ocrImageResizer";
-import { useData } from "../../contexts/DataContext";
-import { normalizeVisaType } from "../../utils/visaNormalizer";
 
 export interface WorkChecklistUploadOcrModalProps {
   isOpen: boolean;

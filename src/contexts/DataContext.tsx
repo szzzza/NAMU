@@ -49,6 +49,8 @@ interface DataContextType {
   badgeDescriptions: Record<string, string>;
   loading: boolean;
   quotaExceeded: boolean;
+  reloadTemplates: () => Promise<void>;
+  setTemplates: React.Dispatch<React.SetStateAction<any[]>>;
   subscribeTasks: () => () => void;
   subscribeCustomers: () => () => void;
   subscribeJobSeekers: () => () => void;
@@ -196,138 +198,234 @@ export function DataProvider({ children }: { children: ReactNode }) {
     masterDataFetchedRef.current = currentUser.uid;
 
     const fetchMasterData = async () => {
-      // Users
-      try {
-        const snap = await getDocs(collection(db, 'users'));
-        const docs = snap.docs.map(doc => ({ ...doc.data(), uid: doc.id } as UserProfile));
-        docs.sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
-        setUsers(docs);
+      const fetchUsers = async () => {
         try {
-          localStorage.setItem('cached_users_list', JSON.stringify(docs));
-        } catch (e) {
-          // ignore localStorage error
-        }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, 'users');
-        const cached = localStorage.getItem('cached_users_list');
-        if (cached) {
+          const snap = await getDocs(collection(db, 'users'));
+          const docs = snap.docs.map(doc => ({ ...doc.data(), uid: doc.id } as UserProfile));
+          docs.sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
+          setUsers(docs);
           try {
-            setUsers(JSON.parse(cached));
-          } catch (e) {
-            // ignore parse error
+            localStorage.setItem('cached_users_list', JSON.stringify(docs));
+          } catch (e) {}
+        } catch (error) {
+          handleFirestoreError(error, OperationType.LIST, 'users');
+          const cached = localStorage.getItem('cached_users_list');
+          if (cached) {
+            try { setUsers(JSON.parse(cached)); } catch (e) {}
           }
         }
+      };
+
+      const fetchAnnouncements = async () => {
+        try {
+          const snap = await getDocs(collection(db, 'announcements'));
+          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Announcement));
+          docs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+          setAnnouncements(docs);
+          try {
+            localStorage.setItem('cached_announcements_list', JSON.stringify(docs));
+          } catch (e) {}
+        } catch (error) {
+          handleFirestoreError(error, OperationType.LIST, 'announcements');
+          const cached = localStorage.getItem('cached_announcements_list');
+          if (cached) {
+            try { setAnnouncements(JSON.parse(cached)); } catch (e) {}
+          }
+        }
+      };
+
+      const fetchVisaTypes = async () => {
+        try {
+          const snap = await getDocs(collection(db, 'visa_types'));
+          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as VisaType));
+          docs.sort((a, b) => {
+            const codeA = a.code || '';
+            const codeB = b.code || '';
+            const partsA = codeA.match(/([a-zA-Z]+|[0-9]+)/g) || [];
+            const partsB = codeB.match(/([a-zA-Z]+|[0-9]+)/g) || [];
+            for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
+              const pA = partsA[i] || '';
+              const pB = partsB[i] || '';
+              if (pA === pB) continue;
+              const isNumA = /^[0-9]+$/.test(pA);
+              const isNumB = /^[0-9]+$/.test(pB);
+              if (isNumA && isNumB) {
+                return parseInt(pA, 10) - parseInt(pB, 10);
+              }
+              return pA.localeCompare(pB);
+            }
+            return 0;
+          });
+          setVisaTypes(docs);
+          try { localStorage.setItem('cached_visa_types', JSON.stringify(docs)); } catch (e) {}
+        } catch (error) {
+          handleFirestoreError(error, OperationType.LIST, 'visa_types');
+          try {
+            const cached = localStorage.getItem('cached_visa_types');
+            if (cached) setVisaTypes(JSON.parse(cached));
+          } catch (e) {}
+        }
+      };
+
+      const fetchNationalities = async () => {
+        try {
+          const snap = await getDocs(collection(db, 'nationalities'));
+          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Nationality));
+          docs.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
+          setNationalities(docs);
+          try { localStorage.setItem('cached_nationalities', JSON.stringify(docs)); } catch (e) {}
+        } catch (error) {
+          handleFirestoreError(error, OperationType.LIST, 'nationalities');
+          try {
+            const cached = localStorage.getItem('cached_nationalities');
+            if (cached) setNationalities(JSON.parse(cached));
+          } catch (e) {}
+        }
+      };
+
+      const fetchVisaTaskContents = async () => {
+        try {
+          const snap = await getDocs(collection(db, 'visa_task_contents'));
+          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as VisaTaskContent));
+          docs.sort((a, b) => (a.order || 0) - (b.order || 0));
+          setVisaTaskContents(docs);
+          try { localStorage.setItem('cached_visa_task_contents', JSON.stringify(docs)); } catch (e) {}
+        } catch (error) {
+          handleFirestoreError(error, OperationType.LIST, 'visa_task_contents');
+          try {
+            const cached = localStorage.getItem('cached_visa_task_contents');
+            if (cached) setVisaTaskContents(JSON.parse(cached));
+          } catch (e) {}
+        }
+      };
+
+      const fetchTaskChecklists = async () => {
+        try {
+          const snap = await getDocs(collection(db, 'task_checklists'));
+          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as TaskChecklist));
+          docs.sort((a, b) => {
+            const dateA = a.createdAt || '';
+            const dateB = b.createdAt || '';
+            return dateB.localeCompare(dateA);
+          });
+          setTaskChecklists(docs);
+          try { localStorage.setItem('cached_task_checklists', JSON.stringify(docs)); } catch (e) {}
+        } catch (error) {
+          handleFirestoreError(error, OperationType.LIST, 'task_checklists');
+          try {
+            const cached = localStorage.getItem('cached_task_checklists');
+            if (cached) setTaskChecklists(JSON.parse(cached));
+          } catch (e) {}
+        }
+      };
+
+      const fetchTemplates = async () => {
+        try {
+          const snap = await getDocs(collection(db, 'document_templates'));
+          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+          docs.sort((a: any, b: any) => {
+            if (a.order !== b.order) {
+              return (a.order || 0) - (b.order || 0);
+            }
+            const dateA = a.createdAt || '';
+            const dateB = b.createdAt || '';
+            return dateB.localeCompare(dateA);
+          });
+          setTemplates(docs);
+          try { localStorage.setItem('cached_document_templates', JSON.stringify(docs)); } catch (e) {}
+        } catch (error) {
+          handleFirestoreError(error, OperationType.LIST, 'document_templates');
+          try {
+            const cached = localStorage.getItem('cached_document_templates');
+            if (cached) setTemplates(JSON.parse(cached));
+          } catch (e) {}
+        }
+      };
+
+      const fetchChecklistOrders = async () => {
+        try {
+          const snap = await getDoc(doc(db, 'settings', 'checklistOrders'));
+          if (snap.exists()) {
+            const data = snap.data();
+            setCategoryTaskOrder(data.categoryTaskOrder || {});
+            setTaskChecklistOrder(data.taskChecklistOrder || {});
+            try { localStorage.setItem('cached_checklist_orders', JSON.stringify(data)); } catch (e) {}
+          }
+        } catch (error) {
+          handleFirestoreError(error, OperationType.GET, 'settings/checklistOrders');
+          try {
+            const cached = localStorage.getItem('cached_checklist_orders');
+            if (cached) {
+              const data = JSON.parse(cached);
+              setCategoryTaskOrder(data.categoryTaskOrder || {});
+              setTaskChecklistOrder(data.taskChecklistOrder || {});
+            }
+          } catch (e) {}
+        }
+      };
+
+      const fetchBadgeDescriptions = async () => {
+        try {
+          const snap = await getDoc(doc(db, 'settings', 'badgeDescriptions'));
+          if (snap.exists()) {
+            const data = snap.data() as Record<string, string>;
+            setBadgeDescriptions(data);
+            try { localStorage.setItem('cached_badge_descriptions', JSON.stringify(data)); } catch (e) {}
+          }
+        } catch (error) {
+          handleFirestoreError(error, OperationType.GET, 'settings/badgeDescriptions');
+          try {
+            const cached = localStorage.getItem('cached_badge_descriptions');
+            if (cached) setBadgeDescriptions(JSON.parse(cached));
+          } catch (e) {}
+        }
+      };
+
+      try {
+        await Promise.allSettled([
+          fetchUsers(),
+          fetchAnnouncements(),
+          fetchVisaTypes(),
+          fetchNationalities(),
+          fetchVisaTaskContents(),
+          fetchTaskChecklists(),
+          fetchTemplates(),
+          fetchChecklistOrders(),
+          fetchBadgeDescriptions(),
+        ]);
       } finally {
         setLoading(false);
       }
+    };
 
-      // Announcements
-      try {
-        const snap = await getDocs(collection(db, 'announcements'));
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Announcement));
-        docs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-        setAnnouncements(docs);
-        try {
-          localStorage.setItem('cached_announcements_list', JSON.stringify(docs));
-        } catch (e) {
-          // ignore localStorage error
+    fetchMasterData();
+  }, [currentUser]);
+
+  const reloadTemplates = useCallback(async () => {
+    try {
+      const snap = await getDocs(collection(db, 'document_templates'));
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+      docs.sort((a: any, b: any) => {
+        if (a.order !== b.order) {
+          return (a.order || 0) - (b.order || 0);
         }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, 'announcements');
-        const cached = localStorage.getItem('cached_announcements_list');
-        if (cached) {
-          try {
-            setAnnouncements(JSON.parse(cached));
-          } catch (e) {
-            // ignore parse error
-          }
-        }
-      }
+        const dateA = a.createdAt || '';
+        const dateB = b.createdAt || '';
+        return dateB.localeCompare(dateA);
+      });
+      setTemplates(docs);
+      try { localStorage.setItem('cached_document_templates', JSON.stringify(docs)); } catch (e) {}
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'document_templates');
+    }
+  }, []);
 
-      // Visa Types
-      try {
-        const snap = await getDocs(collection(db, 'visa_types'));
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as VisaType));
-        docs.sort((a, b) => {
-          const codeA = a.code || '';
-          const codeB = b.code || '';
-          const partsA = codeA.match(/([a-zA-Z]+|[0-9]+)/g) || [];
-          const partsB = codeB.match(/([a-zA-Z]+|[0-9]+)/g) || [];
-          for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
-            const pA = partsA[i] || '';
-            const pB = partsB[i] || '';
-            if (pA === pB) continue;
-            const isNumA = /^[0-9]+$/.test(pA);
-            const isNumB = /^[0-9]+$/.test(pB);
-            if (isNumA && isNumB) {
-              return parseInt(pA, 10) - parseInt(pB, 10);
-            }
-            return pA.localeCompare(pB);
-          }
-          return 0;
-        });
-        setVisaTypes(docs);
-        try { localStorage.setItem('cached_visa_types', JSON.stringify(docs)); } catch (e) {}
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, 'visa_types');
-        try {
-          const cached = localStorage.getItem('cached_visa_types');
-          if (cached) setVisaTypes(JSON.parse(cached));
-        } catch (e) {}
-      }
-
-      // Nationalities
-      try {
-        const snap = await getDocs(collection(db, 'nationalities'));
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Nationality));
-        docs.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
-        setNationalities(docs);
-        try { localStorage.setItem('cached_nationalities', JSON.stringify(docs)); } catch (e) {}
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, 'nationalities');
-        try {
-          const cached = localStorage.getItem('cached_nationalities');
-          if (cached) setNationalities(JSON.parse(cached));
-        } catch (e) {}
-      }
-
-      // Visa Task Contents
-      try {
-        const snap = await getDocs(collection(db, 'visa_task_contents'));
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as VisaTaskContent));
-        docs.sort((a, b) => (a.order || 0) - (b.order || 0));
-        setVisaTaskContents(docs);
-        try { localStorage.setItem('cached_visa_task_contents', JSON.stringify(docs)); } catch (e) {}
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, 'visa_task_contents');
-        try {
-          const cached = localStorage.getItem('cached_visa_task_contents');
-          if (cached) setVisaTaskContents(JSON.parse(cached));
-        } catch (e) {}
-      }
-
-      // Task Checklists
-      try {
-        const snap = await getDocs(collection(db, 'task_checklists'));
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as TaskChecklist));
-        docs.sort((a, b) => {
-          const dateA = a.createdAt || '';
-          const dateB = b.createdAt || '';
-          return dateB.localeCompare(dateA);
-        });
-        setTaskChecklists(docs);
-        try { localStorage.setItem('cached_task_checklists', JSON.stringify(docs)); } catch (e) {}
-      } catch (error) {
-        handleFirestoreError(error, OperationType.LIST, 'task_checklists');
-        try {
-          const cached = localStorage.getItem('cached_task_checklists');
-          if (cached) setTaskChecklists(JSON.parse(cached));
-        } catch (e) {}
-      }
-
-      // Document Templates
-      try {
-        const snap = await getDocs(collection(db, 'document_templates'));
+  // Real-time listener for document templates changes
+  useEffect(() => {
+    if (!currentUser) return;
+    const unsub = onSnapshot(
+      collection(db, 'document_templates'),
+      (snap) => {
         const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
         docs.sort((a: any, b: any) => {
           if (a.order !== b.order) {
@@ -339,53 +437,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
         });
         setTemplates(docs);
         try { localStorage.setItem('cached_document_templates', JSON.stringify(docs)); } catch (e) {}
-      } catch (error) {
+      },
+      (error) => {
         handleFirestoreError(error, OperationType.LIST, 'document_templates');
-        try {
-          const cached = localStorage.getItem('cached_document_templates');
-          if (cached) setTemplates(JSON.parse(cached));
-        } catch (e) {}
       }
-
-      // Checklist Orders Settings
-      try {
-        const snap = await getDoc(doc(db, 'settings', 'checklistOrders'));
-        if (snap.exists()) {
-          const data = snap.data();
-          setCategoryTaskOrder(data.categoryTaskOrder || {});
-          setTaskChecklistOrder(data.taskChecklistOrder || {});
-          try { localStorage.setItem('cached_checklist_orders', JSON.stringify(data)); } catch (e) {}
-        }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, 'settings/checklistOrders');
-        try {
-          const cached = localStorage.getItem('cached_checklist_orders');
-          if (cached) {
-            const data = JSON.parse(cached);
-            setCategoryTaskOrder(data.categoryTaskOrder || {});
-            setTaskChecklistOrder(data.taskChecklistOrder || {});
-          }
-        } catch (e) {}
-      }
-
-      // Badge Descriptions Settings
-      try {
-        const snap = await getDoc(doc(db, 'settings', 'badgeDescriptions'));
-        if (snap.exists()) {
-          const data = snap.data() as Record<string, string>;
-          setBadgeDescriptions(data);
-          try { localStorage.setItem('cached_badge_descriptions', JSON.stringify(data)); } catch (e) {}
-        }
-      } catch (error) {
-        handleFirestoreError(error, OperationType.GET, 'settings/badgeDescriptions');
-        try {
-          const cached = localStorage.getItem('cached_badge_descriptions');
-          if (cached) setBadgeDescriptions(JSON.parse(cached));
-        } catch (e) {}
-      }
-    };
-
-    fetchMasterData();
+    );
+    return () => unsub();
   }, [currentUser]);
 
   // Active listeners reference counting
@@ -614,6 +671,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       badgeDescriptions,
       loading,
       quotaExceeded,
+      reloadTemplates,
+      setTemplates,
       subscribeTasks,
       subscribeCustomers,
       subscribeJobSeekers,

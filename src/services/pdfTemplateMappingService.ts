@@ -968,10 +968,12 @@ export async function resolveProductionPdfMapping(
   }
 
   let fallbackReason: string | undefined;
+  let loadedDocData: any = null;
 
   try {
     const docInfo = await repository.load(templateKey);
     const docData = docInfo?.data;
+    loadedDocData = docData;
 
     // 1. Check if version management is enabled
     if (docData && docData.versionManagementEnabled && (docData.activeVersionMapping || docData.activeVersionId)) {
@@ -1029,7 +1031,10 @@ export async function resolveProductionPdfMapping(
   // 3. Fallback to built-in mapping from pdfTemplateRegistry
   const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === templateKey);
   if (!registryEntry) {
-    throw new Error(`Critical: Canonical templateKey '${templateKey}' not found in registry.`);
+    if (loadedDocData) {
+      throw new Error(`서식 '${loadedDocData.name || templateKey}'의 활성 매핑 좌표가 설정되지 않았습니다. 관리자 [서식 관리]에서 좌표 설정을 완료해주세요.`);
+    }
+    throw new Error(`등록된 서식을 찾을 수 없습니다 (${templateKey}). 관리자 서식 관리에서 서식을 확인해주세요.`);
   }
 
   const result: ResolvedPdfMapping = {

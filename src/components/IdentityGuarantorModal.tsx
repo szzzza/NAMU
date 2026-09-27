@@ -1,4 +1,4 @@
-import { parseDate } from '../lib/utils';
+import { parseDate, formatPhoneNumber, cn, escapeMarkdownLists } from '../lib/utils';
 import React, { useState } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Save, Printer, Search, MapPin } from 'lucide-react';
@@ -7,7 +7,11 @@ import { ko } from 'date-fns/locale/ko';
 import DaumPostcodeEmbed from 'react-daum-postcode';
 import { format } from 'date-fns';
 import { IdentityGuarantor } from '../types';
-import { formatPhoneNumber, cn } from '../lib/utils';
+import SearchableSelect from './SearchableSelect';
+import { useData } from '../contexts/DataContext';
+import Markdown from 'react-markdown';
+import remarkGfm from 'remark-gfm';
+import remarkBreaks from 'remark-breaks';
 
 registerLocale('ko', ko);
 
@@ -18,13 +22,6 @@ interface IdentityGuarantorModalProps {
   initialData?: IdentityGuarantor;
   isReadOnly?: boolean;
 }
-
-import SearchableSelect from './SearchableSelect';
-import { useData } from '../contexts/DataContext';
-import Markdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
-import remarkBreaks from 'remark-breaks';
-import { escapeMarkdownLists } from '../lib/utils';
 
 export default function IdentityGuarantorModal({ isOpen, onClose, onSave, initialData, isReadOnly }: IdentityGuarantorModalProps) {
   const { nationalities, badgeDescriptions } = useData();

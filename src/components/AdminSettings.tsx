@@ -1,7 +1,7 @@
-import { parseDate } from "../lib/utils";
 import React, { useState, useEffect, useMemo, useRef } from "react";
 import { AdminPointsCalculatorSettings } from "./AdminPointsCalculatorSettings";
 import AdminJobSeekerStatusMappingSettings from "./AdminJobSeekerStatusMappingSettings";
+import AdminFinanceCategoriesSettings from "./AdminFinanceCategoriesSettings";
 import { DocumentRecognitionSettings } from "./document-ocr/DocumentRecognitionSettings";
 import { PassportOcrRegionSettings } from "./document-ocr/PassportOcrRegionSettings";
 import { ResidenceCardOcrRegionSettings } from "./document-ocr/ResidenceCardOcrRegionSettings";
@@ -123,6 +123,7 @@ import { exportRequirementsToExcel } from "../services/requirementsExcelService"
 import { RequirementsExcelImportModal } from "./RequirementsExcelImportModal";
 import {
   cn,
+  parseDate,
   formatPhoneNumber,
   formatDate,
   formatDateTime,
@@ -136,8 +137,9 @@ import Toast from "./Toast";
 import SearchableSelect from "./SearchableSelect";
 import RequirementGroupSelect from "./RequirementGroupSelect";
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
-const PdfCoordinateEditorModal = React.lazy(() => import("./admin/PdfCoordinateEditorModal"));
 import { Sliders } from "lucide-react";
+import AdminJobSeekerTemplateSetting from "./AdminJobSeekerTemplateSetting";
+const PdfCoordinateEditorModal = React.lazy(() => import("./admin/PdfCoordinateEditorModal"));
 
 const VISA_TASK_CONTENTS = [
   "외국인 등록 (Alien Registration)",
@@ -1251,6 +1253,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     visaTaskContents: contextVisaTaskContents,
     taskChecklists,
     templates,
+    reloadTemplates,
+    setTemplates,
     categoryTaskOrder: contextCategoryTaskOrder,
     taskChecklistOrder: contextTaskChecklistOrder,
     badgeDescriptions,
@@ -2303,6 +2307,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     dashboardSettingsCard: true,
     hikoreaShortcutsCard: true,
     jobSeekerStatusMapping: true,
+    jobSeekerTemplateSetting: true,
     taskStatusesManagement: true,
   });
 
@@ -5110,6 +5115,24 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         driveTemplates.find((t: any) => t.id === id) ||
         (await getDoc(doc(db, "document_templates", id))).data();
 
+      // Optimistically remove from state so the card disappears immediately
+      const matchIds = new Set<string>();
+      matchIds.add(id);
+      if (template?.id) matchIds.add(template.id);
+      if (template?.driveFileId) matchIds.add(template.driveFileId);
+      if (template?.files && Array.isArray(template.files)) {
+        template.files.forEach((f: any) => {
+          if (f.driveFileId) matchIds.add(f.driveFileId);
+        });
+      }
+
+      setTemplates((prev: any[]) =>
+        prev.filter((t: any) => !matchIds.has(t.id) && !matchIds.has(t.driveFileId))
+      );
+      setDriveTemplates((prev: any[]) =>
+        prev.filter((dt: any) => !matchIds.has(dt.id) && !matchIds.has(dt.driveFileId))
+      );
+
       if (template) {
         try {
           if (template.files && template.files.length > 0) {
@@ -5142,8 +5165,17 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       }
 
       await deleteDoc(doc(db, "document_templates", id));
+      if (template?.id && template.id !== id) {
+        try {
+          await deleteDoc(doc(db, "document_templates", template.id));
+        } catch (e) {}
+      }
+
       setToast({ message: "서식이 삭제되었습니다.", type: "success" });
       setDeleteTemplateConfirmId(null);
+      if (reloadTemplates) {
+        await reloadTemplates();
+      }
       loadDriveTemplates();
     } catch (error) {
       console.error("Error deleting template:", error);
@@ -8113,6 +8145,58 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             </div>
                           )}
                         </div>
+
+                        {/* 구직외국인 등록 시 서식 자동작성 연계 설정 */}
+                        <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden">
+                          <button
+                            onClick={() => toggleSection("jobSeekerTemplateSetting")}
+                            className="w-full flex items-center justify-between p-4 bg-neutral-50 dark:bg-neutral-800/30 hover:bg-neutral-100 dark:hover:bg-neutral-800/50 transition-colors"
+                          >
+                            <div className="flex items-center gap-3">
+                              <div>
+                                <h3 className="text-lg font-bold dark:text-white text-left">
+                                  구직외국인 등록 시 서식 자동작성 연계 설정
+                                </h3>
+                                <p className="text-sm text-neutral-500 dark:text-neutral-400 text-left">
+                                  구직자 등록 완료 시 자동 생성할 서식(예: 구직자 체크리스트)을 지정하고 연동 설정을 관리합니다.
+                                </p>
+                              </div>
+                            </div>
+                            {expandedSections["jobSeekerTemplateSetting"] ? (
+                              <ChevronUp
+                                size={20}
+                                className="text-neutral-400"
+                              />
+                            ) : (
+                              <ChevronDown
+                                size={20}
+                                className="text-neutral-400"
+                              />
+                            )}
+                          </button>
+
+                          {expandedSections["jobSeekerTemplateSetting"] && (
+                            <div className="p-6 bg-white dark:bg-neutral-900 border-t border-neutral-200 dark:border-neutral-800">
+                              <AdminJobSeekerTemplateSetting
+                                onToast={(message, type) =>
+                                  setToast({
+                                    message,
+                                    type:
+                                      type === "warning"
+                                        ? "error"
+                                        : type || "info",
+                                  })
+                                }
+                                onOpenCoordinateEditor={(entry: any) => {
+                                  setEditorTemplateEntry(entry);
+                                }}
+                                onNavigateToTab={(tabId) => {
+                                  setActiveTab(tabId as any);
+                                }}
+                              />
+                            </div>
+                          )}
+                        </div>
                       </>
                     ) : mainCategory === "기타" ? (
                       <div className="space-y-6">
@@ -8158,6 +8242,53 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                         : type || "info",
                                   })
                                 }
+                              />
+                            </div>
+                          )}
+                        </div>
+
+                        {/* 수입 / 지출 카테고리 관리 */}
+                        <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden">
+                          <button
+                            onClick={() => toggleSection("financeCategoriesManagement")}
+                            className="w-full flex items-center justify-between p-4 bg-neutral-50 dark:bg-neutral-800/30 hover:bg-neutral-100 dark:hover:bg-neutral-800/50 transition-colors"
+                          >
+                            <div className="flex items-center gap-3">
+                              <div>
+                                <h3 className="text-lg font-bold dark:text-white text-left">
+                                  수입 / 지출 카테고리 관리
+                                </h3>
+                                <p className="text-sm text-neutral-500 dark:text-neutral-400 text-left">
+                                  회계 및 정산 관리에서 사용되는 수입 및 지출 항목(카테고리)을 등록, 수정, 삭제 및 순서를 관리합니다.
+                                </p>
+                              </div>
+                            </div>
+                            {expandedSections["financeCategoriesManagement"] ? (
+                              <ChevronUp
+                                size={20}
+                                className="text-neutral-400"
+                              />
+                            ) : (
+                              <ChevronDown
+                                size={20}
+                                className="text-neutral-400"
+                              />
+                            )}
+                          </button>
+
+                          {expandedSections["financeCategoriesManagement"] && (
+                            <div className="p-6 bg-white dark:bg-neutral-900 border-t border-neutral-200 dark:border-neutral-800">
+                              <AdminFinanceCategoriesSettings
+                                onToast={(message, type) =>
+                                  setToast({
+                                    message,
+                                    type:
+                                      type === "warning"
+                                        ? "error"
+                                        : type || "info",
+                                  })
+                                }
+                                currentUserEmail={profile?.email}
                               />
                             </div>
                           )}
