@@ -206,7 +206,7 @@ body.modal-open [data-messenger-container] {
 }
 
 /* Premium Inputs, Selects & Textareas - Clearly differentiated with crisp border & solid background */
-.job-seeker-form-theme input,
+.job-seeker-form-theme input:not([type="checkbox"]):not([type="radio"]),
 .job-seeker-form-theme select,
 .job-seeker-form-theme textarea {
   width: 100% !important;
@@ -228,12 +228,35 @@ body.modal-open [data-messenger-container] {
   transition-duration: 150ms !important;
 }
 
-.dark .job-seeker-form-theme input,
+.dark .job-seeker-form-theme input:not([type="checkbox"]):not([type="radio"]),
 .dark .job-seeker-form-theme select,
 .dark .job-seeker-form-theme textarea {
   background-color: rgb(38 38 38) !important; /* bg-neutral-800 */
   border-color: rgb(64 64 64) !important; /* border-neutral-700 */
   color: rgb(245 245 245) !important; /* text-neutral-100 */
+}
+
+.job-seeker-form-theme input[type="checkbox"],
+.job-seeker-form-theme input[type="radio"] {
+  width: 1.125rem !important;
+  height: 1.125rem !important;
+  min-width: 1.125rem !important;
+  max-width: 1.125rem !important;
+  padding: 0 !important;
+  margin: 0 !important;
+  border-radius: 0.25rem !important;
+  border: 1px solid rgb(209 213 219) !important;
+  background-color: #ffffff !important;
+  accent-color: rgb(37 99 235) !important;
+  cursor: pointer !important;
+  box-shadow: none !important;
+  display: inline-block !important;
+}
+
+.dark .job-seeker-form-theme input[type="checkbox"],
+.dark .job-seeker-form-theme input[type="radio"] {
+  border-color: rgb(75 85 99) !important;
+  background-color: rgb(31 41 55) !important;
 }
 
 /* ========================================================
@@ -371,7 +394,7 @@ body.modal-open [data-messenger-container] {
 }
 
 /* Focus styles */
-.job-seeker-form-theme input:focus,
+.job-seeker-form-theme input:not([type="checkbox"]):not([type="radio"]):focus,
 .job-seeker-form-theme select:focus,
 .job-seeker-form-theme textarea:focus {
   background-color: #ffffff !important;
@@ -379,7 +402,7 @@ body.modal-open [data-messenger-container] {
   box-shadow: 0 0 0 4px rgb(59 130 246 / 0.1) !important;
 }
 
-.dark .job-seeker-form-theme input:focus,
+.dark .job-seeker-form-theme input:not([type="checkbox"]):not([type="radio"]):focus,
 .dark .job-seeker-form-theme select:focus,
 .dark .job-seeker-form-theme textarea:focus {
   background-color: rgb(23 23 23) !important; /* bg-neutral-900 */
@@ -388,24 +411,24 @@ body.modal-open [data-messenger-container] {
 }
 
 /* Placeholder color */
-.job-seeker-form-theme input::placeholder,
+.job-seeker-form-theme input:not([type="checkbox"]):not([type="radio"])::placeholder,
 .job-seeker-form-theme textarea::placeholder {
   color: rgb(163 163 163) !important;
 }
 
-.dark .job-seeker-form-theme input::placeholder,
+.dark .job-seeker-form-theme input:not([type="checkbox"]):not([type="radio"])::placeholder,
 .dark .job-seeker-form-theme textarea::placeholder {
   color: rgb(82 82 82) !important;
 }
 
 /* Disabled and ReadOnly states */
-.job-seeker-form-theme[disabled] input,
+.job-seeker-form-theme[disabled] input:not([type="checkbox"]):not([type="radio"]),
 .job-seeker-form-theme[disabled] select,
 .job-seeker-form-theme[disabled] textarea,
-.job-seeker-form-theme [disabled] input,
+.job-seeker-form-theme [disabled] input:not([type="checkbox"]):not([type="radio"]),
 .job-seeker-form-theme [disabled] select,
 .job-seeker-form-theme [disabled] textarea,
-.job-seeker-form-theme fieldset[disabled] input,
+.job-seeker-form-theme fieldset[disabled] input:not([type="checkbox"]):not([type="radio"]),
 .job-seeker-form-theme fieldset[disabled] select,
 .job-seeker-form-theme fieldset[disabled] textarea {
   background-color: rgb(243 244 246 / 0.5) !important; /* bg-neutral-100 */

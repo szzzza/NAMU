@@ -7,6 +7,7 @@ import { resolveProductionPdfMapping, findTemplateDocument } from "./pdfTemplate
 import { resolveProductionPdfSource } from "./productionPdfTemplateService";
 import { renderPdfMappings, RenderPdfStats } from "../utils/renderPdfMappings";
 import { normalizeCanonicalNationality } from "../utils/pdfMappingValueResolver";
+import { formatEducationLevel } from "../utils/checklistOcrMapper";
 import { pdfTemplateRegistry, getPdfTemplateRegistryEntry } from "../config/pdfTemplateRegistry";
 import { UserProfile, Customer } from "../types";
 import { ensureJobSeekerFolder, uploadFileToDrive } from "./googleApiService";
@@ -610,11 +611,13 @@ export function buildJobSeekerPdfFieldValues(
 
   // Education
   const edu = (s.educationLevel || "").trim();
-  values["educationLevel"] = edu;
-  values["educationLevel_high"] = edu === "high" || edu === "고졸" || edu === "고등학교 졸업";
-  values["educationLevel_bachelor"] = edu === "bachelor" || edu === "학사" || edu === "대학교 졸업";
-  values["educationLevel_master"] = edu === "master" || edu === "석사" || edu === "대학원 석사";
-  values["educationLevel_doctor"] = edu === "doctor" || edu === "박사" || edu === "대학원 박사";
+  const eduKorean = formatEducationLevel(edu);
+  values["educationLevel"] = eduKorean;
+  values["educationLevel_high"] = edu === "high" || edu === "고졸" || edu === "고등학교 졸업" || eduKorean === "고졸";
+  values["educationLevel_associate"] = edu === "associate" || edu === "전문학사" || edu === "전문대" || eduKorean === "전문학사";
+  values["educationLevel_bachelor"] = edu === "bachelor" || edu === "학사" || edu === "대학교 졸업" || eduKorean === "학사";
+  values["educationLevel_master"] = edu === "master" || edu === "석사" || edu === "대학원 석사" || eduKorean === "석사";
+  values["educationLevel_doctor"] = edu === "doctor" || edu === "박사" || edu === "대학원 박사" || eduKorean === "박사";
   values["schoolName"] = s.schoolName || "";
   values["residencePeriod"] = s.residencePeriod || "";
   values["jobSeekExpiryDate"] = s.jobSeekExpiryDate || s.jobSeekingExpiryDate || "";
@@ -687,12 +690,36 @@ export function buildJobSeekerPdfFieldValues(
   values["mealsProvided_dinner"] = meals.includes("석식");
 
   const dorm = s.dormitoryProvided;
-  const isDormY = dorm === "yes" || dorm === "유" || dorm === "희망" || dorm === true;
-  const isDormN = dorm === "no" || dorm === "무" || dorm === "불필요" || dorm === false;
-  values["dormitoryProvided"] = isDormY ? "유" : (isDormN ? "무" : (typeof dorm === "string" ? dorm : ""));
+  const isDormY = dorm === "yes" || dorm === "유" || dorm === "희망" || dorm === true || dorm === "O" || (typeof dorm === "string" && (dorm.startsWith("O") || dorm === "Y"));
+  const isDormN = dorm === "no" || dorm === "무" || dorm === "불필요" || dorm === false || dorm === "X" || (typeof dorm === "string" && (dorm.startsWith("X") || dorm === "N"));
+  const isDormNone = dorm === "관계없음" || dorm === "무관" || dorm === "none" || dorm === "상관없음";
+  values["dormitoryProvided"] = isDormY ? "유" : (isDormN ? "무" : (isDormNone ? "무관" : (typeof dorm === "string" ? dorm : "")));
   values["dormitoryProvided_yes"] = isDormY;
   values["dormitoryProvided_no"] = isDormN;
-  values["holidays"] = s.holidays || "";
+  values["dormitoryProvided_none"] = isDormNone;
+
+  const holidaysStr = typeof s.holidays === "string" ? s.holidays : "";
+  const isSun = holidaysStr.includes("일요일");
+  const isWeeklySat = holidaysStr.includes("매주 토요일") || holidaysStr.includes("매주토요일");
+  const isBiweeklySat = holidaysStr.includes("격주 토요일") || holidaysStr.includes("격주토요일");
+  const isHoliday = holidaysStr.includes("공휴일");
+  const isPaid = holidaysStr.includes("공휴일(유급)") || holidaysStr.includes("유급") || (isHoliday && !holidaysStr.includes("무급"));
+  const isUnpaid = holidaysStr.includes("공휴일(무급)") || holidaysStr.includes("무급");
+
+  const parts = holidaysStr.split(/[,/·\n]+/).map((p) => p.trim()).filter(Boolean);
+  const customParts = parts.filter((p) => !p.includes("일요일") && !p.includes("토요일") && !p.includes("공휴일"));
+  const otherText = customParts.join(", ");
+  const isOther = otherText.length > 0 || holidaysStr.includes("기타");
+
+  values["holidays"] = holidaysStr;
+  values["holidays_sunday"] = isSun;
+  values["holidays_weeklySaturday"] = isWeeklySat;
+  values["holidays_biweeklySaturday"] = isBiweeklySat;
+  values["holidays_holiday"] = isHoliday;
+  values["holidays_paid"] = isPaid;
+  values["holidays_unpaid"] = isUnpaid;
+  values["holidays_otherCheck"] = isOther;
+  values["holidays_other"] = otherText;
 
   // Consultation
   values["consultationDate"] = s.consultationDate || "";

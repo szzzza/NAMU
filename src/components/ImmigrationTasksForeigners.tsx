@@ -13,7 +13,7 @@ import { ko } from 'date-fns/locale';
 import { useData } from '../contexts/DataContext';
 import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus, ensureTaskFolderInDrive } from '../services/googleApiService';
 import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, reconcileDriveFolder } from '../services/unifiedFileService';
-import { parseBilingualName } from '../utils/checklistOcrMapper';
+import { parseBilingualName, mapDormitory } from '../utils/checklistOcrMapper';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { prepareImageForOcr } from '../utils/ocrImageResizer';
@@ -1158,9 +1158,10 @@ export default function ImmigrationTasksForeigners() {
     // 기숙사 문자열
     let dormStr = '';
     if (jobSearchInfoUpdates.desiredJobConditions?.dormitoryStatus) {
-      dormStr = jobSearchInfoUpdates.desiredJobConditions.dormitoryStatus === 'yes' ? 'O (희망)' : (jobSearchInfoUpdates.desiredJobConditions.dormitoryStatus === 'no' ? 'X (불필요)' : '무관');
+      dormStr = jobSearchInfoUpdates.desiredJobConditions.dormitoryStatus === 'yes' ? 'O' : (jobSearchInfoUpdates.desiredJobConditions.dormitoryStatus === 'no' ? 'X' : '관계없음');
     } else if (rawOcrData.dormitory) {
-      dormStr = rawOcrData.dormitory;
+      const d = mapDormitory(rawOcrData.dormitory);
+      dormStr = d === 'yes' ? 'O' : (d === 'no' ? 'X' : (d === 'none' ? '관계없음' : rawOcrData.dormitory));
     }
 
     // 휴무 문자열
@@ -1202,6 +1203,7 @@ export default function ImmigrationTasksForeigners() {
     if (!eduLevel && rawOcrData.educationLevel) {
       if (rawOcrData.educationLevel.includes('박사')) eduLevel = 'doctor';
       else if (rawOcrData.educationLevel.includes('석사')) eduLevel = 'master';
+      else if (rawOcrData.educationLevel.includes('전문학사') || rawOcrData.educationLevel.includes('전문대')) eduLevel = 'associate';
       else if (rawOcrData.educationLevel.includes('학사') || rawOcrData.educationLevel.includes('대학')) eduLevel = 'bachelor';
       else if (rawOcrData.educationLevel.includes('고졸') || rawOcrData.educationLevel.includes('고등')) eduLevel = 'high';
     }

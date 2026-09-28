@@ -506,11 +506,19 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
             <select
               disabled={isReadOnly}
               className={selectClass}
-              value={info.educationLevel || ''}
+              value={
+                info.educationLevel === '고졸' ? 'high' :
+                info.educationLevel === '전문학사' ? 'associate' :
+                info.educationLevel === '학사' ? 'bachelor' :
+                info.educationLevel === '석사' ? 'master' :
+                info.educationLevel === '박사' ? 'doctor' :
+                (info.educationLevel || '')
+              }
               onChange={(e) => updateInfo({ educationLevel: e.target.value as any })}
             >
               <option value="">학력 선택</option>
               <option value="high">고졸</option>
+              <option value="associate">전문학사</option>
               <option value="bachelor">학사 (대학교)</option>
               <option value="master">석사 (대학원)</option>
               <option value="doctor">박사 (대학원)</option>

@@ -20,6 +20,7 @@ import {
   X,
   Plus,
   Briefcase,
+  Check,
   CheckCircle2,
   ExternalLink,
   Loader2,
@@ -673,6 +674,99 @@ export default function ForeignJobSeekerFormFields({
       formattedValue = value.replace(/[^0-9]/g, '');
     }
     setFormData((prev: any) => ({ ...prev, [name]: formattedValue }));
+  };
+
+  const STANDARD_HOLIDAY_OPTIONS = [
+    '일요일',
+    '매주 토요일',
+    '격주 토요일',
+    '공휴일(유급)',
+    '공휴일(무급)',
+  ] as const;
+
+  const isHolidaySelected = (rawHolidays: string | undefined | null, option: string): boolean => {
+    if (!rawHolidays) return false;
+    const str = String(rawHolidays).trim();
+    if (option === '일요일') {
+      return str.includes('일요일');
+    }
+    if (option === '매주 토요일') {
+      return str.includes('매주 토요일') || str.includes('매주토요일');
+    }
+    if (option === '격주 토요일') {
+      return str.includes('격주 토요일') || str.includes('격주토요일');
+    }
+    if (option === '공휴일(유급)') {
+      return str.includes('공휴일(유급)') || str.includes('공휴일 유급') || (str.includes('공휴일') && !str.includes('무급'));
+    }
+    if (option === '공휴일(무급)') {
+      return str.includes('공휴일(무급)') || str.includes('공휴일 무급') || (str.includes('공휴일') && str.includes('무급'));
+    }
+    return false;
+  };
+
+  const extractCustomHolidays = (rawHolidays: string | undefined | null): string => {
+    if (!rawHolidays) return '';
+    const parts = String(rawHolidays)
+      .split(/[,/·\n]+/)
+      .map((p) => p.trim())
+      .filter(Boolean);
+    const customParts = parts.filter((p) => {
+      if (p === '일요일' || p.includes('일요일')) return false;
+      if (p.includes('토요일')) return false;
+      if (p.includes('공휴일')) return false;
+      return true;
+    });
+    return customParts.join(', ');
+  };
+
+  const handleHolidayOptionToggle = (option: (typeof STANDARD_HOLIDAY_OPTIONS)[number]) => {
+    const currentStr = formData.holidays || '';
+    const isSelected = isHolidaySelected(currentStr, option);
+    let active = STANDARD_HOLIDAY_OPTIONS.filter((opt) => isHolidaySelected(currentStr, opt));
+    
+    if (isSelected) {
+      active = active.filter((opt) => opt !== option);
+    } else {
+      if (option === '공휴일(유급)') {
+        active = active.filter((opt) => opt !== '공휴일(무급)');
+      } else if (option === '공휴일(무급)') {
+        active = active.filter((opt) => opt !== '공휴일(유급)');
+      }
+      active.push(option);
+    }
+
+    const custom = extractCustomHolidays(currentStr);
+    const result = [...active];
+    if (custom) result.push(custom);
+
+    setFormData((prev: any) => ({
+      ...prev,
+      holidays: result.join(', '),
+    }));
+  };
+
+  const handleCustomHolidaysChange = (customVal: string) => {
+    const currentStr = formData.holidays || '';
+    const active = STANDARD_HOLIDAY_OPTIONS.filter((opt) => isHolidaySelected(currentStr, opt));
+    const result = [...active];
+    const trimmed = customVal.trim();
+    if (trimmed) {
+      result.push(trimmed);
+    }
+    setFormData((prev: any) => ({
+      ...prev,
+      holidays: result.join(', '),
+    }));
+  };
+
+  const getDormitorySelectValue = (val: string | undefined | null): string => {
+    if (!val) return '';
+    const s = String(val).trim();
+    if (s === 'O' || s === 'O (희망)' || s === 'yes' || s === '유' || s === '희망' || s === 'Y') return 'O';
+    if (s === 'X' || s === 'X (불필요)' || s === 'no' || s === '무' || s === '불필요' || s === 'N') return 'X';
+    if (s === '관계없음' || s === '무관' || s === 'none' || s === '상관없음') return '관계없음';
+    return s;
   };
 
   const handleAddPrevWorkplace = () => {
@@ -1368,9 +1462,22 @@ export default function ForeignJobSeekerFormFields({
           {/* 4행: 최종학력, 최종학교명 */}
           <div className="md:col-span-6">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">최종학력</label>
-            <select name="educationLevel" value={formData.educationLevel || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm">
+            <select
+              name="educationLevel"
+              value={
+                formData.educationLevel === '고졸' ? 'high' :
+                formData.educationLevel === '전문학사' ? 'associate' :
+                formData.educationLevel === '학사' ? 'bachelor' :
+                formData.educationLevel === '석사' ? 'master' :
+                formData.educationLevel === '박사' ? 'doctor' :
+                (formData.educationLevel || '')
+              }
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm"
+            >
               <option value="">선택</option>
               <option value="high">고졸</option>
+              <option value="associate">전문학사</option>
               <option value="bachelor">학사</option>
               <option value="master">석사</option>
               <option value="doctor">박사</option>
@@ -1779,21 +1886,26 @@ export default function ForeignJobSeekerFormFields({
         <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
           <Briefcase className="text-amber-500" size={20} /> 근무처 희망조건
         </h4>
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
-          <div className="md:col-span-3">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 직무/조건 특이사항</label>
-            <input type="text" name="desiredJobNotes" placeholder="예: 화학, 용접, 무거운일 X, 깨끗한 회사 등" value={formData.desiredJobNotes || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
-          </div>
-
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 sm:gap-5">
+          {/* 희망 근무지역 & 근무시작 가능일 (2 : 1) */}
           <div className="md:col-span-2">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 근무지역</label>
-            <input type="text" name="desiredLocation" placeholder="예: 서울 / 경기 / 충남..." value={formData.desiredLocation || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+            <input
+              type="text"
+              name="desiredLocation"
+              placeholder="예: 서울 / 경기 / 충남..."
+              value={formData.desiredLocation || ''}
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white"
+            />
           </div>
+
           <div>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">근무시작 가능일</label>
             <div className="relative">
               <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
-              <DatePicker disabled={isViewMode}
+              <DatePicker
+                disabled={isViewMode}
                 selected={parseDate(formData.availableStartDate)}
                 onChange={(date: Date | null) => setFormData({ ...formData, availableStartDate: date ? format(date, 'yyyy-MM-dd') : '' })}
                 dateFormat="yyyy-MM-dd"
@@ -1807,14 +1919,29 @@ export default function ForeignJobSeekerFormFields({
             </div>
           </div>
 
+          {/* 급여, 상여금, 희망 근무일수 (1 : 1 : 1) */}
           <div>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 급여 (단위: 만원)</label>
-            <input type="text" name="desiredSalary" placeholder="예: 300" value={formData.desiredSalary || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+            <input
+              type="text"
+              name="desiredSalary"
+              placeholder="예: 300"
+              value={formData.desiredSalary || ''}
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white"
+            />
           </div>
 
           <div>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">상여금</label>
-            <input type="text" name="desiredBonus" placeholder="예: 200%" value={formData.desiredBonus || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+            <input
+              type="text"
+              name="desiredBonus"
+              placeholder="예: 200%"
+              value={formData.desiredBonus || ''}
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white"
+            />
           </div>
 
           <div>
@@ -1834,9 +1961,16 @@ export default function ForeignJobSeekerFormFields({
             </div>
           </div>
 
+          {/* 주/야 구분, 교대근무 가능여부, 기숙사 희망 (1 : 1 : 1) */}
           <div>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">주/야 구분</label>
-            <select name="dayNightShift" value={formData.dayNightShift || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white">
+            <select
+              name="dayNightShift"
+              value={formData.dayNightShift || ''}
+              onChange={handleInputChange}
+              disabled={isViewMode}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white"
+            >
               <option value="">선택</option>
               <option value="day">주간</option>
               <option value="night">야간</option>
@@ -1846,25 +1980,119 @@ export default function ForeignJobSeekerFormFields({
 
           <div>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">교대근무 가능여부</label>
-            <select name="shiftWorkPossible" value={formData.shiftWorkPossible || 'Y'} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white">
+            <select
+              name="shiftWorkPossible"
+              value={formData.shiftWorkPossible || 'Y'}
+              onChange={handleInputChange}
+              disabled={isViewMode}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white"
+            >
               <option value="Y">가능 (Y)</option>
               <option value="N">불가 (N)</option>
             </select>
           </div>
 
           <div>
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">식사 제공 희망</label>
-            <input type="text" name="mealsProvided" placeholder="예: 조식/중식/석식" value={formData.mealsProvided || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">기숙사 희망</label>
+            <select
+              name="dormitoryProvided"
+              disabled={isViewMode}
+              value={getDormitorySelectValue(formData.dormitoryProvided)}
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white"
+            >
+              <option value="">선택</option>
+              <option value="O">O</option>
+              <option value="X">X</option>
+              <option value="관계없음">관계없음</option>
+            </select>
           </div>
 
+          {/* 식사 제공 희망 & 희망 직무/조건 특이사항 (1 : 2) */}
           <div>
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">기숙사 희망</label>
-            <input type="text" name="dormitoryProvided" placeholder="예: O (희망) / X (불필요)" value={formData.dormitoryProvided || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">식사 제공 희망</label>
+            <input
+              type="text"
+              name="mealsProvided"
+              placeholder="예: 조식/중식/석식"
+              value={formData.mealsProvided || ''}
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white"
+            />
           </div>
 
           <div className="md:col-span-2">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">휴일 희망</label>
-            <input type="text" name="holidays" placeholder="예: 일요일, 공휴일(유급), 격주 토요일" value={formData.holidays || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 직무/조건 특이사항</label>
+            <input
+              type="text"
+              name="desiredJobNotes"
+              placeholder="예: 화학, 용접, 무거운일 X, 깨끗한 회사 등"
+              value={formData.desiredJobNotes || ''}
+              onChange={handleInputChange}
+              className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white"
+            />
+          </div>
+
+          {/* 휴일 희망 (전체 폭 Full Width: md:col-span-3) */}
+          <div className="md:col-span-3">
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5 flex items-center justify-between">
+              <span className="flex items-center gap-1.5">
+                <span>휴일 희망</span>
+                <span className="text-xs text-neutral-500 dark:text-neutral-400 font-normal">(다중 선택 가능)</span>
+              </span>
+              {formData.holidays && (
+                <span className="text-xs text-blue-600 dark:text-blue-400 font-medium truncate max-w-[320px] bg-blue-50 dark:bg-blue-900/30 px-2.5 py-0.5 rounded-full border border-blue-200 dark:border-blue-800">
+                  {formData.holidays}
+                </span>
+              )}
+            </label>
+            <div className="p-3.5 sm:p-4 bg-neutral-50/80 dark:bg-neutral-800/40 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
+              <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 gap-2 sm:gap-2.5">
+                {STANDARD_HOLIDAY_OPTIONS.map((option) => {
+                  const isChecked = isHolidaySelected(formData.holidays, option);
+                  return (
+                    <button
+                      key={option}
+                      type="button"
+                      disabled={isViewMode}
+                      onClick={() => handleHolidayOptionToggle(option)}
+                      className={cn(
+                        "flex items-center justify-center gap-2 px-3 py-2.5 rounded-xl border text-xs sm:text-[13px] font-medium transition-all select-none cursor-pointer",
+                        isChecked
+                          ? "bg-blue-50 dark:bg-blue-900/40 border-blue-500 dark:border-blue-500 text-blue-700 dark:text-blue-200 font-semibold shadow-xs ring-1 ring-blue-500/30"
+                          : "bg-white dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 hover:bg-neutral-100/70 dark:hover:bg-neutral-750 hover:border-neutral-300",
+                        isViewMode && "cursor-default opacity-80"
+                      )}
+                    >
+                      <div
+                        className={cn(
+                          "w-4 h-4 rounded flex items-center justify-center border transition-colors shrink-0",
+                          isChecked
+                            ? "bg-blue-600 border-blue-600 text-white"
+                            : "border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-900"
+                        )}
+                      >
+                        {isChecked && <Check size={12} strokeWidth={3} />}
+                      </div>
+                      <span className="whitespace-nowrap truncate">{option}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* 직접 입력 및 기타 휴일 조건 */}
+              <div className="pt-2.5 border-t border-neutral-200/80 dark:border-neutral-700/80 flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <span className="text-xs text-neutral-500 dark:text-neutral-400 shrink-0 font-medium">직접 입력/기타:</span>
+                <input
+                  type="text"
+                  disabled={isViewMode}
+                  placeholder="예: 평일 협의, 월 2회 토요일 등 기타 희망 조건"
+                  value={extractCustomHolidays(formData.holidays)}
+                  onChange={(e) => handleCustomHolidaysChange(e.target.value)}
+                  className="flex-1 px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs focus:ring-2 focus:ring-blue-500 dark:text-white"
+                />
+              </div>
+            </div>
           </div>
         </div>
       </section>

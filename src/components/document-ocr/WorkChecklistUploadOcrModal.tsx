@@ -43,6 +43,7 @@ import {
   OcrRegionNormalized 
 } from "./WorkChecklistOcrSettings";
 import { cropRegionToCanvas, testSingleRegionRecognition, OcrTestFieldResult } from "../../utils/ocrRegionTester";
+import { formatEducationLevel } from "../../utils/checklistOcrMapper";
 import { mapChecklistOcrToJobSearchInfo, parseBilingualName } from "../../utils/checklistOcrMapper";
 import { prepareImageForOcr } from "../../utils/ocrImageResizer";
 import { useData } from "../../contexts/DataContext";
@@ -821,7 +822,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
       case "marriageStatus":
         return jobSearchInfo?.maritalStatus === "married" ? "기혼 (결혼)" : jobSearchInfo?.maritalStatus === "single" ? "미혼" : "";
       case "education":
-        return jobSearchInfo?.educationLevel || "";
+        return formatEducationLevel(jobSearchInfo?.educationLevel) || "";
       case "schoolName":
         return jobSearchInfo?.finalSchoolName || "";
       case "stayPeriod":

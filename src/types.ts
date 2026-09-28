@@ -208,7 +208,7 @@ export interface IdentityGuarantor {
 export interface JobSearchInfo {
   jobSeekExpiryDate?: string;
   maritalStatus?: 'married' | 'single';
-  educationLevel?: 'high' | 'bachelor' | 'master' | 'doctor';
+  educationLevel?: 'high' | 'associate' | 'bachelor' | 'master' | 'doctor' | string;
   finalSchoolName?: string;
   hasDriverLicense?: 'yes' | 'no';
   certifications?: string;

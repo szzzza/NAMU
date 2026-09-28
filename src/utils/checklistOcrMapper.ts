@@ -130,17 +130,58 @@ export function mapMaritalStatus(str: string): "married" | "single" | undefined 
   return undefined;
 }
 
-/**
- * Normalizes Education level
- */
-export function mapEducationLevel(str: string): "high" | "bachelor" | "master" | "doctor" | undefined {
+export function mapEducationLevel(str: string): "high" | "associate" | "bachelor" | "master" | "doctor" | undefined {
   if (!str) return undefined;
   const s = str.trim();
-  if (s.includes("박사")) return "doctor";
-  if (s.includes("석사")) return "master";
-  if (s.includes("학사") || s.includes("대학교") || s.includes("대학") || s.includes("전문학사")) return "bachelor";
-  if (s.includes("고졸") || s.includes("고등학교") || s.includes("중졸")) return "high";
+  if (s.includes("박사") || s.toLowerCase().includes("doctor") || s.toLowerCase().includes("phd")) return "doctor";
+  if (s.includes("석사") || s.toLowerCase().includes("master")) return "master";
+  if (s.includes("전문학사") || s.includes("전문대") || s.includes("전문학위") || s.includes("전문대학") || s.toLowerCase().includes("associate")) return "associate";
+  if (s.includes("학사") || s.includes("대학교") || s.includes("대학") || s.toLowerCase().includes("bachelor")) return "bachelor";
+  if (s.includes("고졸") || s.includes("고등학교") || s.includes("중졸") || s.toLowerCase().includes("high")) return "high";
   return undefined;
+}
+
+/**
+ * Formats Education level to standard Korean name
+ */
+export function formatEducationLevel(edu?: string): string {
+  if (!edu) return "";
+  const s = edu.trim();
+  switch (s.toLowerCase()) {
+    case "high":
+    case "highschool":
+    case "고졸":
+    case "고등학교 졸업":
+    case "고등학교":
+      return "고졸";
+    case "associate":
+    case "junior_college":
+    case "전문학사":
+    case "전문대":
+    case "전문대학":
+    case "전문대졸":
+      return "전문학사";
+    case "bachelor":
+    case "university":
+    case "학사":
+    case "대학교 졸업":
+    case "대학교":
+    case "대졸":
+      return "학사";
+    case "master":
+    case "graduate_master":
+    case "석사":
+    case "대학원 석사":
+    case "대학원":
+      return "석사";
+    case "doctor":
+    case "phd":
+    case "박사":
+    case "대학원 박사":
+      return "박사";
+    default:
+      return s;
+  }
 }
 
 /**

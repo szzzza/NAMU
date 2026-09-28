@@ -7,7 +7,7 @@ import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
 import { findExistingCustomer, findAllMatchingCustomers, mergeCustomerPayload, cleanDigits, cleanAlphaNum, compactName, CustomerMatchCandidate } from "../utils/customerMatcher";
-import { parseBilingualName } from "../utils/checklistOcrMapper";
+import { parseBilingualName, mapDormitory } from "../utils/checklistOcrMapper";
 import { saveOrUpdateJobSeeker } from "../services/jobSeekerRegistrationService";
 import { isFileDirty } from "../utils/fileDirtyUtils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
@@ -4108,7 +4108,7 @@ export default function TaskList({
     }
 
     let eduLevel = '';
-    if (jobSearchInfoUpdates.educationLevel === 'high' || jobSearchInfoUpdates.educationLevel === 'bachelor' || jobSearchInfoUpdates.educationLevel === 'master' || jobSearchInfoUpdates.educationLevel === 'doctor') {
+    if (jobSearchInfoUpdates.educationLevel === 'high' || jobSearchInfoUpdates.educationLevel === 'associate' || jobSearchInfoUpdates.educationLevel === 'bachelor' || jobSearchInfoUpdates.educationLevel === 'master' || jobSearchInfoUpdates.educationLevel === 'doctor') {
       eduLevel = jobSearchInfoUpdates.educationLevel;
     }
 
@@ -4158,10 +4158,11 @@ export default function TaskList({
     }
 
     let dormStr = '';
-    if (jobSearchInfoUpdates.desiredJobConditions?.dormitory === 'yes' || rawOcrData.dormitory === 'yes') {
-      dormStr = 'Y';
+    if (jobSearchInfoUpdates.desiredJobConditions?.dormitoryStatus) {
+      dormStr = jobSearchInfoUpdates.desiredJobConditions.dormitoryStatus === 'yes' ? 'O' : (jobSearchInfoUpdates.desiredJobConditions.dormitoryStatus === 'no' ? 'X' : '관계없음');
     } else if (rawOcrData.dormitory) {
-      dormStr = rawOcrData.dormitory;
+      const d = mapDormitory(rawOcrData.dormitory);
+      dormStr = d === 'yes' ? 'O' : (d === 'no' ? 'X' : (d === 'none' ? '관계없음' : rawOcrData.dormitory));
     }
 
     let daysOffStr = '';

@@ -243,6 +243,7 @@ const jobSeekerChecklistKeys = [
   "desiredVisaType",
   "educationLevel",
   "educationLevel_high",
+  "educationLevel_associate",
   "educationLevel_bachelor",
   "educationLevel_master",
   "educationLevel_doctor",
@@ -307,7 +308,16 @@ const jobSeekerChecklistKeys = [
   "dormitoryProvided",
   "dormitoryProvided_yes",
   "dormitoryProvided_no",
+  "dormitoryProvided_none",
   "holidays",
+  "holidays_sunday",
+  "holidays_weeklySaturday",
+  "holidays_biweeklySaturday",
+  "holidays_holiday",
+  "holidays_paid",
+  "holidays_unpaid",
+  "holidays_otherCheck",
+  "holidays_other",
 
   // 특이사항 및 상담
   "consultationDate",
@@ -370,7 +380,8 @@ function getBindingTypeInfo(key: string): {
     key.startsWith("dayNightShift_") ||
     key.startsWith("shiftWorkPossible_") ||
     key.startsWith("mealsProvided_") ||
-    key.startsWith("dormitoryProvided_")
+    key.startsWith("dormitoryProvided_") ||
+    (key.startsWith("holidays_") && key !== "holidays_other")
   ) {
     return {
       valueType: "boolean",
