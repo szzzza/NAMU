@@ -68,6 +68,7 @@ import {
   findTemplateDocument,
   invalidateProductionPdfMappingCache,
 } from "../../services/pdfTemplateMappingService";
+import { resolveProductionPdfSource } from "../../services/productionPdfTemplateService";
 import { auth } from "../../firebase";
 import PdfTemplateVersionDrawer from "./PdfTemplateVersionDrawer";
 import PdfNewVersionUploadModal from "./PdfNewVersionUploadModal";
@@ -344,149 +345,25 @@ export default function PdfCoordinateEditorModal({
     setErrorMsg(null);
 
     const loadPdf = async () => {
-      // 1. Check selectedVersion's pdfSource first
-      let primaryUrl = "";
-      let writePdfName = "uploaded_write.pdf";
-      if (selectedVersion?.pdfSource?.fileData) {
-        primaryUrl = selectedVersion.pdfSource.fileData;
-        writePdfName = selectedVersion.pdfSource.fileName || "version_write.pdf";
-      } else if (selectedVersion?.pdfSource?.driveFileId) {
-        primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${selectedVersion.pdfSource.driveFileId}`;
-        writePdfName = selectedVersion.pdfSource.fileName || "version_write.pdf";
-      } else {
-        const writePdfFile = entry.files?.find((f: any) => f.fileCategory === "write_pdf");
-        const standardPdfFile = entry.files?.find((f: any) => f.fileCategory === "pdf");
-        const targetPdf = writePdfFile || standardPdfFile;
-        if (targetPdf) {
-          writePdfName = targetPdf.fileName || "uploaded.pdf";
-          if (targetPdf.driveFileId) {
-            primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${targetPdf.driveFileId}`;
-          } else if (targetPdf.fileData) {
-            primaryUrl = targetPdf.fileData;
-          }
-        } else if ((entry as any).driveFileId) {
-          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${(entry as any).driveFileId}`;
-          writePdfName = (entry as any).fileName || "uploaded.pdf";
-        } else if ((entry as any).fileData) {
-          primaryUrl = (entry as any).fileData;
-          writePdfName = (entry as any).fileName || "uploaded.pdf";
-        }
-      }
-
-      const attemptLoad = async (urlOrData: string): Promise<any> => {
-        if (!urlOrData) throw new Error("No PDF URL or data provided");
-        if (urlOrData.startsWith("data:application/pdf;base64,")) {
-          const base64Data = urlOrData.replace("data:application/pdf;base64,", "");
-          const raw = window.atob(base64Data);
-          const rawLength = raw.length;
-          const array = new Uint8Array(new ArrayBuffer(rawLength));
-          for (let i = 0; i < rawLength; i++) {
-            array[i] = raw.charCodeAt(i);
-          }
-          const loadingTask = pdfjsLib.getDocument({ data: array });
-          return await loadingTask.promise;
-        }
-
-        // Fetch URL and verify bytes
-        const response = await fetch(urlOrData);
-        if (!response.ok) {
-          throw new Error(`HTTP status: ${response.status}`);
-        }
-        const contentType = response.headers.get("content-type") || "";
-        if (contentType.includes("text/html")) {
-          throw new Error(`Invalid PDF response (received HTML instead of PDF binary for ${urlOrData})`);
-        }
-        const buffer = await response.arrayBuffer();
-        if (buffer.byteLength < 10) {
-          throw new Error("Received empty or corrupt PDF bytes");
-        }
-        const header = new Uint8Array(buffer.slice(0, 5));
-        const headerStr = String.fromCharCode(...header);
-        if (!headerStr.startsWith("%PDF")) {
-          throw new Error("Invalid PDF header signature (file is not a valid PDF)");
-        }
-
-        const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
-        return await loadingTask.promise;
-      };
-
       cleanupObjectUrl();
 
       let pdf: any = null;
       let displaySource: "write_pdf" | "builtin" = "builtin";
-      let errorOccurred: { filename: string; reason: string } | null = null;
 
-      const builtInUrl = BUILTIN_PDF_URLS[entry.templateKey] || entry.pdfPath;
-      const isCanonical = !!BUILTIN_PDF_URLS[entry.templateKey];
-
-      if (primaryUrl && !useManualFallback) {
-        try {
-          if (primaryUrl.startsWith("data:application/pdf;base64,")) {
-            pdf = await attemptLoad(primaryUrl);
-            displaySource = "write_pdf";
-          } else {
-            console.log(`[PDF Load] Fetching Writable PDF bytes from: ${primaryUrl}`);
-            const response = await fetch(primaryUrl);
-            if (!response.ok) {
-              throw new Error(`HTTP status: ${response.status}`);
-            }
-            const contentType = response.headers.get("content-type") || "";
-            console.log(`[PDF Load] Response Content-Type: ${contentType}`);
-
-            const buffer = await response.arrayBuffer();
-            if (buffer.byteLength === 0) {
-              throw new Error("Received empty file bytes");
-            }
-
-            const pdfBlob = new Blob([buffer], { type: "application/pdf" });
-            const objectUrl = URL.createObjectURL(pdfBlob);
-            objectUrlRef.current = objectUrl;
-
-            console.log(`[PDF Load] Created object URL: ${objectUrl}`);
-            pdf = await attemptLoad(objectUrl);
-            console.log("Successfully loaded primary 작성용 PDF!");
-            displaySource = "write_pdf";
-          }
-        } catch (primaryErr: any) {
-          console.warn("Failed to load primary 작성용 PDF, falling back to default built-in PDF:", primaryErr);
-          errorOccurred = {
-            filename: writePdfName,
-            reason: primaryErr?.message || String(primaryErr),
-          };
-          cleanupObjectUrl();
+      try {
+        const sourceResult = await resolveProductionPdfSource(entry.templateKey, selectedVersion?.id);
+        if (sourceResult && sourceResult.bytes) {
+          const loadingTask = pdfjsLib.getDocument({ data: sourceResult.bytes });
+          pdf = await loadingTask.promise;
+          displaySource = sourceResult.sourceType === "writable_pdf" ? "write_pdf" : "builtin";
         }
-      }
-
-      // Fallback to default built-in PDF if not loaded yet
-      if (!pdf) {
-        if (isCanonical && builtInUrl) {
-          try {
-            console.log("Attempting to load default built-in PDF from:", builtInUrl);
-            pdf = await attemptLoad(builtInUrl);
-            console.log("Successfully loaded built-in PDF!");
-            displaySource = "builtin";
-          } catch (fallbackErr: any) {
-            console.warn("Failed to load fallback built-in PDF:", fallbackErr);
-          }
+      } catch (err: any) {
+        console.warn("[Coordinate Editor] Failed to resolve PDF source:", err);
+        if (active) {
+          setErrorMsg("원본 서식 PDF를 불러오지 못했습니다.");
+          setLoading(false);
         }
-
-        // If still no PDF (custom template without uploaded PDF or built-in file missing), create a clean blank A4 PDF page!
-        if (!pdf) {
-          try {
-            console.log("Creating blank A4 fallback PDF canvas for template:", entry.templateKey);
-            const blankDoc = await PDFDocument.create();
-            blankDoc.addPage([595.28, 841.89]);
-            const blankBytes = await blankDoc.save();
-            const loadingTask = pdfjsLib.getDocument({ data: blankBytes });
-            pdf = await loadingTask.promise;
-            displaySource = "builtin";
-          } catch (blankErr: any) {
-            console.error("Failed to create blank A4 PDF canvas:", blankErr);
-            if (active) {
-              setErrorMsg(blankErr?.message || String(blankErr));
-            }
-          }
-        }
+        return;
       }
 
       if (!active) {
@@ -494,11 +371,17 @@ export default function PdfCoordinateEditorModal({
         return;
       }
 
+      if (!pdf) {
+        setErrorMsg("원본 서식 PDF를 불러오지 못했습니다.");
+        setLoading(false);
+        return;
+      }
+
       if (pdf) {
         pdfDocumentRef.current = pdf;
         setTotalPages(pdf.numPages);
         setPdfSource(displaySource);
-        setUploadedPdfError(errorOccurred);
+        setUploadedPdfError(null);
         setLoading(false);
       } else {
         setLoading(false);
@@ -1805,82 +1688,13 @@ ${warningText}`;
     setTestPdfBlob(null);
     try {
       setIsSaving(true);
-      const url = BUILTIN_PDF_URLS[entry.templateKey] || entry.pdfPath;
-      let pdfBytes: ArrayBuffer;
-      
-      // Try to load primary if available
-      let primaryUrl = "";
-      if (selectedVersion?.pdfSource?.fileData) {
-        primaryUrl = selectedVersion.pdfSource.fileData;
-      } else if (selectedVersion?.pdfSource?.driveFileId) {
-        primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${selectedVersion.pdfSource.driveFileId}`;
-      } else {
-        const writePdfFile = entry.files?.find((f: any) => f.fileCategory === "write_pdf");
-        const standardPdfFile = entry.files?.find((f: any) => f.fileCategory === "pdf");
-        const targetPdf = writePdfFile || standardPdfFile;
-        if (targetPdf) {
-          if (targetPdf.driveFileId) {
-            primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${targetPdf.driveFileId}`;
-          } else if (targetPdf.fileData) {
-            primaryUrl = targetPdf.fileData;
-          }
-        } else if ((entry as any).driveFileId) {
-          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${(entry as any).driveFileId}`;
-        } else if ((entry as any).fileData) {
-          primaryUrl = (entry as any).fileData;
-        }
+
+      const sourceResult = await resolveProductionPdfSource(entry.templateKey, selectedVersion?.id);
+      if (!sourceResult || !sourceResult.bytes || sourceResult.bytes.length === 0) {
+        throw new Error("원본 서식 PDF를 불러오지 못했습니다.");
       }
 
-      if (primaryUrl && !useManualFallback) {
-        if (primaryUrl.startsWith("data:application/pdf;base64,")) {
-          const base64Data = primaryUrl.replace("data:application/pdf;base64,", "");
-          const binaryStr = window.atob(base64Data);
-          const len = binaryStr.length;
-          const bytes = new Uint8Array(len);
-          for (let i = 0; i < len; i++) {
-            bytes[i] = binaryStr.charCodeAt(i);
-          }
-          pdfBytes = bytes.buffer;
-        } else {
-          try {
-            const res = await fetch(primaryUrl);
-            if (res.ok) {
-              const buf = await res.arrayBuffer();
-              const head = String.fromCharCode(...new Uint8Array(buf.slice(0, 5)));
-              if (head.startsWith("%PDF")) {
-                pdfBytes = buf;
-              }
-            }
-          } catch (e) {
-            console.warn("Failed to fetch primary test PDF:", e);
-          }
-        }
-      }
-
-      if (!pdfBytes) {
-        if (BUILTIN_PDF_URLS[entry.templateKey]) {
-          try {
-            const res = await fetch(url);
-            if (res.ok) {
-              const buf = await res.arrayBuffer();
-              const head = String.fromCharCode(...new Uint8Array(buf.slice(0, 5)));
-              if (head.startsWith("%PDF")) {
-                pdfBytes = buf;
-              }
-            }
-          } catch (e) {
-            console.warn("Failed to fetch builtin test PDF:", e);
-          }
-        }
-      }
-
-      let pdfDoc: PDFDocument;
-      if (pdfBytes) {
-        pdfDoc = await PDFDocument.load(pdfBytes);
-      } else {
-        pdfDoc = await PDFDocument.create();
-        pdfDoc.addPage([595.28, 841.89]);
-      }
+      const pdfDoc = await PDFDocument.load(sourceResult.bytes);
       const customFont = await embedKoreanFont(pdfDoc);
 
       const pages = pdfDoc.getPages();

@@ -737,7 +737,7 @@ export default function ForeignJobSeekerFormFields({
     }
 
     const custom = extractCustomHolidays(currentStr);
-    const result = [...active];
+    const result: string[] = [...active];
     if (custom) result.push(custom);
 
     setFormData((prev: any) => ({
@@ -749,7 +749,7 @@ export default function ForeignJobSeekerFormFields({
   const handleCustomHolidaysChange = (customVal: string) => {
     const currentStr = formData.holidays || '';
     const active = STANDARD_HOLIDAY_OPTIONS.filter((opt) => isHolidaySelected(currentStr, opt));
-    const result = [...active];
+    const result: string[] = [...active];
     const trimmed = customVal.trim();
     if (trimmed) {
       result.push(trimmed);

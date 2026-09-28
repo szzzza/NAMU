@@ -1,7 +1,11 @@
 import React, { useState, useRef } from "react";
 import { X, Upload, FileText, AlertCircle, CheckCircle2, RefreshCw } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
-import { uploadNewTemplateVersion } from "../../services/pdfTemplateMappingService";
+import {
+  uploadNewTemplateVersion,
+  confirmVersionMapping,
+  activateTemplateVersion
+} from "../../services/pdfTemplateMappingService";
 import { PdfSourceInfo, PdfPageDimension, PdfTemplateVersion } from "../../types/pdfMapping";
 import { auth } from "../../firebase";
 
@@ -23,6 +27,7 @@ export default function PdfNewVersionUploadModal({
   const [file, setFile] = useState<File | null>(null);
   const [memo, setMemo] = useState<string>("");
   const [changeSummary, setChangeSummary] = useState<string>("");
+  const [autoActivate, setAutoActivate] = useState<boolean>(true);
   const [isUploading, setIsUploading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [pageInfo, setPageInfo] = useState<{ pageCount: number; dimensions: PdfPageDimension[] } | null>(null);
@@ -109,6 +114,12 @@ export default function PdfNewVersionUploadModal({
         throw new Error(result.error || "새 버전 업로드에 실패했습니다.");
       }
 
+      if (autoActivate) {
+        const userParam = user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined;
+        await confirmVersionMapping(templateKey, result.newVersion.id, userParam);
+        await activateTemplateVersion(templateKey, result.newVersion.id, userParam);
+      }
+
       onSuccess(result.newVersion);
       onClose();
     } catch (err: any) {
@@ -178,16 +189,35 @@ export default function PdfNewVersionUploadModal({
             </div>
           </div>
 
+          {/* Auto Activate Option Toggle */}
+          <div className="p-3 bg-blue-50/70 dark:bg-blue-950/30 rounded-xl border border-blue-200/60 dark:border-blue-900/40">
+            <label className="flex items-start gap-2.5 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={autoActivate}
+                onChange={(e) => setAutoActivate(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800"
+              />
+              <div>
+                <span className="font-bold text-blue-900 dark:text-blue-200">
+                  업로드 후 즉시 활성 서식으로 적용 (추천)
+                </span>
+                <p className="text-[11px] text-blue-700 dark:text-blue-300 mt-0.5">
+                  체크 시 새로 업로드한 PDF가 즉시 최신 활성 서식으로 반영되어 출력 및 자동 작성에 바로 사용됩니다.
+                </p>
+              </div>
+            </label>
+          </div>
+
           {/* Policy Information Note */}
-          <div className="p-3 bg-blue-50 dark:bg-blue-950/30 rounded-xl border border-blue-200/50 dark:border-blue-900/40 text-[11px] text-blue-800 dark:text-blue-300 space-y-1">
-            <p className="font-bold flex items-center gap-1.5">
-              <CheckCircle2 size={13} />
-              새 버전 생성 시 보호 정책:
+          <div className="p-3 bg-neutral-50 dark:bg-neutral-800/50 rounded-xl border border-neutral-200 dark:border-neutral-700 text-[11px] text-neutral-600 dark:text-neutral-400 space-y-1">
+            <p className="font-bold flex items-center gap-1.5 text-neutral-800 dark:text-neutral-200">
+              <CheckCircle2 size={13} className="text-blue-600" />
+              서식 버전 관리 안내:
             </p>
-            <ul className="list-disc list-inside space-y-0.5 text-blue-700/90 dark:text-blue-400">
-              <li>기존 활성 버전의 좌표 매핑이 자동으로 복사됩니다.</li>
-              <li>상태는 <strong>'매핑 확인 필요'</strong>로 등록되며 기존 활성 버전이 계속 유지됩니다.</li>
-              <li>관리자가 시험 출력 및 확인 완료 후 [활성화]해야 실제 출력에 반영됩니다.</li>
+            <ul className="list-disc list-inside space-y-0.5 text-neutral-500 dark:text-neutral-400">
+              <li>기존 버전의 좌표 매핑 항목이 자동으로 복사되어 계승됩니다.</li>
+              <li>체크 해제 시 '매핑 확인 필요' 상태로 등록되며 기존 서식이 유효하게 유지됩니다.</li>
             </ul>
           </div>
 
@@ -198,7 +228,7 @@ export default function PdfNewVersionUploadModal({
               type="text"
               value={memo}
               onChange={(e) => setMemo(e.target.value)}
-              placeholder="예: 2026년 상반기 출입국 개정 서식 반영"
+              placeholder="예: 2026년 개정 서식 반영"
               className="w-full px-3 py-2 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl text-xs outline-none focus:ring-2 focus:ring-blue-500 dark:text-neutral-100"
             />
           </div>

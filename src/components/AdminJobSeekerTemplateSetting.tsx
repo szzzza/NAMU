@@ -216,6 +216,7 @@ export default function AdminJobSeekerTemplateSetting({
     if (!selectedTemplateObj || !onOpenCoordinateEditor) return;
     const effectiveKey = selectedTemplateObj.templateKey || selectedTemplateObj.id;
     const pdfPath = selectedTemplateObj.fileName || `${effectiveKey}.pdf`;
+    const pdfFile = selectedTemplateObj.files?.find((f: any) => f.fileCategory === "write_pdf" || f.fileCategory === "pdf");
 
     onOpenCoordinateEditor({
       templateKey: effectiveKey,
@@ -230,7 +231,14 @@ export default function AdminJobSeekerTemplateSetting({
         templateName: selectedTemplateObj.name || '서식',
         version: 'v1.0',
         fields: []
-      }
+      },
+      files: selectedTemplateObj.files || [],
+      id: selectedTemplateObj.id,
+      templateId: selectedTemplateObj.id,
+      fileName: pdfFile?.fileName || selectedTemplateObj.fileName,
+      fileData: pdfFile?.fileData || selectedTemplateObj.fileData,
+      driveFileId: pdfFile?.driveFileId || selectedTemplateObj.driveFileId,
+      driveFolderId: pdfFile?.driveFolderId || selectedTemplateObj.driveFolderId,
     });
   };
 

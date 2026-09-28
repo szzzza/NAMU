@@ -1,5 +1,5 @@
-import { PDFDocument } from "pdf-lib";
-import { findTemplateDocument } from "./pdfTemplateMappingService";
+import { findTemplateDocument, getTemplateVersion } from "./pdfTemplateMappingService";
+import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
 
 export interface ResolvedPdfSource {
   bytes: Uint8Array;
@@ -19,10 +19,14 @@ const BUILTIN_PDF_URLS: Record<string, string> = {
 };
 
 /**
- * Resolves the production PDF source for a canonical templateKey.
- * First tries to load the uploaded '작성용 PDF' if available, otherwise falls back to the built-in PDF.
+ * Resolves the production PDF source for a templateKey.
+ * First tries to load the active version's or uploaded '작성용 PDF' if available, otherwise falls back to built-in PDF.
+ * Never creates or returns a blank PDF. Throws an explicit error if original PDF bytes cannot be loaded.
  */
-export async function resolveProductionPdfSource(templateKey: string): Promise<ResolvedPdfSource> {
+export async function resolveProductionPdfSource(
+  templateKey: string,
+  targetVersionId?: string
+): Promise<ResolvedPdfSource> {
   const isCanonical = !!BUILTIN_PDF_URLS[templateKey];
   const builtInUrl = BUILTIN_PDF_URLS[templateKey] || `/contract/${templateKey}.pdf`;
   const builtInName = builtInUrl.split("/").pop() || `${templateKey}.pdf`;
@@ -33,57 +37,148 @@ export async function resolveProductionPdfSource(templateKey: string): Promise<R
     const docInfo = await findTemplateDocument(templateKey);
     if (docInfo && docInfo.data) {
       const data = docInfo.data;
-      
-      // 1. Check if version management is enabled and active version has custom PDF source
-      let targetPdfSource = data.versionManagementEnabled && data.activeVersionPdfSource
-        ? data.activeVersionPdfSource
-        : null;
+
+      // 1. Determine target/active version PDF source
+      let targetPdfSource: any = null;
+      const versionIdToLoad = targetVersionId || (data.versionManagementEnabled ? data.activeVersionId : null);
+
+      if (versionIdToLoad) {
+        try {
+          const verDoc = await getTemplateVersion(templateKey, versionIdToLoad);
+          if (verDoc && verDoc.pdfSource) {
+            targetPdfSource = verDoc.pdfSource;
+          }
+        } catch (verErr) {
+          console.warn(`[PDF Resolve] Failed to load version ${versionIdToLoad} for template '${templateKey}':`, verErr);
+        }
+      }
+
+      if (!targetPdfSource && data.activeVersionPdfSource) {
+        targetPdfSource = data.activeVersionPdfSource;
+      }
 
       if (!targetPdfSource) {
         const writePdfFile = data.files?.find((f: any) => f.fileCategory === "write_pdf");
-        if (writePdfFile) {
+        const standardPdfFile = data.files?.find((f: any) => f.fileCategory === "pdf");
+        const fileToUse = writePdfFile || standardPdfFile || data.files?.[0];
+        if (fileToUse) {
           targetPdfSource = {
-            fileName: writePdfFile.fileName || "uploaded_write.pdf",
-            driveFileId: writePdfFile.driveFileId,
-            fileData: writePdfFile.fileData,
-            fileType: writePdfFile.driveFileId ? "drive" : "data_url",
+            fileName: fileToUse.fileName || "uploaded_write.pdf",
+            driveFileId: fileToUse.driveFileId,
+            fileData: fileToUse.fileData,
+            fileType: fileToUse.driveFileId ? "drive" : "data_url",
+          };
+        } else if (data.fileData || data.driveFileId) {
+          targetPdfSource = {
+            fileName: data.fileName || "uploaded.pdf",
+            driveFileId: data.driveFileId,
+            fileData: data.fileData,
+            fileType: data.driveFileId ? "drive" : "data_url",
           };
         }
       }
 
-      if (targetPdfSource) {
-        const writePdfName = targetPdfSource.fileName || "template.pdf";
-        let primaryUrl = "";
-        if (targetPdfSource.driveFileId) {
-          primaryUrl = `/api/drive-action?action=GET_IMAGE&fileId=${targetPdfSource.driveFileId}`;
-        } else if (targetPdfSource.fileData) {
-          primaryUrl = targetPdfSource.fileData;
-        }
+      const sourcesToTry: { url?: string; dataUrl?: string }[] = [];
+      const writePdfName = targetPdfSource?.fileName || data.fileName || `${templateKey}.pdf`;
 
-        if (primaryUrl) {
-          try {
-            const response = await fetch(`${primaryUrl}${primaryUrl.includes('?') ? '&' : '?'}v=${Date.now()}`);
-            if (!response.ok) {
-              throw new Error(`HTTP status: ${response.status}`);
+      if (targetPdfSource) {
+        if (targetPdfSource.driveFileId) {
+          sourcesToTry.push({ url: `/api/drive-action?action=GET_IMAGE&fileId=${targetPdfSource.driveFileId}` });
+        }
+        if (targetPdfSource.fileData) {
+          sourcesToTry.push({ dataUrl: targetPdfSource.fileData });
+        }
+        if (targetPdfSource.url || targetPdfSource.fileUrl || targetPdfSource.originalPdfUrl) {
+          sourcesToTry.push({ url: targetPdfSource.url || targetPdfSource.fileUrl || targetPdfSource.originalPdfUrl });
+        }
+      }
+
+      if (data.files && Array.isArray(data.files)) {
+        for (const f of data.files) {
+          if (f.driveFileId) sourcesToTry.push({ url: `/api/drive-action?action=GET_IMAGE&fileId=${f.driveFileId}` });
+          if (f.fileData) sourcesToTry.push({ dataUrl: f.fileData });
+          if (f.fileUrl || f.url || f.originalPdfUrl) sourcesToTry.push({ url: f.fileUrl || f.url || f.originalPdfUrl });
+        }
+      }
+      if (data.driveFileId) sourcesToTry.push({ url: `/api/drive-action?action=GET_IMAGE&fileId=${data.driveFileId}` });
+      if (data.fileData) sourcesToTry.push({ dataUrl: data.fileData });
+      if (data.fileUrl || data.originalPdfUrl) sourcesToTry.push({ url: data.fileUrl || data.originalPdfUrl });
+
+      // Deduplicate candidate sources
+      const seen = new Set<string>();
+      const uniqueSourcesToTry = sourcesToTry.filter(s => {
+        const key = s.dataUrl ? `data:${s.dataUrl.slice(0, 80)}_${s.dataUrl.length}` : `url:${s.url}`;
+        if (seen.has(key)) return false;
+        seen.add(key);
+        return true;
+      });
+
+      for (const src of uniqueSourcesToTry) {
+        try {
+          let bytes: Uint8Array | null = null;
+          if (src.dataUrl) {
+            const rawData = src.dataUrl;
+            if (rawData.startsWith("data:")) {
+              const base64Idx = rawData.indexOf(";base64,");
+              const base64Str = base64Idx !== -1 ? rawData.substring(base64Idx + 8) : rawData.replace(/^data:[^;]*;?/, "");
+              const binaryStr = atob(base64Str);
+              const len = binaryStr.length;
+              bytes = new Uint8Array(len);
+              for (let i = 0; i < len; i++) {
+                bytes[i] = binaryStr.charCodeAt(i);
+              }
+            } else if (rawData.startsWith("http") || rawData.startsWith("/")) {
+              const res = await fetch(rawData);
+              if (!res.ok) throw new Error(`HTTP status: ${res.status}`);
+              const buf = await res.arrayBuffer();
+              bytes = new Uint8Array(buf);
             }
-            const buffer = await response.arrayBuffer();
-            if (buffer.byteLength === 0) {
-              throw new Error("Received empty file bytes");
+          } else if (src.url) {
+            const fetchUrl = src.url.startsWith("data:")
+              ? src.url
+              : `${src.url}${src.url.includes('?') ? '&' : '?'}v=${Date.now()}`;
+
+            if (fetchUrl.startsWith("data:")) {
+              const base64Idx = fetchUrl.indexOf(";base64,");
+              const base64Str = base64Idx !== -1 ? fetchUrl.substring(base64Idx + 8) : fetchUrl.replace(/^data:[^;]*;?/, "");
+              const binaryStr = atob(base64Str);
+              const len = binaryStr.length;
+              bytes = new Uint8Array(len);
+              for (let i = 0; i < len; i++) {
+                bytes[i] = binaryStr.charCodeAt(i);
+              }
+            } else {
+              const response = await fetch(fetchUrl);
+              if (!response.ok) {
+                throw new Error(`HTTP status: ${response.status}`);
+              }
+              const contentType = response.headers.get("content-type") || "";
+              if (contentType.includes("text/html")) {
+                throw new Error("HTML response received instead of PDF");
+              }
+              const buffer = await response.arrayBuffer();
+              if (buffer.byteLength === 0) {
+                throw new Error("Received empty file bytes");
+              }
+              bytes = new Uint8Array(buffer);
             }
-            const bytes = new Uint8Array(buffer);
-            if (bytes.length > 0 && bytes[0] !== 0x25) {
-              throw new Error("Invalid PDF header signature (must start with %PDF)");
-            }
-            return {
-              bytes,
-              templateKey,
-              sourceType: "writable_pdf",
-              fileName: writePdfName,
-            };
-          } catch (primaryErr: any) {
-            console.warn(`[PDF Resolve] Failed to load primary Writable PDF for '${templateKey}':`, primaryErr);
-            fallbackReason = primaryErr?.message || String(primaryErr);
           }
+
+          if (bytes && bytes.length >= 4) {
+            if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
+              return {
+                bytes,
+                templateKey,
+                sourceType: "writable_pdf",
+                fileName: writePdfName,
+              };
+            } else {
+              throw new Error("Invalid PDF header (must start with %PDF)");
+            }
+          }
+        } catch (primaryErr: any) {
+          console.warn(`[PDF Resolve] Candidate PDF source failed for '${templateKey}':`, primaryErr);
+          fallbackReason = primaryErr?.message || String(primaryErr);
         }
       }
     }
@@ -92,49 +187,40 @@ export async function resolveProductionPdfSource(templateKey: string): Promise<R
     fallbackReason = err?.message || String(err);
   }
 
-  // If canonical system template, load fallback built-in PDF from /contract/
-  if (isCanonical) {
+  // 2. Try built-in fallback PDF if canonical key or present in pdfTemplateRegistry
+  const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === templateKey);
+  const candidateBuiltInUrls: string[] = [];
+  if (isCanonical && builtInUrl) candidateBuiltInUrls.push(builtInUrl);
+  if (registryEntry?.pdfPath && !candidateBuiltInUrls.includes(registryEntry.pdfPath)) {
+    candidateBuiltInUrls.push(registryEntry.pdfPath);
+  }
+
+  for (const bUrl of candidateBuiltInUrls) {
     try {
-      const response = await fetch(`${builtInUrl}${builtInUrl.includes('?') ? '&' : '?'}v=${Date.now()}`);
-      if (!response.ok) {
-        throw new Error(`HTTP status: ${response.status}`);
+      const response = await fetch(`${bUrl}${bUrl.includes('?') ? '&' : '?'}v=${Date.now()}`);
+      if (response.ok) {
+        const buffer = await response.arrayBuffer();
+        if (buffer.byteLength >= 4) {
+          const bytes = new Uint8Array(buffer);
+          if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
+            return {
+              bytes,
+              templateKey,
+              sourceType: "built_in",
+              fileName: bUrl.split("/").pop() || `${templateKey}.pdf`,
+              fallbackReason,
+            };
+          }
+        }
       }
-      const buffer = await response.arrayBuffer();
-      if (buffer.byteLength === 0) {
-        throw new Error("Received empty built-in file bytes");
-      }
-      const bytes = new Uint8Array(buffer);
-      if (bytes.length > 0 && bytes[0] !== 0x25) {
-        throw new Error("Invalid built-in PDF header (must start with %PDF)");
-      }
-      return {
-        bytes,
-        templateKey,
-        sourceType: "built_in",
-        fileName: builtInName,
-        fallbackReason,
-      };
     } catch (fallbackErr: any) {
-      console.warn(`[PDF Resolve] Built-in fallback PDF fetch failed from '${builtInUrl}':`, fallbackErr);
+      console.warn(`[PDF Resolve] Built-in fallback fetch failed from '${bUrl}':`, fallbackErr);
     }
   }
 
-  // Create a clean blank A4 fallback PDF if no uploaded PDF or built-in file exists
-  try {
-    const blankDoc = await PDFDocument.create();
-    blankDoc.addPage([595.28, 841.89]);
-    const blankBytes = await blankDoc.save();
-    return {
-      bytes: blankBytes,
-      templateKey,
-      sourceType: "built_in",
-      fileName: `${templateKey}.pdf`,
-      fallbackReason: fallbackReason || "기본 등록된 PDF가 없어 빈 A4 용지로 생성되었습니다.",
-    };
-  } catch (blankErr: any) {
-    console.error(`[PDF Resolve] Failed to generate blank A4 fallback PDF:`, blankErr);
-    throw new Error(`서식 PDF를 불러올 수 없습니다: ${blankErr?.message || blankErr}`);
-  }
+  // 3. Do not create blank PDF! Throw explicit error as required.
+  console.error(`[PDF Resolve] Failed to resolve any valid PDF bytes for '${templateKey}'`);
+  throw new Error("원본 서식 PDF를 불러오지 못했습니다.");
 }
 
 const CANONICAL_KEYS = [

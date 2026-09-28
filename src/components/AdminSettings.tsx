@@ -142,6 +142,7 @@ import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
 import { Sliders } from "lucide-react";
 import AdminJobSeekerTemplateSetting from "./AdminJobSeekerTemplateSetting";
 import PdfCoordinateEditorModal from "./admin/PdfCoordinateEditorModal";
+import { invalidateProductionPdfMappingCache } from "../services/pdfTemplateMappingService";
 
 const VISA_TASK_CONTENTS = [
   "외국인 등록 (Alien Registration)",
@@ -5042,7 +5043,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         const fileData = {
           fileName: file.name,
           fileType: file.type,
-          fileData: driveFile.webViewLink,
+          fileData: driveFile.id ? `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}` : (driveFile.webViewLink || ""),
           driveFileId: driveFile.id,
           driveFolderId: driveFile.folderId,
           fileCategory,
@@ -5138,9 +5139,51 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             } catch (e) {}
           }
         }
-        await setDoc(doc(db, "document_templates", selectedTemplate.id), data, {
+        const writePdfFile = templateFormData.files.find((f: any) => f.fileCategory === "write_pdf");
+        const standardPdfFile = templateFormData.files.find((f: any) => f.fileCategory === "pdf");
+        const targetPdf = writePdfFile || standardPdfFile;
+
+        let activeVersionPdfSource = null;
+        if (targetPdf) {
+          activeVersionPdfSource = {
+            fileType: targetPdf.driveFileId ? "drive" : (targetPdf.fileData ? "data_url" : "builtin"),
+            fileName: targetPdf.fileName || "template.pdf",
+            driveFileId: targetPdf.driveFileId || null,
+            fileData: targetPdf.fileData || null,
+            driveFolderId: targetPdf.driveFolderId || null,
+            uploadedAt: new Date().toISOString(),
+            uploadedBy: profile?.uid || auth.currentUser?.uid || "admin",
+            uploadedByName: profile?.displayName || auth.currentUser?.displayName || "관리자",
+          };
+        }
+
+        const dataToSave: any = {
+          ...data,
+          ...(activeVersionPdfSource ? { activeVersionPdfSource } : {}),
+        };
+
+        await setDoc(doc(db, "document_templates", selectedTemplate.id), dataToSave, {
           merge: true,
         });
+
+        if (activeVersionPdfSource) {
+          try {
+            const activeVerId = selectedTemplate.activeVersionId || "v1";
+            const verRef = doc(db, "document_templates", selectedTemplate.id, "versions", activeVerId);
+            const verSnap = await getDoc(verRef);
+            if (verSnap.exists()) {
+              await setDoc(verRef, {
+                pdfSource: activeVersionPdfSource,
+                updatedAt: new Date().toISOString(),
+                updatedBy: profile?.uid || auth.currentUser?.uid || "admin",
+              }, { merge: true });
+            }
+          } catch (verErr) {
+            console.warn("Failed to sync updated PDF source to versions subcollection:", verErr);
+          }
+        }
+
+        invalidateProductionPdfMappingCache(data.templateKey || selectedTemplate.id);
         savedTemplateId = selectedTemplate.id;
         setToast({ message: "서식이 수정되었습니다.", type: "success" });
       } else {
