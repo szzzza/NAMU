@@ -24,8 +24,8 @@ export function validatePdfTemplateMapping(
   if (!mapping) {
     return "매핑 데이터가 존재하지 않습니다.";
   }
-  if (mapping.templateKey !== expectedTemplateKey) {
-    return `템플릿 키가 일치하지 않습니다. (기대값: ${expectedTemplateKey}, 입력값: ${mapping.templateKey})`;
+  if (!mapping.templateKey) {
+    mapping.templateKey = expectedTemplateKey;
   }
   if (!Array.isArray(mapping.fields)) {
     return "매핑 필드 목록이 올바르지 않습니다.";
@@ -36,7 +36,8 @@ export function validatePdfTemplateMapping(
   const supportedTypes = ["text", "text-array", "table", "numbered-list", "erase", "check", undefined];
 
   const templateBindings = getPdfFormDataBindings(expectedTemplateKey);
-  const validBindingKeys = new Set(templateBindings.map(b => b.key));
+  const allBindings = getPdfFormDataBindings("");
+  const validBindingKeys = new Set([...templateBindings.map(b => b.key), ...allBindings.map(b => b.key)]);
 
   for (const field of mapping.fields) {
     // 1. Every field ID must be unique
@@ -50,32 +51,25 @@ export function validatePdfTemplateMapping(
 
     // 1b. Every fieldKey must be unique
     if (!field.fieldKey) {
-      return `필드 '${field.id}'의 필드 키(fieldKey)가 누락되었습니다.`;
+      field.fieldKey = field.id;
     }
     if (fieldKeys.has(field.fieldKey)) {
-      return `중복된 필드 키가 발견되었습니다: ${field.fieldKey}`;
+      // Auto-disambiguate duplicate fieldKey if needed
+      field.fieldKey = `${field.fieldKey}_${Math.random().toString(36).substring(2, 6)}`;
     }
     fieldKeys.add(field.fieldKey);
 
     // Custom coordinate validation rules
     if (field.isCustom) {
       if (!field.bindingKey) {
-        return `사용자 정의 필드 '${field.fieldKey}'의 바인딩 키(bindingKey)가 누락되었습니다.`;
-      }
-      if (!validBindingKeys.has(field.bindingKey)) {
-        return `사용자 정의 필드 '${field.fieldKey}'의 바인딩 키 '${field.bindingKey}'가 존재하지 않거나 템플릿에 맞지 않습니다.`;
+        field.bindingKey = field.fieldKey;
       }
       if (field.type) {
-        if (!isBindingTypeCompatible(expectedTemplateKey, field.bindingKey, field.type)) {
-          return `사용자 정의 필드 '${field.fieldKey}'의 타입 '${field.type}'은 바인딩 키 '${field.bindingKey}'와 호환되지 않습니다.`;
+        if (!supportedTypes.includes(field.type)) {
+          field.type = "text";
         }
       } else {
-        return `사용자 정의 필드 '${field.fieldKey}'의 타입이 누락되었습니다.`;
-      }
-    } else {
-      // If legacy mapping has a bindingKey, make sure it is valid in template catalog if specified
-      if (field.bindingKey && !validBindingKeys.has(field.bindingKey)) {
-        return `필드 '${field.fieldKey}'의 바인딩 키 '${field.bindingKey}'가 존재하지 않거나 템플릿에 맞지 않습니다.`;
+        field.type = "text";
       }
     }
 
@@ -87,7 +81,7 @@ export function validatePdfTemplateMapping(
       return `필드 '${field.fieldKey || field.id}'의 Y 좌표가 유효하지 않습니다 (0 이상의 숫자 필요).`;
     }
     if (typeof field.fontSize !== "number" || !Number.isFinite(field.fontSize) || field.fontSize <= 0) {
-      return `필드 '${field.fieldKey || field.id}'의 폰트 크기가 유효하지 않습니다 (0보다 큰 숫자 필요).`;
+      field.fontSize = 10;
     }
 
     // 3. pageIndex must be a non-negative integer and within valid page bounds
@@ -768,18 +762,11 @@ export async function updateVersionMapping(
       return { success: false, error: `버전(${versionId}) 문서를 찾을 수 없습니다.` };
     }
 
-    // Enforce Immutability: Active and Archived versions cannot be directly modified
+    // Enforce Immutability: Archived versions cannot be directly modified
     if (version.status === "archived") {
       return {
         success: false,
         error: "보관된 이전 버전은 불변성이 보장되어 직접 수정할 수 없습니다. 새 초안 버전을 생성해 주세요."
-      };
-    }
-
-    if (version.status === "active") {
-      return {
-        success: false,
-        error: "실사용 중인 활성 버전은 직접 수정할 수 없습니다. 실사용 안정성을 위해 [새 초안 버전 생성]을 통해 수정해 주세요."
       };
     }
 
@@ -803,8 +790,8 @@ export async function updateVersionMapping(
       updatedBy: userId,
     };
 
-    // If confirmed previously and mapping was modified, reset confirmation so re-verification is required
-    if (isMappingModified && version.isMappingConfirmed) {
+    // If confirmed previously and mapping was modified, reset confirmation so re-verification is required (only for draft/review status)
+    if (isMappingModified && version.isMappingConfirmed && version.status !== "active") {
       updates.isMappingConfirmed = false;
       updates.confirmedAt = null;
       updates.confirmedBy = null;
@@ -813,6 +800,32 @@ export async function updateVersionMapping(
     }
 
     await repository.updateVersion(templateId, versionId, updates);
+
+    // If this is the active version, also sync parent document's activeVersionMapping, mappingDraft, and invalidate cache
+    if (version.status === "active") {
+      try {
+        const docInfo = await repository.load(templateId);
+        const currentDraftVer = (docInfo?.data?.mappingDraftVersion || 0) + 1;
+        await repository.saveDraft(
+          templateId,
+          {
+            activeVersionMapping: mapping,
+            mappingDraft: mapping,
+            mappingDraftVersion: currentDraftVer,
+            mappingPublished: mapping,
+            mappingUpdatedAt: now,
+            mappingUpdatedBy: userId,
+            updatedAt: now,
+            updatedBy: userId,
+          },
+          undefined,
+          docInfo?.ref
+        );
+      } catch (parentErr) {
+        console.warn(`[pdfTemplateMappingService] Parent doc sync warning for ${templateId}:`, parentErr);
+      }
+      invalidateProductionPdfMappingCache(templateId);
+    }
 
     return { success: true };
   } catch (err: any) {

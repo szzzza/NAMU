@@ -545,11 +545,13 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
               <div className="relative">
                 <input
                   type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   disabled={isReadOnly}
                   placeholder="예: 3"
                   className={cn(inputClass, "pr-8")}
                   value={korean.topik || ''}
-                  onChange={(e) => updateKorean({ topik: e.target.value })}
+                  onChange={(e) => updateKorean({ topik: e.target.value.replace(/[^0-9]/g, '') })}
                 />
                 <span className="absolute right-3.5 top-3.5 text-xs font-semibold text-neutral-400">급</span>
               </div>
@@ -561,11 +563,13 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
               <div className="relative">
                 <input
                   type="text"
+                  inputMode="numeric"
+                  pattern="[0-9]*"
                   disabled={isReadOnly}
                   placeholder="예: 4"
                   className={cn(inputClass, "pr-10")}
                   value={korean.kiip || ''}
-                  onChange={(e) => updateKorean({ kiip: e.target.value })}
+                  onChange={(e) => updateKorean({ kiip: e.target.value.replace(/[^0-9]/g, '') })}
                 />
                 <span className="absolute right-3.5 top-3.5 text-xs font-semibold text-neutral-400">단계</span>
               </div>
@@ -1049,15 +1053,17 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
 
           {/* Work Days Per Week */}
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 ml-1">근무일수</label>
+            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 ml-1">희망 근무일수 (주)</label>
             <div className="relative">
               <input
                 type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
                 disabled={isReadOnly}
                 placeholder="예: 5"
                 className={cn(inputClass, "pr-8")}
                 value={desired.workDaysPerWeek || ''}
-                onChange={(e) => updateDesired({ workDaysPerWeek: e.target.value })}
+                onChange={(e) => updateDesired({ workDaysPerWeek: e.target.value.replace(/[^0-9]/g, '') })}
               />
               <span className="absolute right-3.5 top-3.5 text-xs font-bold text-neutral-400">일</span>
             </div>

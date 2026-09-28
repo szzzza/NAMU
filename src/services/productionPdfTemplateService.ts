@@ -1,3 +1,4 @@
+import { PDFDocument } from "pdf-lib";
 import { findTemplateDocument } from "./pdfTemplateMappingService";
 
 export interface ResolvedPdfSource {
@@ -22,6 +23,7 @@ const BUILTIN_PDF_URLS: Record<string, string> = {
  * First tries to load the uploaded '작성용 PDF' if available, otherwise falls back to the built-in PDF.
  */
 export async function resolveProductionPdfSource(templateKey: string): Promise<ResolvedPdfSource> {
+  const isCanonical = !!BUILTIN_PDF_URLS[templateKey];
   const builtInUrl = BUILTIN_PDF_URLS[templateKey] || `/contract/${templateKey}.pdf`;
   const builtInName = builtInUrl.split("/").pop() || `${templateKey}.pdf`;
 
@@ -90,27 +92,48 @@ export async function resolveProductionPdfSource(templateKey: string): Promise<R
     fallbackReason = err?.message || String(err);
   }
 
-  // Load fallback built-in PDF
+  // If canonical system template, load fallback built-in PDF from /contract/
+  if (isCanonical) {
+    try {
+      const response = await fetch(`${builtInUrl}${builtInUrl.includes('?') ? '&' : '?'}v=${Date.now()}`);
+      if (!response.ok) {
+        throw new Error(`HTTP status: ${response.status}`);
+      }
+      const buffer = await response.arrayBuffer();
+      if (buffer.byteLength === 0) {
+        throw new Error("Received empty built-in file bytes");
+      }
+      const bytes = new Uint8Array(buffer);
+      if (bytes.length > 0 && bytes[0] !== 0x25) {
+        throw new Error("Invalid built-in PDF header (must start with %PDF)");
+      }
+      return {
+        bytes,
+        templateKey,
+        sourceType: "built_in",
+        fileName: builtInName,
+        fallbackReason,
+      };
+    } catch (fallbackErr: any) {
+      console.warn(`[PDF Resolve] Built-in fallback PDF fetch failed from '${builtInUrl}':`, fallbackErr);
+    }
+  }
+
+  // Create a clean blank A4 fallback PDF if no uploaded PDF or built-in file exists
   try {
-    const response = await fetch(`${builtInUrl}${builtInUrl.includes('?') ? '&' : '?'}v=${Date.now()}`);
-    if (!response.ok) {
-      throw new Error(`HTTP status: ${response.status}`);
-    }
-    const buffer = await response.arrayBuffer();
-    if (buffer.byteLength === 0) {
-      throw new Error("Received empty built-in file bytes");
-    }
-    const bytes = new Uint8Array(buffer);
+    const blankDoc = await PDFDocument.create();
+    blankDoc.addPage([595.28, 841.89]);
+    const blankBytes = await blankDoc.save();
     return {
-      bytes,
+      bytes: blankBytes,
       templateKey,
       sourceType: "built_in",
-      fileName: builtInName,
-      fallbackReason,
+      fileName: `${templateKey}.pdf`,
+      fallbackReason: fallbackReason || "기본 등록된 PDF가 없어 빈 A4 용지로 생성되었습니다.",
     };
-  } catch (fallbackErr: any) {
-    console.error(`[PDF Resolve] Critical: Failed to load built-in fallback PDF from '${builtInUrl}':`, fallbackErr);
-    throw new Error(`Failed to load PDF template (built-in fallback also failed): ${fallbackErr?.message || fallbackErr}`);
+  } catch (blankErr: any) {
+    console.error(`[PDF Resolve] Failed to generate blank A4 fallback PDF:`, blankErr);
+    throw new Error(`서식 PDF를 불러올 수 없습니다: ${blankErr?.message || blankErr}`);
   }
 }
 

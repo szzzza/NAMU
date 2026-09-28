@@ -31,11 +31,11 @@ import { findTemplateDocument } from '../services/pdfTemplateMappingService';
 import Toast from './Toast';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 
+import JobSeekerPdfAutoFillModal from './JobSeekerPdfAutoFillModal';
 const ForeignJobSeekerFormFields = React.lazy(() => import('./ForeignJobSeekerFormFields'));
 const WorkChecklistUploadOcrModal = React.lazy(() => 
   import('./document-ocr/WorkChecklistUploadOcrModal').then(m => ({ default: m.WorkChecklistUploadOcrModal }))
 );
-const JobSeekerPdfAutoFillModal = React.lazy(() => import('./JobSeekerPdfAutoFillModal'));
 const DocumentViewerModal = React.lazy(() => import('./DocumentViewerModal'));
 const PhotoPreviewModal = React.lazy(() => 
   import('./PhotoPreviewModal').then(m => ({ default: m.PhotoPreviewModal }))

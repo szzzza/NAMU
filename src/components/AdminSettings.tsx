@@ -71,7 +71,9 @@ import {
   Sparkles,
   Calculator,
   Layers,
+  Star,
 } from "lucide-react";
+import { syncTaskDefaultTemplate } from "../services/taskTemplateDefaultService";
 import { motion, AnimatePresence } from "motion/react";
 import DaumPostcodeEmbed from "react-daum-postcode";
 import * as XLSX from "xlsx";
@@ -139,7 +141,7 @@ import RequirementGroupSelect from "./RequirementGroupSelect";
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
 import { Sliders } from "lucide-react";
 import AdminJobSeekerTemplateSetting from "./AdminJobSeekerTemplateSetting";
-const PdfCoordinateEditorModal = React.lazy(() => import("./admin/PdfCoordinateEditorModal"));
+import PdfCoordinateEditorModal from "./admin/PdfCoordinateEditorModal";
 
 const VISA_TASK_CONTENTS = [
   "외국인 등록 (Alien Registration)",
@@ -997,6 +999,23 @@ const SortableTemplateItem = ({
       <p className="text-xs text-neutral-500 dark:text-neutral-400 mb-2 truncate relative z-10">
         {template.fileName}
       </p>
+
+      {/* Linked Task & Default Template Badges */}
+      {(template.linkedTaskContent || template.isDefault) && (
+        <div className="flex flex-wrap items-center gap-1.5 mb-2.5 relative z-10">
+          {template.linkedTaskContent && (
+            <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 text-[11px] font-semibold rounded-md border border-blue-200/60 dark:border-blue-800/40">
+              연동: {template.linkedTaskContent}
+            </span>
+          )}
+          {template.isDefault && (
+            <span className="px-2 py-0.5 bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 text-[11px] font-bold rounded-md border border-amber-200/60 dark:border-amber-800/40 flex items-center gap-1">
+              <Star size={11} className="fill-amber-500 text-amber-500" />
+              기본 서식
+            </span>
+          )}
+        </div>
+      )}
       
       {/* File status indicators */}
       <div className="mb-4 relative z-10 flex flex-col gap-1 text-[11px] text-neutral-400 dark:text-neutral-500 border-t border-neutral-100 dark:border-neutral-700/50 pt-2 font-mono">
@@ -1222,10 +1241,16 @@ const SortableVisaTaskContentItem = ({
       >
         <GripVertical size={16} />
       </div>
-      <div className="flex-1 min-w-0">
+      <div className="flex-1 min-w-0 flex items-center gap-2">
         <p className="text-sm font-medium dark:text-white truncate">
           {item.content}
         </p>
+        {(item.defaultTemplateName || item.defaultTemplateId) && (
+          <span className="px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 rounded-md border border-amber-200/80 dark:border-amber-800/60 flex items-center gap-1 shrink-0">
+            <Star size={10} className="fill-amber-500 text-amber-500" />
+            기본 서식: {item.defaultTemplateName || item.defaultTemplateId}
+          </span>
+        )}
       </div>
       <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
         <button
@@ -1465,6 +1490,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     useState(false);
   const [visaTaskContentFormData, setVisaTaskContentFormData] = useState({
     content: "",
+    defaultTemplateId: "",
   });
   const [selectedVisaTaskContent, setSelectedVisaTaskContent] =
     useState<VisaTaskContent | null>(null);
@@ -1497,6 +1523,12 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [isDeleting, setIsDeleting] = useState(false);
   const [saveConfirm, setSaveConfirm] = useState(false);
   const [saveVisaConfirm, setSaveVisaConfirm] = useState(false);
+
+  const [isClearingData, setIsClearingData] = useState(false);
+  const [isClearDataConfirmOpen, setIsClearDataConfirmOpen] = useState(false);
+  const [clearDataAlertMessage, setClearDataAlertMessage] = useState<
+    string | null
+  >(null);
 
   const [isNationalityModalOpen, setIsNationalityModalOpen] = useState(false);
   const [selectedNationality, setSelectedNationality] =
@@ -1974,6 +2006,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     fileData: "",
     fileType: "",
     category: "출입국(VISA)",
+    linkedTaskContent: "",
+    isDefault: false,
     driveFileId: undefined as string | undefined,
     driveFolderId: undefined as string | undefined,
     files: [] as Array<{
@@ -2777,10 +2811,13 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const handleOpenVisaTaskContentModal = (item?: VisaTaskContent) => {
     if (item) {
       setSelectedVisaTaskContent(item);
-      setVisaTaskContentFormData({ content: item.content });
+      setVisaTaskContentFormData({
+        content: item.content,
+        defaultTemplateId: item.defaultTemplateId || "",
+      });
     } else {
       setSelectedVisaTaskContent(null);
-      setVisaTaskContentFormData({ content: "" });
+      setVisaTaskContentFormData({ content: "", defaultTemplateId: "" });
     }
     setIsVisaTaskContentModalOpen(true);
   };
@@ -2793,13 +2830,45 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
     setIsSaving(true);
     try {
+      const targetTmpl = visaTaskContentFormData.defaultTemplateId
+        ? allTemplatesList.find(
+            (t) =>
+              t.id === visaTaskContentFormData.defaultTemplateId ||
+              t.templateKey === visaTaskContentFormData.defaultTemplateId
+          ) ||
+          pdfTemplateRegistry.find(
+            (r) => r.templateKey === visaTaskContentFormData.defaultTemplateId
+          )
+        : null;
+
+      const defaultTemplateId = visaTaskContentFormData.defaultTemplateId || "";
+      const defaultTemplateKey = targetTmpl?.templateKey || defaultTemplateId;
+      const defaultTemplateName =
+        targetTmpl?.name || (targetTmpl as any)?.titleKo || (targetTmpl as any)?.displayName || "";
+
       if (selectedVisaTaskContent) {
         await updateDoc(
           doc(db, "visa_task_contents", selectedVisaTaskContent.id),
           {
             content: visaTaskContentFormData.content.trim(),
+            defaultTemplateId,
+            defaultTemplateKey,
+            defaultTemplateName,
           },
         );
+
+        if (defaultTemplateId) {
+          await syncTaskDefaultTemplate({
+            taskContent: visaTaskContentFormData.content.trim(),
+            templateId: defaultTemplateId,
+            templateKey: defaultTemplateKey,
+            templateName: defaultTemplateName,
+            isDefault: true,
+            userProfile: profile,
+            visaTaskContents: visaTaskContents || []
+          });
+        }
+
         setToast({ message: "업무 내용이 수정되었습니다.", type: "success" });
       } else {
         const nextOrder =
@@ -2809,7 +2878,23 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         await addDoc(collection(db, "visa_task_contents"), {
           content: visaTaskContentFormData.content.trim(),
           order: nextOrder,
+          defaultTemplateId,
+          defaultTemplateKey,
+          defaultTemplateName,
         });
+
+        if (defaultTemplateId) {
+          await syncTaskDefaultTemplate({
+            taskContent: visaTaskContentFormData.content.trim(),
+            templateId: defaultTemplateId,
+            templateKey: defaultTemplateKey,
+            templateName: defaultTemplateName,
+            isDefault: true,
+            userProfile: profile,
+            visaTaskContents: visaTaskContents || []
+          });
+        }
+
         setToast({
           message: "신규 업무 내용이 등록되었습니다.",
           type: "success",
@@ -4479,12 +4564,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     }
   };
 
-  const [isClearingData, setIsClearingData] = useState(false);
-  const [isClearDataConfirmOpen, setIsClearDataConfirmOpen] = useState(false);
-  const [clearDataAlertMessage, setClearDataAlertMessage] = useState<
-    string | null
-  >(null);
-
   const handleClearTestData = async () => {
     setIsClearingData(true);
     setIsClearDataConfirmOpen(false);
@@ -4809,6 +4888,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         fileData: template.fileData || "",
         fileType: template.fileType || "",
         category: template.category || "출입국(VISA)",
+        linkedTaskContent: template.linkedTaskContent || "",
+        isDefault: !!template.isDefault,
         driveFileId: template.driveFileId,
         driveFolderId: template.driveFolderId,
         files:
@@ -4834,6 +4915,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         fileData: "",
         fileType: "",
         category: "출입국(VISA)",
+        linkedTaskContent: "",
+        isDefault: false,
         driveFileId: undefined,
         driveFolderId: undefined,
         files: [],
@@ -5034,6 +5117,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         updatedAt: new Date().toISOString(),
       };
 
+      let savedTemplateId = selectedTemplate?.id || "";
       if (selectedTemplate) {
         const existingDriveIds = selectedTemplate.files
           ? selectedTemplate.files
@@ -5057,6 +5141,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         await setDoc(doc(db, "document_templates", selectedTemplate.id), data, {
           merge: true,
         });
+        savedTemplateId = selectedTemplate.id;
         setToast({ message: "서식이 수정되었습니다.", type: "success" });
       } else {
         const categoryTemplates = allTemplatesList.filter(
@@ -5077,12 +5162,26 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           (max, t) => Math.max(max, t.order || 0),
           0,
         );
-        await addDoc(collection(db, "document_templates"), {
+        const newDocRef = await addDoc(collection(db, "document_templates"), {
           ...data,
           order: categoryTemplates.length > 0 ? maxOrder + 1 : 0,
           createdAt: new Date().toISOString(),
         });
+        savedTemplateId = newDocRef.id;
         setToast({ message: "신규 서식이 등록되었습니다.", type: "success" });
+      }
+
+      // Sync default template status to task config and remove duplicate defaults for the same task
+      if (templateFormData.linkedTaskContent) {
+        await syncTaskDefaultTemplate({
+          taskContent: templateFormData.linkedTaskContent,
+          templateId: savedTemplateId,
+          templateKey: data.templateKey || savedTemplateId,
+          templateName: data.name,
+          isDefault: !!templateFormData.isDefault,
+          userProfile: profile,
+          visaTaskContents: visaTaskContents || []
+        });
       }
 
       const currentDriveIds = templateFormData.files
@@ -8955,6 +9054,34 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                   />
                 </div>
 
+                <div className="space-y-1.5">
+                  <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400 uppercase ml-1">
+                    기본 서식 (PDF 자동작성 시 최우선 선택)
+                  </label>
+                  <select
+                    className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
+                    value={visaTaskContentFormData.defaultTemplateId || ""}
+                    onChange={(e) =>
+                      setVisaTaskContentFormData({
+                        ...visaTaskContentFormData,
+                        defaultTemplateId: e.target.value,
+                      })
+                    }
+                  >
+                    <option value="">지정 안 함 (기본 우선순위 적용)</option>
+                    {allTemplatesList.map((t) => (
+                      <option key={t.id} value={t.id}>
+                        {t.name || t.id} ({t.category || "출입국(VISA)"})
+                      </option>
+                    ))}
+                    {pdfTemplateRegistry.map((reg) => (
+                      <option key={reg.templateKey} value={reg.templateKey}>
+                        {reg.titleKo || reg.displayName} (표준 내장 서식)
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
                 <div className="flex gap-3 pt-4">
                   <button
                     onClick={() => setIsVisaTaskContentModalOpen(false)}
@@ -9437,6 +9564,63 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                     placeholder="예: 통합신청서"
                   />
                 </div>
+
+                {/* 연동업무 설정 */}
+                <div className="space-y-2">
+                  <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300">
+                    연동업무 (선택)
+                  </label>
+                  <select
+                    className="w-full p-4 bg-neutral-50 dark:bg-neutral-800 border-none rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
+                    value={templateFormData.linkedTaskContent || ""}
+                    onChange={(e) =>
+                      setTemplateFormData({
+                        ...templateFormData,
+                        linkedTaskContent: e.target.value,
+                        isDefault: e.target.value ? templateFormData.isDefault : false,
+                      })
+                    }
+                  >
+                    <option value="">연동 안 함 (공통 서식)</option>
+                    <option value="구직자 등록">구직자 등록 (구직외국인 체크리스트)</option>
+                    {visaTaskContents && visaTaskContents.map((vt) => (
+                      <option key={vt.id} value={vt.content}>
+                        {vt.content}
+                      </option>
+                    ))}
+                  </select>
+                  <p className="text-xs text-neutral-400 dark:text-neutral-500">
+                    특정 업무 수행 또는 체크리스트 조회 시 연동할 업무를 지정합니다.
+                  </p>
+                </div>
+
+                {/* 기본 서식 여부 */}
+                {templateFormData.linkedTaskContent && (
+                  <div className="p-4 bg-amber-50/60 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/40 rounded-2xl">
+                    <label className="flex items-start gap-3 cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={!!templateFormData.isDefault}
+                        onChange={(e) =>
+                          setTemplateFormData({
+                            ...templateFormData,
+                            isDefault: e.target.checked,
+                          })
+                        }
+                        className="mt-0.5 h-4 w-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 dark:border-neutral-700 dark:bg-neutral-800"
+                      />
+                      <div>
+                        <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
+                          <Star size={14} className="fill-amber-500 text-amber-500" />
+                          '{templateFormData.linkedTaskContent}'의 기본 서식으로 지정
+                        </span>
+                        <p className="text-xs text-neutral-600 dark:text-neutral-400 mt-1 leading-relaxed">
+                          해당 업무에서 PDF 자동작성을 실행할 때 이 서식이 최우선으로 자동 선택됩니다. (업무당 1개만 허용되며, 다른 서식의 기본값은 자동 해제됩니다)
+                        </p>
+                      </div>
+                    </label>
+                  </div>
+                )}
 
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300">

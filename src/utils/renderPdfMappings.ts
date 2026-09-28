@@ -65,10 +65,11 @@ export const renderPdfMappings = (
     const size = mapping.fontSize;
     const defaultDrawOpts = { font: customFont, size, color: rgb(0, 0, 0) };
 
-    if (mapping.type === "text-array" && Array.isArray(value)) {
+    if (mapping.type === "text-array") {
+      const arrayVal: any[] = Array.isArray(value) ? value : (typeof value === "string" && value.includes("\n") ? value.split("\n") : [value]);
       const isAutoWrap = mapping.autoWrap === true && mapping.maxWidth !== undefined && mapping.maxWidth > 0;
       if (isAutoWrap && mapping.maxHeight !== undefined && mapping.maxHeight > 0) {
-        const combined = value
+        const combined = arrayVal
           .filter((item: any) => item !== undefined && item !== null)
           .map((item: any) => String(item))
           .join("\n");
@@ -87,7 +88,7 @@ export const renderPdfMappings = (
       } else if (isAutoWrap) {
         const lineHeight = mapping.lineHeight || 14;
         const allWrappedLines: string[] = [];
-        value.forEach((item: any) => {
+        arrayVal.forEach((item: any) => {
           if (item === undefined || item === null) return;
           const wrapped = wrapText(String(item), mapping.maxWidth, size, customFont);
           allWrappedLines.push(...wrapped);
@@ -108,25 +109,27 @@ export const renderPdfMappings = (
         const lineHeight = mapping.lineHeight || 14;
         let startY = mapping.y;
         if (mapping.verticalAlign === "middle") {
-          const validLines = value.filter(l => l !== undefined && l !== null && l !== "").length;
+          const validLines = arrayVal.filter(l => l !== undefined && l !== null && l !== "").length;
           startY = mapping.y + ((validLines - 1) * lineHeight) / 2;
         }
-        value.forEach((line: string, idx: number) => {
+        arrayVal.forEach((line: any, idx: number) => {
           if (!line) return;
+          const lineStr = String(line);
           const currentY = startY - (idx * lineHeight);
           if (mapping.align === "center") {
-            drawCenteredText(page, line, mapping.x, currentY, size);
+            drawCenteredText(page, lineStr, mapping.x, currentY, size);
           } else {
-            page.drawText(line, { x: mapping.x, y: currentY, ...defaultDrawOpts });
+            page.drawText(lineStr, { x: mapping.x, y: currentY, ...defaultDrawOpts });
           }
         });
         stats.renderedCount++;
       }
-    } else if (mapping.type === "table" && Array.isArray(value)) {
+    } else if (mapping.type === "table") {
+      const tableRows: any[] = Array.isArray(value) ? value : [value];
       const rowSpacing = mapping.rowSpacing || 24;
       let currentY = mapping.y;
 
-      value.forEach((row: any) => {
+      tableRows.forEach((row: any) => {
         let maxLinesInRow = 1;
 
         mapping.tableColumns?.forEach(col => {
@@ -237,7 +240,8 @@ export const renderPdfMappings = (
         }
         stats.renderedCount++;
       }
-    } else if (mapping.type === "numbered-list" && Array.isArray(value)) {
+    } else if (mapping.type === "numbered-list") {
+      const listItems: any[] = Array.isArray(value) ? value : (typeof value === "string" && value.includes("\n") ? value.split("\n") : [value]);
       const circleNumbers = ['①', '②', '③', '④', '⑤', '⑥', '⑦', '⑧', '⑨', '⑩'];
       const lineHeight = mapping.lineHeight || 16;
       const maxWidth = mapping.maxWidth || 450;
@@ -245,10 +249,11 @@ export const renderPdfMappings = (
       let currentY = mapping.y;
       const startX = mapping.x;
 
-      value.forEach((item, i) => {
+      listItems.forEach((item, i) => {
         if (!item) return;
+        const itemStr = String(item);
         const label = `${circleNumbers[i] || `${i + 1}.`} `;
-        const itemParagraphs = item.split('\n');
+        const itemParagraphs = itemStr.split('\n');
 
         itemParagraphs.forEach((paragraph, pIdx) => {
           const words = paragraph.split(' ');
@@ -288,13 +293,17 @@ export const renderPdfMappings = (
       });
       stats.renderedCount++;
     } else if (mapping.type === "text" || !mapping.type) {
-      if (typeof value === "string" || typeof value === "number") {
+      const textVal = Array.isArray(value)
+        ? value.filter((v: any) => v !== undefined && v !== null).map((v: any) => String(v)).join("\n")
+        : (typeof value === "string" || typeof value === "number" ? String(value) : "");
+      
+      if (textVal) {
         const isAutoWrap = mapping.autoWrap === true && mapping.maxWidth !== undefined && mapping.maxWidth > 0;
         if (isAutoWrap && mapping.maxHeight !== undefined && mapping.maxHeight > 0) {
-          const layout = calculateAutoTextLayout(String(value), mapping, customFont);
+          const layout = calculateAutoTextLayout(textVal, mapping, customFont);
           for (const placement of layout.linePlacements) {
-            // Guard: do not print outside bounding box
-            if (!placement.isWithinBox) continue;
+            // Guard: render valid lines within box (or index 0 fallback)
+            if (!placement.isWithinBox && placement.lineIndex > 0) continue;
             page.drawText(placement.text, {
               x: placement.x,
               y: placement.y,
@@ -305,7 +314,7 @@ export const renderPdfMappings = (
           }
           stats.renderedCount++;
         } else if (isAutoWrap) {
-          const lines = wrapText(String(value), mapping.maxWidth, size, customFont);
+          const lines = wrapText(textVal, mapping.maxWidth, size, customFont);
           const lineHeight = mapping.lineHeight || 14;
           lines.forEach((line, idx) => {
             const currentY = mapping.y - (idx * lineHeight);
@@ -322,7 +331,7 @@ export const renderPdfMappings = (
               textOpts.lineHeight = mapping.lineHeight;
             }
             if (mapping.wrapOffsetY) {
-               const textWidth = customFont.widthOfTextAtSize(String(value), size);
+               const textWidth = customFont.widthOfTextAtSize(textVal, size);
                if (textWidth > mapping.maxWidth) {
                  actualY += mapping.wrapOffsetY;
                  textOpts.y = actualY;
@@ -331,9 +340,9 @@ export const renderPdfMappings = (
           }
 
           if (mapping.align === "center") {
-            drawCenteredText(page, String(value), mapping.x, actualY, size);
+            drawCenteredText(page, textVal, mapping.x, actualY, size);
           } else {
-            page.drawText(String(value), textOpts);
+            page.drawText(textVal, textOpts);
           }
           stats.renderedCount++;
         }

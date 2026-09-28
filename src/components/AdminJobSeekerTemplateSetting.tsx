@@ -21,6 +21,7 @@ import {
   getJobSeekerTemplateConfig,
   saveJobSeekerTemplateConfig
 } from '../services/jobSeekerTemplateConfigService';
+import { syncTaskDefaultTemplate } from '../services/taskTemplateDefaultService';
 import { pdfTemplateRegistry } from '../config/pdfTemplateRegistry';
 
 export interface AdminJobSeekerTemplateSettingProps {
@@ -178,6 +179,17 @@ export default function AdminJobSeekerTemplateSetting({
         },
         userProfile
       );
+
+      // Sync default flag and linked task in document_templates collection
+      await syncTaskDefaultTemplate({
+        taskContent: '구직자 등록',
+        templateId: selectedTemplateId,
+        templateKey,
+        templateName,
+        isDefault: !!selectedTemplateId,
+        userProfile,
+        visaTaskContents: []
+      });
 
       setConfig(updated);
       setHasUnsavedChanges(false);

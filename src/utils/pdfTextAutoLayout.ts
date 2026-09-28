@@ -225,8 +225,8 @@ export function calculateAutoTextLayout(
       lineX = box.boxLeft + paddingX;
     }
 
-    // A line is within the box if its baseline is not below the box bottom
-    const isWithinBox = lineY >= box.boxBottom - 1;
+    // A line is within the box if its baseline is within the box margin, or always include the primary line
+    const isWithinBox = i === 0 || lineY >= box.boxBottom - 3;
 
     linePlacements.push({
       text: line,

@@ -669,6 +669,8 @@ export default function ForeignJobSeekerFormFields({
       formattedValue = formatRegistrationNumber(value);
     } else if (name === 'contact' || name === 'currentWorkplaceContact') {
       formattedValue = formatPhoneNumber(value);
+    } else if (name === 'topikLevel' || name === 'kiipLevel' || name === 'desiredWorkDaysPerWeek') {
+      formattedValue = value.replace(/[^0-9]/g, '');
     }
     setFormData((prev: any) => ({ ...prev, [name]: formattedValue }));
   };
@@ -1816,8 +1818,20 @@ export default function ForeignJobSeekerFormFields({
           </div>
 
           <div>
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">근무일수 (주)</label>
-            <input type="text" name="desiredWorkDaysPerWeek" placeholder="예: 주 5~6일" value={formData.desiredWorkDaysPerWeek || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white" />
+            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 근무일수 (주)</label>
+            <div className="relative">
+              <input
+                type="text"
+                inputMode="numeric"
+                pattern="[0-9]*"
+                name="desiredWorkDaysPerWeek"
+                placeholder="예: 5"
+                value={formData.desiredWorkDaysPerWeek || ''}
+                onChange={handleInputChange}
+                className="w-full pl-3 pr-8 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-800 dark:text-white"
+              />
+              <span className="absolute right-3 top-1/2 -translate-y-1/2 text-neutral-500 font-medium text-[13px] pointer-events-none">일</span>
+            </div>
           </div>
 
           <div>

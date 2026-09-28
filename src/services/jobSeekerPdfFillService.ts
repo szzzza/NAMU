@@ -6,6 +6,7 @@ import { db, auth } from "../firebase";
 import { resolveProductionPdfMapping, findTemplateDocument } from "./pdfTemplateMappingService";
 import { resolveProductionPdfSource } from "./productionPdfTemplateService";
 import { renderPdfMappings, RenderPdfStats } from "../utils/renderPdfMappings";
+import { normalizeCanonicalNationality } from "../utils/pdfMappingValueResolver";
 import { pdfTemplateRegistry, getPdfTemplateRegistryEntry } from "../config/pdfTemplateRegistry";
 import { UserProfile, Customer } from "../types";
 import { ensureJobSeekerFolder, uploadFileToDrive } from "./googleApiService";
@@ -58,7 +59,17 @@ export async function fetchSingleJobSeekerFullData(seekerId: string): Promise<an
         const custDocRef = doc(db, "customers", seekerData.customerId);
         const custSnap = await getDoc(custDocRef);
         if (custSnap.exists()) {
-          seekerData._linkedCustomer = { id: custSnap.id, ...custSnap.data() };
+          const custData: any = { id: custSnap.id, ...custSnap.data() };
+          seekerData._linkedCustomer = custData;
+          if (!seekerData.nationality && custData.nationality) {
+            seekerData.nationality = custData.nationality;
+          }
+          if (!seekerData.gender && custData.gender) {
+            seekerData.gender = custData.gender;
+          }
+          if (!seekerData.contact && custData.contact) {
+            seekerData.contact = custData.contact;
+          }
         }
       } catch (custErr) {
         console.warn("[JobSeeker PDF] Single customer fetch warning:", custErr);
@@ -148,6 +159,112 @@ function numberToKoreanMonetary(num: number): string {
 }
 
 /**
+ * Formats a person's display name according to foreigner vs domestic rules:
+ * - Foreigner (외국인): "영문명 (한글명)", or "영문명" if no Korean name exists.
+ * - Domestic (내국인): "한글명" only (fallback to English if no Korean).
+ */
+export function formatPersonDisplayName(
+  jobSeeker: any,
+  customer?: any,
+  task?: any
+): {
+  formattedName: string;
+  cleanEngName: string;
+  cleanKorName: string;
+  surname: string;
+  givenNames: string;
+  isDomestic: boolean;
+} {
+  const s: any = jobSeeker || {};
+  const c: any = customer || s._linkedCustomer || {};
+  const t: any = task || {};
+
+  // 1. Determine Domestic (내국인) vs Foreigner (외국인)
+  const nationality = normalizeCanonicalNationality(
+    s.nationality ||
+    s.nationalityName ||
+    s.country ||
+    c.nationality ||
+    c.nationalityName ||
+    c.country ||
+    ""
+  );
+  const isDomestic =
+    s.customerType === "domestic" ||
+    s.type === "domestic" ||
+    c.type === "domestic" ||
+    t.customerType === "domestic" ||
+    s.isDomestic === true ||
+    c.isDomestic === true ||
+    ["대한민국", "한국", "내국인", "KR", "KOREA", "South Korea", "Republic of Korea"].includes(nationality);
+
+  // 2. Extract and sanitize English & Korean raw names
+  let rawEngName = (s.englishName || s.fullName || s.name || c.englishName || c.name || "").trim();
+  let rawKorName = (s.nameKor || s.koreanName || c.nameKor || c.koreanName || "").trim();
+
+  // If rawEngName has embedded parenthesis e.g. "KHATRI PREM BAHADUR (프램)"
+  if (rawEngName.includes("(") && rawEngName.includes(")")) {
+    const match = rawEngName.match(/^(.*?)\s*\((.*?)\)$/);
+    if (match) {
+      const p1 = match[1].trim();
+      const p2 = match[2].trim();
+      if (/[가-힣]/.test(p2) && !rawKorName) {
+        rawKorName = p2;
+      }
+      if (!/[가-힣]/.test(p1)) {
+        rawEngName = p1;
+      }
+    }
+  }
+
+  // If rawEngName only consists of Korean characters and rawKorName is empty
+  if (/^[가-힣\s]+$/.test(rawEngName) && !rawKorName) {
+    rawKorName = rawEngName;
+  }
+
+  const cleanEngName = rawEngName.replace(/\(.*?\)/g, "").trim();
+  const cleanKorName = rawKorName.replace(/[()]/g, "").trim();
+
+  // Split English surname / givenNames
+  let surname = "";
+  let givenNames = "";
+  if (cleanEngName) {
+    const parts = cleanEngName.split(" ").filter(Boolean);
+    if (parts.length > 1) {
+      surname = parts[0];
+      givenNames = parts.slice(1).join(" ");
+    } else {
+      surname = cleanEngName;
+    }
+  }
+
+  // 3. Format name based on nationality/type
+  let formattedName = "";
+  if (isDomestic) {
+    // 내국인: 한글명만 표기
+    formattedName = cleanKorName || cleanEngName || "";
+  } else {
+    // 외국인: 영문명(한글명), 한글명 없으면 영문만 표기
+    if (cleanEngName && cleanKorName) {
+      formattedName = `${cleanEngName} (${cleanKorName})`;
+    } else if (cleanEngName) {
+      formattedName = cleanEngName;
+    } else if (cleanKorName) {
+      formattedName = cleanKorName;
+    }
+  }
+
+  return {
+    formattedName,
+    cleanEngName,
+    cleanKorName,
+    surname,
+    givenNames,
+    isDomestic,
+  };
+}
+
+/**
  * Extracts comprehensive fieldValues dictionary from Job Seeker data.
  */
 export function buildJobSeekerPdfFieldValues(
@@ -162,45 +279,40 @@ export function buildJobSeekerPdfFieldValues(
 
   const values: Record<string, any> = {};
 
-  // 1. Personal & Name
-  const rawEngName = (s.englishName || s.fullName || s.name || c.englishName || c.name || "").trim();
-  const rawKorName = (s.nameKor || s.koreanName || c.nameKor || c.koreanName || "").trim();
-  const foreignerName = rawKorName || rawEngName || "";
-  const delegatorName = rawKorName || rawEngName || "";
+  // 1. Personal & Name (Foreigner vs Domestic formatting)
+  const nameInfo = formatPersonDisplayName(s, c, t);
+  const formattedName = nameInfo.formattedName;
+  const surname = nameInfo.surname;
+  const givenNames = nameInfo.givenNames;
+  const cleanEngName = nameInfo.cleanEngName;
+  const cleanKorName = nameInfo.cleanKorName;
 
-  // Split English surname / givenNames
-  let surname = "";
-  let givenNames = "";
-  if (rawEngName) {
-    const parts = rawEngName.split(" ").filter(Boolean);
-    if (parts.length > 1) {
-      surname = parts[0];
-      givenNames = parts.slice(1).join(" ");
-    } else {
-      surname = rawEngName;
-    }
-  }
+  values["name"] = formattedName;
+  values["fullName"] = formattedName;
+  values["customerName"] = formattedName;
+  values["jobSeekerName"] = formattedName;
+  values["applicantName"] = formattedName;
+  values["foreignerName"] = formattedName;
+  values["delegatorName"] = formattedName;
+  values["std_delegatorName"] = formattedName;
+  values["std_delegatorName_bottom"] = formattedName;
+  values["imm_delegatorName1"] = formattedName;
+  values["imm_delegatorName2"] = formattedName;
+  values["imm_delegatorName_bottom"] = formattedName;
+  values["gapName"] = formattedName;
+  values["gapName_noRep"] = formattedName;
+  values["gapName_withRep"] = formattedName;
+  values["gapName_sign_noRep"] = formattedName;
+  values["gapName_sign_withRep"] = formattedName;
+  values["signature_name"] = formattedName;
+  values["name_combined"] = formattedName;
 
-  values["name"] = rawEngName || rawKorName;
-  values["fullName"] = rawEngName || rawKorName;
-  values["englishName"] = rawEngName;
-  values["nameKor"] = rawKorName;
-  values["koreanName"] = rawKorName;
-  values["foreignerName"] = foreignerName;
-  values["delegatorName"] = delegatorName;
-  values["std_delegatorName"] = delegatorName;
-  values["std_delegatorName_bottom"] = delegatorName;
-  values["imm_delegatorName1"] = delegatorName;
-  values["imm_delegatorName2"] = delegatorName;
-  values["imm_delegatorName_bottom"] = delegatorName;
-  values["gapName"] = delegatorName;
-  values["gapName_noRep"] = delegatorName;
-  values["gapName_withRep"] = delegatorName;
-  values["gapName_sign_noRep"] = delegatorName;
-  values["gapName_sign_withRep"] = delegatorName;
+  values["englishName"] = cleanEngName || cleanKorName;
+  values["nameEng"] = cleanEngName || cleanKorName;
+  values["nameKor"] = cleanKorName;
+  values["koreanName"] = cleanKorName;
   values["surname"] = surname;
   values["givenNames"] = givenNames;
-  values["signature_name"] = delegatorName;
 
   // 2. Registration Number / Alien Reg No
   const rawReg = (s.registrationNumber || s.alienRegistrationNumber || s.alienRegNo || c.registrationNumber || "").trim();
@@ -260,9 +372,44 @@ export function buildJobSeekerPdfFieldValues(
   values["passportExpiryDay"] = passExpiry.day;
 
   // 5. Nationality & Gender
-  const nationality = (s.nationality || c.nationality || "").trim();
+  const rawNation =
+    s.nationality ||
+    s.nationalityName ||
+    s.country ||
+    s.countryName ||
+    s.nation ||
+    s.nationName ||
+    s.foreignNationality ||
+    s.nationalityKo ||
+    s.countryKo ||
+    c.nationality ||
+    c.nationalityName ||
+    c.country ||
+    c.countryName ||
+    c.nation ||
+    c.nationName ||
+    t.nationality ||
+    t.country ||
+    (s.jobSearchInfo && (s.jobSearchInfo.nationality || s.jobSearchInfo.nationalityName || s.jobSearchInfo.country || s.jobSearchInfo.countryName || s.jobSearchInfo.nation)) ||
+    (c.jobSearchInfo && (c.jobSearchInfo.nationality || c.jobSearchInfo.nationalityName || c.jobSearchInfo.country || c.jobSearchInfo.countryName || c.jobSearchInfo.nation)) ||
+    (s._linkedCustomer && (s._linkedCustomer.nationality || s._linkedCustomer.nationalityName || s._linkedCustomer.country || s._linkedCustomer.countryName || s._linkedCustomer.nation)) ||
+    "";
+  const nationality = normalizeCanonicalNationality(rawNation);
+
   values["nationality"] = nationality;
+  values["nationalityName"] = nationality;
   values["country"] = nationality;
+  values["countryName"] = nationality;
+  values["nation"] = nationality;
+  values["nationName"] = nationality;
+  values["nationality_multiline"] = nationality;
+  values["foreignerNationality"] = nationality;
+  values["applicantNationality"] = nationality;
+  values["jobSeekerNationality"] = nationality;
+  values["customerNationality"] = nationality;
+  values["imm_nationality"] = nationality;
+  values["std_nationality"] = nationality;
+  values["providerNationality"] = nationality;
 
   const rawGender = (s.gender || c.gender || "").toLowerCase();
   const isMale = rawGender === "male" || rawGender === "남" || rawGender === "남성" || rawGender === "m";

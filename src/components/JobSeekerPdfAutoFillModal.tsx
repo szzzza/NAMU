@@ -29,7 +29,8 @@ import {
   HardDrive,
   Cloud,
   Loader2,
-  Sliders
+  Sliders,
+  Star
 } from "lucide-react";
 import { useData } from "../contexts/DataContext";
 import { auth } from "../firebase";
@@ -43,8 +44,9 @@ import {
 } from "../services/jobSeekerPdfFillService";
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
 import { invalidateProductionPdfMappingCache } from "../services/pdfTemplateMappingService";
-
-const PdfCoordinateEditorModal = React.lazy(() => import("./admin/PdfCoordinateEditorModal"));
+import { resolveInitialTemplateKeyForTask } from "../services/taskTemplateDefaultService";
+import { getJobSeekerTemplateConfig, JobSeekerTemplateConfig } from "../services/jobSeekerTemplateConfigService";
+import PdfCoordinateEditorModal from "./admin/PdfCoordinateEditorModal";
 
 // PDF.js worker configuration
 if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
@@ -156,16 +158,17 @@ export default function JobSeekerPdfAutoFillModal({
   onOpenCoordinateEditor
 }: JobSeekerPdfAutoFillModalProps) {
   const isAutoMode = mode === "auto" || hideTemplateSelector;
-  const { users, taskChecklists, templates, tasks, customers } = useData();
+  const { users, taskChecklists, templates, tasks, customers, visaTaskContents } = useData();
 
   // 1. Data State
   const [currentSeeker, setCurrentSeeker] = useState<any>(jobSeeker);
   const [isRefreshingSeeker, setIsRefreshingSeeker] = useState(false);
   const [refreshNotice, setRefreshNotice] = useState<string | null>(null);
+  const [seekerTemplateConfig, setSeekerTemplateConfig] = useState<JobSeekerTemplateConfig | null>(null);
 
   // 2. Template Selection State
   const [selectedTemplateKey, setSelectedTemplateKey] = useState<string>(
-    initialTemplateKey || (isAutoMode ? "" : "integrated_application")
+    initialTemplateKey || ""
   );
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
@@ -522,21 +525,107 @@ export default function JobSeekerPdfAutoFillModal({
     };
   }, [currentPage, zoom, generating, generationError, generatedResult]);
 
-  // Sync initial template key when provided
+  // Fetch job seeker template config on modal open
   useEffect(() => {
     if (isOpen) {
-      if (initialTemplateKey) {
-        setSelectedTemplateKey(initialTemplateKey);
-      } else if (isAutoMode) {
-        setSelectedTemplateKey("");
-      }
+      getJobSeekerTemplateConfig()
+        .then((cfg) => {
+          if (cfg) setSeekerTemplateConfig(cfg);
+        })
+        .catch(() => {});
     }
-  }, [isOpen, initialTemplateKey, isAutoMode]);
+  }, [isOpen]);
+
+  // Sync initial template key following 4-level priority:
+  // 1. 현재 업무에 지정된 defaultTemplateId
+  // 2. 현재 업무에 연동된 서식
+  // 3. 추천 서식
+  // 4. 목록 첫 번째 서식
+  useEffect(() => {
+    if (!isOpen) return;
+
+    if (initialTemplateKey) {
+      setSelectedTemplateKey(initialTemplateKey);
+      return;
+    }
+
+    if (initialTemplateDoc?.templateKey || initialTemplateDoc?.id) {
+      setSelectedTemplateKey(initialTemplateDoc.templateKey || initialTemplateDoc.id);
+      return;
+    }
+
+    if (isAutoMode && !initialTemplateDoc) {
+      return;
+    }
+
+    const currentTaskContent = (
+      linkedTask?.taskContent ||
+      currentSeeker?.taskContent ||
+      "구직자 등록"
+    ).trim();
+
+    const registryKeys = new Set(pdfTemplateRegistry.map((item) => item.templateKey));
+    const availableList: any[] = pdfTemplateRegistry.map((item) => ({
+      ...item,
+      id: item.templateKey,
+      isRecommended: recommendedTemplateKeys.includes(item.templateKey)
+    }));
+
+    if (templates && templates.length > 0) {
+      templates.forEach((t: any) => {
+        const key = t.templateKey || t.id;
+        if (!registryKeys.has(key)) {
+          registryKeys.add(key);
+          availableList.push({
+            templateKey: key,
+            id: t.id,
+            displayName: t.name || key,
+            titleKo: t.name || key,
+            isRecommended: recommendedTemplateKeys.includes(key),
+            linkedTaskContent: t.linkedTaskContent,
+            isDefault: !!t.isDefault
+          });
+        } else {
+          const found = availableList.find((a) => a.templateKey === key);
+          if (found) {
+            found.linkedTaskContent = t.linkedTaskContent;
+            found.isDefault = !!t.isDefault;
+            found.id = t.id;
+          }
+        }
+      });
+    }
+
+    const resolved = resolveInitialTemplateKeyForTask({
+      taskContent: currentTaskContent,
+      linkedTask,
+      templates,
+      visaTaskContents,
+      jobSeekerTemplateConfig: seekerTemplateConfig,
+      recommendedTemplateKeys,
+      availableTemplates: availableList
+    });
+
+    if (resolved) {
+      setSelectedTemplateKey(resolved);
+    }
+  }, [
+    isOpen,
+    initialTemplateKey,
+    initialTemplateDoc,
+    isAutoMode,
+    linkedTask,
+    currentSeeker?.taskContent,
+    templates,
+    visaTaskContents,
+    seekerTemplateConfig,
+    recommendedTemplateKeys
+  ]);
 
   // Filter templates list (combines built-in registry and registered document_templates)
   const filteredTemplates = useMemo(() => {
     const registryKeys = new Set(pdfTemplateRegistry.map((item) => item.templateKey));
-    let list: (PdfTemplateRegistryEntry & { isRecommended?: boolean; isCustomTemplate?: boolean })[] = pdfTemplateRegistry.map((item) => ({
+    let list: (PdfTemplateRegistryEntry & { isRecommended?: boolean; isCustomTemplate?: boolean; linkedTaskContent?: string; isDefault?: boolean })[] = pdfTemplateRegistry.map((item) => ({
       ...item,
       isRecommended: recommendedTemplateKeys.includes(item.templateKey)
     }));
@@ -560,8 +649,16 @@ export default function JobSeekerPdfAutoFillModal({
             category: t.category || "출입국(VISA)",
             descriptionKo: `등록 서식 (${t.fileName || t.name})`,
             isRecommended: isRec,
-            isCustomTemplate: true
+            isCustomTemplate: true,
+            linkedTaskContent: t.linkedTaskContent,
+            isDefault: !!t.isDefault
           });
+        } else {
+          const found = list.find((item) => item.templateKey === key);
+          if (found) {
+            found.linkedTaskContent = t.linkedTaskContent;
+            found.isDefault = !!t.isDefault;
+          }
         }
       });
     }
@@ -573,7 +670,8 @@ export default function JobSeekerPdfAutoFillModal({
           t.displayName.toLowerCase().includes(q) ||
           (t.titleKo && t.titleKo.toLowerCase().includes(q)) ||
           (t.descriptionKo && t.descriptionKo.toLowerCase().includes(q)) ||
-          (t.category && t.category.toLowerCase().includes(q))
+          (t.category && t.category.toLowerCase().includes(q)) ||
+          (t.linkedTaskContent && t.linkedTaskContent.toLowerCase().includes(q))
       );
     }
 
@@ -583,8 +681,12 @@ export default function JobSeekerPdfAutoFillModal({
       list = list.filter((t) => t.category === selectedCategory);
     }
 
-    // Sort recommended items first
-    return list.sort((a, b) => (b.isRecommended ? 1 : 0) - (a.isRecommended ? 1 : 0));
+    // Sort: Default templates & recommended items first
+    return list.sort((a, b) => {
+      if (a.isDefault && !b.isDefault) return -1;
+      if (!a.isDefault && b.isDefault) return 1;
+      return (b.isRecommended ? 1 : 0) - (a.isRecommended ? 1 : 0);
+    });
   }, [searchQuery, selectedCategory, recommendedTemplateKeys, templates]);
 
   // Active template metadata
@@ -947,6 +1049,22 @@ export default function JobSeekerPdfAutoFillModal({
                           <p className="text-[11px] text-neutral-500 dark:text-neutral-400 line-clamp-2 mt-1.5 leading-relaxed">
                             {t.descriptionKo}
                           </p>
+                        )}
+
+                        {(t.isDefault || t.linkedTaskContent) && (
+                          <div className="flex flex-wrap items-center gap-1 mt-1.5">
+                            {t.isDefault && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold rounded bg-amber-100 dark:bg-amber-950/60 text-amber-700 dark:text-amber-300 border border-amber-300 dark:border-amber-800 flex items-center gap-1">
+                                <Star size={10} className="fill-amber-500 text-amber-500" />
+                                기본 서식
+                              </span>
+                            )}
+                            {t.linkedTaskContent && (
+                              <span className="px-1.5 py-0.5 text-[10px] font-medium rounded bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 border border-blue-200 dark:border-blue-800">
+                                {t.linkedTaskContent}
+                              </span>
+                            )}
+                          </div>
                         )}
 
                         <div className="flex items-center justify-between mt-2 pt-1.5 border-t border-neutral-100 dark:border-neutral-700/60 text-[10px] text-neutral-400">

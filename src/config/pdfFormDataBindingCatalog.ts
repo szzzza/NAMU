@@ -434,28 +434,29 @@ Object.entries(templateKeysMap).forEach(([templateKey, keys]) => {
  * Returns all registered form data bindings for a specific template key.
  * Unknown template keys return an empty array.
  */
-export function getPdfFormDataBindings(templateKey: string): PdfFormDataBindingDefinition[] {
-  if (!templateKey) return [];
-  const normalizedKey = templateKey.trim();
-  const direct = pdfFormDataBindingCatalog[normalizedKey];
-  if (direct && direct.length > 0) {
-    return direct;
-  }
-  // Check if key or name relates to job seeker checklist
-  const lowerKey = normalizedKey.toLowerCase();
-  if (
-    lowerKey.includes("job_seeker") ||
-    lowerKey.includes("checklist") ||
-    lowerKey.includes("체크리스트") ||
-    lowerKey.includes("구직자")
-  ) {
-    const checklistBindings = pdfFormDataBindingCatalog["job_seeker_checklist"];
-    if (checklistBindings && checklistBindings.length > 0) {
-      return checklistBindings;
+export function getPdfFormDataBindings(templateKey?: string): PdfFormDataBindingDefinition[] {
+  const normalizedKey = templateKey ? templateKey.trim() : "";
+  if (normalizedKey) {
+    const direct = pdfFormDataBindingCatalog[normalizedKey];
+    if (direct && direct.length > 0) {
+      return direct;
+    }
+    // Check if key or name relates to job seeker checklist
+    const lowerKey = normalizedKey.toLowerCase();
+    if (
+      lowerKey.includes("job_seeker") ||
+      lowerKey.includes("checklist") ||
+      lowerKey.includes("체크리스트") ||
+      lowerKey.includes("구직자")
+    ) {
+      const checklistBindings = pdfFormDataBindingCatalog["job_seeker_checklist"];
+      if (checklistBindings && checklistBindings.length > 0) {
+        return checklistBindings;
+      }
     }
   }
 
-  // Return all known unique bindings for custom templates
+  // Return all known unique bindings for custom or empty templates
   const allBindingsMap = new Map<string, PdfFormDataBindingDefinition>();
   Object.values(pdfFormDataBindingCatalog).forEach((bindings) => {
     bindings.forEach((b) => {
@@ -469,15 +470,21 @@ export function getPdfFormDataBindings(templateKey: string): PdfFormDataBindingD
 
 /**
  * Returns a specific binding definition for a template key and binding key.
- * Returns undefined if template key or binding key is unknown.
+ * Returns undefined if binding key is not found.
  */
 export function getPdfFormDataBinding(
-  templateKey: string,
-  bindingKey: string
+  templateKey: string | undefined,
+  bindingKey: string | undefined
 ): PdfFormDataBindingDefinition | undefined {
-  if (!templateKey || !bindingKey) return undefined;
-  const bindings = getPdfFormDataBindings(templateKey);
-  return bindings.find(b => b.key === bindingKey.trim());
+  if (!bindingKey) return undefined;
+  const trimmed = bindingKey.trim();
+  const lower = trimmed.toLowerCase();
+  const bindings = getPdfFormDataBindings(templateKey || "");
+  return (
+    bindings.find(b => b.key === trimmed) ||
+    bindings.find(b => b.key.toLowerCase() === lower) ||
+    getPdfFormDataBindings("").find(b => b.key === trimmed || b.key.toLowerCase() === lower)
+  );
 }
 
 /**

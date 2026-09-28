@@ -65,6 +65,18 @@ export interface PdfTemplateMappingRepository {
 }
 
 export class FirestorePdfTemplateMappingRepository implements PdfTemplateMappingRepository {
+  /**
+   * Resolves the canonical document reference and ID in Firestore.
+   */
+  async getResolvedDocInfo(templateKeyOrId: string): Promise<{ data: any; ref: any; id: string }> {
+    const loaded = await this.load(templateKeyOrId);
+    if (loaded && loaded.id && loaded.ref) {
+      return loaded;
+    }
+    const directRef = doc(db, "document_templates", templateKeyOrId);
+    return { id: templateKeyOrId, ref: directRef, data: null };
+  }
+
   async load(templateKey: string): Promise<{ data: any; ref: any; id: string } | null> {
     const collectionName = "document_templates";
 
@@ -91,33 +103,31 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
       // Ignore and proceed
     }
 
-    // 3. Fallback: Search all templates for fileName match (from registry)
+    // 3. Fallback: Search all templates for fileName or id match
     const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === templateKey);
-    if (registryEntry) {
-      const expectedFileName = registryEntry.pdfPath.split("/").pop()?.toLowerCase().trim();
-      if (expectedFileName) {
-        try {
-          const querySnapshot = await getDocs(collection(db, collectionName));
-          for (const docSnap of querySnapshot.docs) {
-            const data = docSnap.data();
-            if (data.templateKey === templateKey || docSnap.id === templateKey) {
-              return { ref: docSnap.ref, data, id: docSnap.id };
-            }
-            // Match by fileName or nested files
-            const files = data.files || [];
-            const hasMatchingFile =
-              files.some(
-                (f: any) => f.fileName && f.fileName.toLowerCase().trim() === expectedFileName
-              ) || (data.fileName && data.fileName.toLowerCase().trim() === expectedFileName);
+    const expectedFileName = registryEntry?.pdfPath.split("/").pop()?.toLowerCase().trim();
 
-            if (hasMatchingFile) {
-              return { ref: docSnap.ref, data, id: docSnap.id };
-            }
+    try {
+      const querySnapshot = await getDocs(collection(db, collectionName));
+      for (const docSnap of querySnapshot.docs) {
+        const data = docSnap.data();
+        if (data.templateKey === templateKey || docSnap.id === templateKey) {
+          return { ref: docSnap.ref, data, id: docSnap.id };
+        }
+        if (expectedFileName) {
+          const files = data.files || [];
+          const hasMatchingFile =
+            files.some(
+              (f: any) => f.fileName && f.fileName.toLowerCase().trim() === expectedFileName
+            ) || (data.fileName && data.fileName.toLowerCase().trim() === expectedFileName);
+
+          if (hasMatchingFile) {
+            return { ref: docSnap.ref, data, id: docSnap.id };
           }
-        } catch (err) {
-          // Ignore and proceed
         }
       }
+    } catch (err) {
+      // Ignore and proceed
     }
 
     return null;
@@ -125,10 +135,18 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
 
   async saveDraft(templateKey: string, updateData: any, initialFields?: any, existingRef?: any): Promise<void> {
     const cleanUpdate = sanitizeForFirestore(updateData);
+    
+    // Always persist to local cache for instant resilience
+    try {
+      if (typeof window !== "undefined" && window.localStorage && cleanUpdate.mappingDraft) {
+        localStorage.setItem(`cached_pdf_draft_${templateKey}`, JSON.stringify(cleanUpdate.mappingDraft));
+      }
+    } catch (e) {}
+
     if (existingRef) {
       await setDoc(existingRef, cleanUpdate, { merge: true });
     } else {
-      const docInfo = await this.load(templateKey);
+      const docInfo = await this.getResolvedDocInfo(templateKey);
       if (docInfo && docInfo.ref) {
         await setDoc(docInfo.ref, cleanUpdate, { merge: true });
       } else {
@@ -147,10 +165,18 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
 
   async publish(templateKey: string, updateData: any, existingRef?: any): Promise<void> {
     const cleanUpdate = sanitizeForFirestore(updateData);
+    
+    // Sync to local cache
+    try {
+      if (typeof window !== "undefined" && window.localStorage && cleanUpdate.mappingPublished) {
+        localStorage.setItem(`cached_pdf_published_${templateKey}`, JSON.stringify(cleanUpdate.mappingPublished));
+      }
+    } catch (e) {}
+
     if (existingRef) {
       await setDoc(existingRef, cleanUpdate, { merge: true });
     } else {
-      const docInfo = await this.load(templateKey);
+      const docInfo = await this.getResolvedDocInfo(templateKey);
       if (!docInfo || !docInfo.ref) {
         throw new Error("서식 템플릿 문서를 찾을 수 없습니다.");
       }
@@ -163,7 +189,7 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
     if (existingRef) {
       await setDoc(existingRef, cleanUpdate, { merge: true });
     } else {
-      const docInfo = await this.load(templateKey);
+      const docInfo = await this.getResolvedDocInfo(templateKey);
       if (!docInfo || !docInfo.ref) {
         throw new Error("서식 템플릿 문서를 찾을 수 없습니다.");
       }
@@ -174,56 +200,110 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
   // Versioning operations
   async loadVersion(templateId: string, versionId: string): Promise<PdfTemplateVersion | null> {
     try {
-      const versionDocRef = doc(db, "document_templates", templateId, "versions", versionId);
+      const docInfo = await this.getResolvedDocInfo(templateId);
+      const versionDocRef = doc(db, "document_templates", docInfo.id, "versions", versionId);
       const snap = await getDoc(versionDocRef);
       if (snap.exists()) {
-        return { ...snap.data(), id: snap.id } as PdfTemplateVersion;
+        const ver = { ...snap.data(), id: snap.id } as PdfTemplateVersion;
+        return ver;
       }
-      return null;
     } catch (err) {
       console.error(`Failed to load version ${versionId} for template ${templateId}:`, err);
-      return null;
     }
+
+    // Local storage fallback
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        const cachedStr = localStorage.getItem(`cached_pdf_version_${templateId}_${versionId}`);
+        if (cachedStr) {
+          return JSON.parse(cachedStr) as PdfTemplateVersion;
+        }
+      }
+    } catch (e) {}
+
+    return null;
   }
 
   async listVersions(templateId: string): Promise<PdfTemplateVersion[]> {
     try {
-      const versionsCol = collection(db, "document_templates", templateId, "versions");
+      const docInfo = await this.getResolvedDocInfo(templateId);
+      const versionsCol = collection(db, "document_templates", docInfo.id, "versions");
+      
       // Load on demand ordered by versionNumber descending
-      const q = query(versionsCol, orderBy("versionNumber", "desc"));
-      const snap = await getDocs(q);
-      const list: PdfTemplateVersion[] = snap.docs.map((d) => ({
-        ...d.data(),
-        id: d.id,
-      } as PdfTemplateVersion));
-      return list;
-    } catch (err) {
-      console.error(`Failed to list versions for template ${templateId}:`, err);
-      // Fallback query without orderBy in case composite index is warming up
+      let list: PdfTemplateVersion[] = [];
       try {
-        const versionsCol = collection(db, "document_templates", templateId, "versions");
+        const q = query(versionsCol, orderBy("versionNumber", "desc"));
+        const snap = await getDocs(q);
+        list = snap.docs.map((d) => ({
+          ...d.data(),
+          id: d.id,
+        } as PdfTemplateVersion));
+      } catch (err) {
+        // Fallback without orderBy
         const snap = await getDocs(versionsCol);
-        const list: PdfTemplateVersion[] = snap.docs.map((d) => ({
+        list = snap.docs.map((d) => ({
           ...d.data(),
           id: d.id,
         } as PdfTemplateVersion));
         list.sort((a, b) => (b.versionNumber || 0) - (a.versionNumber || 0));
-        return list;
-      } catch (fallbackErr) {
-        console.error(`Fallback list versions failed for ${templateId}:`, fallbackErr);
-        return [];
       }
+
+      if (list.length > 0) {
+        try {
+          if (typeof window !== "undefined" && window.localStorage) {
+            localStorage.setItem(`cached_pdf_versions_${templateId}`, JSON.stringify(list));
+          }
+        } catch (e) {}
+        return list;
+      }
+    } catch (err) {
+      console.error(`Failed to list versions for template ${templateId}:`, err);
     }
+
+    // Local storage fallback
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        const cached = localStorage.getItem(`cached_pdf_versions_${templateId}`);
+        if (cached) {
+          return JSON.parse(cached) as PdfTemplateVersion[];
+        }
+      }
+    } catch (e) {}
+
+    return [];
   }
 
   async saveVersion(templateId: string, versionData: PdfTemplateVersion): Promise<void> {
-    const versionDocRef = doc(db, "document_templates", templateId, "versions", versionData.id);
-    await setDoc(versionDocRef, sanitizeForFirestore(versionData), { merge: true });
+    const docInfo = await this.getResolvedDocInfo(templateId);
+    const versionDocRef = doc(db, "document_templates", docInfo.id, "versions", versionData.id);
+    const sanitized = sanitizeForFirestore(versionData);
+    await setDoc(versionDocRef, sanitized, { merge: true });
+
+    // Local storage sync
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        localStorage.setItem(`cached_pdf_version_${templateId}_${versionData.id}`, JSON.stringify(versionData));
+      }
+    } catch (e) {}
   }
 
   async updateVersion(templateId: string, versionId: string, updateData: Partial<PdfTemplateVersion>): Promise<void> {
-    const versionDocRef = doc(db, "document_templates", templateId, "versions", versionId);
-    await updateDoc(versionDocRef, sanitizeForFirestore(updateData) as any);
+    const docInfo = await this.getResolvedDocInfo(templateId);
+    const versionDocRef = doc(db, "document_templates", docInfo.id, "versions", versionId);
+    const sanitized = sanitizeForFirestore(updateData);
+    await setDoc(versionDocRef, sanitized as any, { merge: true });
+
+    // Local storage sync
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        const cached = this.loadVersion(templateId, versionId);
+        cached.then(ver => {
+          if (ver) {
+            localStorage.setItem(`cached_pdf_version_${templateId}_${versionId}`, JSON.stringify({ ...ver, ...updateData }));
+          }
+        });
+      }
+    } catch (e) {}
   }
 
   async activateVersionTransaction(
@@ -233,15 +313,13 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
     adminUserName?: string
   ): Promise<{ success: boolean; error?: string; activeVersion?: PdfTemplateVersion }> {
     try {
-      const parentRef = doc(db, "document_templates", templateId);
-      const targetVersionRef = doc(db, "document_templates", templateId, "versions", versionId);
+      const docInfo = await this.getResolvedDocInfo(templateId);
+      const parentRef = docInfo.ref;
+      const targetVersionRef = doc(db, "document_templates", docInfo.id, "versions", versionId);
 
       const result = await runTransaction(db, async (transaction) => {
         const parentSnap = await transaction.get(parentRef);
-        if (!parentSnap.exists()) {
-          throw new Error("서식 템플릿 상위 문서가 존재하지 않습니다.");
-        }
-        const parentData = parentSnap.data();
+        const parentData = parentSnap.exists() ? (parentSnap.data() as any) : ({} as any);
 
         const targetVersionSnap = await transaction.get(targetVersionRef);
         if (!targetVersionSnap.exists()) {
@@ -250,9 +328,9 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
         const targetVersionData = targetVersionSnap.data() as PdfTemplateVersion;
 
         // Archive current active version if exists and different
-        const currentActiveVersionId = parentData.activeVersionId;
+        const currentActiveVersionId = parentData?.activeVersionId;
         if (currentActiveVersionId && currentActiveVersionId !== versionId) {
-          const prevVersionRef = doc(db, "document_templates", templateId, "versions", currentActiveVersionId);
+          const prevVersionRef = doc(db, "document_templates", docInfo.id, "versions", currentActiveVersionId);
           const prevSnap = await transaction.get(prevVersionRef);
           if (prevSnap.exists()) {
             transaction.update(prevVersionRef, sanitizeForFirestore({
@@ -280,19 +358,36 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
         transaction.set(targetVersionRef, sanitizeForFirestore(updatedTargetVersion), { merge: true });
 
         // Update parent template document
-        transaction.update(parentRef, sanitizeForFirestore({
+        const parentUpdates = sanitizeForFirestore({
+          templateKey: templateId,
           versionManagementEnabled: true,
           activeVersionId: versionId,
           activeVersionNumber: targetVersionData.versionNumber,
           activeVersionMapping: targetVersionData.mapping,
           activeVersionPdfSource: targetVersionData.pdfSource,
+          mappingPublished: targetVersionData.mapping,
+          mappingDraft: targetVersionData.mapping,
           hasPendingReviewVersion: false,
           updatedAt: now,
           updatedBy: adminUserId,
-        }));
+        });
+
+        if (!parentSnap.exists()) {
+          transaction.set(parentRef, parentUpdates, { merge: true });
+        } else {
+          transaction.update(parentRef, parentUpdates);
+        }
 
         return updatedTargetVersion;
       });
+
+      // Update local storage
+      try {
+        if (typeof window !== "undefined" && window.localStorage && result?.mapping) {
+          localStorage.setItem(`cached_pdf_published_${templateId}`, JSON.stringify(result.mapping));
+          localStorage.setItem(`cached_pdf_draft_${templateKeyOrId(templateId)}`, JSON.stringify(result.mapping));
+        }
+      } catch (e) {}
 
       return { success: true, activeVersion: result };
     } catch (err: any) {
@@ -306,8 +401,9 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
     initialVersion: PdfTemplateVersion,
     parentMeta: any
   ): Promise<void> {
-    const parentRef = doc(db, "document_templates", templateId);
-    const versionRef = doc(db, "document_templates", templateId, "versions", initialVersion.id);
+    const docInfo = await this.getResolvedDocInfo(templateId);
+    const parentRef = docInfo.ref;
+    const versionRef = doc(db, "document_templates", docInfo.id, "versions", initialVersion.id);
 
     await runTransaction(db, async (transaction) => {
       const parentSnap = await transaction.get(parentRef);
@@ -315,6 +411,7 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
 
       const parentDataToSave = sanitizeForFirestore({
         ...parentMeta,
+        templateKey: templateId,
         versionManagementEnabled: true,
         activeVersionId: isInitialConfirmed ? initialVersion.id : null,
         activeVersionNumber: isInitialConfirmed ? initialVersion.versionNumber : null,
@@ -323,15 +420,28 @@ export class FirestorePdfTemplateMappingRepository implements PdfTemplateMapping
         hasPendingReviewVersion: !isInitialConfirmed,
         activeVersionMapping: isInitialConfirmed ? initialVersion.mapping : null,
         activeVersionPdfSource: isInitialConfirmed ? initialVersion.pdfSource : null,
+        mappingDraft: initialVersion.mapping,
+        mappingPublished: isInitialConfirmed ? initialVersion.mapping : null,
         updatedAt: new Date().toISOString(),
       });
 
       if (!parentSnap.exists()) {
-        transaction.set(parentRef, parentDataToSave);
+        transaction.set(parentRef, parentDataToSave, { merge: true });
       } else {
         transaction.update(parentRef, parentDataToSave);
       }
       transaction.set(versionRef, sanitizeForFirestore(initialVersion), { merge: true });
     });
+
+    try {
+      if (typeof window !== "undefined" && window.localStorage) {
+        localStorage.setItem(`cached_pdf_version_${templateId}_${initialVersion.id}`, JSON.stringify(initialVersion));
+        localStorage.setItem(`cached_pdf_versions_${templateId}`, JSON.stringify([initialVersion]));
+      }
+    } catch (e) {}
   }
+}
+
+function templateKeyOrId(t: string) {
+  return t;
 }

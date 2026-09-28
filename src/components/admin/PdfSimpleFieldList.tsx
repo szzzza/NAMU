@@ -89,7 +89,7 @@ export default function PdfSimpleFieldList({
         <div className="p-2 bg-blue-50 dark:bg-blue-950/40 border border-blue-200/60 dark:border-blue-900/40 rounded-lg text-[11px] text-blue-800 dark:text-blue-300 leading-relaxed flex items-start gap-1.5">
           <HelpCircle size={14} className="shrink-0 mt-0.5 text-blue-600 dark:text-blue-400" />
           <span>
-            <b>연결 방법:</b> 아래 목록에서 필드를 클릭한 뒤, 오른쪽 PDF의 빈칸을 <b>마우스로 드래그</b>하여 영역을 지정하세요.
+            <b>연결 방법:</b> <b>+ 배치하기</b> 또는 <b>+ 추가하기</b>를 누른 후, 오른쪽 PDF의 빈칸을 <b>마우스로 드래그</b>하세요. (날짜, 성명 등 동일한 항목을 여러 곳에 중복 출력 가능)
           </span>
         </div>
 
@@ -143,8 +143,10 @@ export default function PdfSimpleFieldList({
               onClick={() => {
                 if (isPlacingThis) {
                   onSelectBindingForPlacement(null);
-                } else {
+                } else if (!isPlaced) {
                   onSelectBindingForPlacement(binding);
+                } else if (matchedFields[0]) {
+                  onSelectExistingField(matchedFields[0].id);
                 }
               }}
               className={cn(
@@ -181,39 +183,79 @@ export default function PdfSimpleFieldList({
                   )}
                 </div>
 
-                {/* Placement status badge / Button */}
-                <div className="shrink-0 flex items-center gap-1">
+                {/* Placement status badge / Buttons */}
+                <div className="shrink-0 flex flex-col items-end gap-1.5">
                   {isPlaced ? (
-                    <span
+                    <>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (matchedFields[0]) {
+                              const currentIndex = matchedFields.findIndex((f) => f.id === selectedFieldId);
+                              const nextIndex = currentIndex >= 0 ? (currentIndex + 1) % matchedFields.length : 0;
+                              onSelectExistingField(matchedFields[nextIndex].id);
+                            }
+                          }}
+                          className={cn(
+                            "inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border transition-all hover:scale-105 cursor-pointer",
+                            isCurrentPagePlaced
+                              ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800"
+                              : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400 border-neutral-300 dark:border-neutral-700"
+                          )}
+                          title="클릭 시 배치된 좌표로 이동하여 선택합니다"
+                        >
+                          <CheckCircle2 size={11} className="text-emerald-600 dark:text-emerald-400" />
+                          {matchedFields.length > 1 ? `${matchedFields.length}곳 연결` : "연결됨"}
+                        </button>
+                      </div>
+
+                      {/* '+ 추가하기' button to place another instance with the same bindingKey */}
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isPlacingThis) {
+                            onSelectBindingForPlacement(null);
+                          } else {
+                            onSelectBindingForPlacement(binding);
+                          }
+                        }}
+                        className={cn(
+                          "text-[10px] font-bold px-2 py-0.5 rounded-full transition-all flex items-center gap-0.5 border cursor-pointer",
+                          isPlacingThis
+                            ? "bg-blue-600 text-white border-blue-600 animate-pulse shadow-xs"
+                            : "bg-blue-50/80 hover:bg-blue-600 hover:text-white dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-900/60 shadow-2xs"
+                        )}
+                        title="다른 위치(예: 날짜, 서명란 등)에 동일한 값을 추가로 배치합니다"
+                      >
+                        <Plus size={10} />
+                        {isPlacingThis ? "드래그 대기" : "추가하기"}
+                      </button>
+                    </>
+                  ) : (
+                    <button
+                      type="button"
                       onClick={(e) => {
                         e.stopPropagation();
-                        if (matchedFields[0]) {
-                          onSelectExistingField(matchedFields[0].id);
+                        if (isPlacingThis) {
+                          onSelectBindingForPlacement(null);
+                        } else {
+                          onSelectBindingForPlacement(binding);
                         }
                       }}
                       className={cn(
-                        "inline-flex items-center gap-1 text-[10px] font-bold px-2 py-0.5 rounded-full border transition-all hover:scale-105",
-                        isCurrentPagePlaced
-                          ? "bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300 border-emerald-300 dark:border-emerald-800"
-                          : "bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400 border-neutral-300 dark:border-neutral-700"
-                      )}
-                      title="클릭 시 배치된 위치로 이동합니다"
-                    >
-                      <CheckCircle2 size={11} className="text-emerald-600 dark:text-emerald-400" />
-                      {matchedFields.length > 1 ? `${matchedFields.length}곳 연결` : "연결됨"}
-                    </span>
-                  ) : (
-                    <span
-                      className={cn(
-                        "text-[10px] font-bold px-2 py-0.5 rounded-full transition-all flex items-center gap-0.5 border",
+                        "text-[10px] font-bold px-2.5 py-1 rounded-full transition-all flex items-center gap-0.5 border cursor-pointer",
                         isPlacingThis
                           ? "bg-blue-600 text-white border-blue-600 animate-pulse shadow-xs"
-                          : "bg-neutral-50 dark:bg-neutral-800 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-900 group-hover:bg-blue-600 group-hover:text-white group-hover:border-blue-600"
+                          : "bg-neutral-50 dark:bg-neutral-800 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-900 hover:bg-blue-600 hover:text-white hover:border-blue-600 shadow-2xs"
                       )}
+                      title="PDF 상에 드래그하여 이 필드를 배치합니다"
                     >
                       <Plus size={11} />
                       {isPlacingThis ? "드래그 대기" : "배치하기"}
-                    </span>
+                    </button>
                   )}
                 </div>
               </div>
@@ -225,7 +267,15 @@ export default function PdfSimpleFieldList({
                     <span className="w-1.5 h-1.5 rounded-full bg-blue-500 animate-ping" />
                     PDF 빈칸을 드래그하세요
                   </span>
-                  <span className="text-[10px] text-blue-500 hover:underline">취소</span>
+                  <span
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onSelectBindingForPlacement(null);
+                    }}
+                    className="text-[10px] text-blue-500 hover:underline cursor-pointer"
+                  >
+                    취소
+                  </span>
                 </div>
               )}
             </div>

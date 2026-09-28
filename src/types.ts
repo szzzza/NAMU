@@ -618,6 +618,9 @@ export interface VisaTaskContent {
   id: string;
   content: string;
   order: number;
+  defaultTemplateId?: string;
+  defaultTemplateKey?: string;
+  defaultTemplateName?: string;
 }
 
 export interface Message {

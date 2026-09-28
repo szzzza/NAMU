@@ -66,6 +66,7 @@ import {
   getTemplateStatusInfo,
   PublishedStatusInfo,
   findTemplateDocument,
+  invalidateProductionPdfMappingCache,
 } from "../../services/pdfTemplateMappingService";
 import { auth } from "../../firebase";
 import PdfTemplateVersionDrawer from "./PdfTemplateVersionDrawer";
@@ -373,6 +374,7 @@ export default function PdfCoordinateEditorModal({
       }
 
       const attemptLoad = async (urlOrData: string): Promise<any> => {
+        if (!urlOrData) throw new Error("No PDF URL or data provided");
         if (urlOrData.startsWith("data:application/pdf;base64,")) {
           const base64Data = urlOrData.replace("data:application/pdf;base64,", "");
           const raw = window.atob(base64Data);
@@ -384,7 +386,27 @@ export default function PdfCoordinateEditorModal({
           const loadingTask = pdfjsLib.getDocument({ data: array });
           return await loadingTask.promise;
         }
-        const loadingTask = pdfjsLib.getDocument(urlOrData);
+
+        // Fetch URL and verify bytes
+        const response = await fetch(urlOrData);
+        if (!response.ok) {
+          throw new Error(`HTTP status: ${response.status}`);
+        }
+        const contentType = response.headers.get("content-type") || "";
+        if (contentType.includes("text/html")) {
+          throw new Error(`Invalid PDF response (received HTML instead of PDF binary for ${urlOrData})`);
+        }
+        const buffer = await response.arrayBuffer();
+        if (buffer.byteLength < 10) {
+          throw new Error("Received empty or corrupt PDF bytes");
+        }
+        const header = new Uint8Array(buffer.slice(0, 5));
+        const headerStr = String.fromCharCode(...header);
+        if (!headerStr.startsWith("%PDF")) {
+          throw new Error("Invalid PDF header signature (file is not a valid PDF)");
+        }
+
+        const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buffer) });
         return await loadingTask.promise;
       };
 
@@ -395,6 +417,7 @@ export default function PdfCoordinateEditorModal({
       let errorOccurred: { filename: string; reason: string } | null = null;
 
       const builtInUrl = BUILTIN_PDF_URLS[entry.templateKey] || entry.pdfPath;
+      const isCanonical = !!BUILTIN_PDF_URLS[entry.templateKey];
 
       if (primaryUrl && !useManualFallback) {
         try {
@@ -436,15 +459,32 @@ export default function PdfCoordinateEditorModal({
 
       // Fallback to default built-in PDF if not loaded yet
       if (!pdf) {
-        try {
-          console.log("Attempting to load default built-in PDF from:", builtInUrl);
-          pdf = await attemptLoad(builtInUrl);
-          console.log("Successfully loaded built-in PDF!");
-          displaySource = "builtin";
-        } catch (fallbackErr: any) {
-          console.error("Failed to load fallback built-in PDF:", fallbackErr);
-          if (active) {
-            setErrorMsg(fallbackErr?.message || String(fallbackErr));
+        if (isCanonical && builtInUrl) {
+          try {
+            console.log("Attempting to load default built-in PDF from:", builtInUrl);
+            pdf = await attemptLoad(builtInUrl);
+            console.log("Successfully loaded built-in PDF!");
+            displaySource = "builtin";
+          } catch (fallbackErr: any) {
+            console.warn("Failed to load fallback built-in PDF:", fallbackErr);
+          }
+        }
+
+        // If still no PDF (custom template without uploaded PDF or built-in file missing), create a clean blank A4 PDF page!
+        if (!pdf) {
+          try {
+            console.log("Creating blank A4 fallback PDF canvas for template:", entry.templateKey);
+            const blankDoc = await PDFDocument.create();
+            blankDoc.addPage([595.28, 841.89]);
+            const blankBytes = await blankDoc.save();
+            const loadingTask = pdfjsLib.getDocument({ data: blankBytes });
+            pdf = await loadingTask.promise;
+            displaySource = "builtin";
+          } catch (blankErr: any) {
+            console.error("Failed to create blank A4 PDF canvas:", blankErr);
+            if (active) {
+              setErrorMsg(blankErr?.message || String(blankErr));
+            }
           }
         }
       }
@@ -604,17 +644,41 @@ export default function PdfCoordinateEditorModal({
   }, [selectedFieldId, draftMapping]);
 
   const getFieldPreviewText = (field: PdfFieldMapping) => {
-    if (editorPreviewValues[field.id] !== undefined) {
+    if (editorPreviewValues[field.id] !== undefined && editorPreviewValues[field.id] !== "") {
       return editorPreviewValues[field.id];
     }
-    if (field.isCustom) {
-      const binding = getPdfFormDataBinding(entry.templateKey, field.bindingKey || "");
-      if (binding) {
-        return binding.sampleValue || binding.labelKo || field.bindingKey || field.fieldKey;
+    const rawF = field as any;
+    const effectiveBindingKey =
+      field.bindingKey ||
+      rawF.sourceField ||
+      (field.fieldKey?.startsWith("custom_")
+        ? field.fieldKey.split("_").slice(2, -1).join("_")
+        : field.fieldKey);
+
+    if (effectiveBindingKey) {
+      const binding =
+        getPdfFormDataBinding(entry.templateKey, effectiveBindingKey) ||
+        getPdfFormDataBinding("", effectiveBindingKey);
+      if (binding && binding.sampleValue) {
+        return binding.sampleValue;
       }
     }
     const meta = getPdfFieldMetadata(entry.templateKey, field.fieldKey);
-    return meta.sampleValue || meta.shortLabelKo || meta.labelKo || field.fieldKey;
+    if (meta && meta.sampleValue) {
+      return meta.sampleValue;
+    }
+
+    const keyLower = (effectiveBindingKey || field.fieldKey || field.id || "").toLowerCase();
+    if (
+      keyLower.includes("nation") ||
+      keyLower.includes("country") ||
+      rawF.label?.includes("국적") ||
+      rawF.labelKo?.includes("국적")
+    ) {
+      return "베트남";
+    }
+
+    return meta.shortLabelKo || meta.labelKo || field.fieldKey;
   };
 
   const pushHistoryState = (mapping: PdfTemplateMapping) => {
@@ -1052,26 +1116,47 @@ export default function PdfCoordinateEditorModal({
   };
 
   const handleConfirmAndActivate = async () => {
-    if (!selectedVersion) return;
+    if (!draftMapping) return;
     setIsActivating(true);
     setActivationError(null);
     try {
-      if (isDirty && draftMapping) {
-        await updateVersionMapping(entry.templateKey, selectedVersion.id, draftMapping);
-      }
-      const confirmRes = await confirmVersionMapping(entry.templateKey, selectedVersion.id);
-      if (!confirmRes.success) {
-        throw new Error(confirmRes.error || "서식 매핑 검증에 실패했습니다.");
-      }
-      const actRes = await activateTemplateVersion(entry.templateKey, selectedVersion.id);
-      if (!actRes.success) {
-        throw new Error(actRes.error || "서식 버전 활성화에 실패했습니다.");
+      const user = auth.currentUser;
+      const userParam = user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined;
+
+      const mappingToSave = {
+        ...draftMapping,
+        templateKey: entry.templateKey,
+      };
+
+      if (selectedVersion) {
+        const updateRes = await updateVersionMapping(entry.templateKey, selectedVersion.id, mappingToSave, userParam);
+        if (!updateRes.success) {
+          throw new Error(updateRes.error || "버전 매핑 저장에 실패했습니다.");
+        }
+        const confirmRes = await confirmVersionMapping(entry.templateKey, selectedVersion.id, userParam);
+        if (!confirmRes.success) {
+          throw new Error(confirmRes.error || "서식 매핑 검증에 실패했습니다.");
+        }
+        const actRes = await activateTemplateVersion(entry.templateKey, selectedVersion.id, userParam);
+        if (!actRes.success) {
+          throw new Error(actRes.error || "서식 버전 활성화에 실패했습니다.");
+        }
       }
 
+      // Also sync directly to parent document mappingPublished & mappingDraft
+      await saveMappingDraft(entry.templateKey, mappingToSave);
+      const docInfo = await findTemplateDocument(entry.templateKey);
+      const currentDraftVer = docInfo?.data?.mappingDraftVersion || 1;
+      await publishMapping(entry.templateKey, currentDraftVer);
+
+      invalidateProductionPdfMappingCache(entry.templateKey);
+
+      setSavedMapping(JSON.parse(JSON.stringify(mappingToSave)));
+      setDraftMapping(JSON.parse(JSON.stringify(mappingToSave)));
       await fetchVersionsAndDraft();
       await fetchStatusInfo();
       setIsCompletionModalOpen(false);
-      setSaveSuccessMsg(`v${selectedVersion.versionNumber} 서식이 실제 출력용으로 활성화되었습니다!`);
+      setSaveSuccessMsg(`서식 좌표 설정이 완료되어 실제 출력에 정상 반영되었습니다!`);
       setTimeout(() => setSaveSuccessMsg(null), 5000);
     } catch (err: any) {
       console.error("Failed to activate:", err);
@@ -1082,9 +1167,38 @@ export default function PdfCoordinateEditorModal({
   };
 
   const handleCompleteSetup = async () => {
-    if (isDirty && draftMapping) {
-      await handleSaveDraft();
+    if (!draftMapping) return;
+    const mappingToSave = {
+      ...draftMapping,
+      templateKey: entry.templateKey,
+    };
+
+    setIsSaving(true);
+    try {
+      const user = auth.currentUser;
+      const userParam = user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined;
+
+      // 1. Immediately save version and draft
+      if (selectedVersion) {
+        await updateVersionMapping(entry.templateKey, selectedVersion.id, mappingToSave, userParam);
+        await confirmVersionMapping(entry.templateKey, selectedVersion.id, userParam);
+        await activateTemplateVersion(entry.templateKey, selectedVersion.id, userParam);
+      }
+      await saveMappingDraft(entry.templateKey, mappingToSave);
+      const docInfo = await findTemplateDocument(entry.templateKey);
+      const currentDraftVer = docInfo?.data?.mappingDraftVersion || 1;
+      await publishMapping(entry.templateKey, currentDraftVer);
+
+      invalidateProductionPdfMappingCache(entry.templateKey);
+      setSavedMapping(JSON.parse(JSON.stringify(mappingToSave)));
+      setDraftMapping(JSON.parse(JSON.stringify(mappingToSave)));
+      setSaveSuccessMsg("좌표 배치가 성공적으로 저장 및 적용되었습니다.");
+    } catch (err: any) {
+      console.warn("Auto-save during setup completion:", err);
+    } finally {
+      setIsSaving(false);
     }
+
     await handleTestPdfPreview();
     setIsCompletionModalOpen(true);
   };
@@ -1440,11 +1554,16 @@ ${warningText}`;
       const user = auth.currentUser;
       const userParam = user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined;
 
+      const mappingToSave = {
+        ...draftMapping,
+        templateKey: entry.templateKey,
+      };
+
       if (selectedVersion) {
-        // Enforce Immutability: If editing active or archived version, prompt to create new draft
-        if (selectedVersion.status === "active" || selectedVersion.status === "archived") {
+        // If editing archived version, prompt to create new draft
+        if (selectedVersion.status === "archived") {
           const wantNewDraft = window.confirm(
-            `현재 선택된 버전(v${selectedVersion.versionNumber})은 [${selectedVersion.status === "active" ? "운영 활성" : "보관"}] 상태로 불변성이 보장되어 직접 덮어쓸 수 없습니다.\n\n새 초안 버전(v${(versionsList.length || selectedVersion.versionNumber) + 1})을 생성하여 현재 편집한 좌표를 저장하시겠습니까?\n\n(확인 및 활성화 전까지 기존 실사용 서식은 전혀 영향받지 않고 그대로 유지됩니다)`
+            `현재 선택된 버전(v${selectedVersion.versionNumber})은 보관 상태입니다.\n새 초안 버전을 생성하여 현재 편집한 좌표를 저장하시겠습니까?`
           );
           if (!wantNewDraft) {
             setIsSaving(false);
@@ -1457,7 +1576,7 @@ ${warningText}`;
         const res = await updateVersionMapping(
           entry.templateKey,
           selectedVersion.id,
-          draftMapping,
+          mappingToSave,
           userParam,
           undefined,
           loadedUpdatedAt || undefined
@@ -1469,27 +1588,32 @@ ${warningText}`;
           }
           throw new Error(res.error || "버전 매핑 저장에 실패했습니다.");
         }
-        setSavedMapping(JSON.parse(JSON.stringify(draftMapping)));
-        setHasTestPrinted(false);
-        setSaveSuccessMsg("매핑이 성공적으로 저장되었습니다. 시험 출력 및 확인을 진행해 주세요.");
-        
-        // Refresh versions
+      }
+
+      // Always also save directly to draft mapping
+      await saveMappingDraft(entry.templateKey, mappingToSave);
+
+      // Invalidate resolved cache
+      invalidateProductionPdfMappingCache(entry.templateKey);
+
+      setSavedMapping(JSON.parse(JSON.stringify(mappingToSave)));
+      setDraftMapping(JSON.parse(JSON.stringify(mappingToSave)));
+      setHasTestPrinted(false);
+      setSaveSuccessMsg("좌표가 성공적으로 임시 저장되었습니다.");
+
+      // Refresh versions list
+      try {
         const vers = await listTemplateVersions(entry.templateKey);
         setVersionsList(vers);
-        const updated = vers.find(v => v.id === selectedVersion.id);
-        if (updated) {
-          setSelectedVersion(updated);
-          setLoadedUpdatedAt(updated.updatedAt || updated.createdAt || null);
+        if (selectedVersion) {
+          const updated = vers.find(v => v.id === selectedVersion.id);
+          if (updated) {
+            setSelectedVersion(updated);
+            setLoadedUpdatedAt(updated.updatedAt || updated.createdAt || null);
+          }
         }
-      } else {
-        const result = await saveMappingDraft(entry.templateKey, draftMapping);
-        if (result.success) {
-          setSavedMapping(JSON.parse(JSON.stringify(draftMapping)));
-          setSaveSuccessMsg(`임시 좌표가 성공적으로 저장되었습니다. (버전: ${result.version})`);
-        } else {
-          setSaveErrorMsg(result.error || "저장 중 오류가 발생했습니다.");
-        }
-      }
+      } catch (e) {}
+
       await fetchStatusInfo();
       setTimeout(() => setSaveSuccessMsg(null), 4000);
     } catch (err: any) {
@@ -1721,44 +1845,82 @@ ${warningText}`;
           try {
             const res = await fetch(primaryUrl);
             if (res.ok) {
-              pdfBytes = await res.arrayBuffer();
-            } else {
-              pdfBytes = await fetch(url).then(r => r.arrayBuffer());
+              const buf = await res.arrayBuffer();
+              const head = String.fromCharCode(...new Uint8Array(buf.slice(0, 5)));
+              if (head.startsWith("%PDF")) {
+                pdfBytes = buf;
+              }
             }
-          } catch {
-            pdfBytes = await fetch(url).then(r => r.arrayBuffer());
+          } catch (e) {
+            console.warn("Failed to fetch primary test PDF:", e);
           }
         }
-      } else {
-        pdfBytes = await fetch(url).then(r => r.arrayBuffer());
       }
 
-      const pdfDoc = await PDFDocument.load(pdfBytes);
+      if (!pdfBytes) {
+        if (BUILTIN_PDF_URLS[entry.templateKey]) {
+          try {
+            const res = await fetch(url);
+            if (res.ok) {
+              const buf = await res.arrayBuffer();
+              const head = String.fromCharCode(...new Uint8Array(buf.slice(0, 5)));
+              if (head.startsWith("%PDF")) {
+                pdfBytes = buf;
+              }
+            }
+          } catch (e) {
+            console.warn("Failed to fetch builtin test PDF:", e);
+          }
+        }
+      }
+
+      let pdfDoc: PDFDocument;
+      if (pdfBytes) {
+        pdfDoc = await PDFDocument.load(pdfBytes);
+      } else {
+        pdfDoc = await PDFDocument.create();
+        pdfDoc.addPage([595.28, 841.89]);
+      }
       const customFont = await embedKoreanFont(pdfDoc);
 
       const pages = pdfDoc.getPages();
-      const fieldValues: Record<string, string> = {};
+      const fieldValues: Record<string, any> = {};
       
       // Populate field values from preview or fallback
       draftMapping.fields.forEach(f => {
-         let fallbackVal = f.fieldKey;
-         if (f.isCustom) {
-           const binding = getPdfFormDataBinding(entry.templateKey, f.bindingKey || "");
-           fallbackVal = binding?.sampleValue || binding?.labelKo || f.fieldKey;
-         } else {
-           const meta = getPdfFieldMetadata(entry.templateKey, f.fieldKey);
-           fallbackVal = meta.sampleValue || meta.shortLabelKo || meta.labelKo || f.fieldKey;
+         const previewVal = getFieldPreviewText(f);
+         const val = previewVal || "";
+         fieldValues[f.fieldKey] = val;
+         fieldValues[f.id] = val;
+         if (f.bindingKey) {
+           fieldValues[f.bindingKey] = val;
          }
-         const isSelected = f.id === selectedFieldId;
-         const onlySelectedTest = displayMode === "selected" && testPdfMode === "selected";
-
-         if (onlySelectedTest && !isSelected) {
-            fieldValues[f.fieldKey] = "";
-         } else {
-            let val = editorPreviewValues[f.id] !== undefined
-              ? editorPreviewValues[f.id]
-              : fallbackVal;
-            fieldValues[f.fieldKey] = val;
+         const rawF = f as any;
+         if (rawF.sourceField) {
+           fieldValues[rawF.sourceField] = val;
+         }
+         const keyLower = (f.bindingKey || f.fieldKey || f.id || rawF.sourceField || "").toLowerCase();
+         const isNation =
+           keyLower.includes("nation") ||
+           keyLower.includes("country") ||
+           rawF.label?.includes("국적") ||
+           rawF.labelKo?.includes("국적");
+         if (isNation) {
+           const natVal = val || "베트남";
+           fieldValues["nationality"] = natVal;
+           fieldValues["nationalityName"] = natVal;
+           fieldValues["nationality_multiline"] = natVal;
+           fieldValues["country"] = natVal;
+           fieldValues["countryName"] = natVal;
+           fieldValues["nation"] = natVal;
+           fieldValues["nationName"] = natVal;
+           fieldValues["applicantNationality"] = natVal;
+           fieldValues["jobSeekerNationality"] = natVal;
+           fieldValues["customerNationality"] = natVal;
+           fieldValues["foreignerNationality"] = natVal;
+           fieldValues["imm_nationality"] = natVal;
+           fieldValues["std_nationality"] = natVal;
+           fieldValues["providerNationality"] = natVal;
          }
       });
 

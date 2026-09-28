@@ -477,7 +477,7 @@ export function mapChecklistOcrToJobSearchInfo(
     jobSearchInfoUpdates.desiredJobConditions!.desiredBonus = ocrValues["desiredBonus"].trim();
   }
   if (isSelected("workDays")) {
-    const val = ocrValues["workDays"].trim();
+    const val = extractDigits(ocrValues["workDays"]) || ocrValues["workDays"].replace(/[^0-9]/g, "");
     jobSearchInfoUpdates.desiredJobConditions!.workDaysPerWeek = val;
   }
   if (isSelected("workShift")) {
