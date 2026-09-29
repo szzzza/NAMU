@@ -31,7 +31,7 @@ import {
   Clock
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { db } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import { GuidePost, UserProfile, GuideComment } from '../types';
 import { formatDate, formatDateTime, cn, escapeMarkdownLists } from '../lib/utils';
 import ConfirmModal from './ConfirmModal';
@@ -113,7 +113,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     );
     const unsubscribe = onSnapshot(q, (snap) => {
       setPosts(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as GuidePost)));
-    });
+    }, (err) => handleFirestoreError(err, OperationType.LIST, 'guide_posts'));
     return () => unsubscribe();
   }, []);
 

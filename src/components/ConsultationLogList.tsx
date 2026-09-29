@@ -4,7 +4,7 @@ import { Plus, Search, FileText, X, Save, Trash2, Phone, MessageCircle, Mail, Ca
 import { motion, AnimatePresence } from 'motion/react';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import { ko } from 'date-fns/locale';
-import { db } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import * as XLSX from 'xlsx';
 import { cn, formatDate, parseDate } from '../lib/utils';
@@ -92,7 +92,7 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
     const q = query(collection(db, 'consultation_logs'), orderBy('createdAt', 'desc'));
     const unsubscribe = onSnapshot(q, (snap) => {
       setLogs(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as ConsultationLog)));
-    });
+    }, (err) => handleFirestoreError(err, OperationType.LIST, 'consultation_logs'));
 
     return () => unsubscribe();
   }, []);

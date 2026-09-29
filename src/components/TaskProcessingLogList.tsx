@@ -4,7 +4,7 @@ import { Plus, Search, FileText, X, Save, Trash2, Calendar, Download } from 'luc
 import { motion, AnimatePresence } from 'motion/react';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import { ko } from 'date-fns/locale';
-import { db } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import * as XLSX from 'xlsx';
 import { cn, formatDate, getTaskCustomerDisplayName } from '../lib/utils';
@@ -97,7 +97,7 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
     const q = query(collection(db, 'task_processing_logs'), orderBy('createdAt', 'desc'));
     const unsubscribe = onSnapshot(q, (snap) => {
       setLogs(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as TaskProcessingLog)));
-    });
+    }, (err) => handleFirestoreError(err, OperationType.LIST, 'task_processing_logs'));
 
     return () => unsubscribe();
   }, []);

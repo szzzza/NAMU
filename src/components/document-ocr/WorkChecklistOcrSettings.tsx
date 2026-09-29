@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from "react";
 import { doc, getDoc, setDoc, onSnapshot } from "firebase/firestore";
+import { db, auth, handleFirestoreError, OperationType } from "../../firebase";
 import { 
   Upload, 
   Trash2, 
@@ -39,7 +40,6 @@ import {
   X
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
-import { db, auth } from "../../firebase";
 import { cn } from "../../lib/utils";
 import ConfirmModal from "../ConfirmModal";
 import { analyzeRegionForGender, GenderDetectionResult } from "../../utils/ocrMarkDetector";
@@ -364,7 +364,7 @@ export function WorkChecklistOcrSettings({ userEmail }: WorkChecklistOcrSettings
       },
       (error) => {
         setIsLoading(false);
-        console.error("Failed to load document recognition settings:", error);
+        handleFirestoreError(error, OperationType.GET, "documentRecognitionSettings/workChecklist");
       }
     );
 

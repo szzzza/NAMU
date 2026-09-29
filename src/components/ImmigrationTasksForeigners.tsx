@@ -820,7 +820,7 @@ export default function ImmigrationTasksForeigners() {
         }
       });
       setProfileFilePhotos(map);
-    });
+    }, (err) => handleFirestoreError(err, OperationType.LIST, 'task_files'));
     return () => unsub();
   }, []);
 
@@ -2740,17 +2740,69 @@ export default function ImmigrationTasksForeigners() {
       return false;
     }
     if (!searchQuery) return true;
-    const queryLower = searchQuery.toLowerCase();
+    const queryTrimmed = searchQuery.trim();
+    const queryLower = queryTrimmed.toLowerCase();
+    const queryDigits = queryTrimmed.replace(/[^0-9]/g, "");
+
+    // 1. 구직자 개인 연락처
+    const contact = s.contact || "";
+    const contactDigits = contact.replace(/[^0-9]/g, "");
+
+    // 2. 직전 근무처 연락처
+    const currentWorkplaceContact = s.currentWorkplaceContact || "";
+    const currentWorkplaceContactDigits = currentWorkplaceContact.replace(/[^0-9]/g, "");
+
+    // 3. 이전 근무처 연락처 (하위호환 단일 필드)
+    const prevWorkplace2Contact = s.prevWorkplace2Contact || "";
+    const prevWorkplace2ContactDigits = prevWorkplace2Contact.replace(/[^0-9]/g, "");
+
+    // 4. 연동된 고객 연락처
+    const matchedCustomer = s.customerId ? (customers || []).find(c => c.id === s.customerId) : null;
+    const customerContact = matchedCustomer?.contact || "";
+    const customerContactDigits = customerContact.replace(/[^0-9]/g, "");
+
+    // 연락처 매칭 (문자열 부분 일치 또는 숫자만 추출 비교)
+    const matchesContact =
+      (contact && contact.toLowerCase().includes(queryLower)) ||
+      (queryDigits.length > 0 && contactDigits.length > 0 && contactDigits.includes(queryDigits)) ||
+      (currentWorkplaceContact && currentWorkplaceContact.toLowerCase().includes(queryLower)) ||
+      (queryDigits.length > 0 && currentWorkplaceContactDigits.length > 0 && currentWorkplaceContactDigits.includes(queryDigits)) ||
+      (prevWorkplace2Contact && prevWorkplace2Contact.toLowerCase().includes(queryLower)) ||
+      (queryDigits.length > 0 && prevWorkplace2ContactDigits.length > 0 && prevWorkplace2ContactDigits.includes(queryDigits)) ||
+      (customerContact && customerContact.toLowerCase().includes(queryLower)) ||
+      (queryDigits.length > 0 && customerContactDigits.length > 0 && customerContactDigits.includes(queryDigits));
+
+    if (matchesContact) return true;
+
+    // 5. 이전 근무처 동적 목록 연락처 매칭
+    if (s.prevWorkplaces && Array.isArray(s.prevWorkplaces)) {
+      const prevArrayMatch = s.prevWorkplaces.some(pw => {
+        const pwContact = pw.contact || "";
+        const pwDigits = pwContact.replace(/[^0-9]/g, "");
+        return (
+          (pwContact && pwContact.toLowerCase().includes(queryLower)) ||
+          (queryDigits.length > 0 && pwDigits.length > 0 && pwDigits.includes(queryDigits))
+        );
+      });
+      if (prevArrayMatch) return true;
+    }
+
+    // 6. 기본 인적사항, 관리번호, 희망직무, 근무지, 국적, 체류자격 등
     return (
       s.name?.toLowerCase().includes(queryLower) ||
       s.nameKor?.toLowerCase().includes(queryLower) ||
       s.managementNo?.toLowerCase().includes(queryLower) ||
+      s.registrationNumber?.toLowerCase().includes(queryLower) ||
       s.desiredJobNotes?.toLowerCase().includes(queryLower) ||
       s.desiredJob1?.toLowerCase().includes(queryLower) ||
+      s.desiredJob2?.toLowerCase().includes(queryLower) ||
+      s.desiredJob3?.toLowerCase().includes(queryLower) ||
       s.desiredLocation?.toLowerCase().includes(queryLower) ||
       s.nationality?.toLowerCase().includes(queryLower) ||
       s.visaType?.toLowerCase().includes(queryLower) ||
-      s.desiredVisaType?.toLowerCase().includes(queryLower)
+      s.desiredVisaType?.toLowerCase().includes(queryLower) ||
+      matchedCustomer?.name?.toLowerCase().includes(queryLower) ||
+      matchedCustomer?.nameKor?.toLowerCase().includes(queryLower)
     );
   });
 
@@ -2788,7 +2840,7 @@ export default function ImmigrationTasksForeigners() {
             type="text"
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="이름, 직무, 근무지로 검색"
+            placeholder="이름, 연락처, 직무, 근무지, 국적/비자로 검색"
             className="w-full pl-9 pr-10 py-2.5 bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/50 dark:text-white transition-all text-sm"
           />
           {searchQuery && (

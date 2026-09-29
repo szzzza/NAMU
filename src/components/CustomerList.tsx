@@ -235,7 +235,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         }
       });
       setProfileFilePhotos(map);
-    });
+    }, (err) => handleFirestoreError(err, OperationType.LIST, 'task_files'));
     return () => unsub();
   }, []);
 

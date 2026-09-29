@@ -19,7 +19,7 @@ import {
   AlertCircle
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { db } from '../firebase';
+import { db, handleFirestoreError, OperationType } from '../firebase';
 import { TaskTransferRequest, UserProfile } from '../types';
 import { formatDate, cn } from '../lib/utils';
 import Toast from './Toast';
@@ -43,7 +43,7 @@ export default function TaskTransferList({ profile, onTaskClick }: TaskTransferL
     );
     const unsubscribe = onSnapshot(q, (snap) => {
       setRequests(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as TaskTransferRequest)));
-    });
+    }, (err) => handleFirestoreError(err, OperationType.LIST, 'task_transfer_requests'));
     return () => unsubscribe();
   }, [profile.uid, filter]);
 

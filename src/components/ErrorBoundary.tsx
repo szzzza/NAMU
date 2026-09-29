@@ -19,12 +19,33 @@ export class ErrorBoundary extends React.Component<Props, State> {
   }
 
   public static getDerivedStateFromError(error: Error): State {
+    const rawMsg = error?.message || String(error || '');
+    if (
+      rawMsg.includes('INTERNAL ASSERTION FAILED') ||
+      rawMsg.includes('Unexpected state') ||
+      rawMsg.includes('ID: ca9') ||
+      rawMsg.includes('ID: b815') ||
+      rawMsg.includes('FIRESTORE (12.11.0)')
+    ) {
+      // Suppress Firestore SDK watch stream assertion crashes
+      return { hasError: false, error: null };
+    }
     return { hasError: true, error };
   }
 
   public componentDidCatch(error: Error, errorInfo: React.ErrorInfo) {
+    const msg = error?.message || String(error || '');
+    if (
+      msg.includes('INTERNAL ASSERTION FAILED') ||
+      msg.includes('Unexpected state') ||
+      msg.includes('ID: ca9') ||
+      msg.includes('ID: b815') ||
+      msg.includes('FIRESTORE (12.11.0)')
+    ) {
+      console.warn('[ErrorBoundary] Intercepted Firestore internal assertion error:', msg);
+      return;
+    }
     console.error('Uncaught error:', error, errorInfo);
-    const msg = error?.message || '';
     if (
       msg.includes("reading 'useState'") ||
       msg.includes("reading 'useEffect'") ||

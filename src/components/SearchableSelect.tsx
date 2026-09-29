@@ -78,7 +78,8 @@ export default function SearchableSelect({
 
   const filteredOptions = options.filter(opt => 
     opt.label.toLowerCase().replace(/[\s-]/g, '').includes(normalizedSearch) || 
-    opt.value.toLowerCase().replace(/[\s-]/g, '').includes(normalizedSearch)
+    opt.value.toLowerCase().replace(/[\s-]/g, '').includes(normalizedSearch) ||
+    (opt.description && opt.description.toLowerCase().replace(/[\s-]/g, '').includes(normalizedSearch))
   );
 
   useEffect(() => {
