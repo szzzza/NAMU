@@ -148,6 +148,9 @@ export interface UserProfile {
   messageNotificationVolume?: number;
   baseSalary?: number;
   incentivePercentage?: number;
+  distributionRate?: number;
+  bankName?: string;
+  accountNumber?: string;
   status?: 'approved' | 'pending' | 'disabled';
   approved?: boolean;
 }
@@ -466,7 +469,7 @@ export interface Task {
   downPaymentDate?: string;
   isBalancePaid: boolean;
   balanceDate?: string;
-  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE' | string; paymentMethod?: string; memo?: string; }[];
+  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; dueDate?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; paymentMethod?: string; memo?: string; excludeFromRevenue?: boolean; }[];
   submissionDeadline?: string;
   completedAt?: string;
   assignedStaffId: string;

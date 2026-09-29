@@ -32,7 +32,12 @@ import {
   Coins,
   ArrowUpDown,
   ArrowUp,
-  ArrowDown
+  ArrowDown,
+  FileSpreadsheet,
+  Loader2,
+  UserCheck,
+  RotateCcw,
+  User
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -54,6 +59,13 @@ import { FinancialTransaction, FinanceTab } from '../types/finance';
 import { cn, formatCurrency, formatDate, formatKoreanMoneyUnit } from '../lib/utils';
 import * as XLSX from 'xlsx';
 import {
+  exportSettlementToPdf,
+  exportSettlementToExcel,
+  buildFinanceExportSummary,
+  buildEmployeeSettlementSummary
+} from '../services/financeExportService';
+import { calculateCanonicalFinanceSummary } from '../services/financeAccountingService';
+import {
   ResponsiveContainer,
   LineChart,
   Line,
@@ -70,6 +82,13 @@ import {
 } from '../services/financeCategoryService';
 
 export type { FinanceTab };
+
+const formatLocalDate = (d: Date): string => {
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+};
 
 interface FinanceManagementProps {
   profile: UserProfile;
@@ -88,9 +107,12 @@ export default function FinanceManagement({
     tasks: contextTasks, 
     customers: contextCustomers, 
     jobSeekers: contextJobSeekers,
+    users: contextUsers,
     tasksIsFull,
+    customersIsFull,
     jobSeekersIsFull,
     subscribeTasks,
+    subscribeCustomers,
     subscribeJobSeekers
   } = useData();
 
@@ -160,9 +182,7 @@ export default function FinanceManagement({
     return '-';
   };
 
-  // 재무관리는 정확한 전체 업무 데이터가 필요함
-  // tasksIsFull === false 이면 subscribeTasks() 실행
-  // 화면 이탈 시 listener 해제하되 읽어온 full cache는 Context에 유지
+  // 재무관리는 정확한 전체 업무 및 고객 데이터가 필요함
   useEffect(() => {
     if (!tasksIsFull) {
       const unsubscribe = subscribeTasks();
@@ -171,6 +191,15 @@ export default function FinanceManagement({
       };
     }
   }, [tasksIsFull, subscribeTasks]);
+
+  useEffect(() => {
+    if (!customersIsFull) {
+      const unsubscribe = subscribeCustomers();
+      return () => {
+        unsubscribe();
+      };
+    }
+  }, [customersIsFull, subscribeCustomers]);
 
   // 미수금 탭 진입 시 구직자 미수금 계산을 위해 구직자 데이터 필요 시 구독
   useEffect(() => {
@@ -192,11 +221,11 @@ export default function FinanceManagement({
   const [searchTerm, setSearchTerm] = useState('');
   const [startDate, setStartDate] = useState(() => {
     const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().split('T')[0];
+    return formatLocalDate(new Date(d.getFullYear(), d.getMonth(), 1));
   });
   const [endDate, setEndDate] = useState(() => {
     const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth() + 1, 0).toISOString().split('T')[0];
+    return formatLocalDate(new Date(d.getFullYear(), d.getMonth() + 1, 0));
   });
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('all');
@@ -215,6 +244,36 @@ export default function FinanceManagement({
   const [rcvSortField, setRcvSortField] = useState<RcvSortField>('dueDate');
   const [rcvSortDirection, setRcvSortDirection] = useState<RcvSortDirection>('desc');
 
+  // Unified Settlement Itemized Details Filter & Sort
+  const [unifiedTypes, setUnifiedTypes] = useState<('income' | 'expense' | 'receivable')[]>([
+    'income',
+    'expense',
+    'receivable'
+  ]);
+  const [unifiedSortDirection, setUnifiedSortDirection] = useState<'desc' | 'asc'>('desc');
+  const [unifiedSearchTerm, setUnifiedSearchTerm] = useState('');
+
+  // Export State & Dropdown Ref
+  const [isExporting, setIsExporting] = useState(false);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [includeEmployeeSettlement, setIncludeEmployeeSettlement] = useState(false);
+  const [isEmployeeSettlementExpanded, setIsEmployeeSettlementExpanded] = useState(true);
+  const exportMenuRef = React.useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    const handleClickOutside = (event: MouseEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(event.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    if (exportMenuOpen) {
+      document.addEventListener('mousedown', handleClickOutside);
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+    };
+  }, [exportMenuOpen]);
+
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingTransaction, setEditingTransaction] = useState<FinancialTransaction | null>(null);
@@ -222,12 +281,17 @@ export default function FinanceManagement({
   const [isDeleteConfirmOpen, setIsDeleteConfirmOpen] = useState(false);
   const [deleteTargetId, setDeleteTargetId] = useState<string | null>(null);
 
+  // Customer search & selection state in modal
+  const [customerSearchTerm, setCustomerSearchTerm] = useState('');
+  const [selectedCustomer, setSelectedCustomer] = useState<any | null>(null);
+  const [isCustomerSearchFocused, setIsCustomerSearchFocused] = useState(false);
+
   // Form State
   const [formData, setFormData] = useState({
     type: 'income' as 'income' | 'expense',
     category: '',
     amount: 0,
-    date: new Date().toISOString().split('T')[0],
+    date: formatLocalDate(new Date()),
     paymentMethod: 'bank_transfer' as 'cash' | 'bank_transfer' | 'card' | 'other',
     bankAccount: '',
     memo: '',
@@ -239,6 +303,87 @@ export default function FinanceManagement({
     customerNameKor: '',
     status: 'completed' as 'completed' | 'pending' | 'cancelled' | 'CANCELLED'
   });
+
+  // Candidate customers aggregation for transaction modal
+  const customerListWithTasks = useMemo(() => {
+    const map = new Map<string, {
+      id: string;
+      name: string;
+      nameKor?: string;
+      phone?: string;
+      companyName?: string;
+      nationality?: string;
+      taskCount: number;
+    }>();
+
+    // 1. Add all registered customers from context
+    customers.forEach(c => {
+      const key = c.id || c.name;
+      const cTasks = tasks.filter(t => t.customerId === c.id || t.customerName === c.name || (c.nameKor && (t.customerName === c.nameKor || t.customerNameKor === c.nameKor)));
+      map.set(key, {
+        id: c.id,
+        name: c.name || '',
+        nameKor: c.nameKor || '',
+        phone: c.contact || (c as any).phone || '',
+        companyName: c.workplace || (c as any).companyName || '',
+        nationality: c.nationality || '',
+        taskCount: cTasks.length
+      });
+    });
+
+    // 2. Add customers who exist on tasks but might not be in customers collection
+    tasks.forEach(t => {
+      const custName = (t.customerNameKor && t.customerNameKor.trim()) ? t.customerNameKor.trim() : t.customerName;
+      if (!custName) return;
+      const existingKey = t.customerId || custName;
+      if (!map.has(existingKey)) {
+        const cTasks = tasks.filter(other => (t.customerId && other.customerId === t.customerId) || other.customerName === custName || (t.customerNameKor && other.customerNameKor === custName));
+        map.set(existingKey, {
+          id: t.customerId || `task-cust-${custName}`,
+          name: t.customerName || custName,
+          nameKor: t.customerNameKor || '',
+          phone: '',
+          companyName: '',
+          nationality: '',
+          taskCount: cTasks.length
+        });
+      }
+    });
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (b.taskCount !== a.taskCount) return b.taskCount - a.taskCount;
+      const nameA = a.nameKor || a.name;
+      const nameB = b.nameKor || b.name;
+      return nameA.localeCompare(nameB, 'ko');
+    });
+  }, [customers, tasks]);
+
+  // Filtered customer candidates by search term
+  const filteredCustomerCandidates = useMemo(() => {
+    if (!customerSearchTerm.trim()) {
+      return customerListWithTasks.slice(0, 15);
+    }
+    const term = customerSearchTerm.toLowerCase().replace(/\s+/g, '');
+    const cleanNumberTerm = customerSearchTerm.replace(/[^0-9]/g, '');
+    return customerListWithTasks.filter(c => {
+      const n = (c.name || '').toLowerCase().replace(/\s+/g, '');
+      const nk = (c.nameKor || '').toLowerCase().replace(/\s+/g, '');
+      const p = (c.phone || '').replace(/[^0-9]/g, '');
+      const comp = (c.companyName || '').toLowerCase().replace(/\s+/g, '');
+      return n.includes(term) || nk.includes(term) || comp.includes(term) || (cleanNumberTerm && p.includes(cleanNumberTerm));
+    }).slice(0, 20);
+  }, [customerListWithTasks, customerSearchTerm]);
+
+  // Tasks belonging to the selected customer
+  const customerTasks = useMemo(() => {
+    if (!selectedCustomer) return [];
+    return tasks.filter(t => {
+      if (selectedCustomer.id && t.customerId === selectedCustomer.id) return true;
+      if (selectedCustomer.name && t.customerName === selectedCustomer.name) return true;
+      if (selectedCustomer.nameKor && (t.customerName === selectedCustomer.nameKor || t.customerNameKor === selectedCustomer.nameKor)) return true;
+      return false;
+    });
+  }, [tasks, selectedCustomer]);
 
   // Keep parent subTab in sync
   useEffect(() => {
@@ -254,11 +399,14 @@ export default function FinanceManagement({
     }
   };
 
-  // Firestore Subscriptions (Transactions only - tasks, customers, and jobSeekers are reused from DataContext)
+  // Firestore Subscriptions (현재 조회기간 startDate ~ endDate 범위로 제한된 트랜잭션 구독)
   useEffect(() => {
-    // 1. Transactions subscription
+    if (!startDate || !endDate) return;
+
     const qTx = query(
       collection(db, 'financial_transactions'),
+      where('date', '>=', startDate),
+      where('date', '<=', endDate),
       orderBy('date', 'desc')
     );
     const unsubTx = onSnapshot(qTx, (snap) => {
@@ -276,24 +424,24 @@ export default function FinanceManagement({
     return () => {
       unsubTx();
     };
-  }, []);
+  }, [startDate, endDate]);
 
-  // Quick Date Range Filter Presets
+  // Quick Date Range Filter Presets (Uses full local month start to month end)
   const setDatePreset = (preset: 'thisMonth' | 'lastMonth' | 'thisQuarter' | 'thisYear' | 'all') => {
     const now = new Date();
     if (preset === 'thisMonth') {
-      setStartDate(new Date(now.getFullYear(), now.getMonth(), 1).toISOString().split('T')[0]);
-      setEndDate(new Date(now.getFullYear(), now.getMonth() + 1, 0).toISOString().split('T')[0]);
+      setStartDate(formatLocalDate(new Date(now.getFullYear(), now.getMonth(), 1)));
+      setEndDate(formatLocalDate(new Date(now.getFullYear(), now.getMonth() + 1, 0)));
     } else if (preset === 'lastMonth') {
-      setStartDate(new Date(now.getFullYear(), now.getMonth() - 1, 1).toISOString().split('T')[0]);
-      setEndDate(new Date(now.getFullYear(), now.getMonth(), 0).toISOString().split('T')[0]);
+      setStartDate(formatLocalDate(new Date(now.getFullYear(), now.getMonth() - 1, 1)));
+      setEndDate(formatLocalDate(new Date(now.getFullYear(), now.getMonth(), 0)));
     } else if (preset === 'thisQuarter') {
       const qMonth = Math.floor(now.getMonth() / 3) * 3;
-      setStartDate(new Date(now.getFullYear(), qMonth, 1).toISOString().split('T')[0]);
-      setEndDate(new Date(now.getFullYear(), qMonth + 3, 0).toISOString().split('T')[0]);
+      setStartDate(formatLocalDate(new Date(now.getFullYear(), qMonth, 1)));
+      setEndDate(formatLocalDate(new Date(now.getFullYear(), qMonth + 3, 0)));
     } else if (preset === 'thisYear') {
-      setStartDate(new Date(now.getFullYear(), 0, 1).toISOString().split('T')[0]);
-      setEndDate(new Date(now.getFullYear(), 11, 31).toISOString().split('T')[0]);
+      setStartDate(formatLocalDate(new Date(now.getFullYear(), 0, 1)));
+      setEndDate(formatLocalDate(new Date(now.getFullYear(), 11, 31)));
     } else if (preset === 'all') {
       setStartDate('2020-01-01');
       setEndDate('2099-12-31');
@@ -303,13 +451,14 @@ export default function FinanceManagement({
   // Open modal for Create/Edit
   const handleOpenModal = (type: 'income' | 'expense', tx?: FinancialTransaction) => {
     setModalType(type);
+    setIsCustomerSearchFocused(false);
     if (tx) {
       setEditingTransaction(tx);
       setFormData({
         type: tx.type,
         category: tx.category || (type === 'income' ? incomeCategories[0] : expenseCategories[0]),
         amount: tx.amount || 0,
-        date: tx.date || new Date().toISOString().split('T')[0],
+        date: tx.date || formatLocalDate(new Date()),
         paymentMethod: tx.paymentMethod || 'bank_transfer',
         bankAccount: tx.bankAccount || '',
         memo: tx.memo || '',
@@ -321,13 +470,52 @@ export default function FinanceManagement({
         customerNameKor: tx.customerNameKor || '',
         status: tx.status || 'completed'
       });
+
+      // Find matched customer
+      let foundCust: any = null;
+      if (tx.customerId) {
+        foundCust = customers.find(c => c.id === tx.customerId);
+      }
+      if (!foundCust && tx.taskId) {
+        const t = tasks.find(item => item.id === tx.taskId);
+        if (t?.customerId) {
+          foundCust = customers.find(c => c.id === t.customerId);
+        }
+        if (!foundCust && t) {
+          foundCust = {
+            id: t.customerId || `cust-${t.customerName}`,
+            name: t.customerName || '',
+            nameKor: t.customerNameKor || '',
+            phone: '',
+            companyName: '',
+            taskCount: 1
+          };
+        }
+      }
+      if (!foundCust && (tx.customerName || tx.customerNameKor)) {
+        foundCust = customers.find(c => c.name === tx.customerName || c.nameKor === tx.customerName || (tx.customerNameKor && (c.nameKor === tx.customerNameKor || c.name === tx.customerNameKor)));
+        if (!foundCust) {
+          foundCust = {
+            id: tx.customerId || `cust-${tx.customerName}`,
+            name: tx.customerName || '',
+            nameKor: tx.customerNameKor || '',
+            phone: '',
+            companyName: '',
+            taskCount: 1
+          };
+        }
+      }
+      setSelectedCustomer(foundCust || null);
+      setCustomerSearchTerm(foundCust?.nameKor || foundCust?.name || tx.customerName || '');
     } else {
       setEditingTransaction(null);
+      setSelectedCustomer(null);
+      setCustomerSearchTerm('');
       setFormData({
         type,
         category: type === 'income' ? incomeCategories[0] : expenseCategories[0],
         amount: 0,
-        date: new Date().toISOString().split('T')[0],
+        date: formatLocalDate(new Date()),
         paymentMethod: 'bank_transfer',
         bankAccount: '',
         memo: '',
@@ -403,6 +591,44 @@ export default function FinanceManagement({
     }
   };
 
+  // Select Customer in modal
+  const handleSelectCustomer = (customer: any) => {
+    setSelectedCustomer(customer);
+    const preferredName = (customer.nameKor && customer.nameKor.trim()) ? customer.nameKor.trim() : (customer.name || '');
+    setCustomerSearchTerm(preferredName);
+    
+    // Check if customer has tasks
+    const matchedTasks = tasks.filter(t => 
+      (customer.id && t.customerId === customer.id) || 
+      (customer.name && t.customerName === customer.name) || 
+      (customer.nameKor && (t.customerName === customer.nameKor || t.customerNameKor === customer.nameKor))
+    );
+
+    if (matchedTasks.length === 1) {
+      const singleTask = matchedTasks[0];
+      setFormData(prev => ({
+        ...prev,
+        customerId: customer.id || singleTask.customerId || '',
+        customerName: preferredName,
+        customerNameKor: customer.nameKor || singleTask.customerNameKor || '',
+        taskId: singleTask.id,
+        taskSerialNumber: singleTask.serialNumber || '',
+        taskContent: singleTask.taskContent || '',
+        amount: prev.amount === 0 ? (singleTask.balance || singleTask.totalFee || 0) : prev.amount
+      }));
+    } else {
+      setFormData(prev => ({
+        ...prev,
+        customerId: customer.id || '',
+        customerName: preferredName,
+        customerNameKor: customer.nameKor || '',
+        taskId: '',
+        taskSerialNumber: '',
+        taskContent: ''
+      }));
+    }
+  };
+
   // When a task is selected in modal, auto-fill customer info
   const handleSelectTask = (taskId: string) => {
     if (!taskId) {
@@ -410,10 +636,7 @@ export default function FinanceManagement({
         ...prev,
         taskId: '',
         taskSerialNumber: '',
-        taskContent: '',
-        customerId: '',
-        customerName: '',
-        customerNameKor: ''
+        taskContent: ''
       }));
       return;
     }
@@ -422,17 +645,49 @@ export default function FinanceManagement({
       const preferredName = (found.customerNameKor && found.customerNameKor.trim())
         ? found.customerNameKor.trim()
         : (found.customerName || '');
+
+      if (!selectedCustomer) {
+        let cust: any = customers.find(c => c.id === found.customerId || c.name === found.customerName || (found.customerNameKor && c.nameKor === found.customerNameKor));
+        if (!cust) {
+          cust = {
+            id: found.customerId || `cust-${found.customerName}`,
+            name: found.customerName || '',
+            nameKor: found.customerNameKor || '',
+            phone: '',
+            companyName: '',
+            taskCount: 1
+          };
+        }
+        setSelectedCustomer(cust);
+        setCustomerSearchTerm(preferredName);
+      }
+
       setFormData(prev => ({
         ...prev,
         taskId: found.id,
         taskSerialNumber: found.serialNumber || '',
         taskContent: found.taskContent || '',
-        customerId: found.customerId || '',
+        customerId: found.customerId || prev.customerId || '',
         customerName: preferredName,
-        customerNameKor: found.customerNameKor || '',
+        customerNameKor: found.customerNameKor || prev.customerNameKor || '',
         amount: prev.amount === 0 ? (found.balance || found.totalFee || 0) : prev.amount
       }));
     }
+  };
+
+  // Clear customer and task linkage
+  const handleClearLinkage = () => {
+    setSelectedCustomer(null);
+    setCustomerSearchTerm('');
+    setFormData(prev => ({
+      ...prev,
+      taskId: '',
+      taskSerialNumber: '',
+      taskContent: '',
+      customerId: '',
+      customerName: '',
+      customerNameKor: ''
+    }));
   };
 
   // Filtered Transactions
@@ -664,19 +919,12 @@ export default function FinanceManagement({
 
   // Settlement (정산현황) Calculation
   const settlementStats = useMemo(() => {
-    // Total Income in range
-    const inRangeIncome = transactions
-      .filter(t => t.type === 'income' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate))
-      .reduce((acc, cur) => acc + (cur.amount || 0), 0);
-
-    // Total Expense in range
-    const inRangeExpense = transactions
-      .filter(t => t.type === 'expense' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate))
-      .reduce((acc, cur) => acc + (cur.amount || 0), 0);
-
-    // Net Profit
-    const netProfit = inRangeIncome - inRangeExpense;
-    const profitMargin = inRangeIncome > 0 ? ((netProfit / inRangeIncome) * 100).toFixed(1) : '0';
+    // Canonical summary for selected date range
+    const canonicalSummary = calculateCanonicalFinanceSummary(transactions, { startDate, endDate });
+    const inRangeIncome = canonicalSummary.totalIncome;
+    const inRangeExpense = canonicalSummary.totalExpense;
+    const netProfit = canonicalSummary.netProfit;
+    const profitMargin = canonicalSummary.profitMargin;
 
     // Total Uncollected Receivables overall (Only sum user-added receivable fee items from Tasks and Job Seekers)
     const processedFeeIds = new Set<string>();
@@ -719,19 +967,13 @@ export default function FinanceManagement({
       const mm = String(d.getMonth() + 1).padStart(2, '0');
       const monthPrefix = `${yyyy}-${mm}`;
       
-      const mIncome = transactions
-        .filter(t => t.type === 'income' && t.date.startsWith(monthPrefix))
-        .reduce((acc, cur) => acc + (cur.amount || 0), 0);
-        
-      const mExpense = transactions
-        .filter(t => t.type === 'expense' && t.date.startsWith(monthPrefix))
-        .reduce((acc, cur) => acc + (cur.amount || 0), 0);
+      const mSummary = calculateCanonicalFinanceSummary(transactions, { monthStr: monthPrefix });
 
       monthlyData.push({
         month: `${yyyy}.${mm}`,
-        income: mIncome,
-        expense: mExpense,
-        net: mIncome - mExpense
+        income: mSummary.totalIncome,
+        expense: mSummary.totalExpense,
+        net: mSummary.netProfit
       });
     }
 
@@ -761,10 +1003,229 @@ export default function FinanceManagement({
     };
   }, [transactions, tasks, jobSeekers, startDate, endDate]);
 
-  // Export to Excel
+  // Toggle individual type in unified filter
+  const toggleUnifiedType = (type: 'income' | 'expense' | 'receivable') => {
+    setUnifiedTypes(prev => {
+      if (prev.includes(type)) {
+        return prev.filter(t => t !== type);
+      } else {
+        return [...prev, type];
+      }
+    });
+  };
+
+  interface UnifiedFinanceItem {
+    id: string;
+    type: 'income' | 'expense' | 'receivable';
+    date: string;
+    displayTypeLabel: string;
+    badgeStyle: string;
+    customerOrTaskName: string;
+    itemLabel: string;
+    amount: number;
+    status: string;
+    depositOrPaymentDate: string;
+    memo: string;
+    sourceType?: 'transaction' | 'task' | 'job_seeker';
+    taskId?: string;
+  }
+
+  // Unified Itemized Details (통합 상세내역) Calculation
+  const { unifiedSettlementItems, unifiedSettlementSummary } = useMemo(() => {
+    const list: UnifiedFinanceItem[] = [];
+    let inRangeIncomeTotal = 0;
+    let inRangeExpenseTotal = 0;
+    let inRangeReceivableTotal = 0;
+
+    // 1. Income Transactions in Range
+    const incomeTxList = transactions.filter(
+      t => t.type === 'income' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
+    );
+    incomeTxList.forEach(t => {
+      inRangeIncomeTotal += Number(t.amount || 0);
+      if (unifiedTypes.includes('income')) {
+        list.push({
+          id: `inc_${t.id}`,
+          type: 'income',
+          date: t.date || '-',
+          displayTypeLabel: '수입',
+          badgeStyle: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400 border border-blue-200 dark:border-blue-800/60',
+          customerOrTaskName: getDisplayCustomerName(t) || t.taskContent || '-',
+          itemLabel: t.category || '수임료',
+          amount: Number(t.amount) || 0,
+          status: t.status === 'completed' ? '완료' : t.status === 'pending' ? '예정' : t.status === 'cancelled' ? '취소' : '완료',
+          depositOrPaymentDate: t.depositDate || t.date || '-',
+          memo: t.memo || (t.bankAccount ? `계좌: ${t.bankAccount}` : '-'),
+          sourceType: 'transaction',
+          taskId: t.taskId
+        });
+      }
+    });
+
+    // 2. Expense Transactions in Range
+    const expenseTxList = transactions.filter(
+      t => t.type === 'expense' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
+    );
+    expenseTxList.forEach(t => {
+      inRangeExpenseTotal += Number(t.amount || 0);
+      if (unifiedTypes.includes('expense')) {
+        list.push({
+          id: `exp_${t.id}`,
+          type: 'expense',
+          date: t.date || '-',
+          displayTypeLabel: '지출',
+          badgeStyle: 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60',
+          customerOrTaskName: getDisplayCustomerName(t) || t.taskContent || '-',
+          itemLabel: t.category || '지출',
+          amount: Number(t.amount) || 0,
+          status: t.status === 'completed' ? '완료' : t.status === 'pending' ? '예정' : t.status === 'cancelled' ? '취소' : '완료',
+          depositOrPaymentDate: t.date || '-',
+          memo: t.memo || (t.bankAccount ? `계좌/카드: ${t.bankAccount}` : '-'),
+          sourceType: 'transaction',
+          taskId: t.taskId
+        });
+      }
+    });
+
+    // 3. Receivables in Range (from receivablesData)
+    const receivableList = receivablesData.filter(r => {
+      const rDate = r.dueDate || r.contractDate;
+      if (!rDate) return true;
+      return (!startDate || rDate >= startDate) && (!endDate || rDate <= endDate);
+    });
+    receivableList.forEach(r => {
+      inRangeReceivableTotal += Number(r.amount || 0);
+      if (unifiedTypes.includes('receivable')) {
+        list.push({
+          id: `rcv_${r.id}`,
+          type: 'receivable',
+          date: r.dueDate || r.contractDate || '-',
+          displayTypeLabel: '미수금',
+          badgeStyle: 'bg-amber-100 text-amber-700 dark:bg-amber-900/40 dark:text-amber-400 border border-amber-200 dark:border-amber-800/60',
+          customerOrTaskName: r.customerName || (r.task?.customerNameKor || r.task?.customerName) || '-',
+          itemLabel: r.feeLabel || r.taskContent || '미수금',
+          amount: Number(r.amount) || 0,
+          status: r.unpaidStatus || '미수금',
+          depositOrPaymentDate: r.dueDate ? `기한: ${r.dueDate}` : (r.contractDate ? `계약: ${r.contractDate}` : '-'),
+          memo: r.taskContent ? `업무: ${r.taskContent}` : (r.feeItem?.memo || '-'),
+          sourceType: r.sourceType,
+          taskId: r.sourceId
+        });
+      }
+    });
+
+    // Search filter within unified list
+    let filtered = list;
+    if (unifiedSearchTerm.trim()) {
+      const q = unifiedSearchTerm.toLowerCase().trim();
+      filtered = filtered.filter(item =>
+        item.customerOrTaskName.toLowerCase().includes(q) ||
+        item.itemLabel.toLowerCase().includes(q) ||
+        item.memo.toLowerCase().includes(q) ||
+        item.date.includes(q) ||
+        item.displayTypeLabel.includes(q) ||
+        item.status.toLowerCase().includes(q)
+      );
+    }
+
+    // Sort by Date (Default: Descending)
+    filtered.sort((a, b) => {
+      const dateA = a.date === '-' ? '' : a.date;
+      const dateB = b.date === '-' ? '' : b.date;
+      if (unifiedSortDirection === 'desc') {
+        return dateB.localeCompare(dateA);
+      } else {
+        return dateA.localeCompare(dateB);
+      }
+    });
+
+    const netProfit = inRangeIncomeTotal - inRangeExpenseTotal;
+
+    return {
+      unifiedSettlementItems: filtered,
+      unifiedSettlementSummary: {
+        totalIncome: inRangeIncomeTotal,
+        totalExpense: inRangeExpenseTotal,
+        totalReceivable: inRangeReceivableTotal,
+        netProfit,
+        incomeCount: incomeTxList.length,
+        expenseCount: expenseTxList.length,
+        receivableCount: receivableList.length,
+      }
+    };
+  }, [transactions, receivablesData, unifiedTypes, startDate, endDate, unifiedSortDirection, unifiedSearchTerm]);
+
+  // Employee Settlement (사원별 정산) Summary Calculation
+  const employeeSettlementSummary = useMemo(() => {
+    const inRangeExpenseTxList = transactions.filter(
+      t => t.type === 'expense' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
+    );
+    const inRangeIncomeTotal = transactions
+      .filter(t => t.type === 'income' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate))
+      .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+    const inRangeExpenseTotal = inRangeExpenseTxList.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+    const currentNetProfit = inRangeIncomeTotal - inRangeExpenseTotal;
+
+    return buildEmployeeSettlementSummary({
+      users: contextUsers,
+      netProfit: currentNetProfit,
+      expenseTransactions: inRangeExpenseTxList
+    });
+  }, [contextUsers, transactions, startDate, endDate]);
+
+  // Export to PDF for Settlement tab
+  const handleDownloadSettlementPdf = async () => {
+    if (isExporting) return;
+    setIsExporting(true);
+    setExportMenuOpen(false);
+    try {
+      await exportSettlementToPdf({
+        items: unifiedSettlementItems,
+        selectedTypes: unifiedTypes,
+        startDate,
+        endDate,
+        includeEmployeeSettlement,
+        employeeSettlementSummary
+      });
+    } catch (err) {
+      console.error('Failed to export settlement PDF:', err);
+      alert('PDF 보고서 다운로드 중 오류가 발생했습니다.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // Export to Excel for Settlement tab
+  const handleDownloadSettlementExcel = async () => {
+    if (isExporting) return;
+    setIsExporting(true);
+    setExportMenuOpen(false);
+    try {
+      await exportSettlementToExcel({
+        items: unifiedSettlementItems,
+        selectedTypes: unifiedTypes,
+        startDate,
+        endDate,
+        includeEmployeeSettlement,
+        employeeSettlementSummary
+      });
+    } catch (err) {
+      console.error('Failed to export settlement Excel:', err);
+      alert('Excel 파일 다운로드 중 오류가 발생했습니다.');
+    } finally {
+      setIsExporting(false);
+    }
+  };
+
+  // Generic Export Handler
   const handleExportExcel = () => {
+    if (currentTab === 'settlement') {
+      handleDownloadSettlementExcel();
+      return;
+    }
+
     let sheetData: any[] = [];
-    let fileName = `재무관리_${currentTab}_${new Date().toISOString().split('T')[0]}.xlsx`;
+    let fileName = `재무관리_${currentTab}_${formatLocalDate(new Date())}.xlsx`;
 
     if (currentTab === 'income' || currentTab === 'expense') {
       sheetData = sortedFilteredTransactions.map(t => ({
@@ -792,13 +1253,6 @@ export default function FinanceManagement({
         '예정/등록일': r.dueDate || r.contractDate,
         '담당자': r.staffName
       }));
-    } else if (currentTab === 'settlement') {
-      sheetData = settlementStats.monthlyData.map(m => ({
-        '년월': m.month,
-        '총수입(원)': m.income,
-        '총지출(원)': m.expense,
-        '순이익(원)': m.net
-      }));
     }
 
     const ws = XLSX.utils.json_to_sheet(sheetData);
@@ -815,7 +1269,7 @@ export default function FinanceManagement({
     if (!confirmCollect) return;
 
     try {
-      const today = new Date().toISOString().split('T')[0];
+      const today = formatLocalDate(new Date());
       
       // 1. Add Income Transaction
       await addDoc(collection(db, 'financial_transactions'), {
@@ -968,20 +1422,92 @@ export default function FinanceManagement({
               </div>
             </div>
 
-            {/* 3. 엑셀 다운로드 */}
-            <div className="relative group">
+            {/* 3. 다운로드 버튼 (정산현황: PDF/Excel 드롭다운, 기타: 엑셀 다운로드) */}
+            <div className="relative group" ref={exportMenuRef}>
               <button
                 type="button"
-                onClick={handleExportExcel}
-                aria-label="엑셀 다운로드"
-                title="엑셀 다운로드"
-                className="w-11 h-11 rounded-xl bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 active:scale-95 flex items-center justify-center shadow-sm transition-all cursor-pointer"
+                onClick={() => {
+                  if (currentTab === 'settlement') {
+                    setExportMenuOpen(prev => !prev);
+                  } else {
+                    handleExportExcel();
+                  }
+                }}
+                disabled={isExporting}
+                aria-label={currentTab === 'settlement' ? '보고서 다운로드 (PDF / Excel)' : '엑셀 다운로드'}
+                title={currentTab === 'settlement' ? '보고서 다운로드 (PDF / Excel)' : '엑셀 다운로드'}
+                className={cn(
+                  "w-11 h-11 rounded-xl flex items-center justify-center shadow-sm transition-all cursor-pointer",
+                  isExporting
+                    ? "bg-neutral-100 dark:bg-neutral-800 text-neutral-400 cursor-not-allowed"
+                    : "bg-emerald-50 dark:bg-emerald-900/20 text-emerald-600 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 active:scale-95"
+                )}
               >
-                <Download size={18} className="stroke-[2.2]" />
+                {isExporting ? (
+                  <Loader2 size={18} className="animate-spin text-emerald-600 dark:text-emerald-400" />
+                ) : (
+                  <Download size={18} className="stroke-[2.2]" />
+                )}
               </button>
-              <div className="pointer-events-none absolute -bottom-8 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-[11px] font-semibold rounded-md shadow-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150 z-30">
-                엑셀 다운로드
-              </div>
+
+              {/* Hover Tooltip when menu closed */}
+              {!exportMenuOpen && (
+                <div className="pointer-events-none absolute -bottom-8 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-[11px] font-semibold rounded-md shadow-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150 z-30">
+                  {currentTab === 'settlement' ? '보고서 다운로드' : '엑셀 다운로드'}
+                </div>
+              )}
+
+              {/* Settlement Export Dropdown Menu */}
+              {currentTab === 'settlement' && exportMenuOpen && (
+                <div className="absolute right-0 top-12 w-56 bg-white dark:bg-neutral-900 rounded-2xl shadow-xl border border-neutral-200 dark:border-neutral-800 py-1.5 z-50 animate-in fade-in zoom-in-95 duration-100">
+                  <div className="px-3.5 py-1.5 text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider border-b border-neutral-100 dark:border-neutral-800">
+                    정산현황 보고서 다운로드
+                  </div>
+
+                  {/* Option: 사원별 정산내역 포함 Checkbox */}
+                  <label className="flex items-center gap-2 px-3.5 py-2 hover:bg-neutral-50 dark:hover:bg-neutral-800/60 cursor-pointer border-b border-neutral-100 dark:border-neutral-800 text-xs font-semibold text-neutral-700 dark:text-neutral-300 select-none">
+                    <input
+                      type="checkbox"
+                      checked={includeEmployeeSettlement}
+                      onChange={(e) => setIncludeEmployeeSettlement(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 border-neutral-300 dark:border-neutral-700"
+                    />
+                    <span>사원별 정산내역 포함</span>
+                  </label>
+                  
+                  {/* PDF 보고서 */}
+                  <button
+                    type="button"
+                    onClick={handleDownloadSettlementPdf}
+                    disabled={isExporting}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-neutral-700 dark:text-neutral-200 hover:bg-blue-50 dark:hover:bg-blue-900/30 hover:text-blue-600 dark:hover:text-blue-400 flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-blue-100 dark:bg-blue-900/50 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0">
+                      <FileText size={15} />
+                    </div>
+                    <div>
+                      <span className="block leading-tight">PDF 보고서</span>
+                      <span className="text-[10px] text-neutral-400 font-normal block">A4 가로형 보고서</span>
+                    </div>
+                  </button>
+
+                  {/* Excel 다운로드 */}
+                  <button
+                    type="button"
+                    onClick={handleDownloadSettlementExcel}
+                    disabled={isExporting}
+                    className="w-full px-3.5 py-2.5 text-left text-xs font-bold text-neutral-700 dark:text-neutral-200 hover:bg-emerald-50 dark:hover:bg-emerald-900/30 hover:text-emerald-600 dark:hover:text-emerald-400 flex items-center gap-2.5 transition-colors cursor-pointer"
+                  >
+                    <div className="w-7 h-7 rounded-lg bg-emerald-100 dark:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                      <FileSpreadsheet size={15} />
+                    </div>
+                    <div>
+                      <span className="block leading-tight">Excel 다운로드</span>
+                      <span className="text-[10px] text-neutral-400 font-normal block">.xlsx 통합 상세내역</span>
+                    </div>
+                  </button>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1931,6 +2457,449 @@ export default function FinanceManagement({
               </div>
             </div>
           </div>
+
+          {/* Unified Itemized Details (통합 상세내역) Section */}
+          <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden p-6 space-y-5">
+            {/* Header & Filter Controls */}
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 border-b border-neutral-100 dark:border-neutral-800 pb-5">
+              <div>
+                <div className="flex items-center gap-2.5">
+                  <h3 className="text-lg font-bold dark:text-white">통합 상세내역</h3>
+                  <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400">
+                    총 {unifiedSettlementItems.length}건
+                  </span>
+                </div>
+                <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
+                  조회기간({startDate || '전체'} ~ {endDate || '전체'}) 내 수입, 지출 및 미수금 전체 거래 내역
+                </p>
+              </div>
+
+              {/* Multi-Select Type Filters & Search */}
+              <div className="flex flex-wrap items-center gap-2.5">
+                {/* Multi-select Buttons: 수입, 지출, 미수금 */}
+                <div className="inline-flex items-center p-1 bg-neutral-100 dark:bg-neutral-800/80 rounded-2xl border border-neutral-200/60 dark:border-neutral-700/60 gap-1 text-xs">
+                  {/* 수입 Filter Button */}
+                  <button
+                    type="button"
+                    onClick={() => toggleUnifiedType('income')}
+                    className={cn(
+                      "px-3 py-1.5 rounded-xl font-bold transition-all flex items-center gap-1.5 cursor-pointer select-none",
+                      unifiedTypes.includes('income')
+                        ? "bg-blue-600 text-white shadow-xs"
+                        : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white hover:bg-neutral-200/50 dark:hover:bg-neutral-700/50"
+                    )}
+                  >
+                    <div className={cn(
+                      "w-2 h-2 rounded-full",
+                      unifiedTypes.includes('income') ? "bg-white" : "bg-blue-500"
+                    )} />
+                    <span>수입</span>
+                    <span className={cn(
+                      "text-[10px] px-1.5 py-0.2 rounded-full",
+                      unifiedTypes.includes('income') ? "bg-white/20 text-white" : "bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400"
+                    )}>
+                      {unifiedSettlementSummary.incomeCount}
+                    </span>
+                  </button>
+
+                  {/* 지출 Filter Button */}
+                  <button
+                    type="button"
+                    onClick={() => toggleUnifiedType('expense')}
+                    className={cn(
+                      "px-3 py-1.5 rounded-xl font-bold transition-all flex items-center gap-1.5 cursor-pointer select-none",
+                      unifiedTypes.includes('expense')
+                        ? "bg-rose-600 text-white shadow-xs"
+                        : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white hover:bg-neutral-200/50 dark:hover:bg-neutral-700/50"
+                    )}
+                  >
+                    <div className={cn(
+                      "w-2 h-2 rounded-full",
+                      unifiedTypes.includes('expense') ? "bg-white" : "bg-rose-500"
+                    )} />
+                    <span>지출</span>
+                    <span className={cn(
+                      "text-[10px] px-1.5 py-0.2 rounded-full",
+                      unifiedTypes.includes('expense') ? "bg-white/20 text-white" : "bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400"
+                    )}>
+                      {unifiedSettlementSummary.expenseCount}
+                    </span>
+                  </button>
+
+                  {/* 미수금 Filter Button */}
+                  <button
+                    type="button"
+                    onClick={() => toggleUnifiedType('receivable')}
+                    className={cn(
+                      "px-3 py-1.5 rounded-xl font-bold transition-all flex items-center gap-1.5 cursor-pointer select-none",
+                      unifiedTypes.includes('receivable')
+                        ? "bg-amber-600 text-white shadow-xs"
+                        : "text-neutral-500 hover:text-neutral-900 dark:text-neutral-400 dark:hover:text-white hover:bg-neutral-200/50 dark:hover:bg-neutral-700/50"
+                    )}
+                  >
+                    <div className={cn(
+                      "w-2 h-2 rounded-full",
+                      unifiedTypes.includes('receivable') ? "bg-white" : "bg-amber-500"
+                    )} />
+                    <span>미수금</span>
+                    <span className={cn(
+                      "text-[10px] px-1.5 py-0.2 rounded-full",
+                      unifiedTypes.includes('receivable') ? "bg-white/20 text-white" : "bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400"
+                    )}>
+                      {unifiedSettlementSummary.receivableCount}
+                    </span>
+                  </button>
+                </div>
+
+                {/* Quick Search inside unified details */}
+                <div className="relative min-w-[170px] sm:min-w-[200px]">
+                  <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" />
+                  <input
+                    type="text"
+                    value={unifiedSearchTerm}
+                    onChange={(e) => setUnifiedSearchTerm(e.target.value)}
+                    placeholder="고객/업무/항목/메모 검색..."
+                    className="w-full pl-9 pr-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white focus:ring-2 focus:ring-blue-500 outline-none transition-all"
+                  />
+                  {unifiedSearchTerm && (
+                    <button
+                      type="button"
+                      onClick={() => setUnifiedSearchTerm('')}
+                      className="absolute right-2.5 top-1/2 -translate-y-1/2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 cursor-pointer"
+                    >
+                      <X size={12} />
+                    </button>
+                  )}
+                </div>
+
+                {/* Quick Export Action Buttons for Unified Details */}
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200/60 dark:border-neutral-700/60 rounded-xl text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-700/50 transition-colors">
+                    <input
+                      type="checkbox"
+                      checked={includeEmployeeSettlement}
+                      onChange={(e) => setIncludeEmployeeSettlement(e.target.checked)}
+                      className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 border-neutral-300 dark:border-neutral-700"
+                    />
+                    <span>사원정산 포함</span>
+                  </label>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSettlementPdf}
+                    disabled={isExporting}
+                    title="정산현황 PDF 보고서 다운로드 (A4 가로형)"
+                    className="px-3 py-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 border border-blue-200/80 dark:border-blue-800/60 rounded-xl text-xs font-bold active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shadow-xs"
+                  >
+                    {isExporting ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />}
+                    <span>PDF 보고서</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleDownloadSettlementExcel}
+                    disabled={isExporting}
+                    title="정산현황 Excel 다운로드 (.xlsx)"
+                    className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl text-xs font-bold active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shadow-xs"
+                  >
+                    {isExporting ? <Loader2 size={13} className="animate-spin" /> : <FileSpreadsheet size={13} />}
+                    <span>Excel</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Summary Mini Stat Bar */}
+            <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+              <div className="p-3.5 rounded-2xl bg-blue-50/60 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-900/40">
+                <span className="text-[11px] font-bold text-blue-600 dark:text-blue-400 block">조회기간 수입 합계</span>
+                <span className="text-sm sm:text-base font-extrabold text-blue-700 dark:text-blue-300 font-mono mt-0.5 block">
+                  {formatCurrency(unifiedSettlementSummary.totalIncome)}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-rose-50/60 dark:bg-rose-900/20 border border-rose-100 dark:border-rose-900/40">
+                <span className="text-[11px] font-bold text-rose-600 dark:text-rose-400 block">조회기간 지출 합계</span>
+                <span className="text-sm sm:text-base font-extrabold text-rose-700 dark:text-rose-300 font-mono mt-0.5 block">
+                  {formatCurrency(unifiedSettlementSummary.totalExpense)}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-emerald-50/60 dark:bg-emerald-900/20 border border-emerald-100 dark:border-emerald-900/40">
+                <span className="text-[11px] font-bold text-emerald-600 dark:text-emerald-400 block">정산 순이익 (수입 - 지출)</span>
+                <span className={cn(
+                  "text-sm sm:text-base font-extrabold font-mono mt-0.5 block",
+                  unifiedSettlementSummary.netProfit >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300"
+                )}>
+                  {formatCurrency(unifiedSettlementSummary.netProfit)}
+                </span>
+              </div>
+              <div className="p-3.5 rounded-2xl bg-amber-50/60 dark:bg-amber-900/20 border border-amber-100 dark:border-amber-900/40">
+                <span className="text-[11px] font-bold text-amber-600 dark:text-amber-400 block">미수금 합계 (별도)</span>
+                <span className="text-sm sm:text-base font-extrabold text-amber-700 dark:text-amber-300 font-mono mt-0.5 block">
+                  {formatCurrency(unifiedSettlementSummary.totalReceivable)}
+                </span>
+              </div>
+            </div>
+
+            {/* Unified Table */}
+            <div className="overflow-x-auto rounded-2xl border border-neutral-100 dark:border-neutral-800">
+              <table className="w-full text-left border-collapse text-xs">
+                <thead>
+                  <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/60 dark:bg-neutral-800/60 text-neutral-400 font-bold uppercase tracking-wider">
+                    <th 
+                      onClick={() => setUnifiedSortDirection(prev => prev === 'desc' ? 'asc' : 'desc')}
+                      className="py-3 px-4 cursor-pointer select-none hover:text-neutral-700 dark:hover:text-neutral-200 transition-colors"
+                    >
+                      <div className="flex items-center gap-1.5">
+                        <span>날짜</span>
+                        {unifiedSortDirection === 'desc' ? <ArrowDown size={12} className="text-blue-600" /> : <ArrowUp size={12} className="text-blue-600" />}
+                      </div>
+                    </th>
+                    <th className="py-3 px-4">구분</th>
+                    <th className="py-3 px-4">고객/업무명</th>
+                    <th className="py-3 px-4">항목</th>
+                    <th className="py-3 px-4 text-right">금액</th>
+                    <th className="py-3 px-4 text-center">상태</th>
+                    <th className="py-3 px-4">입금/지급일</th>
+                    <th className="py-3 px-4">메모</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                  {unifiedSettlementItems.map((item, idx) => {
+                    return (
+                      <tr 
+                        key={`unified-item-${item.id}-${idx}`}
+                        className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors"
+                      >
+                        {/* 날짜 */}
+                        <td className="py-3 px-4 font-mono font-medium text-neutral-600 dark:text-neutral-300 whitespace-nowrap">
+                          {item.date}
+                        </td>
+
+                        {/* 구분 */}
+                        <td className="py-3 px-4 whitespace-nowrap">
+                          <span className={cn(
+                            "text-[10px] font-bold px-2 py-0.5 rounded-full inline-flex items-center gap-1",
+                            item.badgeStyle
+                          )}>
+                            <span className={cn(
+                              "w-1.5 h-1.5 rounded-full",
+                              item.type === 'income' ? "bg-blue-600" : item.type === 'expense' ? "bg-rose-600" : "bg-amber-600"
+                            )} />
+                            {item.displayTypeLabel}
+                          </span>
+                        </td>
+
+                        {/* 고객/업무명 */}
+                        <td className="py-3 px-4 font-medium text-neutral-900 dark:text-white max-w-[200px] truncate">
+                          {item.taskId && onNavigateToTask ? (
+                            <button
+                              type="button"
+                              onClick={() => onNavigateToTask(item.taskId!)}
+                              className="text-left font-bold hover:underline hover:text-blue-600 dark:hover:text-blue-400 transition-colors cursor-pointer truncate max-w-full block"
+                              title={item.customerOrTaskName}
+                            >
+                              {item.customerOrTaskName}
+                            </button>
+                          ) : (
+                            <span title={item.customerOrTaskName} className="truncate block">
+                              {item.customerOrTaskName}
+                            </span>
+                          )}
+                        </td>
+
+                        {/* 항목 */}
+                        <td className="py-3 px-4 text-neutral-600 dark:text-neutral-400 max-w-[160px] truncate">
+                          <span className="px-2 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 font-medium">
+                            {item.itemLabel}
+                          </span>
+                        </td>
+
+                        {/* 금액 */}
+                        <td className="py-3 px-4 text-right font-mono font-bold whitespace-nowrap">
+                          <span className={cn(
+                            item.type === 'income' ? "text-blue-600 dark:text-blue-400" :
+                            item.type === 'expense' ? "text-rose-600 dark:text-rose-400" :
+                            "text-amber-600 dark:text-amber-400"
+                          )}>
+                            {item.type === 'income' ? `+${formatCurrency(item.amount)}` :
+                             item.type === 'expense' ? `-${formatCurrency(item.amount)}` :
+                             formatCurrency(item.amount)}
+                          </span>
+                        </td>
+
+                        {/* 상태 */}
+                        <td className="py-3 px-4 text-center whitespace-nowrap">
+                          <span className={cn(
+                            "text-[10px] font-bold px-2 py-0.5 rounded-full",
+                            item.status === '완료' ? "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400" :
+                            item.status === '예정' ? "bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400" :
+                            item.status === '취소' ? "bg-neutral-100 dark:bg-neutral-800 text-neutral-400" :
+                            "bg-amber-50 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400"
+                          )}>
+                            {item.status}
+                          </span>
+                        </td>
+
+                        {/* 입금/지급일 */}
+                        <td className="py-3 px-4 font-mono text-neutral-500 dark:text-neutral-400 whitespace-nowrap">
+                          {item.depositOrPaymentDate}
+                        </td>
+
+                        {/* 메모 */}
+                        <td className="py-3 px-4 text-neutral-500 dark:text-neutral-400 max-w-[200px] truncate" title={item.memo}>
+                          {item.memo}
+                        </td>
+                      </tr>
+                    );
+                  })}
+
+                  {unifiedSettlementItems.length === 0 && (
+                    <tr>
+                      <td colSpan={8} className="py-14 text-center text-neutral-400 text-xs">
+                        <Coins size={24} className="mx-auto mb-2 opacity-40" />
+                        선택된 조건에 해당하는 상세내역이 없습니다.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+
+          {/* Collapsible Employee Settlement (사원별 정산) Section */}
+          <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden p-6 space-y-5">
+            {/* Header with Collapsible toggle & Summary Badges */}
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-neutral-100 dark:border-neutral-800 pb-5">
+              <div className="flex items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setIsEmployeeSettlementExpanded(prev => !prev)}
+                  className="w-8 h-8 rounded-xl bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 flex items-center justify-center text-neutral-600 dark:text-neutral-300 transition-colors cursor-pointer"
+                  aria-label="사원별 정산 접기/펼치기"
+                >
+                  {isEmployeeSettlementExpanded ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+                </button>
+                <div>
+                  <div className="flex flex-wrap items-center gap-2.5">
+                    <h3 className="text-lg font-bold dark:text-white">사원별 정산</h3>
+                    <span className="text-xs font-bold px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400">
+                      총 {employeeSettlementSummary.employees.length}명
+                    </span>
+                    {!employeeSettlementSummary.isRateValid && (
+                      <span className="text-[11px] font-bold px-2.5 py-0.5 rounded-full bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 flex items-center gap-1">
+                        <AlertCircle size={12} />
+                        배분율 합계: {employeeSettlementSummary.totalDistributionRate}% (100% 불일치)
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
+                    기본 정산액(순이익 × 배분율) + 개인지출 환급액 = 최종 정산액
+                  </p>
+                </div>
+              </div>
+
+              {/* Download Option Toggle on Section Header */}
+              <label className="inline-flex items-center gap-2 px-3.5 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700/80 rounded-xl text-xs font-semibold text-neutral-700 dark:text-neutral-300 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-700/60 transition-colors">
+                <input
+                  type="checkbox"
+                  checked={includeEmployeeSettlement}
+                  onChange={(e) => setIncludeEmployeeSettlement(e.target.checked)}
+                  className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 border-neutral-300 dark:border-neutral-700"
+                />
+                <span>보고서 다운로드 시 사원별 정산내역 포함</span>
+              </label>
+            </div>
+
+            {isEmployeeSettlementExpanded && (
+              <div className="space-y-4 animate-in fade-in duration-150">
+                {/* Warning Alert if distribution rate is not 100% */}
+                {!employeeSettlementSummary.isRateValid && (
+                  <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200/80 dark:border-amber-900/40 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2.5">
+                    <AlertCircle size={16} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div>
+                      <p className="font-bold">사원 배분율 합계가 100%가 아닙니다 ({employeeSettlementSummary.totalDistributionRate}%)</p>
+                      <p className="text-[11px] text-amber-700 dark:text-amber-400 mt-0.5">
+                        임의 보정을 수행하지 않으며, 정확한 정산을 위해 [관리자 설정 &gt; 직원관리]에서 각 사원의 배분율을 확인 및 조정해 주시기 바랍니다.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {/* Employee Settlement Table */}
+                <div className="overflow-x-auto rounded-2xl border border-neutral-100 dark:border-neutral-800">
+                  <table className="w-full text-left border-collapse text-xs">
+                    <thead>
+                      <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/60 dark:bg-neutral-800/60 text-neutral-400 font-bold uppercase tracking-wider">
+                        <th className="py-3 px-4">사원명</th>
+                        <th className="py-3 px-4 text-center">배분율</th>
+                        <th className="py-3 px-4 text-right">기본 정산액</th>
+                        <th className="py-3 px-4 text-right">개인지출 환급액</th>
+                        <th className="py-3 px-4 text-right">최종 정산액</th>
+                        <th className="py-3 px-4">은행</th>
+                        <th className="py-3 px-4">계좌번호</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                      {employeeSettlementSummary.employees.map((emp) => (
+                        <tr key={`emp-settle-${emp.uid}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
+                          <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white whitespace-nowrap">
+                            {emp.name}
+                          </td>
+                          <td className="py-3.5 px-4 text-center font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                            {emp.distributionRate}%
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-medium text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
+                            {formatCurrency(emp.baseSettlementAmount)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-medium text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                            {emp.personalExpenseAmount > 0 ? `+${formatCurrency(emp.personalExpenseAmount)}` : '0원'}
+                            {emp.expenseCount > 0 && (
+                              <span className="text-[10px] text-neutral-400 ml-1 font-normal">({emp.expenseCount}건)</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono font-bold text-emerald-600 dark:text-emerald-400 text-sm whitespace-nowrap">
+                            {formatCurrency(emp.finalSettlementAmount)}
+                          </td>
+                          <td className="py-3.5 px-4 text-neutral-600 dark:text-neutral-400 font-medium whitespace-nowrap">
+                            {emp.bankName}
+                          </td>
+                          <td className="py-3.5 px-4 font-mono text-neutral-600 dark:text-neutral-400 whitespace-nowrap">
+                            {emp.accountNumber}
+                          </td>
+                        </tr>
+                      ))}
+                      {employeeSettlementSummary.employees.length === 0 && (
+                        <tr>
+                          <td colSpan={7} className="py-12 text-center text-neutral-400 text-xs">
+                            등록된 사원 정보가 없습니다.
+                          </td>
+                        </tr>
+                      )}
+                    </tbody>
+                    {employeeSettlementSummary.employees.length > 0 && (
+                      <tfoot>
+                        <tr className="border-t border-neutral-200 dark:border-neutral-700 bg-neutral-50/80 dark:bg-neutral-800/80 font-bold text-neutral-900 dark:text-white">
+                          <td className="py-3.5 px-4">합계</td>
+                          <td className="py-3.5 px-4 text-center font-mono text-blue-600 dark:text-blue-400">
+                            {employeeSettlementSummary.totalDistributionRate}%
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono">
+                            {formatCurrency(employeeSettlementSummary.totalBaseSettlement)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono text-rose-600 dark:text-rose-400">
+                            {formatCurrency(employeeSettlementSummary.totalPersonalExpense)}
+                          </td>
+                          <td className="py-3.5 px-4 text-right font-mono text-emerald-600 dark:text-emerald-400 text-sm">
+                            {formatCurrency(employeeSettlementSummary.totalFinalSettlement)}
+                          </td>
+                          <td className="py-3.5 px-4 text-neutral-400 font-normal">-</td>
+                          <td className="py-3.5 px-4 text-neutral-400 font-normal">-</td>
+                        </tr>
+                      </tfoot>
+                    )}
+                  </table>
+                </div>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -2061,36 +3030,251 @@ export default function FinanceManagement({
                   )}
                 </div>
 
-                {/* Optional Task Linking */}
-                <div className="p-4 bg-neutral-50 dark:bg-neutral-800/40 rounded-2xl border border-neutral-100 dark:border-neutral-800 space-y-3">
+                {/* Optional Task Linking with Customer Search */}
+                <div className="p-4 bg-neutral-50 dark:bg-neutral-850 rounded-2xl border border-neutral-200/80 dark:border-neutral-700/80 space-y-3">
                   <div className="flex items-center justify-between">
-                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
-                      <Briefcase size={14} className="text-blue-600" />
+                    <label className="text-xs font-bold text-neutral-800 dark:text-neutral-200 flex items-center gap-1.5">
+                      <Briefcase size={14} className="text-blue-600 dark:text-blue-400" />
                       업무 연동 (선택사항)
                     </label>
-                    {formData.taskId && (
+                    {(formData.taskId || selectedCustomer) && (
                       <button
                         type="button"
-                        onClick={() => handleSelectTask('')}
-                        className="text-[10px] text-red-500 hover:underline"
+                        onClick={handleClearLinkage}
+                        className="text-[11px] font-bold text-red-500 hover:text-red-700 dark:text-red-400 flex items-center gap-1 hover:underline cursor-pointer"
                       >
-                        연동 해제
+                        <RotateCcw size={12} />
+                        연동 초기화
                       </button>
                     )}
                   </div>
 
-                  <select
-                    value={formData.taskId}
-                    onChange={(e) => handleSelectTask(e.target.value)}
-                    className="w-full p-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
-                  >
-                    <option value="">연동할 업무를 선택하세요</option>
-                    {tasks.map((t, tIdx) => (
-                      <option key={t.id ? `fin-task-${t.id}-${tIdx}` : `fin-task-${tIdx}`} value={t.id}>
-                        [{t.serialNumber || '번호없음'}] {(t.customerNameKor && t.customerNameKor.trim()) ? t.customerNameKor : t.customerName} - {t.taskContent || '업무'} (총 {formatCurrency(t.totalFee || 0)})
-                      </option>
-                    ))}
-                  </select>
+                  {/* Step 1: Customer Selection */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <label className="text-[11px] font-bold text-neutral-600 dark:text-neutral-400 flex items-center gap-1">
+                        <User size={12} className="text-neutral-500" />
+                        1. 고객 검색 및 선택
+                      </label>
+                      {selectedCustomer && (
+                        <span className="text-[10px] text-blue-600 dark:text-blue-400 font-bold">
+                          선택됨
+                        </span>
+                      )}
+                    </div>
+
+                    {!selectedCustomer ? (
+                      <div className="relative">
+                        <div className="relative flex items-center">
+                          <Search size={14} className="absolute left-3 text-neutral-400 pointer-events-none" />
+                          <input
+                            type="text"
+                            value={customerSearchTerm}
+                            onChange={(e) => {
+                              setCustomerSearchTerm(e.target.value);
+                              setIsCustomerSearchFocused(true);
+                            }}
+                            onFocus={() => setIsCustomerSearchFocused(true)}
+                            placeholder="고객명, 한글명, 연락처, 상호명으로 검색..."
+                            className="w-full p-2.5 pl-8 pr-8 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white outline-none focus:ring-2 focus:ring-blue-500"
+                          />
+                          {customerSearchTerm && (
+                            <button
+                              type="button"
+                              onClick={() => setCustomerSearchTerm('')}
+                              className="absolute right-2.5 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 p-1"
+                            >
+                              <X size={12} />
+                            </button>
+                          )}
+                        </div>
+
+                        {/* Customer Search Dropdown */}
+                        {isCustomerSearchFocused && (
+                          <div className="absolute left-0 right-0 top-full mt-1.5 z-30 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-xl max-h-56 overflow-y-auto divide-y divide-neutral-100 dark:divide-neutral-800">
+                            <div className="p-2 bg-neutral-50 dark:bg-neutral-800/80 text-[10px] font-bold text-neutral-500 flex justify-between items-center sticky top-0 backdrop-blur-sm">
+                              <span>{customerSearchTerm ? `검색 결과 (${filteredCustomerCandidates.length}명)` : '고객 목록 (클릭하여 선택)'}</span>
+                              <button
+                                type="button"
+                                onClick={() => setIsCustomerSearchFocused(false)}
+                                className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 font-normal text-[10px] px-1 cursor-pointer"
+                              >
+                                닫기
+                              </button>
+                            </div>
+                            {filteredCustomerCandidates.length === 0 ? (
+                              <div className="p-4 text-center text-xs text-neutral-400">
+                                일치하는 고객이 없습니다.
+                              </div>
+                            ) : (
+                              filteredCustomerCandidates.map((cust) => {
+                                const displayName = (cust.nameKor && cust.nameKor.trim()) ? cust.nameKor : cust.name;
+                                const subName = (cust.nameKor && cust.name && cust.nameKor !== cust.name) ? cust.name : '';
+                                return (
+                                  <button
+                                    key={`cand-cust-${cust.id}`}
+                                    type="button"
+                                    onClick={() => {
+                                      handleSelectCustomer(cust);
+                                      setIsCustomerSearchFocused(false);
+                                    }}
+                                    className="w-full text-left p-2.5 hover:bg-blue-50 dark:hover:bg-blue-950/40 transition-colors flex items-center justify-between gap-2 group cursor-pointer"
+                                  >
+                                    <div className="min-w-0 flex-1">
+                                      <div className="flex items-center gap-1.5 flex-wrap">
+                                        <span className="text-xs font-bold text-neutral-800 dark:text-neutral-100 group-hover:text-blue-600 dark:group-hover:text-blue-400 truncate">
+                                          {displayName}
+                                        </span>
+                                        {subName && (
+                                          <span className="text-[10px] text-neutral-400 truncate">
+                                            ({subName})
+                                          </span>
+                                        )}
+                                        {cust.companyName && (
+                                          <span className="text-[10px] bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 px-1.5 py-0.5 rounded font-medium truncate">
+                                            {cust.companyName}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="flex items-center gap-2 text-[10px] text-neutral-400 mt-0.5">
+                                        {cust.phone && <span>{cust.phone}</span>}
+                                        {cust.nationality && <span>{cust.nationality}</span>}
+                                      </div>
+                                    </div>
+                                    <div className="shrink-0 text-right">
+                                      <span className={`text-[10px] px-2 py-0.5 rounded-full font-bold ${
+                                        cust.taskCount > 0 
+                                          ? 'bg-blue-100 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300' 
+                                          : 'bg-neutral-100 dark:bg-neutral-800 text-neutral-500'
+                                      }`}>
+                                        업무 {cust.taskCount}건
+                                      </span>
+                                    </div>
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        )}
+                      </div>
+                    ) : (
+                      /* Selected Customer Card */
+                      <div className="p-3 bg-white dark:bg-neutral-900 border border-blue-200 dark:border-blue-900/60 rounded-xl flex items-center justify-between gap-2 shadow-xs">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-950/80 text-blue-600 dark:text-blue-400 flex items-center justify-center shrink-0 font-bold text-xs">
+                            <UserCheck size={16} />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 flex-wrap">
+                              <span className="text-xs font-bold text-neutral-900 dark:text-white truncate">
+                                {selectedCustomer.nameKor || selectedCustomer.name}
+                              </span>
+                              {selectedCustomer.nameKor && selectedCustomer.name && selectedCustomer.nameKor !== selectedCustomer.name && (
+                                <span className="text-[10px] text-neutral-400 truncate">
+                                  ({selectedCustomer.name})
+                                </span>
+                              )}
+                              {selectedCustomer.companyName && (
+                                <span className="text-[10px] bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 px-1.5 py-0.5 rounded font-medium">
+                                  {selectedCustomer.companyName}
+                                </span>
+                              )}
+                            </div>
+                            <div className="flex items-center gap-2 text-[10px] text-neutral-500 dark:text-neutral-400">
+                              {selectedCustomer.phone && <span>{selectedCustomer.phone}</span>}
+                              <span className="text-blue-600 dark:text-blue-400 font-semibold">
+                                등록 업무 {customerTasks.length}건
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedCustomer(null);
+                            setCustomerSearchTerm('');
+                            setFormData(prev => ({
+                              ...prev,
+                              taskId: '',
+                              taskSerialNumber: '',
+                              taskContent: ''
+                            }));
+                          }}
+                          className="text-xs font-bold text-neutral-600 dark:text-neutral-400 hover:text-blue-600 dark:hover:text-blue-400 px-2 py-1 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors shrink-0 cursor-pointer"
+                        >
+                          고객 변경
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Step 2: Customer's Tasks Selection */}
+                  {selectedCustomer && (
+                    <div className="space-y-1.5 pt-1">
+                      <label className="block text-[11px] font-bold text-neutral-600 dark:text-neutral-400">
+                        2. 해당 고객의 업무 선택 ({customerTasks.length}건)
+                      </label>
+
+                      {customerTasks.length === 0 ? (
+                        <div className="p-3 bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/40 rounded-xl text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+                          <AlertCircle size={14} className="shrink-0 text-amber-600" />
+                          <span>해당 고객으로 등록된 업무가 없습니다. (고객명만 거래에 연동됩니다)</span>
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
+                          {customerTasks.map((t) => {
+                            const isSelected = formData.taskId === t.id;
+                            return (
+                              <button
+                                key={`cust-task-${t.id}`}
+                                type="button"
+                                onClick={() => handleSelectTask(t.id)}
+                                className={cn(
+                                  "w-full text-left p-3 rounded-xl border transition-all flex items-center justify-between gap-3 cursor-pointer",
+                                  isSelected
+                                    ? "bg-blue-50/90 dark:bg-blue-950/40 border-blue-400 dark:border-blue-600 ring-2 ring-blue-500/20 shadow-xs"
+                                    : "bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 hover:border-neutral-300 dark:hover:border-neutral-600"
+                                )}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-2 mb-1">
+                                    <span className="text-[10px] font-extrabold px-1.5 py-0.5 rounded bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300">
+                                      {t.serialNumber || '번호없음'}
+                                    </span>
+                                    <span className="text-xs font-bold text-neutral-800 dark:text-neutral-100 truncate">
+                                      {t.taskContent || '업무'}
+                                    </span>
+                                    {t.status && (
+                                      <span className="text-[10px] px-1.5 py-0.2 rounded font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400">
+                                        {t.status}
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
+                                    <span>총 수임료: <strong className="text-neutral-700 dark:text-neutral-200">{formatCurrency(t.totalFee || 0)}</strong></span>
+                                    {(t.balance !== undefined && t.balance > 0) && (
+                                      <span>(잔금: <strong className="text-rose-600 dark:text-rose-400">{formatCurrency(t.balance)}</strong>)</span>
+                                    )}
+                                  </div>
+                                </div>
+
+                                <div className="shrink-0 flex items-center">
+                                  <div className={cn(
+                                    "w-5 h-5 rounded-full flex items-center justify-center border transition-all",
+                                    isSelected
+                                      ? "bg-blue-600 border-blue-600 text-white shadow-xs"
+                                      : "border-neutral-300 dark:border-neutral-600 text-transparent"
+                                  )}>
+                                    <Check size={12} strokeWidth={3} />
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Customer / Payee Name */}

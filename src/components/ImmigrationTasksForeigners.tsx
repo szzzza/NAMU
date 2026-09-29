@@ -210,7 +210,7 @@ interface JobSeeker {
   balance?: number;
   balanceDate?: string;
   isBalancePaid?: boolean;
-  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE'; paymentMethod?: string; memo?: string; }[];
+  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; paymentMethod?: string; memo?: string; }[];
 
   statusUpdatedAt?: any;
   statusDate?: string;
@@ -386,8 +386,6 @@ export default function ImmigrationTasksForeigners() {
     customers: allContextCustomers, 
     tasks: allContextTasks,
     subscribeJobSeekers,
-    subscribeCustomers,
-    subscribeTasks,
     jobSeekers: contextJobSeekers,
     templates
   } = useData();
@@ -618,7 +616,7 @@ export default function ImmigrationTasksForeigners() {
     balance: 0,
     balanceDate: '',
     isBalancePaid: false,
-    itemizedFees: [] as { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE'; paymentMethod?: string; memo?: string; }[],
+    itemizedFees: [] as { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; paymentMethod?: string; memo?: string; }[],
 
     // 주요 일정
     schedules: [] as TaskSchedule[],
@@ -646,29 +644,33 @@ export default function ImmigrationTasksForeigners() {
   };
 
   const addItemizedFee = () => {
-    setFormData((prev) => ({
-      ...prev,
-      itemizedFees: [
-        ...(prev.itemizedFees || []),
-        {
-          id: `fee-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
-          label: "",
-          amount: 0,
-          date: "",
-        },
-      ],
-    }));
+    setFormData((prev) => {
+      const newItem = {
+        id: `fee-${Date.now()}-${Math.random().toString(36).substring(2, 7)}`,
+        label: "",
+        amount: 0,
+        date: "",
+        feeType: "INCOME" as const,
+      };
+      const currentItemized = [...(prev.itemizedFees || []), newItem];
+      const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
+      return {
+        ...prev,
+        itemizedFees: currentItemized,
+        balance: Math.max(0, (prev.totalFee || 0) - (prev.downPayment || 0) - sumItemized),
+      };
+    });
   };
 
   const updateItemizedFeeItem = (
     id: string,
-    updates: Partial<{ label: string; amount: number; isPaid?: boolean; date?: string }>
+    updates: Partial<{ label: string; amount: number; isPaid?: boolean; date?: string; feeType?: string; memo?: string }>
   ) => {
     setFormData((prev) => {
       const updatedList = (prev.itemizedFees || []).map((item) =>
         item.id === id ? { ...item, ...updates } : item
       );
-      const totalItemized = updatedList.reduce(
+      const totalItemized = updatedList.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce(
         (sum, item) => sum + (item.amount || 0),
         0
       );
@@ -685,7 +687,7 @@ export default function ImmigrationTasksForeigners() {
   const removeItemizedFee = (id: string) => {
     setFormData((prev) => {
       const updatedList = (prev.itemizedFees || []).filter((item) => item.id !== id);
-      const totalItemized = updatedList.reduce(
+      const totalItemized = updatedList.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce(
         (sum, item) => sum + (item.amount || 0),
         0
       );
@@ -778,7 +780,6 @@ export default function ImmigrationTasksForeigners() {
   // 프로필 사진 라이트박스 모달 및 파일 매핑
   const [previewPhotoData, setPreviewPhotoData] = useState<{ url: string; title?: string; subtitle?: string } | null>(null);
   const [photoErrorIds, setPhotoErrorIds] = useState<Set<string>>(new Set());
-  const [profileFilePhotos, setProfileFilePhotos] = useState<Record<string, string>>({});
 
   // 첨부파일 문서 미리보기 모달 State
   const [previewViewerFiles, setPreviewViewerFiles] = useState<any[] | null>(null);
@@ -805,24 +806,6 @@ export default function ImmigrationTasksForeigners() {
     };
     setPreviewViewerFiles([formatted]);
   };
-
-  useEffect(() => {
-    const q = query(collection(db, 'task_files'), where('category', '==', '프로필사진'));
-    const unsub = onSnapshot(q, (snap) => {
-      const map: Record<string, string> = {};
-      snap.docs.forEach((docSnap) => {
-        const d = docSnap.data();
-        const photo = d.webViewLink || (d.driveFileId ? `/api/drive-action?action=GET_IMAGE&fileId=${d.driveFileId}` : '') || d.data;
-        if (photo) {
-          if (d.customerId) map[d.customerId] = photo;
-          if (d.jobSeekerId) map[d.jobSeekerId] = photo;
-          if (d.managementNo) map[d.managementNo] = photo;
-        }
-      });
-      setProfileFilePhotos(map);
-    }, (err) => handleFirestoreError(err, OperationType.LIST, 'task_files'));
-    return () => unsub();
-  }, []);
 
   const handleDriveSync = async () => {
     if (isSyncingDrive) return;
@@ -1395,34 +1378,20 @@ export default function ImmigrationTasksForeigners() {
   };
 
   useEffect(() => {
-    // 구직자관리 진입 -> foreign_job_seekers, customers, tasks 구독 시작, 나가면 해제
+    // 구직자관리 진입 -> foreign_job_seekers 세션 Lazy Persistent 구독 (customers/tasks 전체 구독 제거)
     const unsubSeekers = subscribeJobSeekers();
-    const unsubCustomers = subscribeCustomers();
-    const unsubTasks = subscribeTasks();
 
     getJobSeekerTypes().then(types => setSeekerTypeItems(types));
 
     return () => {
       unsubSeekers();
-      unsubCustomers();
-      unsubTasks();
     };
-  }, [subscribeJobSeekers, subscribeCustomers, subscribeTasks]);
+  }, [subscribeJobSeekers]);
 
   const fetchSeekers = async () => {
-    setLoading(true);
-    try {
-      const q = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
-      const snapshot = await getDocs(q);
-      const data = snapshot.docs.map(doc => ({
-        ...doc.data(),
-        id: doc.id,
-      })) as JobSeeker[];
-      setSeekers(data);
-    } catch (error) {
-      handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
-    } finally {
-      setLoading(false);
+    // onSnapshot listener가 contextJobSeekers를 실시간으로 자동 갱신하므로 불필요한 전체 getDocs 재조회 생략
+    if (contextJobSeekers && contextJobSeekers.length > 0) {
+      setSeekers(contextJobSeekers as JobSeeker[]);
     }
   };
 
@@ -3038,10 +3007,8 @@ export default function ImmigrationTasksForeigners() {
 
                   const candidatePhotoUrl =
                     (seeker as any).photoUrl ||
+                    (seeker as any).profilePhotoUrl ||
                     matchedCustomer?.photoUrl ||
-                    (seeker.customerId && profileFilePhotos[seeker.customerId]) ||
-                    (seeker.id && profileFilePhotos[seeker.id]) ||
-                    (seeker.managementNo && profileFilePhotos[seeker.managementNo]) ||
                     matchedTaskWithPhoto?.customerPhotoUrl ||
                     matchedTaskWithPhoto?.photoUrl ||
                     '';

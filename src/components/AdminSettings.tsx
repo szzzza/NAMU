@@ -72,6 +72,8 @@ import {
   Calculator,
   Layers,
   Star,
+  Building2,
+  CreditCard,
 } from "lucide-react";
 import { syncTaskDefaultTemplate } from "../services/taskTemplateDefaultService";
 import { motion, AnimatePresence } from "motion/react";
@@ -2358,6 +2360,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     contact: "",
     birthDate: "",
     joinDate: "",
+    bankName: "",
+    accountNumber: "",
     address: "",
     permissions: {
       customers: "read",
@@ -4405,6 +4409,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       setSelectedUser(user);
       setFormData({
         ...user,
+        bankName: user.bankName || "",
+        accountNumber: user.accountNumber || "",
         permissions: {
           ...user.permissions,
           tasksViewMode: user.permissions?.tasksViewMode || "all",
@@ -4430,6 +4436,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         zipCode: "",
         address: "",
         detailAddress: "",
+        bankName: "",
+        accountNumber: "",
         permissions: {
           customers: "read",
           tasks: "read",
@@ -4515,6 +4523,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         contact: formData.contact,
         birthDate: formData.birthDate,
         joinDate: formData.joinDate,
+        bankName: formData.bankName || '',
+        accountNumber: formData.accountNumber || '',
         zipCode: formData.zipCode,
         address: formData.address,
         detailAddress: formData.detailAddress,
@@ -4526,6 +4536,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       if (profile.role === "admin") {
         dataToSave.baseSalary = formData.baseSalary;
         dataToSave.incentivePercentage = formData.incentivePercentage;
+        dataToSave.distributionRate = formData.distributionRate;
       }
 
       const data = JSON.parse(JSON.stringify(dataToSave));
@@ -8610,20 +8621,112 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           </label>
                           <input
                             type="number"
-                            value={formData.incentivePercentage || ""}
+                            step="0.1"
+                            value={formData.incentivePercentage !== undefined && formData.incentivePercentage !== null ? formData.incentivePercentage : ""}
                             onChange={(e) =>
                               setFormData({
                                 ...formData,
                                 incentivePercentage:
-                                  Number(e.target.value) || 0,
+                                  e.target.value === "" ? undefined : Number(e.target.value),
                               })
                             }
                             className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all dark:text-white"
                             placeholder="예: 10"
                           />
                         </div>
+                        <div>
+                          <label className="block text-xs font-bold text-neutral-500 dark:text-neutral-400 mb-1">
+                            배분율 (%)
+                          </label>
+                          <input
+                            type="number"
+                            step="0.1"
+                            min="0"
+                            max="100"
+                            value={formData.distributionRate !== undefined && formData.distributionRate !== null ? formData.distributionRate : ""}
+                            onChange={(e) =>
+                              setFormData({
+                                ...formData,
+                                distributionRate:
+                                  e.target.value === "" ? undefined : Number(e.target.value),
+                              })
+                            }
+                            className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all dark:text-white"
+                            placeholder="예: 10.0"
+                          />
+                        </div>
                       </>
                     )}
+                    <div>
+                      <label className="block text-xs font-bold text-neutral-500 dark:text-neutral-400 mb-1">
+                        은행명
+                      </label>
+                      <div className="relative">
+                        <Building2
+                          size={16}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400"
+                        />
+                        <input
+                          type="text"
+                          list="staff-bank-options"
+                          value={formData.bankName || ""}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              bankName: e.target.value,
+                            })
+                          }
+                          className="w-full p-3 pl-10 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all dark:text-white"
+                          placeholder="예: 신한은행, 국민은행"
+                        />
+                        <datalist id="staff-bank-options">
+                          <option value="신한은행" />
+                          <option value="KB국민은행" />
+                          <option value="우리은행" />
+                          <option value="하나은행" />
+                          <option value="NH농협은행" />
+                          <option value="IBK기업은행" />
+                          <option value="카카오뱅크" />
+                          <option value="토스뱅크" />
+                          <option value="케이뱅크" />
+                          <option value="SC제일은행" />
+                          <option value="씨티은행" />
+                          <option value="우체국" />
+                          <option value="새마을금고" />
+                          <option value="신협" />
+                          <option value="수협은행" />
+                          <option value="부산은행" />
+                          <option value="대구은행" />
+                          <option value="광주은행" />
+                          <option value="경남은행" />
+                          <option value="전북은행" />
+                          <option value="제주은행" />
+                        </datalist>
+                      </div>
+                    </div>
+                    <div>
+                      <label className="block text-xs font-bold text-neutral-500 dark:text-neutral-400 mb-1">
+                        계좌번호
+                      </label>
+                      <div className="relative">
+                        <CreditCard
+                          size={16}
+                          className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400"
+                        />
+                        <input
+                          type="text"
+                          value={formData.accountNumber || ""}
+                          onChange={(e) =>
+                            setFormData({
+                              ...formData,
+                              accountNumber: e.target.value,
+                            })
+                          }
+                          className="w-full p-3 pl-10 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none transition-all dark:text-white"
+                          placeholder="예: 110-123-456789"
+                        />
+                      </div>
+                    </div>
                     <div className="md:col-span-2 space-y-2">
                       <label className="block text-xs font-bold text-neutral-500 dark:text-neutral-400 mb-1">
                         주소

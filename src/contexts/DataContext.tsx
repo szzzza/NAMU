@@ -171,6 +171,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (!user) {
         masterDataFetchedRef.current = null;
         setLoading(false);
+        // Clean up session persistent listeners on logout
+        if (tasksUnsubRef.current) {
+          tasksUnsubRef.current();
+          tasksUnsubRef.current = null;
+        }
+        if (customersUnsubRef.current) {
+          customersUnsubRef.current();
+          customersUnsubRef.current = null;
+        }
+        if (jobSeekersUnsubRef.current) {
+          jobSeekersUnsubRef.current();
+          jobSeekersUnsubRef.current = null;
+        }
+        tasksListenerStartedRef.current = false;
+        customersListenerStartedRef.current = false;
+        jobSeekersListenerStartedRef.current = false;
+        setTasksIsFull(false);
+        setCustomersIsFull(false);
+        setJobSeekersIsFull(false);
+
         // Clear data if logged out
         setUsers([]);
         setVisaTypes([]);
@@ -191,30 +211,30 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return () => unsubscribeAuth();
   }, []);
 
-  // Fetch 1-time master data
+  // Live subscription for users collection (single source of truth for users)
+  useEffect(() => {
+    if (!currentUser) return;
+    const unsub = onSnapshot(collection(db, 'users'), (snap) => {
+      const docs = snap.docs.map(doc => ({ ...doc.data(), uid: doc.id } as UserProfile));
+      docs.sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
+      setUsers(docs);
+      try {
+        localStorage.setItem('cached_users_list', JSON.stringify(docs));
+      } catch (e) {}
+    }, (error) => {
+      handleFirestoreError(error, OperationType.LIST, 'users');
+    });
+
+    return () => unsub();
+  }, [currentUser]);
+
+  // Fetch 1-time master data (users and document_templates are handled by their own single live subscriptions)
   useEffect(() => {
     if (!currentUser) return;
     if (masterDataFetchedRef.current === currentUser.uid) return;
     masterDataFetchedRef.current = currentUser.uid;
 
     const fetchMasterData = async () => {
-      const fetchUsers = async () => {
-        try {
-          const snap = await getDocs(collection(db, 'users'));
-          const docs = snap.docs.map(doc => ({ ...doc.data(), uid: doc.id } as UserProfile));
-          docs.sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
-          setUsers(docs);
-          try {
-            localStorage.setItem('cached_users_list', JSON.stringify(docs));
-          } catch (e) {}
-        } catch (error) {
-          handleFirestoreError(error, OperationType.LIST, 'users');
-          const cached = localStorage.getItem('cached_users_list');
-          if (cached) {
-            try { setUsers(JSON.parse(cached)); } catch (e) {}
-          }
-        }
-      };
 
       const fetchAnnouncements = async () => {
         try {
@@ -319,29 +339,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
         }
       };
 
-      const fetchTemplates = async () => {
-        try {
-          const snap = await getDocs(collection(db, 'document_templates'));
-          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
-          docs.sort((a: any, b: any) => {
-            if (a.order !== b.order) {
-              return (a.order || 0) - (b.order || 0);
-            }
-            const dateA = a.createdAt || '';
-            const dateB = b.createdAt || '';
-            return dateB.localeCompare(dateA);
-          });
-          setTemplates(docs);
-          try { localStorage.setItem('cached_document_templates', JSON.stringify(docs)); } catch (e) {}
-        } catch (error) {
-          handleFirestoreError(error, OperationType.LIST, 'document_templates');
-          try {
-            const cached = localStorage.getItem('cached_document_templates');
-            if (cached) setTemplates(JSON.parse(cached));
-          } catch (e) {}
-        }
-      };
-
       const fetchChecklistOrders = async () => {
         try {
           const snap = await getDoc(doc(db, 'settings', 'checklistOrders'));
@@ -383,13 +380,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       try {
         await Promise.allSettled([
-          fetchUsers(),
           fetchAnnouncements(),
           fetchVisaTypes(),
           fetchNationalities(),
           fetchVisaTaskContents(),
           fetchTaskChecklists(),
-          fetchTemplates(),
           fetchChecklistOrders(),
           fetchBadgeDescriptions(),
         ]);
@@ -445,113 +440,106 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return () => unsub();
   }, [currentUser]);
 
-  // Active listeners reference counting
-  const tasksSubscribersRef = useRef(0);
+  // Singleton Persistent Listeners for Core Collections (Session-level Lazy Persistent)
+  const tasksListenerStartedRef = useRef(false);
   const tasksUnsubRef = useRef<(() => void) | null>(null);
 
-  const customersSubscribersRef = useRef(0);
+  const customersListenerStartedRef = useRef(false);
   const customersUnsubRef = useRef<(() => void) | null>(null);
 
-  const jobSeekersSubscribersRef = useRef(0);
+  const jobSeekersListenerStartedRef = useRef(false);
   const jobSeekersUnsubRef = useRef<(() => void) | null>(null);
 
-  // 1. Tasks On-Demand Subscription
+  // 1. Tasks On-Demand Lazy Persistent Subscription
   const subscribeTasks = useCallback(() => {
-    tasksSubscribersRef.current += 1;
-    if (tasksSubscribersRef.current === 1 && !tasksUnsubRef.current) {
-      const qTasks = query(collection(db, 'tasks'), orderBy('createdAt', 'desc'));
-      tasksUnsubRef.current = onSnapshot(qTasks, (snap) => {
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Task));
-        docs.sort((a, b) => {
-          const valA = a.createdAt || a.serialNumber || '';
-          const valB = b.createdAt || b.serialNumber || '';
-          return valB.localeCompare(valA);
-        });
-        setTasks(docs);
-        setTasksIsFull(true);
-        setTasksLastLoadedAt(Date.now());
-        try {
-          localStorage.setItem('cached_tasks_list', JSON.stringify(docs));
-        } catch (e) {}
-      }, (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'tasks');
-        try {
-          const cached = localStorage.getItem('cached_tasks_list');
-          if (cached) setTasks(JSON.parse(cached));
-        } catch (e) {}
-      });
+    if (tasksListenerStartedRef.current || tasksUnsubRef.current) {
+      // 이미 시작되었으므로 중복 생성 금지, no-op 반환
+      return () => {};
     }
+    tasksListenerStartedRef.current = true;
+    const qTasks = query(collection(db, 'tasks'), orderBy('createdAt', 'desc'));
+    tasksUnsubRef.current = onSnapshot(qTasks, (snap) => {
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Task));
+      docs.sort((a, b) => {
+        const valA = a.createdAt || a.serialNumber || '';
+        const valB = b.createdAt || b.serialNumber || '';
+        return valB.localeCompare(valA);
+      });
+      setTasks(docs);
+      setTasksIsFull(true);
+      setTasksLastLoadedAt(Date.now());
+      try {
+        localStorage.setItem('cached_tasks_list', JSON.stringify(docs));
+      } catch (e) {}
+    }, (error) => {
+      tasksListenerStartedRef.current = false;
+      tasksUnsubRef.current = null;
+      handleFirestoreError(error, OperationType.LIST, 'tasks');
+      try {
+        const cached = localStorage.getItem('cached_tasks_list');
+        if (cached) setTasks(JSON.parse(cached));
+      } catch (e) {}
+    });
 
-    return () => {
-      tasksSubscribersRef.current = Math.max(0, tasksSubscribersRef.current - 1);
-      if (tasksSubscribersRef.current === 0 && tasksUnsubRef.current) {
-        tasksUnsubRef.current();
-        tasksUnsubRef.current = null;
-      }
-    };
+    // 세션 단위 유지를 위해 화면 unmount 시 해제하지 않고 로그아웃 시에만 정리
+    return () => {};
   }, []);
 
-  // 2. Customers On-Demand Subscription
+  // 2. Customers On-Demand Lazy Persistent Subscription
   const subscribeCustomers = useCallback(() => {
-    customersSubscribersRef.current += 1;
-    if (customersSubscribersRef.current === 1 && !customersUnsubRef.current) {
-      const qCust = query(collection(db, 'customers'), orderBy('name', 'asc'));
-      customersUnsubRef.current = onSnapshot(qCust, (snap) => {
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Customer));
-        docs.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-        setCustomers(docs);
-        setCustomersIsFull(true);
-        setCustomersLastLoadedAt(Date.now());
-        try {
-          localStorage.setItem('cached_customers_list', JSON.stringify(docs));
-        } catch (e) {}
-      }, (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'customers');
-        try {
-          const cached = localStorage.getItem('cached_customers_list');
-          if (cached) setCustomers(JSON.parse(cached));
-        } catch (e) {}
-      });
+    if (customersListenerStartedRef.current || customersUnsubRef.current) {
+      return () => {};
     }
+    customersListenerStartedRef.current = true;
+    const qCust = query(collection(db, 'customers'), orderBy('name', 'asc'));
+    customersUnsubRef.current = onSnapshot(qCust, (snap) => {
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Customer));
+      docs.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+      setCustomers(docs);
+      setCustomersIsFull(true);
+      setCustomersLastLoadedAt(Date.now());
+      try {
+        localStorage.setItem('cached_customers_list', JSON.stringify(docs));
+      } catch (e) {}
+    }, (error) => {
+      customersListenerStartedRef.current = false;
+      customersUnsubRef.current = null;
+      handleFirestoreError(error, OperationType.LIST, 'customers');
+      try {
+        const cached = localStorage.getItem('cached_customers_list');
+        if (cached) setCustomers(JSON.parse(cached));
+      } catch (e) {}
+    });
 
-    return () => {
-      customersSubscribersRef.current = Math.max(0, customersSubscribersRef.current - 1);
-      if (customersSubscribersRef.current === 0 && customersUnsubRef.current) {
-        customersUnsubRef.current();
-        customersUnsubRef.current = null;
-      }
-    };
+    return () => {};
   }, []);
 
-  // 3. Job Seekers On-Demand Subscription
+  // 3. Job Seekers On-Demand Lazy Persistent Subscription
   const subscribeJobSeekers = useCallback(() => {
-    jobSeekersSubscribersRef.current += 1;
-    if (jobSeekersSubscribersRef.current === 1 && !jobSeekersUnsubRef.current) {
-      const qJobSeekers = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
-      jobSeekersUnsubRef.current = onSnapshot(qJobSeekers, (snap) => {
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
-        setJobSeekers(docs);
-        setJobSeekersIsFull(true);
-        setJobSeekersLastLoadedAt(Date.now());
-        try {
-          localStorage.setItem('cached_job_seekers_list', JSON.stringify(docs));
-        } catch (e) {}
-      }, (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
-        try {
-          const cached = localStorage.getItem('cached_job_seekers_list');
-          if (cached) setJobSeekers(JSON.parse(cached));
-        } catch (e) {}
-      });
+    if (jobSeekersListenerStartedRef.current || jobSeekersUnsubRef.current) {
+      return () => {};
     }
+    jobSeekersListenerStartedRef.current = true;
+    const qJobSeekers = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
+    jobSeekersUnsubRef.current = onSnapshot(qJobSeekers, (snap) => {
+      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+      setJobSeekers(docs);
+      setJobSeekersIsFull(true);
+      setJobSeekersLastLoadedAt(Date.now());
+      try {
+        localStorage.setItem('cached_job_seekers_list', JSON.stringify(docs));
+      } catch (e) {}
+    }, (error) => {
+      jobSeekersListenerStartedRef.current = false;
+      jobSeekersUnsubRef.current = null;
+      handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
+      try {
+        const cached = localStorage.getItem('cached_job_seekers_list');
+        if (cached) setJobSeekers(JSON.parse(cached));
+      } catch (e) {}
+    });
 
-    return () => {
-      jobSeekersSubscribersRef.current = Math.max(0, jobSeekersSubscribersRef.current - 1);
-      if (jobSeekersSubscribersRef.current === 0 && jobSeekersUnsubRef.current) {
-        jobSeekersUnsubRef.current();
-        jobSeekersUnsubRef.current = null;
-      }
-    };
+    return () => {};
   }, []);
 
   // 4. Dashboard Summary On-Demand Reader (전체 데이터와 완전히 분리된 요약 전용 로더)

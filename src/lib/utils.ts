@@ -647,3 +647,47 @@ export function formatCompactKoreanMoney(amount: number): string {
   return `${isNegative ? '-' : ''}${formattedMan}만원`;
 }
 
+/**
+ * Formats a monetary amount into a floored Korean unit string with original currency in parentheses:
+ * - 454,523 => '45만 4500원(454,523원)' (floored to 100s: 454,500 => 45만 4500원)
+ * - 70,000 => '7만원(70,000원)'
+ * - 0 => '0원(0원)'
+ */
+export function formatSettlementMoneyWithFloor(amount: number): string {
+  if (!amount || isNaN(amount) || amount === 0) {
+    return '0원(0원)';
+  }
+  const isNegative = amount < 0;
+  const rawAbsInt = Math.round(Math.abs(amount));
+  const flooredAbs = Math.floor(rawAbsInt / 100) * 100;
+  
+  let koreanText = '';
+  if (flooredAbs === 0) {
+    koreanText = '0원';
+  } else if (flooredAbs < 10000) {
+    koreanText = `${flooredAbs.toLocaleString('ko-KR')}원`;
+  } else if (flooredAbs < 100000000) {
+    const man = Math.floor(flooredAbs / 10000);
+    const rem = flooredAbs % 10000;
+    if (rem === 0) {
+      koreanText = `${man.toLocaleString('ko-KR')}만원`;
+    } else {
+      koreanText = `${man.toLocaleString('ko-KR')}만 ${rem.toLocaleString('ko-KR')}원`;
+    }
+  } else {
+    const eok = Math.floor(flooredAbs / 100000000);
+    const afterEok = flooredAbs % 100000000;
+    const man = Math.floor(afterEok / 10000);
+    const rem = afterEok % 10000;
+    const parts: string[] = [`${eok.toLocaleString('ko-KR')}억`];
+    if (man > 0) parts.push(`${man.toLocaleString('ko-KR')}만`);
+    if (rem > 0) parts.push(`${rem.toLocaleString('ko-KR')}원`);
+    else parts[parts.length - 1] += '원';
+    koreanText = parts.join(' ');
+  }
+
+  const sign = isNegative ? '-' : '';
+  const rawWon = `${sign}${rawAbsInt.toLocaleString('ko-KR')}원`;
+  return `${sign}${koreanText}(${rawWon})`;
+}
+

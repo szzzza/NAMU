@@ -351,16 +351,24 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
 
       const hasDepositDate = !!(fee.depositDate && fee.depositDate.trim());
       const rawAmount = Number(fee.amount) || 0;
-      const isExpense = rawAmount < 0;
+      const feeTypeUpper = (fee.feeType || '').toUpperCase();
+      const isExpense = feeTypeUpper === 'EXPENSE' || (rawAmount < 0 && feeTypeUpper !== 'REFUND');
+      const isRefund = feeTypeUpper === 'REFUND';
       const absAmount = Math.abs(rawAmount);
 
       const matchingTx = existingList.find(tx => {
-        if (tx.data.sourceFeeId === feeId) return true;
+        if (tx.data.sourceFeeId && tx.data.sourceFeeId === feeId) return true;
         if (fee.feeType === 'downPayment' && (tx.data.sourceFeeId === 'downPayment' || tx.data.sourceFeeId === 'down_payment' || tx.data.category?.includes('착수금') || tx.data.category?.includes('계약금'))) {
           return true;
         }
         if (fee.feeType === 'balance' && (tx.data.sourceFeeId === 'balance' || tx.data.category?.includes('잔금'))) {
           return true;
+        }
+        if (isExpense && tx.data.type === 'expense') {
+          if (tx.data.sourceFeeId === feeId) return true;
+          if (fee.label && (tx.data.category === fee.label || tx.data.memo?.includes(fee.label))) {
+            return true;
+          }
         }
         return false;
       });
@@ -369,6 +377,8 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
         fee.label ||
         (isExpense
           ? '정산 지출'
+          : isRefund
+          ? '환불/매출조정'
           : fee.feeType === 'RECEIVABLE'
           ? '업무 수임료 (미수금 입금)'
           : fee.feeType === 'downPayment'
@@ -385,7 +395,7 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
           date: fee.depositDate!.trim(),
           depositDate: fee.depositDate!.trim(),
           paymentMethod: normalizePaymentMethod(fee.paymentMethod),
-          memo: fee.memo || (isExpense ? `[정산 지출] ${defaultCategory}` : ''),
+          memo: fee.memo || (isExpense ? `[정산 지출] ${defaultCategory}` : isRefund ? `[환불] ${defaultCategory}` : ''),
           customerId: context.customerId || matchingTx?.data.customerId || '',
           customerName: context.customerName || matchingTx?.data.customerName || '',
           managementNo: context.managementNo || matchingTx?.data.managementNo || '',
@@ -405,6 +415,9 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
         if (isExpense) {
           payload.expenseType = '정산비용';
           delete (payload as any).incomeType;
+        } else if (isRefund) {
+          payload.incomeType = '환불/매출조정';
+          delete (payload as any).expenseType;
         } else {
           payload.incomeType = '수임료';
         }
@@ -498,29 +511,30 @@ export async function syncTaskFeesToIncome(
   if (Array.isArray(task.itemizedFees)) {
     task.itemizedFees.forEach((item: any, idx: number) => {
       const itemFeeId = item.id || `itemized_${idx}`;
-      const isReceivable = item.feeType === 'RECEIVABLE';
-      const itemAmount = Number(item.amount) || 0;
-      const isExpense = itemAmount < 0;
+      const feeTypeUpper = (item.feeType || '').toUpperCase();
+      const isExpense = feeTypeUpper === 'EXPENSE' || (Number(item.amount) < 0 && feeTypeUpper !== 'REFUND');
+      const isRefund = feeTypeUpper === 'REFUND';
+      const isReceivable = feeTypeUpper === 'RECEIVABLE';
+      const absAmount = Math.abs(Number(item.amount) || 0);
+
       fees.push({
         sourceFeeId: itemFeeId,
-        feeType: item.feeType || (isReceivable ? 'RECEIVABLE' : isExpense ? 'EXPENSE' : 'itemized'),
+        feeType: item.feeType || (isExpense ? 'EXPENSE' : isRefund ? 'REFUND' : isReceivable ? 'RECEIVABLE' : 'INCOME'),
         label: item.label
-          ? isExpense
-            ? item.label
-            : isReceivable
-            ? `업무 미수금 (${item.label})`
-            : `업무 수임료 (${item.label})`
+          ? item.label
           : isExpense
           ? '정산 지출'
+          : isRefund
+          ? '환불/매출조정'
           : isReceivable
           ? '업무 미수금'
           : '업무 수임료 (분할입금)',
-        amount: itemAmount,
+        amount: absAmount,
         depositDate: item.date || '',
         dueDate: item.dueDate || '',
         paymentMethod: item.paymentMethod || task.paymentMethod || 'bank_transfer',
-        memo: item.label || '',
-        isReceivable: isReceivable && !isExpense
+        memo: item.memo || item.label || '',
+        isReceivable: isReceivable,
       });
     });
   }
@@ -592,29 +606,30 @@ export async function syncJobSeekerFeesToIncome(
   if (Array.isArray(seeker.itemizedFees)) {
     seeker.itemizedFees.forEach((item: any, idx: number) => {
       const itemFeeId = item.id || `itemized_${idx}`;
-      const isReceivable = item.feeType === 'RECEIVABLE';
-      const itemAmount = Number(item.amount) || 0;
-      const isExpense = itemAmount < 0;
+      const feeTypeUpper = (item.feeType || '').toUpperCase();
+      const isExpense = feeTypeUpper === 'EXPENSE' || (Number(item.amount) < 0 && feeTypeUpper !== 'REFUND');
+      const isRefund = feeTypeUpper === 'REFUND';
+      const isReceivable = feeTypeUpper === 'RECEIVABLE';
+      const absAmount = Math.abs(Number(item.amount) || 0);
+
       fees.push({
         sourceFeeId: itemFeeId,
-        feeType: item.feeType || (isReceivable ? 'RECEIVABLE' : isExpense ? 'EXPENSE' : 'itemized'),
+        feeType: item.feeType || (isExpense ? 'EXPENSE' : isRefund ? 'REFUND' : isReceivable ? 'RECEIVABLE' : 'INCOME'),
         label: item.label
-          ? isExpense
-            ? item.label
-            : isReceivable
-            ? `구직자 미수금 (${item.label})`
-            : `구직자 수임료 (${item.label})`
+          ? item.label
           : isExpense
           ? '구직자 정산 지출'
+          : isRefund
+          ? '구직자 환불/매출조정'
           : isReceivable
           ? '구직자 미수금'
           : '구직자 수임료 (분할입금)',
-        amount: itemAmount,
+        amount: absAmount,
         depositDate: item.date || '',
         dueDate: item.dueDate || '',
         paymentMethod: item.paymentMethod || seeker.paymentMethod || 'bank_transfer',
-        memo: item.label || '',
-        isReceivable: isReceivable && !isExpense
+        memo: item.memo || item.label || '',
+        isReceivable: isReceivable,
       });
     });
   }

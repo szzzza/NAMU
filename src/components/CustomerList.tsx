@@ -208,8 +208,6 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     loadDeletePreview();
   }, [deleteConfirmId, customers]);
 
-  const [profileFilePhotos, setProfileFilePhotos] = useState<Record<string, string>>({});
-
   const seekerPhotos = useMemo(() => {
     const map: Record<string, string> = {};
     jobSeekers.forEach((d: any) => {
@@ -221,23 +219,6 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     });
     return map;
   }, [jobSeekers]);
-
-  useEffect(() => {
-    const q = query(collection(db, 'task_files'), where('category', '==', '프로필사진'));
-    const unsub = onSnapshot(q, (snap) => {
-      const map: Record<string, string> = {};
-      snap.docs.forEach((docSnap) => {
-        const d = docSnap.data();
-        const photo = d.webViewLink || (d.driveFileId ? `/api/drive-action?action=GET_IMAGE&fileId=${d.driveFileId}` : '') || d.data;
-        if (photo) {
-          if (d.customerId) map[d.customerId] = photo;
-          if (d.jobSeekerId) map[d.jobSeekerId] = photo;
-        }
-      });
-      setProfileFilePhotos(map);
-    }, (err) => handleFirestoreError(err, OperationType.LIST, 'task_files'));
-    return () => unsub();
-  }, []);
 
   // Unified CUSTOMER Files State & Subscription
   const [customerFiles, setCustomerFiles] = useState<UnifiedFileRecord[]>([]);
@@ -420,9 +401,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         (t) => (t.customerId === customer.id || t.customerName === customer.name) && ((t as any).customerPhotoUrl || (t as any).photoUrl)
       );
       const seekerPhoto = seekerPhotos[customer.id] || (customer.name ? seekerPhotos[customer.name.trim()] : '') || (customer.nameKor ? seekerPhotos[customer.nameKor.trim()] : '');
-      const filePhoto = profileFilePhotos[customer.id];
       const taskPhoto = matchedTask ? ((matchedTask as any).customerPhotoUrl || (matchedTask as any).photoUrl) : '';
-      const fallbackPhoto = customer.photoUrl || seekerPhoto || filePhoto || taskPhoto || '';
+      const fallbackPhoto = customer.photoUrl || seekerPhoto || taskPhoto || '';
       setFormData({
         ...customer,
         photoUrl: fallbackPhoto,
@@ -962,12 +942,10 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                     (t.customerPhotoUrl || t.photoUrl)
                 ) as any;
                 const seekerPhoto = seekerPhotos[customer.id] || (customer.name ? seekerPhotos[customer.name.trim()] : '') || (customer.nameKor ? seekerPhotos[customer.nameKor.trim()] : '');
-                const filePhoto = profileFilePhotos[customer.id];
                 const taskPhoto = matchedTaskWithPhoto?.customerPhotoUrl || matchedTaskWithPhoto?.photoUrl;
                 const displayPhoto =
                   customer.photoUrl ||
                   seekerPhoto ||
-                  filePhoto ||
                   taskPhoto;
 
                 return (

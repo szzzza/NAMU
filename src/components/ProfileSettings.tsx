@@ -1,6 +1,6 @@
 import React, { useState, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, User, Save, LogOut, Phone, Camera, Trash2 } from 'lucide-react';
+import { X, User, Save, LogOut, Phone, Camera, Trash2, Building2, CreditCard } from 'lucide-react';
 import { doc, updateDoc } from 'firebase/firestore';
 import { updateProfile } from 'firebase/auth';
 import { db, auth } from '../firebase';
@@ -18,6 +18,8 @@ interface ProfileSettingsProps {
 export default function ProfileSettings({ profile, onClose, onLogout, onUpdateProfile }: ProfileSettingsProps) {
   const [displayName, setDisplayName] = useState(profile.displayName || '');
   const [contact, setContact] = useState(profile.contact || '');
+  const [bankName, setBankName] = useState(profile.bankName || '');
+  const [accountNumber, setAccountNumber] = useState(profile.accountNumber || '');
   const [photoURL, setPhotoURL] = useState(profile.photoURL || '');
   const [isSaving, setIsSaving] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -89,6 +91,8 @@ export default function ProfileSettings({ profile, onClose, onLogout, onUpdatePr
       await updateDoc(doc(db, 'users', profile.uid), {
         displayName,
         contact,
+        bankName,
+        accountNumber,
         photoURL
       });
 
@@ -106,7 +110,7 @@ export default function ProfileSettings({ profile, onClose, onLogout, onUpdatePr
 
       // 3. Update parent React state and localStorage cache
       if (onUpdateProfile) {
-        onUpdateProfile({ displayName, contact, photoURL });
+        onUpdateProfile({ displayName, contact, bankName, accountNumber, photoURL });
       }
 
       setToast({ message: '프로필이 성공적으로 저장되었습니다.', type: 'success' });
@@ -127,17 +131,17 @@ export default function ProfileSettings({ profile, onClose, onLogout, onUpdatePr
         initial={{ scale: 0.9, opacity: 0 }}
         animate={{ scale: 1, opacity: 1 }}
         exit={{ scale: 0.9, opacity: 0 }}
-        className="bg-white dark:bg-neutral-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden"
+        className="bg-white dark:bg-neutral-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden max-h-[90vh] flex flex-col"
       >
-        <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+        <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between shrink-0">
           <h3 className="text-xl font-bold dark:text-white">프로필 설정</h3>
           <button onClick={onClose} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400">
             <X size={20} />
           </button>
         </div>
         
-        <form onSubmit={handleSave} className="p-6 space-y-6">
-          <div className="flex flex-col items-center gap-4 mb-6">
+        <form onSubmit={handleSave} className="p-6 space-y-6 overflow-y-auto">
+          <div className="flex flex-col items-center gap-4 mb-2">
             <div className="relative group">
               <div className="w-24 h-24 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center text-blue-600 dark:text-blue-400 text-3xl font-bold overflow-hidden border-4 border-white dark:border-neutral-800 shadow-lg">
                 {photoURL ? (
@@ -204,6 +208,58 @@ export default function ProfileSettings({ profile, onClose, onLogout, onUpdatePr
                   value={contact}
                   onChange={(e) => setContact(formatPhoneNumber(e.target.value))}
                   placeholder="010-0000-0000"
+                />
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300">은행명</label>
+              <div className="relative">
+                <Building2 className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" size={18} />
+                <input 
+                  type="text" 
+                  list="profile-bank-options"
+                  className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
+                  value={bankName}
+                  onChange={(e) => setBankName(e.target.value)}
+                  placeholder="예: 신한은행, 국민은행"
+                />
+                <datalist id="profile-bank-options">
+                  <option value="신한은행" />
+                  <option value="KB국민은행" />
+                  <option value="우리은행" />
+                  <option value="하나은행" />
+                  <option value="NH농협은행" />
+                  <option value="IBK기업은행" />
+                  <option value="카카오뱅크" />
+                  <option value="토스뱅크" />
+                  <option value="케이뱅크" />
+                  <option value="SC제일은행" />
+                  <option value="씨티은행" />
+                  <option value="우체국" />
+                  <option value="새마을금고" />
+                  <option value="신협" />
+                  <option value="수협은행" />
+                  <option value="부산은행" />
+                  <option value="대구은행" />
+                  <option value="광주은행" />
+                  <option value="경남은행" />
+                  <option value="전북은행" />
+                  <option value="제주은행" />
+                </datalist>
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300">계좌번호</label>
+              <div className="relative">
+                <CreditCard className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" size={18} />
+                <input 
+                  type="text" 
+                  className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
+                  value={accountNumber}
+                  onChange={(e) => setAccountNumber(e.target.value)}
+                  placeholder="예: 110-123-456789"
                 />
               </div>
             </div>

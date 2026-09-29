@@ -425,21 +425,15 @@ export default function TaskList({
     customers,
     loading,
     subscribeTasks,
-    subscribeCustomers,
-    subscribeJobSeekers,
   } = useData();
 
-  // 업무관리 진입 -> tasks, customers, jobSeekers 구독 시작, 나가면 해제
+  // 업무관리 진입 -> tasks 세션 Lazy Persistent 구독 (전체 고객/구직자 전체 구독 제거)
   useEffect(() => {
     const unsubTasks = subscribeTasks();
-    const unsubCustomers = subscribeCustomers();
-    const unsubSeekers = subscribeJobSeekers();
     return () => {
       unsubTasks();
-      unsubCustomers();
-      unsubSeekers();
     };
-  }, [subscribeTasks, subscribeCustomers, subscribeJobSeekers]);
+  }, [subscribeTasks]);
 
   const getWritableTemplateKey = (item: any, resolvedTemplateId?: string): string | null => {
     const matchedTemplate = resolvedTemplateId
@@ -4403,13 +4397,47 @@ export default function TaskList({
       feeType: "RECEIVABLE" as const,
     };
     const currentItemized = [...(formData.itemizedFees || []), newItem];
-    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
     const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
 
     setFormData({
       ...formData,
       itemizedFees: currentItemized,
       balance: balanceVal,
+    });
+  };
+
+  const addExpenseFee = () => {
+    const newItem = {
+      id: crypto.randomUUID(),
+      label: "지출/정산",
+      amount: 0,
+      isPaid: false,
+      date: "",
+      feeType: "EXPENSE" as const,
+      memo: "",
+    };
+    const currentItemized = [...(formData.itemizedFees || []), newItem];
+    setFormData({
+      ...formData,
+      itemizedFees: currentItemized,
+    });
+  };
+
+  const addRefundFee = () => {
+    const newItem = {
+      id: crypto.randomUUID(),
+      label: "환불/매출조정",
+      amount: 0,
+      isPaid: false,
+      date: "",
+      feeType: "REFUND" as const,
+      memo: "",
+    };
+    const currentItemized = [...(formData.itemizedFees || []), newItem];
+    setFormData({
+      ...formData,
+      itemizedFees: currentItemized,
     });
   };
 
@@ -4423,7 +4451,7 @@ export default function TaskList({
       feeType: "INCOME" as const,
     };
     const currentItemized = [...(formData.itemizedFees || []), newItem];
-    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
     const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
 
     setFormData({
@@ -4435,7 +4463,7 @@ export default function TaskList({
 
   const removeItemizedFee = (id: string) => {
     const currentItemized = (formData.itemizedFees || []).filter((item) => item.id !== id);
-    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
     const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
 
     setFormData({
@@ -4445,18 +4473,30 @@ export default function TaskList({
     });
   };
 
-  const updateItemizedFeeItem = (id: string, updates: Partial<{ label: string; amount: number; isPaid: boolean; date: string; feeType?: string }>) => {
+  const updateItemizedFeeItem = (id: string, updates: Partial<{ label: string; amount: number; isPaid: boolean; date: string; feeType?: string; memo?: string }>) => {
+    let sanitizedUpdates = { ...updates };
+    if (updates.amount !== undefined) {
+      const targetItem = (formData.itemizedFees || []).find(item => item.id === id);
+      const isIncomeOrReceivable = !targetItem || targetItem.feeType === 'INCOME' || targetItem.feeType === 'RECEIVABLE' || !targetItem.feeType;
+      if (isIncomeOrReceivable && updates.amount < 0) {
+        setToast({ message: "지출 또는 환불 항목은 별도 기능을 이용해주세요.", type: "error" });
+        sanitizedUpdates.amount = Math.abs(updates.amount);
+      } else if (updates.amount < 0) {
+        sanitizedUpdates.amount = Math.abs(updates.amount);
+      }
+    }
+
     const currentItemized = (formData.itemizedFees || []).map((item) => {
       if (item.id === id) {
-        const updated = { ...item, ...updates };
-        if (updates.date !== undefined) {
-          updated.isPaid = !!updates.date;
+        const updated = { ...item, ...sanitizedUpdates };
+        if (sanitizedUpdates.date !== undefined) {
+          updated.isPaid = !!sanitizedUpdates.date;
         }
         return updated;
       }
       return item;
     });
-    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
     const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
 
     setFormData({
@@ -9547,6 +9587,20 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     </button>
                                     <button
                                       type="button"
+                                      onClick={addExpenseFee}
+                                      className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-rose-200 dark:border-rose-900/40 transition-all shadow-sm"
+                                    >
+                                      <Plus size={14} /> 지출/정산
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={addRefundFee}
+                                      className="text-xs font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-amber-200 dark:border-amber-900/40 transition-all shadow-sm"
+                                    >
+                                      <Plus size={14} /> 환불/매출조정
+                                    </button>
+                                    <button
+                                      type="button"
                                       onClick={addItemizedFee}
                                       className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
                                     >
@@ -9572,6 +9626,20 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   </button>
                                   <button
                                     type="button"
+                                    onClick={addExpenseFee}
+                                    className="text-xs font-bold text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-rose-200 dark:border-rose-900/40 transition-all shadow-sm"
+                                  >
+                                    <Plus size={14} /> 지출/정산
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={addRefundFee}
+                                    className="text-xs font-bold text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-amber-200 dark:border-amber-900/40 transition-all shadow-sm"
+                                  >
+                                    <Plus size={14} /> 환불/매출조정
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={addItemizedFee}
                                     className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
                                   >
@@ -9585,8 +9653,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         <div className="space-y-4 p-5 rounded-2xl bg-neutral-50/50 dark:bg-neutral-800/50 border border-neutral-100 dark:border-neutral-700/50">
                           {/* Row: 총 수임료 */}
                           <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 first:pt-0">
-                            <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
-                              <div className="h-2 w-2 rounded-full bg-blue-500" />
+                            <div className="w-full sm:w-64 shrink-0 flex items-center gap-2">
+                              <div className="h-2 w-2 rounded-full bg-blue-500 shrink-0" />
                               <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">총 수임료</span>
                             </div>
                             
@@ -9602,7 +9670,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     const val = parseCommas(e.target.value);
                                     if (isNaN(val)) return;
                                     const currentItemized = formData.itemizedFees || [];
-                                    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+                                    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
                                     setFormData({
                                       ...formData,
                                       totalFee: val,
@@ -9633,8 +9701,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                           {/* Row: 계약금 */}
                           <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2">
-                            <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
-                              <div className="h-2 w-2 rounded-full bg-emerald-500" />
+                            <div className="w-full sm:w-64 shrink-0 flex items-center gap-2">
+                              <div className="h-2 w-2 rounded-full bg-emerald-500 shrink-0" />
                               <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">계약금</span>
                             </div>
 
@@ -9651,7 +9719,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     if (isNaN(val)) return;
                                     const cappedVal = (formData.totalFee && formData.totalFee > 0) ? Math.min(val, formData.totalFee) : val;
                                     const currentItemized = formData.itemizedFees || [];
-                                    const sumItemized = currentItemized.reduce((acc, item) => acc + (item.amount || 0), 0);
+                                    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
                                     setFormData({
                                       ...formData,
                                       downPayment: cappedVal,
@@ -9704,40 +9772,62 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                           {/* Row: 항목별 금액 (itemizedFees) */}
                           {formData.itemizedFees?.map((item, feeIdx) => {
+                            const isExpense = item.feeType === 'EXPENSE';
                             const isReceivable = item.feeType === 'RECEIVABLE';
-                            const isNegative = Number(item.amount) < 0;
+                            const isRefund = item.feeType === 'REFUND';
                             return (
                               <div key={item.id ? `${item.id}-${feeIdx}` : `fee-${feeIdx}`} className="space-y-4">
                                 <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
                                 <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 relative group">
-                                  <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
-                                    <div className={`h-2 w-2 rounded-full ${
-                                      isNegative
+                                  <div className="w-full sm:w-64 shrink-0 flex items-center gap-2">
+                                    <div className={`h-2 w-2 rounded-full shrink-0 ${
+                                      isExpense
                                         ? 'bg-rose-500'
                                         : isReceivable
                                         ? 'bg-red-500'
-                                        : 'bg-amber-500'
+                                        : isRefund
+                                        ? 'bg-amber-500'
+                                        : 'bg-blue-500'
                                     }`} />
-                                    <div className="flex-1 flex items-center gap-1.5 min-w-0">
-                                      <input
-                                        type="text"
-                                        disabled={!canEditFee}
-                                        placeholder={isReceivable ? "미수금 항목명" : "항목명 (예: 중도금, 인지대, 타사정산)"}
-                                        className={`text-sm font-bold bg-transparent border-b border-neutral-200 dark:border-neutral-700 outline-none pb-0.5 w-full placeholder:text-neutral-400 dark:placeholder:text-neutral-600 ${
-                                          isNegative
-                                            ? 'text-rose-700 dark:text-rose-400 focus:border-rose-500'
-                                            : isReceivable
-                                            ? 'text-red-700 dark:text-red-400 focus:border-red-500'
-                                            : 'text-amber-700 dark:text-amber-400 focus:border-blue-500'
-                                        }`}
-                                        value={item.label || ""}
-                                        onChange={(e) =>
-                                          updateItemizedFeeItem(item.id, {
-                                            label: e.target.value,
-                                          })
-                                        }
-                                      />
-                                    </div>
+                                    <span className={`text-[10px] w-16 text-center py-1 rounded-md border font-bold shrink-0 ${
+                                      isExpense
+                                        ? 'bg-rose-50 dark:bg-rose-950/40 text-rose-700 dark:text-rose-300 border-rose-200 dark:border-rose-800'
+                                        : isReceivable
+                                        ? 'bg-red-50 dark:bg-red-950/40 text-red-700 dark:text-red-300 border-red-200 dark:border-red-800'
+                                        : isRefund
+                                        ? 'bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border-amber-200 dark:border-amber-800'
+                                        : 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800'
+                                    }`}>
+                                      {isExpense ? '지출/정산' : isReceivable ? '미수금' : isRefund ? '환불' : '수임료'}
+                                    </span>
+                                    <input
+                                      type="text"
+                                      disabled={!canEditFee}
+                                      placeholder={
+                                        isExpense
+                                          ? "지출 항목명"
+                                          : isReceivable
+                                          ? "미수금 항목명"
+                                          : isRefund
+                                          ? "환불 항목명"
+                                          : "수임료 항목명"
+                                      }
+                                      className={`flex-1 min-w-0 text-xs font-bold px-2.5 py-2 bg-white dark:bg-neutral-800 border rounded-xl outline-none focus:ring-2 transition-all disabled:opacity-70 ${
+                                        isExpense
+                                          ? 'border-rose-200 dark:border-rose-900/60 focus:ring-rose-500 text-rose-700 dark:text-rose-300'
+                                          : isReceivable
+                                          ? 'border-red-200 dark:border-red-900/60 focus:ring-red-500 text-red-700 dark:text-red-300'
+                                          : isRefund
+                                          ? 'border-amber-200 dark:border-amber-900/60 focus:ring-amber-500 text-amber-700 dark:text-amber-300'
+                                          : 'border-neutral-200 dark:border-neutral-700 focus:ring-blue-500 text-neutral-800 dark:text-neutral-200'
+                                      }`}
+                                      value={item.label || ""}
+                                      onChange={(e) =>
+                                        updateItemizedFeeItem(item.id, {
+                                          label: e.target.value,
+                                        })
+                                      }
+                                    />
                                   </div>
 
                                   <div className="flex-1 max-w-md">
@@ -9746,8 +9836,12 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         type="text"
                                         disabled={!canEditFee}
                                         className={`w-full p-3 pr-8 bg-white dark:bg-neutral-800 border rounded-xl focus:ring-2 outline-none font-bold text-sm dark:text-white disabled:opacity-70 ${
-                                          isNegative
+                                          isExpense
                                             ? 'border-rose-300 dark:border-rose-900/60 focus:ring-rose-500 text-rose-600 dark:text-rose-400'
+                                            : isReceivable
+                                            ? 'border-red-200 dark:border-red-900/60 focus:ring-red-500 text-red-600 dark:text-red-400'
+                                            : isRefund
+                                            ? 'border-amber-300 dark:border-amber-900/60 focus:ring-amber-500 text-amber-600 dark:text-amber-400'
                                             : 'border-neutral-200 dark:border-neutral-700 focus:ring-blue-500'
                                         }`}
                                         value={formatWithCommas(item.amount)}
@@ -9764,13 +9858,15 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       </span>
                                     </div>
                                     <p className={`text-[10px] font-bold mt-1 pl-1 ${
-                                      isNegative
+                                      isExpense
                                         ? 'text-rose-600 dark:text-rose-400'
                                         : isReceivable
                                         ? 'text-red-600 dark:text-red-400'
-                                        : 'text-amber-600 dark:text-amber-400'
+                                        : isRefund
+                                        ? 'text-amber-600 dark:text-amber-400'
+                                        : 'text-blue-600 dark:text-blue-400'
                                     }`}>
-                                      {numberToKorean(item.amount || 0)}
+                                      {isExpense ? '지출/정산액: ' : isRefund ? '환불액: ' : ''}{numberToKorean(item.amount || 0)}
                                     </p>
                                   </div>
 
@@ -9792,7 +9888,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         locale="ko"
                                         disabled={!canEditFee}
                                         className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white"
-                                        placeholderText="입금일자 선택"
+                                        placeholderText={isExpense ? "지출일자 선택" : isReceivable ? "납부일자 선택" : "입금일자 선택"}
                                       />
                                       {item.date && (
                                         <CheckCircle2
@@ -9821,8 +9917,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                           {/* Row: 잔금 */}
                           <div className="flex flex-col sm:flex-row sm:items-center gap-4 py-2 last:pb-0">
-                            <div className="w-full sm:w-44 shrink-0 flex items-center gap-2">
-                              <div className="h-2 w-2 rounded-full bg-blue-600" />
+                            <div className="w-full sm:w-64 shrink-0 flex items-center gap-2">
+                              <div className="h-2 w-2 rounded-full bg-blue-600 shrink-0" />
                               <span className="text-sm font-bold text-neutral-800 dark:text-neutral-200">잔금</span>
                             </div>
 

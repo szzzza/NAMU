@@ -75,7 +75,9 @@ service cloud.firestore {
           (request.resource.data.get('permissions', null) == resource.data.get('permissions', null)) &&
           isValidString(request.resource.data.get('displayName', ''), 100) &&
           (request.resource.data.get('photoURL', null) is string || request.resource.data.get('photoURL', null) == null) &&
-          (request.resource.data.get('contact', null) is string || request.resource.data.get('contact', null) == null)
+          (request.resource.data.get('contact', null) is string || request.resource.data.get('contact', null) == null) &&
+          (request.resource.data.get('bankName', null) is string || request.resource.data.get('bankName', null) == null) &&
+          (request.resource.data.get('accountNumber', null) is string || request.resource.data.get('accountNumber', null) == null)
         );
         allow delete: if isAdmin() || (
           isAuthenticated() && resource.data.get('email', '') == request.auth.token.email

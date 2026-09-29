@@ -49,7 +49,8 @@ import { motion, AnimatePresence } from 'motion/react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import { UserProfile, Task, Customer, Announcement, SNSPost, DashboardSettings } from '../types';
-import { formatCurrency, formatCompactKoreanMoney, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists, getTaskCustomerDisplayName, isDateInMonth, parseDateToTime } from '../lib/utils';
+import { formatCurrency, formatCompactKoreanMoney, formatSettlementMoneyWithFloor, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists, getTaskCustomerDisplayName, isDateInMonth, parseDateToTime } from '../lib/utils';
+import { calculateCanonicalFinanceSummary } from '../services/financeAccountingService';
 import CalendarView from './CalendarView';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
@@ -79,6 +80,13 @@ interface DashboardProps {
   setActiveNav: (nav: string) => void;
 }
 
+interface CachedServerAggregateStats {
+  key: string;
+  timestamp: number;
+  stats: any;
+}
+let cachedServerAggregateStats: CachedServerAggregateStats | null = null;
+
 export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick, onViewAllTasks, setActiveNav }: DashboardProps) {
   const { 
     users, 
@@ -93,24 +101,13 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     jobSeekersIsFull,
     announcements, 
     snsPosts,
-    loadDashboardSummary,
-    subscribeTasks,
-    subscribeCustomers,
-    subscribeJobSeekers
+    loadDashboardSummary
   } = useData();
 
-  // 대시보드 마운트 시 필요한 데이터 구독 및 요약 로드
+  // 대시보드 마운트 시 요약 데이터(limit 20)만 온디맨드로 로드 (전체 컬렉션 구독 완전 금지)
   useEffect(() => {
     loadDashboardSummary();
-    const unsubTasks = subscribeTasks();
-    const unsubCust = subscribeCustomers();
-    const unsubSeekers = subscribeJobSeekers();
-    return () => {
-      unsubTasks();
-      unsubCust();
-      unsubSeekers();
-    };
-  }, [loadDashboardSummary, subscribeTasks, subscribeCustomers, subscribeJobSeekers]);
+  }, [loadDashboardSummary]);
 
   const [stats, setStats] = useState({
     totalCustomers: 0,
@@ -205,43 +202,63 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   const [selectedMonth, setSelectedMonth] = useState<string>(new Date().toISOString().slice(0, 7)); // YYYY-MM
   const [monthlyExpense, setMonthlyExpense] = useState(0);
   const [lastMonthExpense, setLastMonthExpense] = useState(0);
+  const [myMonthlyExpense, setMyMonthlyExpense] = useState(0);
 
   useEffect(() => {
-    const qTx = query(collection(db, 'financial_transactions'));
-    const unsub = onSnapshot(qTx, (snap) => {
-      let curExp = 0;
-      let lastExp = 0;
-      
-      const [yearStr, monthStr] = selectedMonth.split('-');
-      const year = parseInt(yearStr, 10);
-      const month = parseInt(monthStr, 10);
-      let lastMonthVal = month - 1;
-      let lastYearVal = year;
-      if (lastMonthVal === 0) {
-        lastMonthVal = 12;
-        lastYearVal -= 1;
-      }
-      const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+    const [yearStr, monthStr] = selectedMonth.split('-');
+    const year = parseInt(yearStr, 10);
+    const month = parseInt(monthStr, 10);
+    let lastMonthVal = month - 1;
+    let lastYearVal = year;
+    if (lastMonthVal === 0) {
+      lastMonthVal = 12;
+      lastYearVal -= 1;
+    }
+    const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+    const rangeStart = `${lastMonthStr}-01`;
+    const rangeEnd = `${selectedMonth}-31\uf8ff`;
 
-      snap.docs.forEach(docSnap => {
-        const data = docSnap.data();
-        if (!data.isDeleted && data.type === 'expense' && data.date) {
-          if (data.date.startsWith(selectedMonth)) {
-            curExp += Number(data.amount || 0);
-          }
-          if (data.date.startsWith(lastMonthStr)) {
-            lastExp += Number(data.amount || 0);
+    const qTx = query(
+      collection(db, 'financial_transactions'),
+      where('date', '>=', rangeStart),
+      where('date', '<=', rangeEnd),
+      orderBy('date', 'desc')
+    );
+    const unsub = onSnapshot(qTx, (snap) => {
+      const allTransactions = snap.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as any[];
+      const curSummary = calculateCanonicalFinanceSummary(allTransactions, { monthStr: selectedMonth });
+      const lastSummary = calculateCanonicalFinanceSummary(allTransactions, { monthStr: lastMonthStr });
+
+      setMonthlyExpense(curSummary.totalExpense);
+      setLastMonthExpense(lastSummary.totalExpense);
+      setStats(prev => ({
+        ...prev,
+        revenue: curSummary.totalIncome,
+        lastMonthRevenue: lastSummary.totalIncome
+      }));
+
+      // 계좌 / 카드정보(bankAccount)에 직원의 이름이 일치 또는 포함되어 있는 지출 집계
+      let myCurExp = 0;
+      const userName = (profile?.displayName || (profile as any)?.name || '').trim();
+      const normalizedUser = userName.replace(/\s+/g, '').toLowerCase();
+
+      allTransactions.forEach(data => {
+        if (!data.isDeleted && data.type === 'expense' && data.date && data.date.startsWith(selectedMonth)) {
+          const amt = Number(data.amount || 0);
+          const bankAcc = (data.bankAccount || '').trim();
+          const normalizedBank = bankAcc.replace(/\s+/g, '').toLowerCase();
+          if (normalizedUser && normalizedBank && (normalizedBank.includes(normalizedUser) || normalizedUser.includes(normalizedBank))) {
+            myCurExp += amt;
           }
         }
       });
-      setMonthlyExpense(curExp);
-      setLastMonthExpense(lastExp);
+      setMyMonthlyExpense(myCurExp);
     }, (err) => {
       console.warn('[Dashboard] financial_transactions subscription error:', err);
     });
 
     return () => unsub();
-  }, [selectedMonth]);
+  }, [selectedMonth, profile?.displayName, (profile as any)?.name]);
 
   const [isVisaExpanded, setIsVisaExpanded] = useState(false);
   const [isDeadlineExpanded, setIsDeadlineExpanded] = useState(false);
@@ -411,30 +428,6 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     fetchHikorea();
   }, []);
 
-  // One-time cleanup: Update test tasks with status "접수" to "consultation" (excluding completed)
-  useEffect(() => {
-    if (!allTasks || allTasks.length === 0) return;
-    const tasksToUpdate = allTasks.filter(
-      (t) =>
-        !t.isDeleted &&
-        ((t.status as string) === '접수') &&
-        (t.status as string) !== 'completion' &&
-        (t.status as string) !== '완료'
-    );
-    if (tasksToUpdate.length > 0) {
-      tasksToUpdate.forEach(async (taskItem) => {
-        try {
-          await updateDoc(doc(db, 'tasks', taskItem.id), {
-            status: 'consultation',
-            updatedAt: new Date().toISOString()
-          });
-        } catch (e) {
-          console.error('Failed to update task status to consultation:', e);
-        }
-      });
-    }
-  }, [allTasks]);
-
   const toggleSalaryVisibility = () => {
     const newState = !isSalaryHidden;
     setIsSalaryHidden(newState);
@@ -512,7 +505,6 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
     const fetchServerAggregateStats = async () => {
       try {
-        const promises: Promise<any>[] = [];
         const [yearStr, monthStr] = selectedMonth.split('-');
         const year = parseInt(yearStr, 10);
         const month = parseInt(monthStr, 10);
@@ -523,6 +515,21 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
           lastYearVal -= 1;
         }
         const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+
+        // 2분 메모리 캐시 확인 (불필요한 반복 getCountFromServer/getDocs 방지)
+        const cacheKey = `${selectedMonth}_${customersIsFull}_${tasksIsFull}`;
+        if (
+          cachedServerAggregateStats &&
+          cachedServerAggregateStats.key === cacheKey &&
+          Date.now() - cachedServerAggregateStats.timestamp < 120000
+        ) {
+          if (isMounted) {
+            setStats(prev => ({ ...prev, ...cachedServerAggregateStats!.stats }));
+          }
+          return;
+        }
+
+        const promises: Promise<any>[] = [];
 
         // 1-1. 고객 수 집계 (전체 고객, 당월 등록 고객, 전월 등록 고객)
         if (!customersIsFull) {
@@ -616,34 +623,50 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
             getDocs(qCurMonth).then(snap => {
               if (isMounted) {
                 const curTasks = snap.docs.map(d => d.data() as Task).filter(t => !t.isDeleted);
-                const curRev = curTasks.reduce((acc, t) => acc + getTaskRevenueForMonth(t, selectedMonth), 0);
                 const curComp = curTasks.filter(t => {
                   const compDate = t.completedAt || t.contractDate || '';
                   const normStatus = normalizeTaskStatus(t.status);
                   return (normStatus === 'completion' || (t.status as string) === '완료') && isDateInMonth(compDate, selectedMonth);
                 }).length;
-                setStats(prev => ({ ...prev, revenue: curRev, completedTasks: curComp }));
+                setStats(prev => ({ ...prev, completedTasks: curComp }));
               }
-            }).catch(e => console.warn('[Dashboard] Cur month revenue error:', e))
+            }).catch(e => console.warn('[Dashboard] Cur month completed tasks error:', e))
           );
 
           promises.push(
             getDocs(qLastMonth).then(snap => {
               if (isMounted) {
                 const lastTasks = snap.docs.map(d => d.data() as Task).filter(t => !t.isDeleted);
-                const lastRev = lastTasks.reduce((acc, t) => acc + getTaskRevenueForMonth(t, lastMonthStr), 0);
                 const lastComp = lastTasks.filter(t => {
                   const compDate = t.completedAt || t.contractDate || '';
                   const normStatus = normalizeTaskStatus(t.status);
                   return (normStatus === 'completion' || (t.status as string) === '완료') && isDateInMonth(compDate, lastMonthStr);
                 }).length;
-                setStats(prev => ({ ...prev, lastMonthRevenue: lastRev, lastMonthCompletedTasks: lastComp }));
+                setStats(prev => ({ ...prev, lastMonthCompletedTasks: lastComp }));
               }
-            }).catch(e => console.warn('[Dashboard] Last month revenue error:', e))
+            }).catch(e => console.warn('[Dashboard] Last month completed tasks error:', e))
           );
         }
 
         await Promise.all(promises);
+        if (isMounted) {
+          setStats(currentStats => {
+            cachedServerAggregateStats = {
+              key: cacheKey,
+              timestamp: Date.now(),
+              stats: {
+                totalCustomers: currentStats.totalCustomers,
+                monthlyCustomers: currentStats.monthlyCustomers,
+                lastMonthCustomers: currentStats.lastMonthCustomers,
+                activeTasks: currentStats.activeTasks,
+                lastMonthActiveTasks: currentStats.lastMonthActiveTasks,
+                completedTasks: currentStats.completedTasks,
+                lastMonthCompletedTasks: currentStats.lastMonthCompletedTasks,
+              }
+            };
+            return currentStats;
+          });
+        }
       } catch (err) {
         console.warn('[Dashboard] Server aggregate stats error:', err);
       }
@@ -799,10 +822,6 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       return compDate && isDateInMonth(compDate, selectedMonth);
     }).length;
     
-    // Admin revenue calculation always uses all tasks, while others only see zero or don't see the card anyway. Wait, the card is adminOnly.
-    const revenueTasks = profile.role === 'admin' ? allTasks : viewableTasks;
-    const revenue = revenueTasks.reduce((acc, t) => acc + getTaskRevenueForMonth(t, selectedMonth), 0);
-
     // Calculate last month stats
     const [yearStr, monthStr] = selectedMonth.split('-');
     const year = parseInt(yearStr, 10);
@@ -827,17 +846,13 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       const normStatus = normalizeTaskStatus(t.status);
       return isDateInMonth(date, lastMonthStr) && !isTaskConsultation(normStatus, currentStatuses) && isTaskActive(normStatus, currentStatuses);
     }).length;
-
-    const lastMonthRevenue = revenueTasks.reduce((acc, t) => acc + getTaskRevenueForMonth(t, lastMonthStr), 0);
     
     setStats(prev => ({ 
       ...prev, 
       activeTasks: active, 
       lastMonthActiveTasks: lastMonthActive,
       completedTasks: completed,
-      lastMonthCompletedTasks: lastMonthCompleted, 
-      revenue,
-      lastMonthRevenue
+      lastMonthCompletedTasks: lastMonthCompleted
     }));
   }, [allTasks, profile, taskStatuses, statusConfig, jobSeekers, selectedMonth, tasksIsFull]);
 
@@ -1178,12 +1193,47 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
           if (card.id === 'revenue') {
             const netProfit = stats.revenue - monthlyExpense;
+            const distRate = profile?.distributionRate;
+            const hasDistribution = typeof distRate === 'number' && !isNaN(distRate) && distRate > 0;
+            const distAmount = hasDistribution ? netProfit * (distRate / 100) : 0;
+            const totalSettlement = distAmount + myMonthlyExpense;
 
             return (
               <div key={i} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
                 <div className="flex items-start justify-between gap-2 mb-3.5">
-                  <div className={cn("p-2.5 sm:p-3 rounded-xl shrink-0", card.bg)}>
-                    <card.icon className={card.color} size={22} />
+                  <div className="relative group/icon shrink-0">
+                    <div className={cn("p-2.5 sm:p-3 rounded-xl", card.bg)}>
+                      <card.icon className={card.color} size={22} />
+                    </div>
+
+                    {/* 배분율 계산 금액 및 지출정산 툴팁 (배분율 설정 시 호버 표시) */}
+                    {hasDistribution && (
+                      <div className="absolute top-full left-0 mt-2 hidden group-hover/icon:flex flex-col items-start z-50 pointer-events-none whitespace-nowrap animate-in fade-in zoom-in-95 duration-150">
+                        <div className="w-2.5 h-2.5 bg-neutral-900/95 dark:bg-neutral-800/95 rotate-45 ml-3.5 -mb-1.5 border-l border-t border-neutral-700/80 dark:border-neutral-600/80 z-10"></div>
+                        <div className="bg-neutral-900/95 dark:bg-neutral-800/95 text-white p-3 rounded-xl shadow-xl border border-neutral-700/80 dark:border-neutral-600/80 text-xs font-medium space-y-2 min-w-[250px]">
+                          <div className="flex items-center justify-between gap-2 text-purple-300 dark:text-purple-300 font-bold border-b border-neutral-700/80 dark:border-neutral-600/80 pb-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <TrendingUp size={13} className="text-purple-400" />
+                              <span>당월 순이익 배분 ({distRate}%)</span>
+                            </div>
+                          </div>
+                          <div className="space-y-1.5 pt-0.5 text-xs">
+                            <div className="flex items-center justify-between gap-3 text-neutral-300">
+                              <span className="text-neutral-400">순이익:</span>
+                              <span className="font-bold text-emerald-400">{formatSettlementMoneyWithFloor(distAmount)}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-3 text-neutral-300">
+                              <span className="text-neutral-400">지출정산액:</span>
+                              <span className="font-bold text-sky-400">{formatSettlementMoneyWithFloor(myMonthlyExpense)}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-3 text-neutral-100 border-t border-neutral-700/60 pt-1.5 mt-1">
+                              <span className="font-bold text-white">총 정산액:</span>
+                              <span className="font-bold text-amber-300">{formatSettlementMoneyWithFloor(totalSettlement)}</span>
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
                     {renderTrendBadge(stats.revenue, stats.lastMonthRevenue)}
@@ -1191,9 +1241,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                 </div>
 
                 <div className="grid grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
-                  {/* Left: 당월 수임료 */}
-                  <div className="flex flex-col min-w-0 pr-2" title={`당월 수임료: ${formatCurrency(stats.revenue)}`}>
-                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">당월 수임료</p>
+                  {/* Left: 당월 매출 */}
+                  <div className="flex flex-col min-w-0 pr-2" title={`당월 매출: ${formatCurrency(stats.revenue)}`}>
+                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">당월 매출</p>
                     <h3 className="text-base sm:text-lg font-bold mt-1 dark:text-white truncate">
                       <span className="hidden xl:inline font-bold">
                         {formatCompactKoreanMoney(stats.revenue)}

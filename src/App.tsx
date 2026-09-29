@@ -220,35 +220,46 @@ export default function App() {
   }, [loading, user, profile]);
 
   useEffect(() => {
+    let unsubProfileDoc: (() => void) | null = null;
+
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
+      if (unsubProfileDoc) {
+        unsubProfileDoc();
+        unsubProfileDoc = null;
+      }
       setUser(firebaseUser);
 
       if (firebaseUser) {
         try {
-          // One-time fetch for user profile
-          const docSnap = await getDoc(doc(db, 'users', firebaseUser.uid));
-
-          if (docSnap.exists()) {
-            const data = docSnap.data() as UserProfile;
-            if (data.approved === false || data.status === 'disabled') {
-              await signOut(auth);
-              setUser(null);
-              setProfile(null);
+          unsubProfileDoc = onSnapshot(doc(db, 'users', firebaseUser.uid), (docSnap) => {
+            if (docSnap.exists()) {
+              const data = docSnap.data() as UserProfile;
+              if (data.approved === false || data.status === 'disabled') {
+                signOut(auth);
+                setUser(null);
+                setProfile(null);
+                setLoading(false);
+                setToast({ message: '⏳ 승인 대기 중: 관리자의 승인이 필요한 계정입니다.', type: 'error' });
+                return;
+              }
+              setProfile(data);
+              try {
+                localStorage.setItem(`cached_profile_${firebaseUser.uid}`, JSON.stringify(data));
+              } catch (e) {
+                // ignore localStorage write errors
+              }
+              if (data.theme) {
+                setTheme(data.theme);
+              }
               setLoading(false);
-              setToast({ message: '⏳ 승인 대기 중: 관리자의 승인이 필요한 계정입니다.', type: 'error' });
-              return;
             }
-            setProfile(data);
-            try {
-              localStorage.setItem(`cached_profile_${firebaseUser.uid}`, JSON.stringify(data));
-            } catch (e) {
-              // ignore localStorage write errors
-            }
-            if (data.theme) {
-              setTheme(data.theme);
-            }
-            setLoading(false);
-          } else {
+          }, (err) => {
+            handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`);
+          });
+
+          // Check if doc exists first for initial setup / fallback
+          const initialSnap = await getDoc(doc(db, 'users', firebaseUser.uid));
+          if (!initialSnap.exists()) {
             // Check pre-registration by email or super admin
             const userEmail = (firebaseUser.email || '').toLowerCase().trim();
             const isSuper = userEmail === 'sangyeon.kor@gmail.com' || userEmail === 'mp.sangyeon@gmail.com';
@@ -370,6 +381,7 @@ export default function App() {
     });
 
     return () => {
+      if (unsubProfileDoc) unsubProfileDoc();
       unsubscribe();
     };
   }, []);
