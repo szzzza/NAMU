@@ -25,8 +25,12 @@ const app = initializeApp(finalConfig);
 const firestoreDatabaseId = metaEnv.VITE_FIREBASE_DATABASE_ID || (firebaseConfig as any).firestoreDatabaseId || "ai-studio-namu-bc5ab363-86fc-4648-84aa-9b64eb678387";
 
 export const db = firestoreDatabaseId
-  ? getFirestore(app, firestoreDatabaseId)
-  : getFirestore(app);
+  ? initializeFirestore(app, {
+      experimentalAutoDetectLongPolling: true,
+    }, firestoreDatabaseId)
+  : initializeFirestore(app, {
+      experimentalAutoDetectLongPolling: true,
+    });
 export const storage = getStorage(app, `gs://${finalConfig.storageBucket}`);
 export const auth = getAuth(app);
 
@@ -110,6 +114,9 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
     errorMessage.includes('Quota limit exceeded') ||
     errorMessage.includes('RESOURCE_EXHAUSTED') ||
     errorMessage.includes('Quota exceeded');
+  const isInternalAssertion =
+    errorMessage.includes('INTERNAL ASSERTION FAILED') ||
+    errorMessage.includes('Unexpected state');
 
   const errInfo: FirestoreErrorInfo = {
     error: errorMessage,
@@ -133,6 +140,11 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   if (isQuotaExceeded) {
     notifyQuotaExceeded();
     console.warn(`[Firestore Free Quota Exceeded] ${operationType} on path '${path}': 일일 무료 읽기/쓰기 할당량 한도에 도달했습니다.`, errInfo);
+    return;
+  }
+
+  if (isInternalAssertion) {
+    console.warn(`[Firestore SDK Internal Assertion Handled] ${operationType} on path '${path}':`, errorMessage);
     return;
   }
 
