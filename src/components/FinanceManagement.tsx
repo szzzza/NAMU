@@ -29,7 +29,10 @@ import {
   Receipt,
   Building,
   Check,
-  Coins
+  Coins,
+  ArrowUpDown,
+  ArrowUp,
+  ArrowDown
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
@@ -48,7 +51,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import { UserProfile, Task, Customer } from '../types';
 import { FinancialTransaction, FinanceTab } from '../types/finance';
-import { cn, formatCurrency, formatDate } from '../lib/utils';
+import { cn, formatCurrency, formatDate, formatKoreanMoneyUnit } from '../lib/utils';
 import * as XLSX from 'xlsx';
 import {
   ResponsiveContainer,
@@ -197,6 +200,20 @@ export default function FinanceManagement({
   });
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<string>('all');
+
+  // Sort States for Income / Expense
+  type SortField = 'date' | 'category' | 'customer' | 'amount';
+  type SortDirection = 'asc' | 'desc';
+
+  const [sortField, setSortField] = useState<SortField>('date');
+  const [sortDirection, setSortDirection] = useState<SortDirection>('desc');
+
+  // Sort States for Receivables
+  type RcvSortField = 'dueDate' | 'customerName' | 'amount' | 'feeLabel' | 'totalFee';
+  type RcvSortDirection = 'asc' | 'desc';
+
+  const [rcvSortField, setRcvSortField] = useState<RcvSortField>('dueDate');
+  const [rcvSortDirection, setRcvSortDirection] = useState<RcvSortDirection>('desc');
 
   // Modal State
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -453,6 +470,34 @@ export default function FinanceManagement({
     });
   }, [transactions, currentTab, startDate, endDate, selectedCategory, selectedPaymentMethod, searchTerm]);
 
+  // Sorted Filtered Transactions (Income / Expense)
+  const sortedFilteredTransactions = useMemo(() => {
+    return [...filteredTransactions].sort((a, b) => {
+      let comparison = 0;
+      if (sortField === 'date') {
+        comparison = (a.date || '').localeCompare(b.date || '');
+      } else if (sortField === 'category') {
+        comparison = (a.category || '').localeCompare(b.category || '', 'ko');
+      } else if (sortField === 'customer') {
+        const nameA = (getDisplayCustomerName(a) || a.customerName || '').toLowerCase();
+        const nameB = (getDisplayCustomerName(b) || b.customerName || '').toLowerCase();
+        comparison = nameA.localeCompare(nameB, 'ko');
+      } else if (sortField === 'amount') {
+        comparison = (a.amount || 0) - (b.amount || 0);
+      }
+      return sortDirection === 'asc' ? comparison : -comparison;
+    });
+  }, [filteredTransactions, sortField, sortDirection]);
+
+  const handleToggleSort = (field: SortField) => {
+    if (sortField === field) {
+      setSortDirection(prev => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setSortField(field);
+      setSortDirection(field === 'date' || field === 'amount' ? 'desc' : 'asc');
+    }
+  };
+
   // Helper to determine if an itemizedFee item is a user-added receivable item
   const isReceivableFeeItem = (it: any) => {
     if (!it) return false;
@@ -589,6 +634,34 @@ export default function FinanceManagement({
     });
   }, [tasks, jobSeekers, searchTerm]);
 
+  // Sorted Receivables
+  const sortedReceivablesData = useMemo(() => {
+    return [...receivablesData].sort((a, b) => {
+      let comparison = 0;
+      if (rcvSortField === 'dueDate') {
+        comparison = (a.dueDate || a.contractDate || '').localeCompare(b.dueDate || b.contractDate || '');
+      } else if (rcvSortField === 'customerName') {
+        comparison = (a.customerName || '').localeCompare(b.customerName || '', 'ko');
+      } else if (rcvSortField === 'amount') {
+        comparison = (a.amount || 0) - (b.amount || 0);
+      } else if (rcvSortField === 'feeLabel') {
+        comparison = (a.feeLabel || '').localeCompare(b.feeLabel || '', 'ko');
+      } else if (rcvSortField === 'totalFee') {
+        comparison = (a.totalFee || 0) - (b.totalFee || 0);
+      }
+      return rcvSortDirection === 'asc' ? comparison : -comparison;
+    });
+  }, [receivablesData, rcvSortField, rcvSortDirection]);
+
+  const handleToggleRcvSort = (field: RcvSortField) => {
+    if (rcvSortField === field) {
+      setRcvSortDirection(prev => (prev === 'asc' ? 'desc' : 'asc'));
+    } else {
+      setRcvSortField(field);
+      setRcvSortDirection(field === 'amount' || field === 'totalFee' ? 'desc' : 'asc');
+    }
+  };
+
   // Settlement (정산현황) Calculation
   const settlementStats = useMemo(() => {
     // Total Income in range
@@ -694,7 +767,7 @@ export default function FinanceManagement({
     let fileName = `재무관리_${currentTab}_${new Date().toISOString().split('T')[0]}.xlsx`;
 
     if (currentTab === 'income' || currentTab === 'expense') {
-      sheetData = filteredTransactions.map(t => ({
+      sheetData = sortedFilteredTransactions.map(t => ({
         '구분': t.type === 'income' ? '수입' : '지출',
         '거래일자': t.date,
         '카테고리': t.category,
@@ -707,7 +780,7 @@ export default function FinanceManagement({
         '등록자': t.createdByName || ''
       }));
     } else if (currentTab === 'receivables') {
-      sheetData = receivablesData.map(r => ({
+      sheetData = sortedReceivablesData.map(r => ({
         '구분': r.sourceType === 'task' ? '업무' : '구직자',
         '일련/관리번호': r.serialNumber || r.managementNo || '',
         '고객명': r.customerName || '',
@@ -1023,15 +1096,56 @@ export default function FinanceManagement({
 
         <div className="flex items-center gap-2 w-full md:w-auto">
           {(currentTab === 'income' || currentTab === 'expense') && (
+            <>
+              <select
+                value={selectedCategory}
+                onChange={(e) => setSelectedCategory(e.target.value)}
+                className="p-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white font-medium"
+              >
+                <option value="all">전체 카테고리</option>
+                {(currentTab === 'income' ? incomeCategories : expenseCategories).map((cat, cIdx) => (
+                  <option key={`fin-cat-flt-${cat}-${cIdx}`} value={cat}>{cat}</option>
+                ))}
+              </select>
+
+              <select
+                value={`${sortField}-${sortDirection}`}
+                onChange={(e) => {
+                  const [f, d] = e.target.value.split('-') as [SortField, SortDirection];
+                  setSortField(f);
+                  setSortDirection(d);
+                }}
+                className="p-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white font-medium cursor-pointer"
+              >
+                <option value="date-desc">정렬: 거래일자 (최신순)</option>
+                <option value="date-asc">정렬: 거래일자 (오래된순)</option>
+                <option value="category-asc">정렬: 카테고리 (가나다순)</option>
+                <option value="category-desc">정렬: 카테고리 (역순)</option>
+                <option value="customer-asc">정렬: 고객명/거래처 (가나다순)</option>
+                <option value="customer-desc">정렬: 고객명/거래처 (역순)</option>
+                <option value="amount-desc">정렬: 금액 (높은순)</option>
+                <option value="amount-asc">정렬: 금액 (낮은순)</option>
+              </select>
+            </>
+          )}
+
+          {currentTab === 'receivables' && (
             <select
-              value={selectedCategory}
-              onChange={(e) => setSelectedCategory(e.target.value)}
-              className="p-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white font-medium"
+              value={`${rcvSortField}-${rcvSortDirection}`}
+              onChange={(e) => {
+                const [f, d] = e.target.value.split('-') as [RcvSortField, RcvSortDirection];
+                setRcvSortField(f);
+                setRcvSortDirection(d);
+              }}
+              className="p-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white font-medium cursor-pointer"
             >
-              <option value="all">전체 카테고리</option>
-              {(currentTab === 'income' ? incomeCategories : expenseCategories).map((cat, cIdx) => (
-                <option key={`fin-cat-flt-${cat}-${cIdx}`} value={cat}>{cat}</option>
-              ))}
+              <option value="dueDate-desc">정렬: 등록/예정일 (최신순)</option>
+              <option value="dueDate-asc">정렬: 등록/예정일 (오래된순)</option>
+              <option value="customerName-asc">정렬: 고객명 (가나다순)</option>
+              <option value="customerName-desc">정렬: 고객명 (역순)</option>
+              <option value="amount-desc">정렬: 미수금액 (높은순)</option>
+              <option value="amount-asc">정렬: 미수금액 (낮은순)</option>
+              <option value="feeLabel-asc">정렬: 미수항목명 (가나다순)</option>
             </select>
           )}
 
@@ -1077,18 +1191,74 @@ export default function FinanceManagement({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
-                  <th className="py-3 px-4">거래일자</th>
-                  <th className="py-3 px-4">카테고리</th>
-                  <th className="py-3 px-4">고객명</th>
+                  <th 
+                    onClick={() => handleToggleSort('date')} 
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>거래일자</span>
+                      <span className={sortField === 'date' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {sortField === 'date' ? (
+                          sortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
+                  <th 
+                    onClick={() => handleToggleSort('category')} 
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>카테고리</span>
+                      <span className={sortField === 'category' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {sortField === 'category' ? (
+                          sortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
+                  <th 
+                    onClick={() => handleToggleSort('customer')} 
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>고객명</span>
+                      <span className={sortField === 'customer' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {sortField === 'customer' ? (
+                          sortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
                   <th className="py-3 px-4">연동 업무</th>
                   <th className="py-3 px-4">결제수단</th>
-                  <th className="py-3 px-4 text-right">금액</th>
+                  <th 
+                    onClick={() => handleToggleSort('amount')} 
+                    className="py-3 px-4 text-right cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5 justify-end w-full">
+                      <span>금액</span>
+                      <span className={sortField === 'amount' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {sortField === 'amount' ? (
+                          sortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
                   <th className="py-3 px-4">메모</th>
                   <th className="py-3 px-4 text-center">관리</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {filteredTransactions.map((tx, txIdx) => (
+                {sortedFilteredTransactions.map((tx, txIdx) => (
                   <tr key={tx.id ? `tx-inc-${tx.id}-${txIdx}` : `tx-inc-${txIdx}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
                     <td className="py-3.5 px-4 font-mono font-medium text-neutral-700 dark:text-neutral-300">
                       {tx.date}
@@ -1180,18 +1350,74 @@ export default function FinanceManagement({
             <table className="w-full text-left border-collapse text-xs">
               <thead>
                 <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
-                  <th className="py-3 px-4">거래일자</th>
-                  <th className="py-3 px-4">카테고리</th>
-                  <th className="py-3 px-4">거래처 / 용도</th>
+                  <th 
+                    onClick={() => handleToggleSort('date')} 
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>거래일자</span>
+                      <span className={sortField === 'date' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {sortField === 'date' ? (
+                          sortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
+                  <th 
+                    onClick={() => handleToggleSort('category')} 
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>카테고리</span>
+                      <span className={sortField === 'category' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {sortField === 'category' ? (
+                          sortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
+                  <th 
+                    onClick={() => handleToggleSort('customer')} 
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>거래처 / 용도</span>
+                      <span className={sortField === 'customer' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {sortField === 'customer' ? (
+                          sortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
                   <th className="py-3 px-4">연동 업무</th>
                   <th className="py-3 px-4">결제수단</th>
-                  <th className="py-3 px-4 text-right">금액</th>
+                  <th 
+                    onClick={() => handleToggleSort('amount')} 
+                    className="py-3 px-4 text-right cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5 justify-end w-full">
+                      <span>금액</span>
+                      <span className={sortField === 'amount' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {sortField === 'amount' ? (
+                          sortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
                   <th className="py-3 px-4">메모</th>
                   <th className="py-3 px-4 text-center">관리</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {filteredTransactions.map((tx, txIdx) => (
+                {sortedFilteredTransactions.map((tx, txIdx) => (
                   <tr key={tx.id ? `tx-exp-${tx.id}-${txIdx}` : `tx-exp-${txIdx}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
                     <td className="py-3.5 px-4 font-mono font-medium text-neutral-700 dark:text-neutral-300">
                       {tx.date}
@@ -1286,18 +1512,74 @@ export default function FinanceManagement({
                 <tr className="border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/50 text-neutral-400 font-bold uppercase tracking-wider">
                   <th className="py-3 px-4">구분</th>
                   <th className="py-3 px-4">일련/관리번호</th>
-                  <th className="py-3 px-4">고객명</th>
+                  <th 
+                    onClick={() => handleToggleRcvSort('customerName')} 
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>고객명</span>
+                      <span className={rcvSortField === 'customerName' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {rcvSortField === 'customerName' ? (
+                          rcvSortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
                   <th className="py-3 px-4">업무 내용 / 직종</th>
-                  <th className="py-3 px-4">미수금 항목</th>
-                  <th className="py-3 px-4 text-right">미수금액</th>
-                  <th className="py-3 px-4 text-right">총 수임료</th>
+                  <th 
+                    onClick={() => handleToggleRcvSort('feeLabel')} 
+                    className="py-3 px-4 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5">
+                      <span>미수금 항목</span>
+                      <span className={rcvSortField === 'feeLabel' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {rcvSortField === 'feeLabel' ? (
+                          rcvSortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
+                  <th 
+                    onClick={() => handleToggleRcvSort('amount')} 
+                    className="py-3 px-4 text-right cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5 justify-end w-full">
+                      <span>미수금액</span>
+                      <span className={rcvSortField === 'amount' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {rcvSortField === 'amount' ? (
+                          rcvSortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
+                  <th 
+                    onClick={() => handleToggleRcvSort('totalFee')} 
+                    className="py-3 px-4 text-right cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors group"
+                  >
+                    <div className="inline-flex items-center gap-1.5 justify-end w-full">
+                      <span>총 수임료</span>
+                      <span className={rcvSortField === 'totalFee' ? "text-blue-600 dark:text-blue-400 font-bold" : "text-neutral-300 dark:text-neutral-600 group-hover:text-neutral-500"}>
+                        {rcvSortField === 'totalFee' ? (
+                          rcvSortDirection === 'asc' ? <ArrowUp size={13} /> : <ArrowDown size={13} />
+                        ) : (
+                          <ArrowUpDown size={12} />
+                        )}
+                      </span>
+                    </div>
+                  </th>
                   <th className="py-3 px-4 text-center">상태</th>
                   <th className="py-3 px-4">담당 직원</th>
                   <th className="py-3 px-4 text-center">수납처리</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
-                {receivablesData.map((item, iIdx) => (
+                {sortedReceivablesData.map((item, iIdx) => (
                   <tr key={`rcv-${item.id}-${iIdx}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
                     <td className="py-3.5 px-4">
                       <span className={cn(
@@ -1758,12 +2040,15 @@ export default function FinanceManagement({
                   <label className="block text-xs font-bold text-neutral-500 mb-1">금액 (원) *</label>
                   <div className="relative">
                     <input
-                      type="number"
+                      type="text"
+                      inputMode="numeric"
                       required
-                      min={1}
-                      step={1000}
-                      value={formData.amount || ''}
-                      onChange={(e) => setFormData({ ...formData, amount: Number(e.target.value) })}
+                      value={formData.amount ? formData.amount.toLocaleString() : ''}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(/[^0-9]/g, '');
+                        const num = raw ? parseInt(raw, 10) : 0;
+                        setFormData(prev => ({ ...prev, amount: num }));
+                      }}
                       placeholder="0"
                       className="w-full p-3 pl-8 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm font-extrabold text-neutral-900 dark:text-white"
                     />
@@ -1771,7 +2056,7 @@ export default function FinanceManagement({
                   </div>
                   {formData.amount > 0 && (
                     <p className="text-[11px] text-blue-600 dark:text-blue-400 font-bold mt-1 text-right">
-                      {formatCurrency(formData.amount)}
+                      ₩{formData.amount.toLocaleString()}원 | {formatKoreanMoneyUnit(formData.amount)}
                     </p>
                   )}
                 </div>

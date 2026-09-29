@@ -49,7 +49,7 @@ import { motion, AnimatePresence } from 'motion/react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import { UserProfile, Task, Customer, Announcement, SNSPost, DashboardSettings } from '../types';
-import { formatCurrency, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists, getTaskCustomerDisplayName, isDateInMonth, parseDateToTime } from '../lib/utils';
+import { formatCurrency, formatCompactKoreanMoney, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists, getTaskCustomerDisplayName, isDateInMonth, parseDateToTime } from '../lib/utils';
 import CalendarView from './CalendarView';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
@@ -203,6 +203,46 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
   // New states for month filter and collapsible sections
   const [selectedMonth, setSelectedMonth] = useState<string>(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [monthlyExpense, setMonthlyExpense] = useState(0);
+  const [lastMonthExpense, setLastMonthExpense] = useState(0);
+
+  useEffect(() => {
+    const qTx = query(collection(db, 'financial_transactions'));
+    const unsub = onSnapshot(qTx, (snap) => {
+      let curExp = 0;
+      let lastExp = 0;
+      
+      const [yearStr, monthStr] = selectedMonth.split('-');
+      const year = parseInt(yearStr, 10);
+      const month = parseInt(monthStr, 10);
+      let lastMonthVal = month - 1;
+      let lastYearVal = year;
+      if (lastMonthVal === 0) {
+        lastMonthVal = 12;
+        lastYearVal -= 1;
+      }
+      const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+
+      snap.docs.forEach(docSnap => {
+        const data = docSnap.data();
+        if (!data.isDeleted && data.type === 'expense' && data.date) {
+          if (data.date.startsWith(selectedMonth)) {
+            curExp += Number(data.amount || 0);
+          }
+          if (data.date.startsWith(lastMonthStr)) {
+            lastExp += Number(data.amount || 0);
+          }
+        }
+      });
+      setMonthlyExpense(curExp);
+      setLastMonthExpense(lastExp);
+    }, (err) => {
+      console.warn('[Dashboard] financial_transactions subscription error:', err);
+    });
+
+    return () => unsub();
+  }, [selectedMonth]);
+
   const [isVisaExpanded, setIsVisaExpanded] = useState(false);
   const [isDeadlineExpanded, setIsDeadlineExpanded] = useState(false);
   const [isSubmissionDeadlineExpanded, setIsSubmissionDeadlineExpanded] = useState(false);
@@ -1130,6 +1170,54 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                   <div className="flex flex-col min-w-0 pl-3 sm:pl-4">
                     <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">등록 고객</p>
                     <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white truncate">{stats.monthlyCustomers}</h3>
+                  </div>
+                </div>
+              </div>
+            );
+          }
+
+          if (card.id === 'revenue') {
+            const netProfit = stats.revenue - monthlyExpense;
+
+            return (
+              <div key={i} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
+                <div className="flex items-start justify-between gap-2 mb-3.5">
+                  <div className={cn("p-2.5 sm:p-3 rounded-xl shrink-0", card.bg)}>
+                    <card.icon className={card.color} size={22} />
+                  </div>
+                  <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
+                    {renderTrendBadge(stats.revenue, stats.lastMonthRevenue)}
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
+                  {/* Left: 당월 수임료 */}
+                  <div className="flex flex-col min-w-0 pr-2" title={`당월 수임료: ${formatCurrency(stats.revenue)}`}>
+                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">당월 수임료</p>
+                    <h3 className="text-base sm:text-lg font-bold mt-1 dark:text-white truncate">
+                      <span className="hidden xl:inline font-bold">
+                        {formatCompactKoreanMoney(stats.revenue)}
+                      </span>
+                      <span className="inline xl:hidden font-bold">
+                        {formatCurrency(stats.revenue)}
+                      </span>
+                    </h3>
+                  </div>
+
+                  {/* Right: 당월 순이익 */}
+                  <div className="flex flex-col min-w-0 pl-3 sm:pl-4" title={`당월 순이익: ${formatCurrency(netProfit)}`}>
+                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">당월 순이익</p>
+                    <h3 className={cn(
+                      "text-base sm:text-lg font-bold mt-1 truncate",
+                      netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                    )}>
+                      <span className="hidden xl:inline font-bold">
+                        {formatCompactKoreanMoney(netProfit)}
+                      </span>
+                      <span className="inline xl:hidden font-bold">
+                        {formatCurrency(netProfit)}
+                      </span>
+                    </h3>
                   </div>
                 </div>
               </div>

@@ -145,6 +145,28 @@ export function formatCurrency(amount: number) {
   return new Intl.NumberFormat('ko-KR', { style: 'currency', currency: 'KRW' }).format(amount);
 }
 
+export function formatKoreanMoneyUnit(amount: number): string {
+  if (!amount || isNaN(amount) || amount <= 0) return '';
+  
+  const uk = Math.floor(amount / 100000000); // 억
+  const man = Math.floor((amount % 100000000) / 10000); // 만
+  const remainder = amount % 10000; // 1만 미만
+
+  const parts: string[] = [];
+  if (uk > 0) {
+    parts.push(`${uk.toLocaleString()}억`);
+  }
+  if (man > 0) {
+    parts.push(`${man.toLocaleString()}만`);
+  }
+  if (remainder > 0) {
+    parts.push(`${remainder.toLocaleString()}`);
+  }
+  
+  if (parts.length === 0) return '0원';
+  return parts.join(' ') + '원';
+}
+
 export function parseDate(dateStr: string | null | undefined): Date | null {
   if (!dateStr || String(dateStr).trim() === '') return null;
   const s = String(dateStr).trim();
@@ -591,5 +613,37 @@ export function parseDateToTime(val: any): number {
     return isNaN(d.getTime()) ? 0 : d.getTime();
   }
   return 0;
+}
+
+/**
+ * Formats a monetary amount into a clean compact Korean unit
+ * - 4,900,000 => '490만원'
+ * - 2,100,000 => '210만원'
+ * - 2,102,000 => '210.2만원'
+ * - 500,000 => '50만원'
+ */
+export function formatCompactKoreanMoney(amount: number): string {
+  if (!amount || amount === 0) return '0원';
+  const isNegative = amount < 0;
+  const absAmount = Math.abs(amount);
+
+  if (absAmount < 10000) {
+    return `${isNegative ? '-' : ''}${absAmount.toLocaleString('ko-KR')}원`;
+  }
+
+  const man = absAmount / 10000;
+
+  if (absAmount >= 100000000) {
+    const eok = Math.floor(absAmount / 100000000);
+    const remainderMan = (absAmount % 100000000) / 10000;
+    if (remainderMan === 0) {
+      return `${isNegative ? '-' : ''}${eok.toLocaleString('ko-KR')}억원`;
+    }
+    const formattedRemainder = Number(remainderMan.toFixed(1)).toLocaleString('ko-KR');
+    return `${isNegative ? '-' : ''}${eok.toLocaleString('ko-KR')}억 ${formattedRemainder}만원`;
+  }
+
+  const formattedMan = Number(man.toFixed(1)).toLocaleString('ko-KR');
+  return `${isNegative ? '-' : ''}${formattedMan}만원`;
 }
 

@@ -3528,35 +3528,10 @@ export default function TaskList({
         };
       }
 
-      // Uncheck required documents if an uploaded file was deleted and is no longer present
-      const allTaskFiles = [...taskFiles, ...pendingFiles];
-      const newCheckedDocs = (
-        formData.checklistProgress?.requiredDocuments || []
-      ).filter((docId) => {
-        const docItem = (formData.requiredDocuments || []).find(
-          (d) => d.id === docId,
-        );
-        if (!docItem) return false;
-
-        // We only uncheck if we assume the checkbox was checked automatically by file upload.
-        // The safest way is to see if any file matches docItem.text.
-        const hasFile = allTaskFiles.some((file) =>
-          isUploadedFileMatch(file.name, docItem.text),
-        ) || (docItem.text.includes("여권") && !docItem.text.includes("사진") && !!customerDocs.passport)
-          || (docItem.text.includes("외국인등록증") && (!!customerDocs.alien_registration_card || !!customerDocs.alien_registration_card_back))
-          || ((docItem.text.includes("표준규격사진") || docItem.text.includes("여권 사진") || docItem.text.includes("여권사진") || docItem.text.includes("프로필 사진") || docItem.text.includes("프로필사진")) && !!customerDocs.profile_image);
-        return hasFile;
-      });
-
-      const updatedChecklistProgress = {
-        ...formData.checklistProgress,
-        requiredDocuments: newCheckedDocs,
+      const updatedChecklistProgress = formData.checklistProgress || {
+        requirements: [],
+        requiredDocuments: [],
       };
-
-      setFormData((prev) => ({
-        ...prev,
-        checklistProgress: updatedChecklistProgress,
-      }));
 
       // Check if any file modifications exist
       const taskHasFileChanges = isFileDirty({
