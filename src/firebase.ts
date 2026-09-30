@@ -110,34 +110,67 @@ export function notifyQuotaExceeded() {
   }
 }
 
+export function resetQuotaExceeded() {
+  isGlobalQuotaExceeded = false;
+  try {
+    if (typeof sessionStorage !== 'undefined') {
+      sessionStorage.removeItem('firestore_quota_exceeded');
+    }
+  } catch {}
+  quotaListeners.forEach(fn => {
+    try { fn(false); } catch {}
+  });
+}
+
 if (typeof window !== 'undefined') {
+  const isQuotaError = (err: any) => {
+    const msg = err?.message || String(err || '');
+    return (
+      msg.includes('Quota limit exceeded') ||
+      msg.includes('resource-exhausted') ||
+      msg.includes('RESOURCE_EXHAUSTED')
+    );
+  };
+
   const isFirestoreAssertion = (err: any) => {
     const msg = err?.message || String(err || '');
     return (
       msg.includes('INTERNAL ASSERTION FAILED') ||
       msg.includes('Unexpected state') ||
       msg.includes('ca9') ||
-      msg.includes('b815') ||
-      msg.includes('Quota limit exceeded') ||
-      msg.includes('resource-exhausted')
+      msg.includes('b815')
     );
   };
 
   window.addEventListener('error', (event) => {
-    if (isFirestoreAssertion(event.error) || isFirestoreAssertion(event.message)) {
+    if (isQuotaError(event.error) || isQuotaError(event.message)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       notifyQuotaExceeded();
+      console.warn('[Firestore] Quota limit exceeded caught in window error listener');
+      return;
+    }
+    if (isFirestoreAssertion(event.error) || isFirestoreAssertion(event.message)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
       console.warn('[Firestore] Suppressed internal assertion in window error listener');
+      return;
     }
   }, true);
 
   window.addEventListener('unhandledrejection', (event) => {
-    if (isFirestoreAssertion(event.reason)) {
+    if (isQuotaError(event.reason)) {
       event.preventDefault();
       event.stopImmediatePropagation();
       notifyQuotaExceeded();
+      console.warn('[Firestore] Quota limit exceeded caught in unhandledrejection listener');
+      return;
+    }
+    if (isFirestoreAssertion(event.reason)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
       console.warn('[Firestore] Suppressed internal assertion in unhandledrejection listener');
+      return;
     }
   }, true);
 }

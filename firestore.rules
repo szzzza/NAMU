@@ -345,5 +345,25 @@ service cloud.firestore {
         allow write: if isSuperAdmin() || isAdmin() || isManager();
       }
     }
+
+    // Financial Transactions (수입/지출/정산 내역)
+    match /financial_transactions {
+      allow list, read: if isAuthenticated();
+      match /{transactionId} {
+        allow read: if isAuthenticated();
+        allow create, update: if isAuthenticated();
+        allow delete: if isAdmin() || isManager();
+      }
+    }
+
+    // Financial Receivables (미수금 내역)
+    match /financial_receivables {
+      allow list, read: if isAuthenticated();
+      match /{receivableId} {
+        allow read: if isAuthenticated();
+        allow create, update: if isAuthenticated();
+        allow delete: if isAdmin() || isManager();
+      }
+    }
   }
 }

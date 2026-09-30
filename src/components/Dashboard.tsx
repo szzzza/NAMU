@@ -359,51 +359,63 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       
       const res = await fetch(`/api/hikorea-notices${force ? '?force=true' : ''}`);
       if (res.ok) {
-        const data = await res.json();
-        const notices = data.notices || (Array.isArray(data) ? data : []);
-        const manuals = data.manuals || [];
-        const fetchTime = data.lastFetchTime;
-        
-        // Guard: If returned notices is empty, do NOT overwrite existing notices or wipe cache
-        if (Array.isArray(notices) && notices.length > 0) {
-          // Skip overwrite if server data is strictly older than what we already have (unless forced)
-          if (!force && fetchTime && fetchTime < currentCacheFetchTime) {
-            console.log("Server data is older than Firestore cache. Skipping overwrite.");
-            return;
-          }
-          
-          const isFallback = notices.length === 1 && notices[0].title && notices[0].title.includes('불러오는 중');
-          const finalManuals = manuals.length > 0 ? manuals : DEFAULT_HIKOREA_FALLBACK_MANUALS;
+        const text = await res.text();
+        let data: any = null;
+        try {
+          data = JSON.parse(text);
+        } catch (jsonErr) {
+          console.warn('[HiKorea Notices] Received non-JSON response from server:', text.slice(0, 100));
+        }
 
-          if (!isFallback) {
-            const sliced = notices.slice(0, 5);
-            setHikoreaNotices(sliced);
-            setHikoreaManuals(finalManuals);
-            if (fetchTime) setHikoreaLastFetchTime(fetchTime);
-            
-            localStorage.setItem('hikoreaNotices_frontend_cache', JSON.stringify({
-              notices: sliced,
-              manuals: finalManuals,
-              lastFetchTime: fetchTime || Date.now()
-            }));
-            
-            try {
-              await setDoc(doc(db, 'system_cache', 'hikorea'), { 
-                notices: sliced, 
-                manuals: finalManuals, 
-                lastFetchTime: fetchTime || Date.now(), 
-                timestamp: Date.now() 
-              }, { merge: true });
-            } catch (e) {
-              handleFirestoreError(e, OperationType.WRITE, 'system_cache/hikorea');
+        if (data) {
+          const notices = data.notices || (Array.isArray(data) ? data : []);
+          const manuals = data.manuals || [];
+          const fetchTime = data.lastFetchTime;
+          
+          // Guard: If returned notices is empty, do NOT overwrite existing notices or wipe cache
+          if (Array.isArray(notices) && notices.length > 0) {
+            // Skip overwrite if server data is strictly older than what we already have (unless forced)
+            if (!force && fetchTime && fetchTime < currentCacheFetchTime) {
+              console.log("Server data is older than Firestore cache. Skipping overwrite.");
+              return;
             }
-          } else if (!hasFreshData && !force) {
-            setHikoreaNotices(notices.slice(0, 5));
-            setHikoreaManuals(finalManuals);
-            if (fetchTime) setHikoreaLastFetchTime(fetchTime);
+            
+            const isFallback = notices.length === 1 && notices[0].title && notices[0].title.includes('불러오는 중');
+            const finalManuals = manuals.length > 0 ? manuals : DEFAULT_HIKOREA_FALLBACK_MANUALS;
+
+            if (!isFallback) {
+              const sliced = notices.slice(0, 5);
+              setHikoreaNotices(sliced);
+              setHikoreaManuals(finalManuals);
+              if (fetchTime) setHikoreaLastFetchTime(fetchTime);
+              
+              localStorage.setItem('hikoreaNotices_frontend_cache', JSON.stringify({
+                notices: sliced,
+                manuals: finalManuals,
+                lastFetchTime: fetchTime || Date.now()
+              }));
+              
+              try {
+                await setDoc(doc(db, 'system_cache', 'hikorea'), { 
+                  notices: sliced, 
+                  manuals: finalManuals, 
+                  lastFetchTime: fetchTime || Date.now(), 
+                  timestamp: Date.now() 
+                }, { merge: true });
+              } catch (e) {
+                handleFirestoreError(e, OperationType.WRITE, 'system_cache/hikorea');
+              }
+            } else if (!hasFreshData && !force) {
+              setHikoreaNotices(notices.slice(0, 5));
+              setHikoreaManuals(finalManuals);
+              if (fetchTime) setHikoreaLastFetchTime(fetchTime);
+            }
+          } else if (!hasFreshData) {
+            // If server returned no notices and we don't have fresh data, supply fallback
+            setHikoreaNotices(DEFAULT_HIKOREA_FALLBACK_NOTICES);
+            setHikoreaManuals(DEFAULT_HIKOREA_FALLBACK_MANUALS);
           }
         } else if (!hasFreshData) {
-          // If server returned no notices and we don't have fresh data, supply fallback
           setHikoreaNotices(DEFAULT_HIKOREA_FALLBACK_NOTICES);
           setHikoreaManuals(DEFAULT_HIKOREA_FALLBACK_MANUALS);
         }
@@ -413,7 +425,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
         setHikoreaManuals(DEFAULT_HIKOREA_FALLBACK_MANUALS);
       }
     } catch (err) {
-      console.error('Failed to fetch HiKorea notices:', err);
+      console.warn('Failed to fetch HiKorea notices:', err);
       // Fallback if completely empty
       setHikoreaNotices((prev) => prev.length > 0 ? prev : DEFAULT_HIKOREA_FALLBACK_NOTICES);
       setHikoreaManuals((prev) => prev.length > 0 ? prev : DEFAULT_HIKOREA_FALLBACK_MANUALS);

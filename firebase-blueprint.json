@@ -415,9 +415,66 @@
         "updatedBy": { "type": "string" }
       },
       "required": ["incomeCategories", "expenseCategories"]
+    },
+    "FinancialTransaction": {
+      "title": "FinancialTransaction",
+      "description": "Income or expense financial settlement transaction record",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "type": { "type": "string", "enum": ["income", "expense"] },
+        "category": { "type": "string" },
+        "amount": { "type": "number" },
+        "date": { "type": "string", "format": "date" },
+        "paymentMethod": { "type": "string", "enum": ["cash", "card", "bank_transfer", "receivable", "other"] },
+        "bankAccount": { "type": "string" },
+        "memo": { "type": "string" },
+        "taskId": { "type": "string" },
+        "taskSerialNumber": { "type": "string" },
+        "taskContent": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "customerNameKor": { "type": "string" },
+        "status": { "type": "string", "enum": ["completed", "cancelled"] },
+        "isDeleted": { "type": "boolean" },
+        "feeType": { "type": "string", "enum": ["TOTAL", "DOWN_PAYMENT", "BALANCE", "RECEIVABLE", "CUSTOM"] },
+        "syncedFromTaskId": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["type", "category", "amount", "date"]
+    },
+    "FinancialReceivable": {
+      "title": "FinancialReceivable",
+      "description": "Unpaid receivable financial record linked to a task",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "taskId": { "type": "string" },
+        "taskSerialNumber": { "type": "string" },
+        "taskContent": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "amount": { "type": "number" },
+        "status": { "type": "string", "enum": ["UNPAID", "PAID", "CANCELLED"] },
+        "feeType": { "type": "string", "enum": ["TOTAL", "DOWN_PAYMENT", "BALANCE", "RECEIVABLE", "CUSTOM"] },
+        "dueDate": { "type": "string", "format": "date" },
+        "memo": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["taskId", "amount", "status"]
     }
   },
   "firestore": {
+    "/financial_transactions/{transactionId}": {
+      "schema": "FinancialTransaction",
+      "description": "Financial settlement transactions (income and expense records)"
+    },
+    "/financial_receivables/{receivableId}": {
+      "schema": "FinancialReceivable",
+      "description": "Financial receivables (unpaid fees and balances)"
+    },
     "/settings/{settingId}": {
       "schema": "FinanceCategoriesSetting",
       "description": "Application settings documents such as financeCategories"

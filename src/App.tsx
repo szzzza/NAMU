@@ -61,7 +61,7 @@ import {
   DollarSign
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { auth, db, googleProvider, handleFirestoreError, OperationType, subscribeQuotaExceeded, getQuotaExceeded } from './firebase';
+import { auth, db, googleProvider, handleFirestoreError, OperationType, subscribeQuotaExceeded, getQuotaExceeded, resetQuotaExceeded } from './firebase';
 import { cn, formatCurrency, formatDate } from './lib/utils';
 import { retryPendingOrphanUploads } from './services/unifiedFileService';
 import { 
@@ -1231,20 +1231,31 @@ export default function App() {
                     Firestore 일일 무료 읽기 한도 초과 안내
                   </h3>
                   <span className="text-xs bg-red-200 text-red-800 dark:bg-red-800/60 dark:text-red-200 px-2 py-0.5 rounded-full font-medium">
-                    일일 할당량 소진
+                    일일 할당량 소진 (로컬 캐시 작동 중)
                   </span>
                 </div>
-                <p className="text-sm text-red-700 dark:text-red-300 mt-1.5 leading-relaxed">
-                  Firebase Spark(무료) 플랜의 일일 읽기 할당량(50,000회)에 도달하여 실시간 데이터베이스 조회가 일시적으로 제한되었습니다.
-                  기존에 로컬에 캐시된 데이터가 우선 표시되며, 
-                  <strong>매일 자정(미국 태평양시 00:00 / 한국 시간 오후 4시~5시경)</strong>에 Google의 무료 할당량이 0으로 자동 리셋되어 즉시 복구됩니다.
-                </p>
-                <div className="mt-3 flex flex-wrap items-center gap-3">
+                <div className="text-sm text-red-700 dark:text-red-300 mt-2 space-y-2 leading-relaxed">
+                  <p>
+                    Firestore 일일 무료 읽기 한도(50,000건)가 소진되어 실시간 서버 조회가 일시 제한되었습니다. 현재 브라우저에 저장된 <strong>로컬 캐시 데이터</strong>가 안전하게 표시되고 있습니다.
+                  </p>
+                  <div className="p-3 bg-white/70 dark:bg-neutral-900/70 rounded-xl border border-red-200/80 dark:border-red-800/80 text-xs text-neutral-700 dark:text-neutral-300">
+                    <p className="font-semibold text-neutral-900 dark:text-white mb-1">💡 Blaze(종량제) 플랜으로 전환하셨는데도 아직 조회가 안 되시나요?</p>
+                    <ul className="list-disc pl-4 space-y-1">
+                      <li><strong>오늘 소진된 일일 무료 한도 리셋 대기:</strong> Google Cloud 정책상 당일 소진된 무료 쿼터는 <strong>매일 한국 시간 오후 4시~5시경(태평양 자정)</strong>에 0으로 자동 초기화된 후 종량제 과금 세션으로 원활하게 연결됩니다.</li>
+                      <li><strong>GCP 콘솔 지출 한도 확인:</strong> Firebase 콘솔의 [프로젝트 설정 &gt; 사용량 및 결제] 또는 Google Cloud 콘솔에서 일일 예산 한도($0 등)가 걸려 있는지 확인해 주세요.</li>
+                      <li><strong>콘솔 할당량 확인:</strong> Google Cloud 콘솔(console.cloud.google.com) &gt; [IAM 및 관리자 &gt; 할당량 및 시스템 한도]에서 Cloud Firestore API 할당량 설정을 확인하실 수 있습니다.</li>
+                    </ul>
+                  </div>
+                </div>
+                <div className="mt-3.5 flex flex-wrap items-center gap-3">
                   <button 
-                    onClick={() => window.location.reload()}
-                    className="text-xs font-bold bg-red-600 text-white px-3.5 py-1.5 rounded-lg hover:bg-red-700 transition-colors cursor-pointer"
+                    onClick={() => {
+                      resetQuotaExceeded();
+                      window.location.reload();
+                    }}
+                    className="text-xs font-bold bg-red-600 text-white px-4 py-2 rounded-xl hover:bg-red-700 transition-colors shadow-xs cursor-pointer flex items-center gap-1.5"
                   >
-                    데이터 새로고침
+                    <span>할당량 상태 리셋 후 새로고침</span>
                   </button>
                   <button 
                     onClick={handleDismissQuotaNotice}

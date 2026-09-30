@@ -28,6 +28,8 @@ import driveChangesSyncHandler from "./api/drive-changes-sync.ts";
 import driveActionHandler from "./api/drive-action.ts";
 import ensureFolderHandler from "./api/ensure-folder.ts";
 import ocrHandler from "./api/ocr.ts";
+import hikoreaNoticesHandler from "./api/hikorea-notices.ts";
+
 
 const getDirname = () => {
   try {
@@ -3879,58 +3881,34 @@ app.get("/api/recruitment/work24/test", async (req, res) => {
 });
 
 app.get("/api/hikorea-notices", async (req, res) => {
-  const forceRefresh = req.query.force === 'true';
-  const { year, month, date, day, hour } = getKSTDateComponents();
-  const isWorkingHour = hour >= 9 && hour <= 17;
-  const isWeekend = day === 0 || day === 6;
-  const isHoliday = isKoreanPublicHoliday(year, month, date);
-  const shouldSkipFetch = isWeekend || isHoliday;
-  
-  const CACHE_DURATION = 1000 * 60 * 60; // 1 hour
-  const STALE_DURATION = 1000 * 60 * 60 * 24; // 24 hours
-  let cacheNeedsUpdate = cachedHikoreaNotices.length === 0 || 
-    (Date.now() - lastHikoreaFetchTime > STALE_DURATION) ||
-    (isWorkingHour && !shouldSkipFetch && (Date.now() - lastHikoreaFetchTime > CACHE_DURATION));
-
-  if (forceRefresh) cacheNeedsUpdate = true;
-
-  if (cacheNeedsUpdate && !isFetchingHikorea) {
-    isFetchingHikorea = true;
-    if (forceRefresh || cachedHikoreaNotices.length === 0) {
-      await fetchHikoreaNotices();
-      isFetchingHikorea = false;
-    } else {
-      fetchHikoreaNotices().finally(() => {
-        isFetchingHikorea = false;
+  try {
+    await hikoreaNoticesHandler(req, res);
+  } catch (err: any) {
+    console.error("[server] /api/hikorea-notices handler error:", err);
+    if (!res.headersSent) {
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.status(200).json({
+        notices: [
+          {
+            isNotice: true,
+            title: "하이코리아 공지사항 바로가기 (출입국·외국인정책본부)",
+            date: new Date().toISOString().split("T")[0],
+            link: "https://www.hikorea.go.kr/board/BoardListR.pt?BBS_SEQ=1&BBS_GB_CD=1",
+          },
+        ],
+        manuals: [
+          {
+            title: "260901 사증.체류 민원 자격별 안내 매뉴얼 수정 이력.hwp",
+            link: "https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1",
+          },
+        ],
+        lastFetchTime: Date.now(),
+        fallback: true,
       });
     }
-  } else if (cacheNeedsUpdate && isFetchingHikorea) {
-    let waitTime = 0;
-    while (isFetchingHikorea && waitTime < 15000) { // wait max 15s
-        await new Promise(r => setTimeout(r, 1000));
-        waitTime += 1000;
-        if (!forceRefresh && cachedHikoreaNotices.length > 0) break;
-    }
-  }
-
-  if (cachedHikoreaNotices.length > 0) {
-    res.json({
-        notices: cachedHikoreaNotices,
-        manuals: cachedHikoreaManuals,
-        lastFetchTime: lastHikoreaFetchTime
-    });
-  } else {
-    res.json({
-      notices: [{
-        isNotice: true,
-        title: "하이코리아 공지사항을 불러오는 중이거나 일시적으로 지연되고 있습니다.",
-        date: new Date().toISOString().split('T')[0],
-        link: "https://www.hikorea.go.kr/board/BoardListR.pt?BBS_SEQ=1&BBS_GB_CD=1"
-      }],
-      manuals: []
-    });
   }
 });
+
 
 
 // Helper endpoints for Google Drive Setup & authorization
