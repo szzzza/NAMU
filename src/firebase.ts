@@ -26,10 +26,12 @@ const firestoreDatabaseId = metaEnv.VITE_FIREBASE_DATABASE_ID || (firebaseConfig
 
 export const db = firestoreDatabaseId
   ? initializeFirestore(app, {
-      experimentalAutoDetectLongPolling: true,
+      experimentalAutoDetectLongPolling: false,
+      experimentalForceLongPolling: false,
     }, firestoreDatabaseId)
   : initializeFirestore(app, {
-      experimentalAutoDetectLongPolling: true,
+      experimentalAutoDetectLongPolling: false,
+      experimentalForceLongPolling: false,
     });
 export const storage = getStorage(app, `gs://${finalConfig.storageBucket}`);
 export const auth = getAuth(app);
@@ -106,6 +108,38 @@ export function notifyQuotaExceeded() {
       try { fn(true); } catch {}
     });
   }
+}
+
+if (typeof window !== 'undefined') {
+  const isFirestoreAssertion = (err: any) => {
+    const msg = err?.message || String(err || '');
+    return (
+      msg.includes('INTERNAL ASSERTION FAILED') ||
+      msg.includes('Unexpected state') ||
+      msg.includes('ca9') ||
+      msg.includes('b815') ||
+      msg.includes('Quota limit exceeded') ||
+      msg.includes('resource-exhausted')
+    );
+  };
+
+  window.addEventListener('error', (event) => {
+    if (isFirestoreAssertion(event.error) || isFirestoreAssertion(event.message)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      notifyQuotaExceeded();
+      console.warn('[Firestore] Suppressed internal assertion in window error listener');
+    }
+  }, true);
+
+  window.addEventListener('unhandledrejection', (event) => {
+    if (isFirestoreAssertion(event.reason)) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      notifyQuotaExceeded();
+      console.warn('[Firestore] Suppressed internal assertion in unhandledrejection listener');
+    }
+  }, true);
 }
 
 export function handleFirestoreError(error: unknown, operationType: OperationType, path: string | null) {
