@@ -328,6 +328,20 @@ async function getFolderId(
     }
   }
 
+  if (folderId) {
+    try {
+      await drive.permissions.create({
+        fileId: folderId,
+        requestBody: {
+          role: "reader",
+          type: "anyone",
+        },
+      });
+    } catch (permErr) {
+      // Non-critical
+    }
+  }
+
   return folderId;
 }
 

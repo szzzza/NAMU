@@ -342,6 +342,9 @@ export interface Customer {
   identityGuarantor?: IdentityGuarantor;
   jobSearchInfo?: JobSearchInfo;
   photoUrl?: string;
+  profilePhotoUrl?: string;
+  profilePhotoFileId?: string;
+  profilePhotoUpdatedAt?: number;
   driveFolderId?: string;
   createdAt: string;
   updatedAt?: string;

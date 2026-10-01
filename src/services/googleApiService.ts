@@ -30,6 +30,11 @@ export const checkDriveStatus = async (): Promise<boolean> => {
   return false;
 };
 
+export const getDriveFileStreamUrl = (fileId?: string, download = false): string => {
+  if (!fileId) return '';
+  return `/api/drive-action?action=GET_IMAGE&fileId=${encodeURIComponent(fileId)}${download ? '&download=1' : ''}`;
+};
+
 const handleJsonResponse = async (res: Response, defaultErrorMsg: string) => {
   const contentType = res.headers.get("content-type");
   if (!contentType || (!contentType.includes("application/json") && !contentType.includes("text/json"))) {
@@ -303,8 +308,16 @@ const uploadDirectlyToGoogle = async (
       if (xhr.status >= 200 && xhr.status < 300) {
         try {
           const response = JSON.parse(xhr.responseText);
+          const fileId = response.id || 'done';
+          if (fileId && fileId !== 'done') {
+            fetch('/api/drive-action', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ action: 'SHARE_FILE', fileId }),
+            }).catch(() => {});
+          }
           resolve({ 
-            id: response.id || 'done', 
+            id: fileId, 
             webViewLink: response.webViewLink || '', 
             folderId 
           });

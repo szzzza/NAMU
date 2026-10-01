@@ -23,6 +23,7 @@ import {
 import Markdown from "react-markdown";
 import remarkBreaks from "remark-breaks";
 import remarkGfm from "remark-gfm";
+import { getDriveFileStreamUrl } from "../services/googleApiService";
 import { calculateActiveGroupIds, checkVisibility } from "./TaskList";
 import DocumentViewerModal from "./DocumentViewerModal";
 
@@ -225,10 +226,7 @@ export default function ImmigrationTaskGuide({
         template.files[0];
 
       if (fileToDownload.driveFileId) {
-        window.open(
-          `https://drive.google.com/uc?export=download&id=${fileToDownload.driveFileId}`,
-          "_blank",
-        );
+        window.open(getDriveFileStreamUrl(fileToDownload.driveFileId, true), "_blank");
         return;
       } else if (fileToDownload.fileData) {
         const link = document.createElement("a");

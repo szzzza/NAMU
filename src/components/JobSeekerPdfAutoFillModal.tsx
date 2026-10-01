@@ -47,6 +47,7 @@ import { invalidateProductionPdfMappingCache } from "../services/pdfTemplateMapp
 import { resolveInitialTemplateKeyForTask } from "../services/taskTemplateDefaultService";
 import { getJobSeekerTemplateConfig, JobSeekerTemplateConfig } from "../services/jobSeekerTemplateConfigService";
 import PdfCoordinateEditorModal from "./admin/PdfCoordinateEditorModal";
+import { getDriveFileStreamUrl } from "../services/googleApiService";
 
 // PDF.js worker configuration
 if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
@@ -1224,13 +1225,13 @@ export default function JobSeekerPdfAutoFillModal({
                   <div className="flex items-center gap-1.5 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-300 dark:border-emerald-800 rounded-lg py-1 px-2.5 text-xs text-emerald-800 dark:text-emerald-300">
                     <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span className="font-bold hidden sm:inline">Drive 저장 완료</span>
-                    {savedDriveInfo.webViewLink && (
+                    {(savedDriveInfo.driveFileId || savedDriveInfo.webViewLink) && (
                       <a
-                        href={savedDriveInfo.webViewLink}
+                        href={savedDriveInfo.driveFileId ? getDriveFileStreamUrl(savedDriveInfo.driveFileId, false) : savedDriveInfo.webViewLink}
                         target="_blank"
                         rel="noopener noreferrer"
                         className="ml-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-[11px] flex items-center gap-1 transition-colors"
-                        title="Google Drive 폴더에서 열기"
+                        title="파일 바로 열기"
                       >
                         <ExternalLink size={11} />
                         <span>열기</span>
@@ -1292,14 +1293,14 @@ export default function JobSeekerPdfAutoFillModal({
                     </span>
                   </span>
                 </div>
-                {savedDriveInfo.webViewLink && (
+                {(savedDriveInfo.driveFileId || savedDriveInfo.webViewLink) && (
                   <a
-                    href={savedDriveInfo.webViewLink}
+                    href={savedDriveInfo.driveFileId ? getDriveFileStreamUrl(savedDriveInfo.driveFileId, false) : savedDriveInfo.webViewLink}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="shrink-0 text-[11px] underline font-semibold hover:text-emerald-950 dark:hover:text-white flex items-center gap-1"
                   >
-                    Drive 확인 <ExternalLink size={11} />
+                    파일 바로 확인 <ExternalLink size={11} />
                   </a>
                 )}
               </div>

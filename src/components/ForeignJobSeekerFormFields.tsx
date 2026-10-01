@@ -37,7 +37,7 @@ import SearchableSelect from './SearchableSelect';
 import DriveSyncStatusBadge from './DriveSyncStatusBadge';
 import { useData } from '../contexts/DataContext';
 import { useDriveSyncState } from '../services/driveAutoSyncService';
-import { checkDriveStatus } from '../services/googleApiService';
+import { checkDriveStatus, getDriveFileStreamUrl } from '../services/googleApiService';
 import { auth, db } from '../firebase';
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import { TaskSchedule, Customer } from '../types';
@@ -511,7 +511,11 @@ export default function ForeignJobSeekerFormFields({
 
   const handlePreviewFileItem = (fileItem: any) => {
     if (!fileItem) return;
-    const driveUrl = fileItem.webViewLink || (fileItem.driveFileId ? `https://drive.google.com/file/d/${fileItem.driveFileId}/view` : null);
+    if (fileItem.driveFileId) {
+      window.open(getDriveFileStreamUrl(fileItem.driveFileId, false), '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const driveUrl = fileItem.webViewLink;
     if (driveUrl && (driveUrl.startsWith('http') || driveUrl.includes('drive.google.com'))) {
       window.open(driveUrl, '_blank', 'noopener,noreferrer');
       return;

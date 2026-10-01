@@ -14,6 +14,7 @@ import {
   deleteRootDriveFolder,
   extractDriveImageIds,
   cleanupMarkdownImages,
+  getDriveFileStreamUrl,
 } from "../services/googleApiService";
 import {
   collection,
@@ -31,8 +32,10 @@ import {
   limit,
   writeBatch,
 } from "firebase/firestore";
+import { backfillCustomerProfilePhotos } from "../services/profilePhotoMigrationService";
 import {
   Settings,
+  Camera,
   UserPlus,
   Shield,
   Trash2,
@@ -1344,6 +1347,24 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
   const [isRoleSettingsModalOpen, setIsRoleSettingsModalOpen] = useState(false);
+  const [isMigratingPhotos, setIsMigratingPhotos] = useState(false);
+
+  const handleRunProfilePhotoMigration = async () => {
+    if (isMigratingPhotos) return;
+    if (!window.confirm("기존 task_files의 프로필사진 데이터를 1회성으로 동기화(백필)하시겠습니까?")) return;
+    setIsMigratingPhotos(true);
+    try {
+      const res = await backfillCustomerProfilePhotos();
+      setToast({
+        message: `프로필사진 동기화 완료: 고객 ${res.customersUpdated}명, 구직자 ${res.jobSeekersUpdated}명 업데이트 되었습니다.`,
+        type: "success",
+      });
+    } catch (e: any) {
+      setToast({ message: `동기화 중 오류 발생: ${e.message}`, type: "error" });
+    } finally {
+      setIsMigratingPhotos(false);
+    }
+  };
   const [selectedRoleSetting, setSelectedRoleSetting] = useState<
     "admin" | "manager" | "employee"
   >("employee");
@@ -5366,10 +5387,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         template.files[0];
 
       if (fileToDownload.driveFileId) {
-        window.open(
-          `https://drive.google.com/uc?export=download&id=${fileToDownload.driveFileId}`,
-          "_blank",
-        );
+        window.open(getDriveFileStreamUrl(fileToDownload.driveFileId, true), "_blank");
         return;
       } else if (
         fileToDownload.fileData &&
@@ -5387,10 +5405,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     }
 
     if (template.driveFileId) {
-      window.open(
-        `https://drive.google.com/uc?export=download&id=${template.driveFileId}`,
-        "_blank",
-      );
+      window.open(getDriveFileStreamUrl(template.driveFileId, true), "_blank");
       return;
     }
 
@@ -6196,6 +6211,15 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             className="p-2.5 bg-sky-50 text-sky-500 dark:bg-sky-900/20 dark:text-sky-400 rounded-xl hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors"
           >
             <Upload size={20} />
+          </button>
+
+          <button
+            onClick={handleRunProfilePhotoMigration}
+            disabled={isMigratingPhotos}
+            title="프로필사진 데이터 동기화 (1회성 백필)"
+            className="p-2.5 bg-amber-50 text-amber-600 dark:bg-amber-900/20 dark:text-amber-400 rounded-xl hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors disabled:opacity-50"
+          >
+            <Camera size={20} />
           </button>
 
           <button

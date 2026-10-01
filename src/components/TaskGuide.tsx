@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { uploadFileToDrive, deleteFileFromDrive, deleteFolderFromDrive, uploadMarkdownImageToDrive, extractDriveImageIds, cleanupMarkdownImages } from '../services/googleApiService';
+import { uploadFileToDrive, deleteFileFromDrive, deleteFolderFromDrive, uploadMarkdownImageToDrive, extractDriveImageIds, cleanupMarkdownImages, getDriveFileStreamUrl } from '../services/googleApiService';
 import { 
   collection, 
   onSnapshot, 
@@ -220,7 +220,11 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
 
   const handleFileDownload = async (file: { name: string, data: string, type: string, driveFileId?: string, webViewLink?: string }, forceDownload = false) => {
     if (!forceDownload) {
-      const viewUrl = file.webViewLink || (file.data?.startsWith('http') ? file.data : '') || (file.driveFileId ? `https://drive.google.com/file/d/${file.driveFileId}/view` : '');
+      if (file.driveFileId) {
+        window.open(getDriveFileStreamUrl(file.driveFileId, false), '_blank', 'noopener,noreferrer');
+        return;
+      }
+      const viewUrl = file.webViewLink || (file.data?.startsWith('http') ? file.data : '');
       if (viewUrl && viewUrl.startsWith('http')) {
         window.open(viewUrl, '_blank', 'noopener,noreferrer');
         return;
@@ -238,7 +242,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     }
     
     if (file.driveFileId) {
-      window.open(`https://drive.google.com/uc?export=download&id=${file.driveFileId}`, '_blank');
+      window.open(getDriveFileStreamUrl(file.driveFileId, true), '_blank');
       return;
     }
 

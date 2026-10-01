@@ -11,7 +11,7 @@ import DaumPostcodeEmbed from 'react-daum-postcode';
 import { format } from 'date-fns';
 import { ko } from 'date-fns/locale';
 import { useData } from '../contexts/DataContext';
-import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus, ensureTaskFolderInDrive } from '../services/googleApiService';
+import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus, ensureTaskFolderInDrive, getDriveFileStreamUrl } from '../services/googleApiService';
 import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, reconcileDriveFolder } from '../services/unifiedFileService';
 import { parseBilingualName, mapDormitory } from '../utils/checklistOcrMapper';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
@@ -786,7 +786,11 @@ export default function ImmigrationTasksForeigners() {
 
   const handleOpenFilePreview = (fileItem: any) => {
     if (!fileItem) return;
-    const driveUrl = fileItem.webViewLink || (fileItem.driveFileId ? `https://drive.google.com/file/d/${fileItem.driveFileId}/view` : null);
+    if (fileItem.driveFileId) {
+      window.open(getDriveFileStreamUrl(fileItem.driveFileId, false), '_blank', 'noopener,noreferrer');
+      return;
+    }
+    const driveUrl = fileItem.webViewLink;
     if (driveUrl && (driveUrl.startsWith('http') || driveUrl.includes('drive.google.com'))) {
       window.open(driveUrl, '_blank', 'noopener,noreferrer');
       return;
@@ -2456,16 +2460,22 @@ export default function ImmigrationTasksForeigners() {
           const finalUploadedPhotoUrl = result?.webViewLink || initialPhotoUrl;
           if (finalUploadedPhotoUrl) {
             (formData as any).photoUrl = finalUploadedPhotoUrl;
+            const photoPayload = {
+              profilePhotoUrl: finalUploadedPhotoUrl,
+              photoUrl: finalUploadedPhotoUrl,
+              profilePhotoFileId: result?.id || null,
+              profilePhotoUpdatedAt: Date.now(),
+            };
             if (finalCustomerId) {
               try {
-                await updateDoc(doc(db, 'customers', finalCustomerId), { photoUrl: finalUploadedPhotoUrl });
+                await updateDoc(doc(db, 'customers', finalCustomerId), photoPayload);
               } catch (custPhotoErr) {
                 console.error('Failed to update customer photoUrl:', custPhotoErr);
               }
             }
             if (savedSeekerId) {
               try {
-                await updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), { photoUrl: finalUploadedPhotoUrl });
+                await updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), photoPayload);
               } catch (seekerPhotoErr) {
                 console.error('Failed to update seeker photoUrl:', seekerPhotoErr);
               }
@@ -3006,9 +3016,12 @@ export default function ImmigrationTasksForeigners() {
                   ) as any;
 
                   const candidatePhotoUrl =
-                    (seeker as any).photoUrl ||
-                    (seeker as any).profilePhotoUrl ||
+                    matchedCustomer?.profilePhotoUrl ||
                     matchedCustomer?.photoUrl ||
+                    (matchedCustomer as any)?.profilePhotoFileId ||
+                    (seeker as any).profilePhotoUrl ||
+                    (seeker as any).photoUrl ||
+                    (seeker as any).profilePhotoFileId ||
                     matchedTaskWithPhoto?.customerPhotoUrl ||
                     matchedTaskWithPhoto?.photoUrl ||
                     '';

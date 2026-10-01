@@ -179,6 +179,16 @@ app.use(express.urlencoded({ limit: "500mb", extended: true }));
             );
           }
         }
+
+        // Ensure anyone with the link can view without Google Drive permission prompts
+        if (folderId) {
+          try {
+            await drive.permissions.create({
+              fileId: folderId,
+              requestBody: { role: "reader", type: "anyone" },
+            });
+          } catch (e) {}
+        }
         return folderId;
       } finally {
         setTimeout(() => {
@@ -1348,6 +1358,14 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   });
 
   app.all("/api/drive-action", async (req, res) => {
+    await driveActionHandler(req, res);
+  });
+
+  app.get(["/api/drive-image/:fileId", "/api/drive-file/:fileId", "/api/drive-download/:fileId"], async (req, res) => {
+    req.query.fileId = req.params.fileId;
+    if (req.path.includes("download") || req.query.download === "1") {
+      req.query.download = "1";
+    }
     await driveActionHandler(req, res);
   });
 

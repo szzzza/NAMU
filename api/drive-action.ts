@@ -60,16 +60,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       body = await parseBody(req);
     }
 
-    const isImageReq =
+    const isFileStreamReq =
       req.url?.includes("drive-image") ||
-      urlObj.searchParams.get("action")?.toUpperCase() === "GET_IMAGE" ||
-      body.action?.toUpperCase() === "GET_IMAGE";
+      req.url?.includes("drive-file") ||
+      req.url?.includes("drive-download") ||
+      ["GET_IMAGE", "GET_FILE", "VIEW_FILE", "DOWNLOAD"].includes(
+        (urlObj.searchParams.get("action") || body.action || "").toUpperCase()
+      );
 
     const action = (
       body.action ||
       urlObj.searchParams.get("action") ||
-      (isImageReq
-        ? "GET_IMAGE"
+      (isFileStreamReq
+        ? "GET_FILE"
         : req.method === "GET" && !urlObj.searchParams.get("folderId")
         ? "STATUS"
         : "")
@@ -80,8 +83,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // Legacy URL-based or query-based action fallback ONLY if action is not provided
     const resolvedAction = action || (
-      req.url?.includes("drive-image")
-        ? "GET_IMAGE"
+      isFileStreamReq
+        ? "GET_FILE"
         : req.url?.includes("move-drive-file")
         ? "MOVE_FILE"
         : req.url?.includes("drive-upload-session")
@@ -132,12 +135,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     const drive = google.drive({ version: "v3", auth: client });
 
-    // 0. GET_IMAGE (Stream Proxy)
-    if (resolvedAction === "GET_IMAGE") {
+    // 0. File & Image Stream Proxy (GET_FILE, GET_IMAGE, VIEW_FILE, DOWNLOAD)
+    if (["GET_FILE", "GET_IMAGE", "VIEW_FILE", "DOWNLOAD"].includes(resolvedAction)) {
       const fileId =
         body.fileId ||
         urlObj.searchParams.get("fileId") ||
-        (req.url?.match(/\/api\/drive-image\/([^?]+)/)?.[1] ?? "");
+        (req.url?.match(/\/api\/drive-(?:image|file|download)\/([^?]+)/)?.[1] ?? "");
 
       if (!fileId) {
         res.statusCode = 400;
@@ -166,8 +169,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           "public, max-age=86400, stale-while-revalidate=604800"
         );
 
+        const isForceDownload =
+          urlObj.searchParams.get("download") === "1" ||
+          urlObj.searchParams.get("download") === "true" ||
+          body.download === true ||
+          resolvedAction === "DOWNLOAD" ||
+          req.url?.includes("/api/drive-download/");
+
         const encodedFileName = encodeURIComponent(fileName);
-        if (mimeType.startsWith("image/") || mimeType === "application/pdf") {
+        if (!isForceDownload && (mimeType.startsWith("image/") || mimeType === "application/pdf")) {
           res.setHeader(
             "Content-Disposition",
             `inline; filename*=UTF-8''${encodedFileName}`
@@ -435,6 +445,32 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       res.statusCode = 200;
       res.end(JSON.stringify({ uploadUrl }));
+      return;
+    }
+
+    // 4.5. SHARE_FILE / ENSURE_PERMISSIONS
+    else if (resolvedAction === "SHARE_FILE" || resolvedAction === "ENSURE_PERMISSIONS") {
+      const fileId = body.fileId || urlObj.searchParams.get("fileId");
+      if (!fileId) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Missing fileId" }));
+        return;
+      }
+      try {
+        await drive.permissions.create({
+          fileId,
+          requestBody: {
+            role: "reader",
+            type: "anyone",
+          },
+        });
+        res.statusCode = 200;
+        res.end(JSON.stringify({ success: true }));
+      } catch (err: any) {
+        console.warn(`[drive-action] Failed to set public reader permission for ${fileId}:`, err?.message);
+        res.statusCode = 200;
+        res.end(JSON.stringify({ success: false, error: err?.message }));
+      }
       return;
     }
 

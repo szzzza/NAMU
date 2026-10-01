@@ -23,6 +23,7 @@ import {
   ensureCustomerFolder,
   ensureTaskFolderInDrive,
   moveDriveFile,
+  getDriveFileStreamUrl,
 } from "../services/googleApiService";
 import {
   collection,
@@ -2105,13 +2106,15 @@ export default function TaskList({
   };
 
   const handleFileDownload = async (file: any, forceDownload = false) => {
+    const fileId = file.driveFileId || (file.id && typeof file.id === "string" && !file.id.startsWith("temp") && file.id.length > 20 ? file.id : null);
     if (!forceDownload) {
+      if (fileId) {
+        window.open(getDriveFileStreamUrl(fileId, false), "_blank", "noopener,noreferrer");
+        return;
+      }
       const viewUrl =
         file.webViewLink ||
-        (file.data?.startsWith("http") ? file.data : "") ||
-        (file.driveFileId
-          ? `https://drive.google.com/file/d/${file.driveFileId}/view`
-          : "");
+        (file.data?.startsWith("http") ? file.data : "");
       if (viewUrl && viewUrl.startsWith("http")) {
         window.open(viewUrl, "_blank", "noopener,noreferrer");
         return;
@@ -2128,11 +2131,8 @@ export default function TaskList({
       }
     }
 
-    if (file.driveFileId) {
-      window.open(
-        `https://drive.google.com/uc?export=download&id=${file.driveFileId}`,
-        "_blank",
-      );
+    if (fileId) {
+      window.open(getDriveFileStreamUrl(fileId, true), "_blank");
       return;
     }
 
@@ -2179,10 +2179,7 @@ export default function TaskList({
         template.files[0];
 
       if (fileToDownload.driveFileId) {
-        window.open(
-          `https://drive.google.com/uc?export=download&id=${fileToDownload.driveFileId}`,
-          "_blank",
-        );
+        window.open(getDriveFileStreamUrl(fileToDownload.driveFileId, true), "_blank");
         return;
       } else if (fileToDownload.fileData) {
         const link = document.createElement("a");
@@ -2201,10 +2198,7 @@ export default function TaskList({
     }
 
     if (template.driveFileId) {
-      window.open(
-        `https://drive.google.com/uc?export=download&id=${template.driveFileId}`,
-        "_blank",
-      );
+      window.open(getDriveFileStreamUrl(template.driveFileId, true), "_blank");
       return;
     }
 
@@ -10785,9 +10779,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             />
 
                             {/* Preview */}
-                            {doc.webViewLink && (
+                            {(doc.driveFileId || doc.webViewLink) && (
                               <a
-                                href={doc.webViewLink}
+                                href={doc.driveFileId ? getDriveFileStreamUrl(doc.driveFileId, false) : doc.webViewLink}
                                 target="_blank"
                                 rel="noopener noreferrer"
                                 className="p-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition bg-white dark:bg-neutral-900"
@@ -10797,9 +10791,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               </a>
                             )}
                             {/* Download */}
-                            {doc.webViewLink && (
+                            {(doc.driveFileId || doc.webViewLink) && (
                               <a
-                                href={doc.webViewLink}
+                                href={doc.driveFileId ? getDriveFileStreamUrl(doc.driveFileId, true) : doc.webViewLink}
+                                target="_blank"
+                                rel="noopener noreferrer"
                                 download
                                 className="p-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition bg-white dark:bg-neutral-900"
                                 title="다운로드"

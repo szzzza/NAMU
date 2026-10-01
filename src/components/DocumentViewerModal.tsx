@@ -38,22 +38,32 @@ export default function DocumentViewerModal({
     setCurrentIndex((prev) => (prev + offset + files.length) % files.length);
   };
 
-  // Convert view to preview link
-  let viewerUrl =
-    currentFile.webViewLink ||
-    currentFile.data ||
-    currentFile.fileData ||
-    (currentFile.driveFileId
-      ? `https://drive.google.com/file/d/${currentFile.driveFileId}/view`
-      : "");
-  if (viewerUrl.includes("/view")) {
-    viewerUrl = viewerUrl.replace("/view", "/preview"); // Google Drive embedded viewer
-  } else if (!viewerUrl.includes("preview")) {
-    // Just in case it's a direct format
-    if (viewerUrl.match(/drive\.google\.com\/.*\/d\/(.*)\//)) {
+  const driveFileId = currentFile.driveFileId;
+  const fileName = currentFile.name || "";
+  const isImageOrPdf =
+    currentFile.type?.startsWith("image/") ||
+    currentFile.type === "application/pdf" ||
+    /\.(jpe?g|png|gif|webp|bmp|svg|pdf)$/i.test(fileName);
+
+  let viewerUrl = "";
+  if (driveFileId && isImageOrPdf) {
+    viewerUrl = `/api/drive-action?action=GET_IMAGE&fileId=${encodeURIComponent(driveFileId)}`;
+  } else {
+    viewerUrl =
+      currentFile.webViewLink ||
+      currentFile.data ||
+      currentFile.fileData ||
+      (driveFileId ? `https://drive.google.com/file/d/${driveFileId}/view` : "");
+    if (viewerUrl.includes("/view")) {
+      viewerUrl = viewerUrl.replace("/view", "/preview");
+    } else if (!viewerUrl.includes("preview") && viewerUrl.match(/drive\.google\.com\/.*\/d\/(.*)\//)) {
       viewerUrl = viewerUrl.replace(/\/view.*/, "/preview");
     }
   }
+
+  const downloadUrl = driveFileId
+    ? `/api/drive-action?action=GET_IMAGE&fileId=${encodeURIComponent(driveFileId)}&download=1`
+    : (currentFile.webViewLink || currentFile.data || currentFile.fileData);
 
   const isDownloadOnly = currentFile.useFor === "download";
   const isPreviewOnly = currentFile.useFor === "preview";
@@ -94,15 +104,12 @@ export default function DocumentViewerModal({
             )}
           </div>
           <div className="flex items-center gap-2">
-            {!isPreviewOnly && viewerUrl && (
+            {!isPreviewOnly && downloadUrl && (
               <a
-                href={
-                  currentFile.webViewLink ||
-                  currentFile.data ||
-                  currentFile.fileData
-                }
+                href={downloadUrl}
                 target="_blank"
                 rel="noopener noreferrer"
+                download={currentFile.name}
                 className="px-3 py-1.5 flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-lg transition-colors"
               >
                 <Download size={16} />

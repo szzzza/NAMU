@@ -23,16 +23,23 @@ export function cn(...inputs: ClassValue[]) {
 
 export function getSafeImageUrl(url?: string | null): string {
   if (!url) return '';
+  const trimmed = url.trim();
+  if (!trimmed) return '';
+
   // Convert old format or any embedded drive URL to use our proxy
-  const match = url.match(/[\?&]id=([^&]+)/) || url.match(/\/d\/([^/]+)/);
-  if (url.includes('drive.google.com') && match) {
+  const match = trimmed.match(/[\?&]id=([^&]+)/) || trimmed.match(/\/d\/([^/]+)/);
+  if (trimmed.includes('drive.google.com') && match) {
     return `/api/drive-action?action=GET_IMAGE&fileId=${match[1]}`;
   }
-  if (url.startsWith('/api/drive-image/')) {
-    const fileId = url.replace('/api/drive-image/', '').split('?')[0];
+  if (trimmed.startsWith('/api/drive-image/')) {
+    const fileId = trimmed.replace('/api/drive-image/', '').split('?')[0];
     return `/api/drive-action?action=GET_IMAGE&fileId=${fileId}`;
   }
-  return url;
+  // If raw Google Drive file ID (e.g., 20+ alphanumeric chars without http/slashes)
+  if (!trimmed.startsWith('http') && !trimmed.startsWith('/') && !trimmed.startsWith('data:') && trimmed.length >= 15) {
+    return `/api/drive-action?action=GET_IMAGE&fileId=${trimmed}`;
+  }
+  return trimmed;
 }
 
 export function escapeMarkdownLists(text: string) {

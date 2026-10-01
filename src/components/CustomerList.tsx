@@ -54,7 +54,7 @@ import DatePicker, { registerLocale } from 'react-datepicker';
 import { format } from 'date-fns';
 import { ko } from 'date-fns/locale';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
-import { uploadFileToDrive, ensureCustomerFolder } from '../services/googleApiService';
+import { uploadFileToDrive, ensureCustomerFolder, getDriveFileStreamUrl } from '../services/googleApiService';
 import { 
   subscribeUnifiedFiles, 
   addUnifiedFile, 
@@ -630,7 +630,12 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                 );
                 if (driveFile?.id) {
                   const savedPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}`;
-                  await updateDoc(doc(db, 'customers', docRef.id), { photoUrl: savedPhotoUrl });
+                  await updateDoc(doc(db, 'customers', docRef.id), {
+                    profilePhotoUrl: savedPhotoUrl,
+                    photoUrl: savedPhotoUrl,
+                    profilePhotoFileId: driveFile.id,
+                    profilePhotoUpdatedAt: Date.now(),
+                  });
                   await addUnifiedFile({
                     customerId: docRef.id,
                     name: pendingPhotoFile.name,
@@ -755,6 +760,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       // "temp" ID로 ensureCustomerFolder를 절대 호출하지 않음.
       // 압축 base64 썸네일로 즉시 미리보기 처리하고, 파일 객체는 pendingPhotoFile에 보관하여
       // 고객이 저장되어 실제 customerId가 생성된 후 Drive로 안전하게 업로드.
+      let uploadedDriveFileId: string | null = null;
+
       if (!selectedCustomer?.id) {
         try {
           const compressed = await prepareImageForOcr(file, 400, 0.82);
@@ -778,6 +785,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             targetFolderId || undefined
           );
           if (driveFile?.id) {
+            uploadedDriveFileId = driveFile.id;
             newPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}`;
           } else if (driveFile?.webViewLink) {
             newPhotoUrl = driveFile.webViewLink;
@@ -832,7 +840,19 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           return next;
         });
         if (selectedCustomer?.id) {
-          await updateDoc(doc(db, 'customers', selectedCustomer.id), { photoUrl: newPhotoUrl });
+          const photoPayload = {
+            profilePhotoUrl: newPhotoUrl,
+            photoUrl: newPhotoUrl,
+            profilePhotoFileId: uploadedDriveFileId,
+            profilePhotoUpdatedAt: Date.now(),
+          };
+          await updateDoc(doc(db, 'customers', selectedCustomer.id), photoPayload);
+
+          const linkedSeeker = jobSeekers.find(s => s.customerId === selectedCustomer.id || (selectedCustomer.name && s.name === selectedCustomer.name));
+          if (linkedSeeker?.id) {
+            await updateDoc(doc(db, 'foreign_job_seekers', linkedSeeker.id), photoPayload).catch(() => {});
+          }
+
           setToast({ message: '사진이 성공적으로 업로드되었습니다.', type: 'success' });
         }
       }
@@ -944,7 +964,9 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                 const seekerPhoto = seekerPhotos[customer.id] || (customer.name ? seekerPhotos[customer.name.trim()] : '') || (customer.nameKor ? seekerPhotos[customer.nameKor.trim()] : '');
                 const taskPhoto = matchedTaskWithPhoto?.customerPhotoUrl || matchedTaskWithPhoto?.photoUrl;
                 const displayPhoto =
+                  customer.profilePhotoUrl ||
                   customer.photoUrl ||
+                  (customer as any).profilePhotoFileId ||
                   seekerPhoto ||
                   taskPhoto;
 
@@ -1637,28 +1659,28 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                                   </div>
                                 </div>
 
-                                <div className="flex items-center gap-1 shrink-0">
-                                  {file.webViewLink && (
-                                    <a
-                                      href={file.webViewLink}
-                                      target="_blank"
-                                      rel="noreferrer"
-                                      className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors"
-                                      title="Google Drive에서 보기"
-                                    >
-                                      <Eye size={14} />
-                                    </a>
-                                  )}
-                                  {file.driveFileId && (
-                                    <a
-                                      href={`/api/drive-download/${file.driveFileId}`}
-                                      download={file.name}
-                                      className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors"
-                                      title="다운로드"
-                                    >
-                                      <Download size={14} />
-                                    </a>
-                                  )}
+                                  <div className="flex items-center gap-1 shrink-0">
+                                    {(file.driveFileId || file.webViewLink) && (
+                                      <a
+                                        href={file.driveFileId ? getDriveFileStreamUrl(file.driveFileId, false) : file.webViewLink}
+                                        target="_blank"
+                                        rel="noreferrer"
+                                        className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors"
+                                        title="미리보기 / 열기"
+                                      >
+                                        <Eye size={14} />
+                                      </a>
+                                    )}
+                                    {file.driveFileId && (
+                                      <a
+                                        href={getDriveFileStreamUrl(file.driveFileId, true)}
+                                        download={file.name}
+                                        className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors"
+                                        title="다운로드"
+                                      >
+                                        <Download size={14} />
+                                      </a>
+                                    )}
                                   {!isViewMode && (
                                     <>
                                       <label
