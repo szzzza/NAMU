@@ -6354,7 +6354,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
             )}
             <div className="flex flex-col lg:flex-row lg:items-center gap-6">
               {/* Basic Info */}
-              <div className="flex-1 min-w-0">
+              <div className="flex-[1.4] min-w-0">
                 <div className="flex flex-wrap items-center gap-2 mb-2">
                   {task.serialNumber && (
                     <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400">
@@ -6399,25 +6399,29 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   )}
                 </h3>
                 <div className="flex flex-col gap-1 mt-1">
-                  <p
+                  <div
                     onClick={(e) => {
                       e.stopPropagation();
                       handleOpenTaskPhotoPreview(task);
                     }}
-                    className="text-sm text-neutral-700 dark:text-neutral-300 font-bold flex items-center gap-2 cursor-pointer hover:text-black dark:hover:text-white hover:font-black transition-all group/name w-fit"
+                    className="text-sm text-neutral-700 dark:text-neutral-300 font-bold flex items-center gap-2 cursor-pointer hover:text-black dark:hover:text-white transition-all group/name min-w-0"
                     title="프로필 사진 미리보기"
                   >
                     <User
                       size={14}
-                      className="text-neutral-400 dark:text-neutral-500 group-hover/name:text-black dark:group-hover/name:text-white transition-colors"
-                    />{" "}
-                    <span className="group-hover/name:font-black transition-all">{getTaskCustomerDisplayName(task, customers)}</span>
-                    {task.customerNameKor && task.customerName && task.customerName !== task.customerNameKor && (
-                      <span className="text-xs font-normal text-neutral-400 dark:text-neutral-500 group-hover/name:text-neutral-900 dark:group-hover/name:text-neutral-200">
-                        ({task.customerName})
+                      className="text-neutral-400 dark:text-neutral-500 group-hover/name:text-black dark:group-hover/name:text-white transition-colors shrink-0"
+                    />
+                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
+                      <span className="group-hover/name:font-black transition-all whitespace-nowrap break-keep font-bold">
+                        {getTaskCustomerDisplayName(task, customers)}
                       </span>
-                    )}
-                  </p>
+                      {task.customerNameKor && task.customerName && task.customerName.trim() !== task.customerNameKor.trim() && (
+                        <span className="text-xs font-normal text-neutral-400 dark:text-neutral-500 group-hover/name:text-neutral-900 dark:group-hover/name:text-neutral-200 break-words">
+                          ({task.customerName.trim()})
+                        </span>
+                      )}
+                    </div>
+                  </div>
                   <p className="text-xs text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
                     <Phone
                       size={12}
@@ -6435,7 +6439,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               </div>
 
               {/* Progress Bar */}
-              <div className="flex-[1.5] space-y-3">
+              <div className="flex-1 space-y-3">
                 <div className="space-y-1">
                   <div className="flex justify-between text-[10px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
                     {STATUS_STEPS.map((step, i) => (
