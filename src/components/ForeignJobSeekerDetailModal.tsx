@@ -1,0 +1,514 @@
+import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import { motion, AnimatePresence } from 'motion/react';
+import { 
+  UserPlus, 
+  Edit2, 
+  Folder, 
+  Maximize2, 
+  Minimize2, 
+  X, 
+  FileText, 
+  Loader2, 
+  Trash2, 
+  MapPin 
+} from 'lucide-react';
+import DaumPostcodeEmbed from 'react-daum-postcode';
+import { doc, onSnapshot, updateDoc, deleteDoc, serverTimestamp } from 'firebase/firestore';
+import { db } from '../firebase';
+import { cn } from '../lib/utils';
+import { useData } from '../contexts/DataContext';
+import ForeignJobSeekerFormFields from './ForeignJobSeekerFormFields';
+import JobSeekerPdfAutoFillModal from './JobSeekerPdfAutoFillModal';
+import { 
+  getSeekerStatus, 
+  getSeekerStatusDate, 
+  getSeekerStatusBadgeStyle 
+} from './ImmigrationTasksForeigners';
+import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks } from '../services/jobSeekerTaskSyncService';
+import { JobSeekerTypeItem, getFullStatusConfig } from '../services/jobSeekerStatusMappingService';
+
+interface ForeignJobSeekerDetailModalProps {
+  isOpen: boolean;
+  onClose: () => void;
+  seekerId?: string | null;
+  initialSeeker?: any;
+  initialViewMode?: boolean;
+  onSeekerUpdated?: (updatedSeeker: any) => void;
+  onSeekerDeleted?: (deletedSeekerId: string) => void;
+  onToast?: (message: string, type: 'success' | 'error' | 'info') => void;
+}
+
+export default function ForeignJobSeekerDetailModal({
+  isOpen,
+  onClose,
+  seekerId,
+  initialSeeker,
+  initialViewMode = true,
+  onSeekerUpdated,
+  onSeekerDeleted,
+  onToast
+}: ForeignJobSeekerDetailModalProps) {
+  const { customers, tasks } = useData();
+
+  const [formData, setFormData] = useState<any>(() => initialSeeker || {});
+  const [isViewMode, setIsViewMode] = useState<boolean>(initialViewMode);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
+  const [uploadStatusMsg, setUploadStatusMsg] = useState<string>('');
+  const [hasChanges, setHasChanges] = useState(false);
+
+  // Status configuration options
+  const [seekerTypeItems, setSeekerTypeItems] = useState<JobSeekerTypeItem[]>([]);
+  const [currentStatusOptions, setCurrentStatusOptions] = useState<string[]>([
+    '서류', '면접', '진행', '완료', '보류', '취소'
+  ]);
+
+  // Modals inside form
+  const [isPdfAutoFillModalOpen, setIsPdfAutoFillModalOpen] = useState(false);
+  const [pdfAutoFillMode, setPdfAutoFillMode] = useState<'auto' | 'manual'>('manual');
+  const [postcodeTarget, setPostcodeTarget] = useState<{ type: 'residence' | 'currentWorkplace' | 'prevWorkplace'; index?: number } | null>(null);
+
+  // Files
+  const [profilePhotoFile, setProfilePhotoFile] = useState<File | null>(null);
+  const [passportFile, setPassportFile] = useState<File | null>(null);
+  const [arcFile, setArcFile] = useState<File | null>(null);
+  const [checklistFile, setChecklistFile] = useState<File | null>(null);
+  const [additionalFiles, setAdditionalFiles] = useState<{ file: File; name: string; id?: string }[]>([]);
+  const [existingFiles, setExistingFiles] = useState<any[]>([]);
+  const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
+
+  const effectiveId = seekerId || initialSeeker?.id || formData?.id;
+
+  // Load status config
+  useEffect(() => {
+    getFullStatusConfig().then(cfg => {
+      if (cfg?.seekerTypes && cfg.seekerTypes.length > 0) {
+        setSeekerTypeItems(cfg.seekerTypes);
+        setCurrentStatusOptions(cfg.seekerTypes.map((s: any) => s.name));
+      }
+    }).catch(err => console.warn('Failed to load status config:', err));
+  }, []);
+
+  // Sync initialSeeker when props change
+  useEffect(() => {
+    if (initialSeeker) {
+      setFormData(initialSeeker);
+      setIsViewMode(initialViewMode);
+    }
+  }, [initialSeeker, initialViewMode]);
+
+  // Real-time listener on the Firestore document (Single source of truth)
+  useEffect(() => {
+    if (!isOpen || !effectiveId) return;
+
+    const unsub = onSnapshot(doc(db, 'foreign_job_seekers', effectiveId), (snap) => {
+      if (snap.exists()) {
+        const data = { ...snap.data(), id: snap.id };
+        setFormData((prev: any) => {
+          // If user is actively typing in edit mode with unsaved changes, keep dirty fields
+          if (!isViewMode && hasChanges) {
+            return { ...data, ...prev };
+          }
+          return data;
+        });
+      }
+    }, (err) => {
+      console.warn('Error listening to foreign_job_seeker document:', err);
+    });
+
+    return () => unsub();
+  }, [isOpen, effectiveId, isViewMode, hasChanges]);
+
+  // Handle status change from header dropdown
+  const handleSeekerStatusChange = async (newStatus: string) => {
+    if (!effectiveId || !newStatus) return;
+    const nowIso = new Date().toISOString();
+
+    setFormData((prev: any) => ({
+      ...prev,
+      status: newStatus,
+      statusUpdatedAt: nowIso
+    }));
+
+    try {
+      await updateDoc(doc(db, 'foreign_job_seekers', effectiveId), {
+        status: newStatus,
+        statusUpdatedAt: nowIso,
+        updatedAt: serverTimestamp()
+      });
+
+      const syncPayload = {
+        ...formData,
+        id: effectiveId,
+        status: newStatus
+      };
+      await syncJobSeekerStatusToTasks(syncPayload, newStatus);
+      onToast?.(`구직자 상태가 '${newStatus}'(으)로 변경되었습니다.`, 'success');
+    } catch (err) {
+      console.error('Failed to update seeker status:', err);
+      onToast?.('구직자 상태 변경 중 오류가 발생했습니다.', 'error');
+    }
+  };
+
+  // Handle saving form edits
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!effectiveId) return;
+
+    setSubmitting(true);
+    setUploadStatusMsg('구직자 정보를 저장하고 있습니다...');
+
+    try {
+      const nowIso = new Date().toISOString();
+      const updates = {
+        ...formData,
+        updatedAt: serverTimestamp(),
+        statusUpdatedAt: formData.statusUpdatedAt || nowIso
+      };
+      delete updates.id;
+
+      await updateDoc(doc(db, 'foreign_job_seekers', effectiveId), updates);
+
+      // Cross-sync with related task entities
+      await syncJobSeekerToTasks({
+        ...formData,
+        id: effectiveId
+      });
+
+      setHasChanges(false);
+      setIsViewMode(true);
+      onSeekerUpdated?.({ ...formData, id: effectiveId });
+      onToast?.('구직자 정보가 성공적으로 수정 및 저장되었습니다.', 'success');
+    } catch (err) {
+      console.error('Failed to save seeker edits:', err);
+      onToast?.('구직자 정보 저장 중 오류가 발생했습니다.', 'error');
+    } finally {
+      setSubmitting(false);
+      setUploadStatusMsg('');
+    }
+  };
+
+  // Handle deleting job seeker
+  const handleDeleteJobSeeker = async () => {
+    if (!effectiveId) return;
+    if (!window.confirm(`'${formData.name || '구직자'}' 님의 정보를 정말 삭제하시겠습니까?`)) return;
+
+    setIsDeleting(true);
+    try {
+      await deleteDoc(doc(db, 'foreign_job_seekers', effectiveId));
+      onSeekerDeleted?.(effectiveId);
+      onToast?.('구직자 정보가 삭제되었습니다.', 'info');
+      onClose();
+    } catch (err) {
+      console.error('Failed to delete job seeker:', err);
+      onToast?.('구직자 정보 삭제 중 오류가 발생했습니다.', 'error');
+    } finally {
+      setIsDeleting(false);
+    }
+  };
+
+  // Postcode Complete
+  const handleAddressComplete = (data: any) => {
+    let fullAddress = data.address;
+    let extraAddress = '';
+    if (data.addressType === 'R') {
+      if (data.bname !== '') extraAddress += data.bname;
+      if (data.buildingName !== '') extraAddress += extraAddress !== '' ? `, ${data.buildingName}` : data.buildingName;
+      fullAddress += extraAddress !== '' ? ` (${extraAddress})` : '';
+    }
+
+    if (postcodeTarget) {
+      if (postcodeTarget.type === 'residence') {
+        setFormData((prev: any) => ({ ...prev, residence: fullAddress }));
+      } else if (postcodeTarget.type === 'currentWorkplace') {
+        setFormData((prev: any) => ({ ...prev, currentWorkplaceAddress: fullAddress }));
+      } else if (postcodeTarget.type === 'prevWorkplace' && typeof postcodeTarget.index === 'number') {
+        setFormData((prev: any) => {
+          const list = [...(prev.prevWorkplaces || [])];
+          if (list[postcodeTarget.index!]) {
+            list[postcodeTarget.index!] = { ...list[postcodeTarget.index!], address: fullAddress };
+          }
+          return { ...prev, prevWorkplaces: list };
+        });
+      }
+    }
+    setPostcodeTarget(null);
+    setHasChanges(true);
+  };
+
+  if (!isOpen) return null;
+
+  const currentStatus = getSeekerStatus(formData);
+  const statusDateStr = getSeekerStatusDate(formData);
+
+  return (
+    <AnimatePresence>
+      <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-hidden">
+        <motion.div
+          initial={{ opacity: 0, scale: 0.95, y: 15 }}
+          animate={{ opacity: 1, scale: 1, y: 0 }}
+          exit={{ opacity: 0, scale: 0.95, y: 15 }}
+          onClick={(e) => e.stopPropagation()}
+          className={cn(
+            "relative w-full bg-white dark:bg-neutral-900 shadow-2xl flex flex-col overflow-hidden transition-all duration-200 border border-neutral-200 dark:border-neutral-800",
+            isMaximized
+              ? "w-full h-full max-w-none max-h-none rounded-none"
+              : "max-w-4xl max-h-[90vh] rounded-2xl"
+          )}
+        >
+          {/* Loading / Saving Overlay */}
+          {submitting && (
+            <div className="absolute inset-0 z-50 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-xs flex flex-col items-center justify-center gap-4 select-none pointer-events-auto">
+              <div className="p-6 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl border border-neutral-200/80 dark:border-neutral-700 flex items-center gap-4 animate-in fade-in zoom-in-95 duration-200 max-w-md mx-4">
+                <Loader2 size={28} className="animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
+                <div className="flex flex-col">
+                  <span className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">
+                    {uploadStatusMsg || '구직자 정보 저장 중...'}
+                  </span>
+                  <span className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
+                    저장 및 동기화 작업이 진행 중입니다. 잠시만 기다려주세요.
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Modal Header */}
+          <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between shrink-0">
+            <h3 className="text-xl font-bold dark:text-white flex items-center gap-2">
+              <UserPlus className="text-blue-500" size={24} />
+              {isViewMode ? '구직 외국인 상세정보' : (formData.id ? '구직 외국인 정보 수정' : '신규 구직 외국인 등록')}
+            </h3>
+
+            <div className="flex items-center gap-2">
+              {/* Status Date and Dropdown */}
+              <div className="flex items-end gap-1.5">
+                {statusDateStr && (
+                  <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 font-medium pb-1 select-none">
+                    {statusDateStr}
+                  </span>
+                )}
+                <select
+                  value={currentStatus}
+                  onChange={(e) => handleSeekerStatusChange(e.target.value)}
+                  className={cn(
+                    "text-xs font-bold px-3 py-2 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
+                    getSeekerStatusBadgeStyle(currentStatus, seekerTypeItems)
+                  )}
+                  title="구직자 상태 변경 (연계 업무 자동 동기화)"
+                >
+                  {currentStatusOptions.map((opt, optIdx) => (
+                    <option key={`status-opt-${opt}-${optIdx}`} value={opt} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
+                      {opt}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
+              {/* PDF 자동작성 버튼 */}
+              <button
+                type="button"
+                onClick={() => {
+                  setPdfAutoFillMode('manual');
+                  setIsPdfAutoFillModalOpen(true);
+                }}
+                className="px-2.5 py-1.5 text-xs font-bold text-blue-600 bg-blue-50 dark:bg-blue-900/20 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800/60 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs cursor-pointer"
+                title="구직자 정보 PDF 자동작성"
+              >
+                <FileText size={15} />
+                <span className="hidden sm:inline">PDF 자동작성</span>
+              </button>
+
+              {/* Edit Mode Toggle Button */}
+              {isViewMode && (
+                <button
+                  type="button"
+                  onClick={() => setIsViewMode(false)}
+                  className="p-2 text-blue-600 bg-blue-50 dark:bg-blue-900/20 dark:text-blue-400 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors cursor-pointer"
+                  title="수정하기"
+                >
+                  <Edit2 size={18} />
+                </button>
+              )}
+
+              {/* Google Drive Folder Link Button */}
+              {(formData.driveFolderWebViewLink || formData.driveFolderId) && (
+                <a
+                  href={formData.driveFolderWebViewLink || `https://drive.google.com/drive/folders/${formData.driveFolderId}`}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="p-2 text-amber-600 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-400 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800/60 rounded-lg transition-colors flex items-center justify-center cursor-pointer shadow-xs"
+                  title="Google Drive 전용 폴더 열기"
+                >
+                  <Folder size={18} />
+                </a>
+              )}
+
+              {/* Maximize / Minimize Button */}
+              <button
+                type="button"
+                onClick={() => setIsMaximized(prev => !prev)}
+                className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors text-neutral-500 cursor-pointer"
+                title={isMaximized ? "창 크기 복원" : "전체화면 최대화"}
+              >
+                {isMaximized ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
+              </button>
+
+              {/* Close Button */}
+              <button 
+                type="button"
+                disabled={submitting}
+                onClick={onClose}
+                className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors text-neutral-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                <X size={20} />
+              </button>
+            </div>
+          </div>
+
+          {/* Modal Form Body */}
+          <div className="flex-1 overflow-y-auto p-6 relative">
+            <form id="foreign-job-seeker-detail-form" onSubmit={handleSubmit} className="space-y-8">
+              <ForeignJobSeekerFormFields
+                formData={formData}
+                setFormData={(newVal) => {
+                  setFormData(newVal);
+                  setHasChanges(true);
+                }}
+                isViewMode={isViewMode || submitting}
+                isReadOnly={isViewMode || submitting}
+                isEmbedded={false}
+                customers={customers}
+                onCustomerSelect={(customerId) => {
+                  const cust = customers?.find(c => c.id === customerId);
+                  if (cust) {
+                    setFormData((prev: any) => ({
+                      ...prev,
+                      customerId: cust.id,
+                      name: cust.name || prev.name,
+                      contact: cust.contact || prev.contact,
+                      nationality: cust.nationality || prev.nationality,
+                      registrationNumber: cust.registrationNumber || prev.registrationNumber
+                    }));
+                    setHasChanges(true);
+                  }
+                }}
+                profilePhotoFile={profilePhotoFile}
+                setProfilePhotoFile={setProfilePhotoFile}
+                passportFile={passportFile}
+                setPassportFile={setPassportFile}
+                arcFile={arcFile}
+                setArcFile={setArcFile}
+                checklistFile={checklistFile}
+                setChecklistFile={setChecklistFile}
+                additionalFiles={additionalFiles}
+                setAdditionalFiles={setAdditionalFiles}
+                existingFiles={existingFiles}
+                handleDeleteSingleFile={(fileRecord) => {
+                  setExistingFiles(prev => prev.filter(f => f.id !== fileRecord.id));
+                }}
+                deletingFileId={deletingFileId}
+                isDriveConnected={Boolean(formData.driveFolderId || formData.driveFolderWebViewLink)}
+                isSyncingDrive={false}
+                onOpenPostcode={(target) => setPostcodeTarget(target)}
+                onOpenChecklistOcr={() => {}}
+                onOpenPdfAutoFill={() => {
+                  setPdfAutoFillMode('manual');
+                  setIsPdfAutoFillModalOpen(true);
+                }}
+              />
+            </form>
+          </div>
+
+          {/* Modal Footer */}
+          <div className="p-6 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-3 shrink-0 bg-neutral-50 dark:bg-neutral-900">
+            <div className="flex items-center gap-2">
+              {formData.id && !isViewMode && (
+                <button
+                  type="button"
+                  onClick={handleDeleteJobSeeker}
+                  disabled={isDeleting || submitting}
+                  className="px-3.5 py-2.5 text-xs text-red-600 hover:text-red-700 hover:bg-red-50 dark:hover:bg-red-950/30 border border-red-200 dark:border-red-800 rounded-xl transition-colors font-medium flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+                >
+                  <Trash2 size={14} />
+                  <span>{isDeleting ? '삭제 중...' : '구직자 삭제'}</span>
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={onClose}
+                className="px-5 py-2.5 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-xl hover:bg-white dark:hover:bg-neutral-800 transition-colors font-medium text-sm disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
+              >
+                {isViewMode ? '닫기' : '취소'}
+              </button>
+
+              {(!isViewMode && (hasChanges || submitting)) && (
+                <button
+                  form="foreign-job-seeker-detail-form"
+                  type="submit"
+                  disabled={submitting}
+                  className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium text-sm flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm animate-in fade-in zoom-in-95 duration-150 cursor-pointer"
+                >
+                  {submitting && <Loader2 size={16} className="animate-spin" />}
+                  <span>{submitting ? (uploadStatusMsg || '저장 중...') : '저장하기'}</span>
+                </button>
+              )}
+            </div>
+          </div>
+        </motion.div>
+
+        {/* PDF Auto Fill Modal */}
+        {isPdfAutoFillModalOpen && (
+          <JobSeekerPdfAutoFillModal
+            isOpen={isPdfAutoFillModalOpen}
+            onClose={() => setIsPdfAutoFillModalOpen(false)}
+            jobSeeker={formData}
+            mode={pdfAutoFillMode}
+          />
+        )}
+
+        {/* Daum Postcode Modal */}
+        {postcodeTarget && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col"
+            >
+              <div className="flex items-center justify-between p-4 border-b border-neutral-200 dark:border-neutral-800">
+                <div className="flex items-center gap-2">
+                  <div className="p-1.5 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-lg">
+                    <MapPin size={18} />
+                  </div>
+                  <h4 className="font-bold text-sm text-neutral-900 dark:text-white">
+                    우편번호 및 도로명 주소 검색
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPostcodeTarget(null)}
+                  className="p-1 rounded-full text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="p-2">
+                <DaumPostcodeEmbed
+                  onComplete={handleAddressComplete}
+                  autoClose={false}
+                  style={{ height: '440px' }}
+                />
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </div>
+    </AnimatePresence>
+  );
+}

@@ -41,6 +41,7 @@ import { checkDriveStatus, getDriveFileStreamUrl } from '../services/googleApiSe
 import { auth, db } from '../firebase';
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import LinkedExpenseAccordion from './LinkedExpenseAccordion';
+import LinkedJobCompanyAccordion from './LinkedJobCompanyAccordion';
 import { TaskSchedule, Customer } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 import {
@@ -3507,6 +3508,13 @@ export default function ForeignJobSeekerFormFields({
         balance={formData.balance}
         balanceDate={formData.balanceDate}
         isBalancePaid={formData.isBalancePaid}
+      />
+
+      {/* 구직회사 연동 아코디언 (등록회사 검색 및 연동) */}
+      <LinkedJobCompanyAccordion
+        formData={formData}
+        setFormData={setFormData}
+        isReadOnly={isReadOnly || isViewMode}
       />
 
       {/* 7. 주요 일정 */}

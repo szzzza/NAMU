@@ -113,8 +113,8 @@ export function parseRawJobItem(item: any, index: number): StandardJob {
 
   const source = item.source || (safeUrl.includes('work24.go.kr') ? 'work24' : safeUrl.includes('jobploy') ? 'jobploy' : '외국인채용');
 
-  const key = wantedAuthNo || safeUrl || `${company}_${title}_${index}`;
-  const id = `work24_${btoa(encodeURIComponent(key)).replace(/[/+=]/g, '_').substring(0, 32)}`;
+  const uniqueSeed = wantedAuthNo || (item.id && !item.id.startsWith('work24_') ? item.id : '') || `${company}_${title}_${safeUrl}_${index}`;
+  const id = `work24_${btoa(encodeURIComponent(uniqueSeed)).replace(/[/+=]/g, '_').substring(0, 32)}_${index}`;
 
   return {
     id,

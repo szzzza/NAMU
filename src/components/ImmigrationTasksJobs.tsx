@@ -17,22 +17,40 @@ import {
   Download, 
   Building2, 
   Share2, 
-  CheckCircle2 
+  CheckCircle2,
+  Trash2,
+  Settings,
+  Utensils,
+  Home,
+  Pencil,
+  Edit2,
+  Folder,
+  Maximize2,
+  Minimize2,
+  Users,
+  UserPlus,
+  UserCheck,
+  Phone
 } from 'lucide-react';
+import DaumPostcodeEmbed from 'react-daum-postcode';
 import * as XLSX from 'xlsx';
 import { cn } from '../lib/utils';
 import axios from 'axios';
-import { collection, getDocs, doc, setDoc, deleteDoc, addDoc, query, orderBy, where } from 'firebase/firestore';
+import { collection, getDocs, doc, setDoc, deleteDoc, addDoc, query, orderBy, where, onSnapshot } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
 import { Work24Job, SNSPost } from '../types';
 import { getInitialFallbackJobs, parseRawJobItem } from '../utils/jobDataHelper';
+import { useData } from '../contexts/DataContext';
+import { ensureCustomerFolder } from '../services/googleApiService';
+import ForeignJobSeekerDetailModal from './ForeignJobSeekerDetailModal';
 
 export interface UnifiedJobCard {
   id: string;
   type: 'direct' | 'sns' | 'work24';
   company: string;
   title: string;
+  visa?: string;
   occupation?: string;
   location?: string;
   salary?: string;
@@ -46,17 +64,85 @@ export interface UnifiedJobCard {
   content?: string;
   channel?: 'blog' | 'youtube' | 'instagram';
   author?: string;
+  address?: string;
+  detailAddress?: string;
+  businessNumber?: string;
+  jobDuty?: string;
+  workStartTime?: string;
+  workEndTime?: string;
+  breakStartTime?: string;
+  breakEndTime?: string;
+  bonus?: string;
+  meals?: string[];
+  dormitory?: 'O' | 'X';
+  dormitoryNote?: string;
+  contacts?: { id: string; label: string; phone: string }[];
+  contact?: string;
+  status?: '등록' | '진행' | '보류' | '마감';
+  statusUpdatedAt?: string;
+  driveFolderId?: string;
+  driveFolderWebViewLink?: string;
+  createdAt?: string;
+  updatedAt?: string;
 }
 
-const JOB_CATEGORIES = [
-  "전체", "전기·전자·정보통신", "화학·환경·섬유·의복·식품가공", 
-  "인쇄·목재·공예 및 제조 단순", "기계·금속·재료", "사무/총무", "기타"
+const DEFAULT_JOB_CATEGORIES = [
+  "전기·전자·정보통신",
+  "화학·환경·섬유·의복·식품가공",
+  "인쇄·목재·공예 및 제조 단순",
+  "기계·금속·재료",
+  "농림·어업",
+  "건설·토목",
+  "숙박·음식·서비스",
+  "사무/총무",
+  "물류·유통·운송",
+  "기타"
 ];
 
 const LOCATIONS = [
   "전체", "서울", "경기", "인천", "강원", "충남", "충북", "대전", 
   "경북", "경남", "대구", "부산", "울산", "전북", "전남", "광주", "제주"
 ];
+
+const formatPhoneNumber = (val: string) => {
+  const clean = val.replace(/[^0-9]/g, '');
+  if (clean.length < 4) return clean;
+  if (clean.startsWith('02')) {
+    if (clean.length < 6) return `${clean.slice(0, 2)}-${clean.slice(2)}`;
+    if (clean.length < 10) return `${clean.slice(0, 2)}-${clean.slice(2, 5)}-${clean.slice(5)}`;
+    return `${clean.slice(0, 2)}-${clean.slice(2, 6)}-${clean.slice(6, 10)}`;
+  }
+  if (clean.length < 7) return `${clean.slice(0, 3)}-${clean.slice(3)}`;
+  if (clean.length < 11) return `${clean.slice(0, 3)}-${clean.slice(3, 6)}-${clean.slice(6)}`;
+  return `${clean.slice(0, 3)}-${clean.slice(3, 7)}-${clean.slice(7, 11)}`;
+};
+
+const formatBusinessNumber = (val: string) => {
+  const clean = val.replace(/[^0-9]/g, '').slice(0, 10);
+  if (clean.length <= 3) return clean;
+  if (clean.length <= 5) return `${clean.slice(0, 3)}-${clean.slice(3)}`;
+  return `${clean.slice(0, 3)}-${clean.slice(3, 5)}-${clean.slice(5, 10)}`;
+};
+
+const formatSalary = (val: string) => {
+  const clean = val.replace(/[^0-9]/g, '');
+  if (!clean) return '';
+  return Number(clean).toLocaleString('ko-KR');
+};
+
+export const getDirectJobStatusBadgeStyle = (status: string) => {
+  switch (status) {
+    case '진행':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800';
+    case '보류':
+      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800';
+    case '마감':
+      return 'bg-neutral-100 text-neutral-600 border-neutral-300 dark:bg-neutral-800 dark:text-neutral-400 dark:border-neutral-700';
+    case '등록':
+    default:
+      return 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800';
+  }
+};
 
 export default function ImmigrationTasksJobs() {
   const [activeTab, setActiveTab] = useState<'all' | 'sites' | 'registered' | 'favorites'>('all');
@@ -82,26 +168,383 @@ export default function ImmigrationTasksJobs() {
   const [error, setError] = useState<string | null>(null);
   const [fetchedAt, setFetchedAt] = useState<Date | null>(() => new Date());
 
+  // Dynamic job categories from Firestore
+  const [jobCategoriesList, setJobCategoriesList] = useState<string[]>(DEFAULT_JOB_CATEGORIES);
+  const [showCategoryManager, setShowCategoryManager] = useState(false);
+  const [newCategoryInput, setNewCategoryInput] = useState('');
+  const [editingCategoryIdx, setEditingCategoryIdx] = useState<number | null>(null);
+  const [editingCategoryValue, setEditingCategoryValue] = useState('');
+
+  // Address search modal
+  const [showAddressModal, setShowAddressModal] = useState(false);
+
   // Filters & Search
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedJobCategories, setSelectedJobCategories] = useState<string[]>([]);
   const [selectedLocations, setSelectedLocations] = useState<string[]>([]);
+  const [selectedStatus, setSelectedStatus] = useState<string>('전체');
   const [sortBy, setSortBy] = useState<'recent' | 'deadline' | 'company'>('recent');
-  const [openDropdown, setOpenDropdown] = useState<'job' | 'location' | 'sort' | null>(null);
+  const [openDropdown, setOpenDropdown] = useState<'job' | 'location' | 'sort' | 'status' | null>(null);
 
-  // Direct Registration Modal
+  // Direct Registration & Edit Modal
+  const { visaTypes, jobSeekers, subscribeJobSeekers } = useData();
+
+  useEffect(() => {
+    subscribeJobSeekers();
+  }, [subscribeJobSeekers]);
+
+  const [viewingForeignerSeeker, setViewingForeignerSeeker] = useState<any | null>(null);
+
+  // Helper to get linked foreigners for a specific direct company / job
+  const getLinkedSeekersForJob = useCallback((job: UnifiedJobCard) => {
+    const fsId = job.id.replace('direct_', '');
+    return (jobSeekers || []).filter((s: any) => {
+      return (
+        s.targetJobId === job.id ||
+        s.targetJobId === fsId ||
+        (s.targetJobCompany && s.targetJobCompany.trim().toLowerCase() === job.company.trim().toLowerCase())
+      );
+    });
+  }, [jobSeekers]);
+
   const [showAddModal, setShowAddModal] = useState(false);
+  const [editingJobId, setEditingJobId] = useState<string | null>(null);
+  const [showVisaDropdown, setShowVisaDropdown] = useState(false);
   const [isSubmittingDirect, setIsSubmittingDirect] = useState(false);
-  const [newJobForm, setNewJobForm] = useState({
+
+  // Initial form values
+  const initialJobForm = {
     company: '',
     title: '',
-    occupation: '기계·금속·재료',
+    visa: '',
+    address: '',
+    detailAddress: '',
     location: '',
+    businessNumber: '',
+    contacts: [] as { id: string; label: string; phone: string }[],
+    occupation: '전기·전자·정보통신',
+    jobDuty: '',
+    workStartTime: '09:00',
+    workEndTime: '18:00',
+    breakStartTime: '12:00',
+    breakEndTime: '13:00',
     salary: '',
-    contact: '',
+    bonus: '',
+    meals: ['점심'],
+    dormitory: 'O' as 'O' | 'X',
+    dormitoryNote: '',
+    status: '등록' as '등록' | '진행' | '보류' | '마감',
     link: '',
     description: ''
-  });
+  };
+  const [newJobForm, setNewJobForm] = useState(initialJobForm);
+  const [contactLabelInput, setContactLabelInput] = useState('채용담당자');
+  const [contactPhoneInput, setContactPhoneInput] = useState('');
+  const [selectedJobDetail, setSelectedJobDetail] = useState<UnifiedJobCard | null>(null);
+  const [isDetailMaximized, setIsDetailMaximized] = useState(false);
+  const [isOpeningDriveFolder, setIsOpeningDriveFolder] = useState(false);
+
+  const handleOpenCompanyDriveFolder = async (job: UnifiedJobCard) => {
+    try {
+      setIsOpeningDriveFolder(true);
+      if (job.driveFolderWebViewLink) {
+        window.open(job.driveFolderWebViewLink, '_blank', 'noopener,noreferrer');
+        return;
+      }
+      if (job.driveFolderId) {
+        window.open(`https://drive.google.com/drive/folders/${job.driveFolderId}`, '_blank', 'noopener,noreferrer');
+        return;
+      }
+
+      const fsId = job.id.replace('direct_', '');
+      const res = await ensureCustomerFolder(fsId, {
+        name: job.company || '구인회사',
+        company: job.company,
+        businessNumber: job.businessNumber
+      } as any);
+
+      const folderId = (res as any)?.folderId || (res as any)?.driveFolderId;
+      const webViewLink = (res as any)?.webViewLink || (res as any)?.driveFolderWebViewLink || (folderId ? `https://drive.google.com/drive/folders/${folderId}` : null);
+
+      if (folderId || webViewLink) {
+        const linkToOpen = webViewLink || `https://drive.google.com/drive/folders/${folderId}`;
+        if (job.type === 'direct') {
+          await setDoc(doc(db, 'jobs', fsId), {
+            driveFolderId: folderId || '',
+            driveFolderWebViewLink: webViewLink || ''
+          }, { merge: true });
+          setSelectedJobDetail(prev => prev ? { ...prev, driveFolderId: folderId, driveFolderWebViewLink: webViewLink } : prev);
+          setDirectJobs(prev => prev.map(j => j.id === job.id ? { ...j, driveFolderId: folderId, driveFolderWebViewLink: webViewLink } : j));
+        }
+        window.open(linkToOpen, '_blank', 'noopener,noreferrer');
+      } else {
+        alert("Google Drive 폴더를 열 수 없습니다.");
+      }
+    } catch (err) {
+      console.error("Failed to open Google Drive folder:", err);
+      window.open(`https://drive.google.com/drive/search?q=${encodeURIComponent(job.company)}`, '_blank', 'noopener,noreferrer');
+    } finally {
+      setIsOpeningDriveFolder(false);
+    }
+  };
+
+  const handleStartEditDirectJob = (job: UnifiedJobCard) => {
+    const rawSalary = (job.salary || '').replace(/[^0-9]/g, '');
+    const formattedSalary = rawSalary ? Number(rawSalary).toLocaleString('ko-KR') : '';
+
+    setEditingJobId(job.id);
+    setNewJobForm({
+      company: job.company || '',
+      title: job.title || '',
+      visa: job.visa ? (job.visa.trim().endsWith(',') ? job.visa.trim() : `${job.visa.trim()}, `) : '',
+      address: job.address || '',
+      detailAddress: job.detailAddress || '',
+      location: job.location || '',
+      businessNumber: job.businessNumber || '',
+      contacts: job.contacts && job.contacts.length > 0 ? job.contacts : (job.contact ? [{ id: '1', label: '채용담당자', phone: job.contact }] : []),
+      occupation: job.occupation || '전기·전자·정보통신',
+      jobDuty: job.jobDuty || '',
+      workStartTime: job.workStartTime || '09:00',
+      workEndTime: job.workEndTime || '18:00',
+      breakStartTime: job.breakStartTime || '12:00',
+      breakEndTime: job.breakEndTime || '13:00',
+      salary: formattedSalary,
+      bonus: job.bonus || '',
+      meals: job.meals && job.meals.length > 0 ? job.meals : ['점심'],
+      dormitory: (job.dormitory as any) || 'O',
+      dormitoryNote: job.dormitoryNote || '',
+      status: (job.status as any) || '등록',
+      link: job.link || job.url || '',
+      description: job.content || ''
+    });
+    setSelectedJobDetail(null);
+    setIsDetailMaximized(false);
+    setShowAddModal(true);
+  };
+
+  // Registered visas from immigration settings or fallback list
+  const registeredVisas = useMemo(() => {
+    if (visaTypes && visaTypes.length > 0) {
+      return visaTypes.map(v => ({
+        code: v.code,
+        name: v.name || '',
+        description: v.description || ''
+      }));
+    }
+    return [
+      { code: 'E-7-4R', name: '숙련기능인력(지역특화)', description: '지역특화 숙련기능인력' },
+      { code: 'E-7-4', name: '숙련기능인력(일반)', description: '숙련기능인력 점수제' },
+      { code: 'E-7-1', name: '전문인력', description: '전문인력 특정활동' },
+      { code: 'E-9', name: '비전문취업', description: '제조/농축산/어업/건설' },
+      { code: 'F-2-R', name: '지역특화거주', description: '인구감소지역 우수인재' },
+      { code: 'F-2', name: '거주', description: '거주 비자' },
+      { code: 'F-4', name: '재외동포', description: '재외동포 비자' },
+      { code: 'F-5', name: '영주', description: '영주 자격' },
+      { code: 'F-6', name: '결혼이민', description: '국민의 배우자' },
+      { code: 'H-2', name: '방문취업', description: '외국국적동포' },
+      { code: 'D-2', name: '유학', description: '시간제 취업 가능' },
+      { code: 'D-10', name: '구직', description: '구직/인턴 비자' }
+    ];
+  }, [visaTypes]);
+
+  // Normalize string for fuzzy matching (removes hyphens, spaces, dots, lowercase)
+  const normalizeVisaKey = (str: string) => str.toLowerCase().replace(/[^a-z0-9가-힣]/g, '');
+
+  // Already selected visas and current search term
+  const { alreadySelectedVisaCodes, currentVisaQuery } = useMemo(() => {
+    const raw = newJobForm.visa || '';
+    const endsWithComma = raw.trim().endsWith(',');
+    const parts = raw.split(',').map(p => p.trim());
+    
+    let selected: string[] = [];
+    let query = '';
+    
+    if (endsWithComma) {
+      selected = parts.filter(Boolean);
+      query = '';
+    } else {
+      if (parts.length > 1) {
+        selected = parts.slice(0, -1).filter(Boolean);
+        query = parts[parts.length - 1].trim();
+      } else if (parts.length === 1) {
+        selected = [];
+        query = parts[0].trim();
+      }
+    }
+    
+    return {
+      alreadySelectedVisaCodes: selected.map(s => s.toLowerCase()),
+      currentVisaQuery: query
+    };
+  }, [newJobForm.visa]);
+
+  // Filtered visas: exclude already selected visas, and smartly match & rank by query (e.g., 'e74' matches 'E-7-4')
+  const availableVisas = useMemo(() => {
+    const rawQ = currentVisaQuery.trim().toLowerCase();
+    const normQ = normalizeVisaKey(rawQ);
+
+    const filtered = registeredVisas.filter(v => {
+      // Exclude already selected
+      const isAlreadySelected = alreadySelectedVisaCodes.some(
+        selected => normalizeVisaKey(selected) === normalizeVisaKey(v.code)
+      );
+      if (isAlreadySelected) return false;
+
+      // If user is not typing a query, show all unselected
+      if (!rawQ && !normQ) return true;
+
+      const normCode = normalizeVisaKey(v.code);
+      const normName = normalizeVisaKey(v.name);
+      const normDesc = normalizeVisaKey(v.description || '');
+
+      return (
+        normCode.includes(normQ) ||
+        normName.includes(normQ) ||
+        normDesc.includes(normQ) ||
+        v.code.toLowerCase().includes(rawQ) ||
+        v.name.toLowerCase().includes(rawQ)
+      );
+    });
+
+    if (!normQ && !rawQ) return filtered;
+
+    // Smart ranking:
+    // Rank 0: Exact match on normalized code (e.g., query 'e74' matches 'E-7-4')
+    // Rank 1: Starts with normalized code (e.g., query 'e74' matches 'E-7-4' or 'E-7-4R')
+    // Rank 2: Contains normalized code
+    // Rank 3: Starts with normalized name
+    // Rank 4: Contains in name or description
+    return [...filtered].sort((a, b) => {
+      const aNormCode = normalizeVisaKey(a.code);
+      const bNormCode = normalizeVisaKey(b.code);
+      const aNormName = normalizeVisaKey(a.name);
+      const bNormName = normalizeVisaKey(b.name);
+
+      const getScore = (normCode: string, normName: string) => {
+        if (normCode === normQ) return 0;
+        if (normCode.startsWith(normQ)) return 1;
+        if (normCode.includes(normQ)) return 2;
+        if (normName.startsWith(normQ)) return 3;
+        if (normName.includes(normQ)) return 4;
+        return 5;
+      };
+
+      const scoreA = getScore(aNormCode, aNormName);
+      const scoreB = getScore(bNormCode, bNormName);
+
+      if (scoreA !== scoreB) return scoreA - scoreB;
+      return a.code.localeCompare(b.code);
+    });
+  }, [registeredVisas, alreadySelectedVisaCodes, currentVisaQuery]);
+
+  // Handler to select a visa from dropdown
+  const handleSelectVisa = (visaCode: string) => {
+    const raw = newJobForm.visa || '';
+    const parts = raw.split(',').map(p => p.trim()).filter(Boolean);
+    
+    let newParts: string[] = [];
+    if (raw.trim().endsWith(',')) {
+      newParts = [...parts, visaCode];
+    } else {
+      if (parts.length > 0) {
+        newParts = [...parts.slice(0, -1), visaCode];
+      } else {
+        newParts = [visaCode];
+      }
+    }
+    
+    // Format to standard registered codes and deduplicate
+    const unique = newParts
+      .map(token => {
+        const matched = registeredVisas.find(v => normalizeVisaKey(v.code) === normalizeVisaKey(token));
+        return matched ? matched.code : token;
+      })
+      .filter((v, i, arr) => arr.indexOf(v) === i);
+
+    setNewJobForm(prev => ({
+      ...prev,
+      visa: unique.join(', ') + ', '
+    }));
+    setShowVisaDropdown(false);
+  };
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      const target = e.target as HTMLElement;
+      if (!target.closest('.visa-dropdown-area')) {
+        setShowVisaDropdown(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const handleUpdateDirectJobStatus = async (jobId: string, newStatus: '등록' | '진행' | '보류' | '마감', e?: React.SyntheticEvent) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    try {
+      const fsId = jobId.replace('direct_', '');
+      const now = new Date().toISOString();
+      await setDoc(doc(db, 'jobs', fsId), { 
+        status: newStatus,
+        statusUpdatedAt: now
+      }, { merge: true });
+      setSelectedJobDetail(prev => prev && prev.id === jobId ? { ...prev, status: newStatus, statusUpdatedAt: now } : prev);
+      setDirectJobs(prev => prev.map(j => j.id === jobId ? { ...j, status: newStatus, statusUpdatedAt: now } : j));
+    } catch (err) {
+      console.error("Failed to update job status:", err);
+      alert("상태 변경 중 오류가 발생했습니다.");
+    }
+  };
+
+  const handleAddContact = () => {
+    if (!contactPhoneInput.trim()) {
+      alert("전화번호를 입력해주세요.");
+      return;
+    }
+    const newContact = {
+      id: Date.now().toString(),
+      label: contactLabelInput.trim() || '연락처',
+      phone: contactPhoneInput.trim()
+    };
+    setNewJobForm(prev => ({
+      ...prev,
+      contacts: [...prev.contacts, newContact]
+    }));
+    setContactPhoneInput('');
+  };
+
+  const handleRemoveContact = (id: string) => {
+    setNewJobForm(prev => ({
+      ...prev,
+      contacts: prev.contacts.filter(c => c.id !== id)
+    }));
+  };
+
+  const toggleMeal = (meal: string) => {
+    setNewJobForm(prev => {
+      const exists = prev.meals.includes(meal);
+      const updated = exists ? prev.meals.filter(m => m !== meal) : [...prev.meals, meal];
+      return { ...prev, meals: updated };
+    });
+  };
+
+  const handleDeleteDirectJob = async (jobId: string, e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    if (!window.confirm("정말 이 구인회사를 삭제하시겠습니까?")) return;
+    try {
+      const fsId = jobId.replace('direct_', '');
+      await deleteDoc(doc(db, 'jobs', fsId));
+      setSelectedJobDetail(null);
+      await fetchDirectJobs();
+      alert("구인회사가 삭제되었습니다.");
+    } catch (err) {
+      console.error("Error deleting job:", err);
+      alert("삭제 중 오류가 발생했습니다.");
+    }
+  };
 
   // Excel download state
   const [downloadingExcel, setDownloadingExcel] = useState(false);
@@ -178,7 +621,22 @@ export default function ImmigrationTasksJobs() {
             title: data.title || data.jobTitle || '채용공고',
             occupation: data.occupation || data.jobRole || '기타',
             location: data.location || data.address || '',
+            address: data.address || '',
+            detailAddress: data.detailAddress || '',
+            businessNumber: data.businessNumber || '',
+            jobDuty: data.jobDuty || '',
+            workStartTime: data.workStartTime || '',
+            workEndTime: data.workEndTime || '',
+            breakStartTime: data.breakStartTime || '',
+            breakEndTime: data.breakEndTime || '',
             salary: data.salary || '협의',
+            visa: data.visa || '',
+            bonus: data.bonus || '',
+            meals: data.meals || [],
+            dormitory: data.dormitory || 'O',
+            dormitoryNote: data.dormitoryNote || '',
+            contacts: data.contacts || (data.contact ? [{ id: '1', label: '연락처', phone: data.contact }] : []),
+            contact: data.contact || '',
             regDate: data.createdAt ? data.createdAt.substring(0, 10) : '',
             closeDate: data.closeDate || '채용시까지',
             url: data.link || data.url || '',
@@ -186,7 +644,13 @@ export default function ImmigrationTasksJobs() {
             source: 'direct',
             tags: data.tags || ['직접등록', '구인회사'],
             content: data.description || data.content || '',
-            author: data.createdByName || ''
+            author: data.createdByName || '',
+            status: (data.status as any) || '등록',
+            statusUpdatedAt: data.statusUpdatedAt || data.updatedAt || data.createdAt || '',
+            driveFolderId: data.driveFolderId || '',
+            driveFolderWebViewLink: data.driveFolderWebViewLink || '',
+            createdAt: data.createdAt || '',
+            updatedAt: data.updatedAt || ''
           });
         }
       });
@@ -343,10 +807,99 @@ export default function ImmigrationTasksJobs() {
     loadAllData(false);
   }, [loadAllData]);
 
+  // Listen to custom job categories in Firestore
+  useEffect(() => {
+    const unsub = onSnapshot(doc(db, 'settings', 'job_categories'), (snap) => {
+      if (snap.exists()) {
+        const d = snap.data();
+        if (Array.isArray(d?.categories) && d.categories.length > 0) {
+          setJobCategoriesList(d.categories);
+        }
+      }
+    }, (err) => {
+      console.warn("Could not load job categories:", err);
+    });
+    return () => unsub();
+  }, []);
+
+  const saveCategoriesToDb = async (newList: string[]) => {
+    try {
+      setJobCategoriesList(newList);
+      await setDoc(doc(db, 'settings', 'job_categories'), {
+        categories: newList,
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+    } catch (err) {
+      console.error("Failed to save categories:", err);
+      alert("카테고리 저장 중 오류가 발생했습니다.");
+    }
+  };
+
+  const handleAddCategory = () => {
+    const trimmed = newCategoryInput.trim();
+    if (!trimmed) return;
+    if (jobCategoriesList.includes(trimmed)) {
+      alert("이미 존재하는 직종 카테고리입니다.");
+      return;
+    }
+    const updated = [...jobCategoriesList, trimmed];
+    saveCategoriesToDb(updated);
+    setNewCategoryInput('');
+  };
+
+  const handleUpdateCategory = (idx: number) => {
+    const trimmed = editingCategoryValue.trim();
+    if (!trimmed) return;
+    const updated = [...jobCategoriesList];
+    updated[idx] = trimmed;
+    saveCategoriesToDb(updated);
+    setEditingCategoryIdx(null);
+    setEditingCategoryValue('');
+  };
+
+  const handleDeleteCategory = (idx: number) => {
+    if (jobCategoriesList.length <= 1) {
+      alert("최소 1개 이상의 카테고리가 필요합니다.");
+      return;
+    }
+    const catToDelete = jobCategoriesList[idx];
+    if (window.confirm(`'${catToDelete}' 카테고리를 삭제하시겠습니까?`)) {
+      const updated = jobCategoriesList.filter((_, i) => i !== idx);
+      saveCategoriesToDb(updated);
+    }
+  };
+
+  const handleResetCategories = () => {
+    if (window.confirm("직종 카테고리를 기본값으로 초기화하시겠습니까?")) {
+      saveCategoriesToDb(DEFAULT_JOB_CATEGORIES);
+    }
+  };
+
+  // Address search completion
+  const handleAddressComplete = (data: any) => {
+    let fullAddress = data.address;
+    let extraAddress = '';
+
+    if (data.addressType === 'R') {
+      if (data.bname !== '') extraAddress += data.bname;
+      if (data.buildingName !== '') extraAddress += extraAddress !== '' ? `, ${data.buildingName}` : data.buildingName;
+      fullAddress += extraAddress !== '' ? ` (${extraAddress})` : '';
+    }
+
+    const region = data.sido ? `${data.sido} ${data.sigungu || ''}`.trim() : '';
+
+    setNewJobForm(prev => ({
+      ...prev,
+      address: fullAddress,
+      location: region || prev.location
+    }));
+    setShowAddressModal(false);
+  };
+
   // Handle Create Direct Job
   const handleCreateDirectJob = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newJobForm.company || !newJobForm.title) {
+    if (!newJobForm.company.trim() || !newJobForm.title.trim()) {
       alert("회사명과 채용제목은 필수 항목입니다.");
       return;
     }
@@ -354,39 +907,90 @@ export default function ImmigrationTasksJobs() {
     setIsSubmittingDirect(true);
     try {
       const user = auth.currentUser;
+      const contactsToSave = [...newJobForm.contacts];
+      if (contactPhoneInput.trim()) {
+        contactsToSave.push({
+          id: Date.now().toString(),
+          label: contactLabelInput.trim() || '연락처',
+          phone: contactPhoneInput.trim()
+        });
+      }
+
+      const primaryContact = contactsToSave
+        .filter(c => c.phone.trim())
+        .map(c => `${c.label.trim() ? c.label.trim() + ': ' : ''}${c.phone.trim()}`)
+        .join(' / ');
+
+      const cleanedVisa = (newJobForm.visa || '')
+        .split(',')
+        .map(s => s.trim())
+        .filter(Boolean)
+        .map(token => {
+          const matched = registeredVisas.find(v => normalizeVisaKey(v.code) === normalizeVisaKey(token));
+          return matched ? matched.code : token;
+        })
+        .filter((v, i, arr) => arr.indexOf(v) === i)
+        .join(', ');
+
+      const rawSalary = newJobForm.salary.trim();
+      const formattedSalary = rawSalary ? (rawSalary.includes('만원') ? rawSalary : `${rawSalary}만원`) : '';
+
       const docData = {
-        company: newJobForm.company,
-        title: newJobForm.title,
+        company: newJobForm.company.trim(),
+        title: newJobForm.title.trim(),
+        visa: cleanedVisa,
+        address: newJobForm.address.trim(),
+        detailAddress: newJobForm.detailAddress.trim(),
+        location: (newJobForm.location.trim() || newJobForm.address.trim()).split(' ').slice(0, 2).join(' ') || newJobForm.location.trim() || newJobForm.address.trim(),
+        businessNumber: newJobForm.businessNumber.trim(),
+        contacts: contactsToSave,
+        contact: primaryContact,
         occupation: newJobForm.occupation,
-        location: newJobForm.location,
-        salary: newJobForm.salary,
-        contact: newJobForm.contact,
-        link: newJobForm.link,
-        description: newJobForm.description,
+        jobDuty: newJobForm.jobDuty.trim(),
+        workStartTime: newJobForm.workStartTime,
+        workEndTime: newJobForm.workEndTime,
+        breakStartTime: newJobForm.breakStartTime,
+        breakEndTime: newJobForm.breakEndTime,
+        workHours: newJobForm.workStartTime && newJobForm.workEndTime ? `${newJobForm.workStartTime} ~ ${newJobForm.workEndTime}` : '',
+        breakHours: newJobForm.breakStartTime && newJobForm.breakEndTime ? `${newJobForm.breakStartTime} ~ ${newJobForm.breakEndTime}` : '',
+        salary: formattedSalary,
+        bonus: newJobForm.bonus.trim(),
+        meals: newJobForm.meals,
+        dormitory: newJobForm.dormitory,
+        dormitoryNote: newJobForm.dormitoryNote.trim(),
+        link: newJobForm.link.trim(),
+        description: newJobForm.description.trim(),
         source: 'direct',
+        status: newJobForm.status || '등록',
         tags: ['직접등록', newJobForm.occupation || '구인회사'],
         createdAt: new Date().toISOString(),
         createdById: user?.uid || '',
         createdByName: user?.displayName || '관리자'
       };
 
-      await addDoc(collection(db, 'jobs'), docData);
+      if (editingJobId) {
+        const fsId = editingJobId.replace('direct_', '');
+        await setDoc(doc(db, 'jobs', fsId), {
+          ...docData,
+          updatedAt: new Date().toISOString(),
+          updatedById: user?.uid || '',
+          updatedByName: user?.displayName || '관리자'
+        }, { merge: true });
+        alert("구인회사 정보가 성공적으로 수정되었습니다.");
+      } else {
+        await addDoc(collection(db, 'jobs'), docData);
+        alert("구인회사가 성공적으로 등록되었습니다.");
+      }
+
       setShowAddModal(false);
-      setNewJobForm({
-        company: '',
-        title: '',
-        occupation: '기계·금속·재료',
-        location: '',
-        salary: '',
-        contact: '',
-        link: '',
-        description: ''
-      });
+      setEditingJobId(null);
+      setNewJobForm(initialJobForm);
+      setContactPhoneInput('');
+      setContactLabelInput('채용담당자');
       await fetchDirectJobs();
-      alert("구인회사가 성공적으로 등록되었습니다.");
     } catch (err) {
-      console.error("Error creating direct job:", err);
-      alert("구인회사 등록 중 오류가 발생했습니다.");
+      console.error("Error creating/editing direct job:", err);
+      alert("구인회사 저장 중 오류가 발생했습니다.");
     } finally {
       setIsSubmittingDirect(false);
     }
@@ -440,8 +1044,16 @@ export default function ImmigrationTasksJobs() {
       if (!matchesLoc) return false;
     }
 
+    // 4. Status Filter (for direct registered jobs)
+    if (selectedStatus !== '전체') {
+      if (item.type === 'direct') {
+        const itemStatus = item.status || '등록';
+        if (itemStatus !== selectedStatus) return false;
+      }
+    }
+
     return true;
-  }, [searchQuery, selectedJobCategories, selectedLocations]);
+  }, [searchQuery, selectedJobCategories, selectedLocations, selectedStatus]);
 
   // Sorting helper
   const sortList = useCallback((list: UnifiedJobCard[]) => {
@@ -595,11 +1207,21 @@ export default function ImmigrationTasksJobs() {
         setDownloadProgress(Math.round(((idx + 1) / listToDownload.length) * 100));
         return {
           "우선순위/구분": job.type === 'direct' ? '1. 직접등록 구인회사' : job.type === 'sns' ? '2. SNS 직접등록 정보' : '3. 고용24 채용정보',
+          "상태": job.status || "-",
           "업체명": job.company,
+          "사업자등록번호": job.businessNumber || "-",
           "채용제목": job.title,
-          "직종": job.occupation || "-",
-          "지역": job.location || "-",
+          "비자": job.visa || "-",
+          "업종(직종)": job.occupation || "-",
+          "직무": job.jobDuty || "-",
+          "근무주소": (job.address ? `${job.address} ${job.detailAddress || ''}`.trim() : job.location) || "-",
+          "연락처": job.contact || (job.contacts ? job.contacts.map(c => `${c.label}: ${c.phone}`).join(', ') : "-"),
+          "근무시간": (job.workStartTime && job.workEndTime ? `${job.workStartTime} ~ ${job.workEndTime}` : "-"),
+          "휴게시간": (job.breakStartTime && job.breakEndTime ? `${job.breakStartTime} ~ ${job.breakEndTime}` : "-"),
           "급여": job.salary || "-",
+          "상여금": job.bonus || "-",
+          "식사": (job.meals && job.meals.length > 0 ? job.meals.join(', ') : "-"),
+          "기숙사": job.dormitory ? (job.dormitory === 'O' ? 'O (제공)' : `X (${job.dormitoryNote || '미제공'})`) : "-",
           "등록일": job.regDate || "-",
           "마감일": job.closeDate || "-",
           "채용링크": job.url || job.link || "-",
@@ -666,35 +1288,47 @@ export default function ImmigrationTasksJobs() {
 
     return (
       <motion.div
-        key={job.id}
+        key={`${job.id}_${job.type}_${idx}`}
         initial={{ opacity: 0, y: 15 }}
         animate={{ opacity: 1, y: 0 }}
         transition={{ delay: (idx % 12) * 0.03 }}
         className={cn(
           "group relative flex flex-col bg-white dark:bg-neutral-900 border rounded-2xl p-5 transition-all duration-300",
-          "hover:-translate-y-1.5 hover:shadow-xl hover:shadow-blue-500/10",
-          hasExternalLink ? "cursor-pointer hover:border-blue-500" : "hover:border-neutral-300 dark:hover:border-neutral-700",
+          "hover:-translate-y-1.5 hover:shadow-xl hover:shadow-blue-500/10 cursor-pointer",
           job.type === 'direct' 
-            ? "border-emerald-200 dark:border-emerald-900/60 bg-gradient-to-b from-emerald-50/20 to-transparent dark:from-emerald-950/10" 
+            ? "border-emerald-200 dark:border-emerald-900/60 bg-gradient-to-b from-emerald-50/20 to-transparent dark:from-emerald-950/10 hover:border-emerald-400" 
             : job.type === 'sns' 
-              ? "border-purple-200 dark:border-purple-900/60 bg-gradient-to-b from-purple-50/20 to-transparent dark:from-purple-950/10" 
-              : "border-neutral-200 dark:border-neutral-800"
+              ? "border-purple-200 dark:border-purple-900/60 bg-gradient-to-b from-purple-50/20 to-transparent dark:from-purple-950/10 hover:border-purple-400" 
+              : "border-neutral-200 dark:border-neutral-800 hover:border-blue-400"
         )}
         onClick={() => {
-          if (hasExternalLink) {
+          if (job.type === 'direct') {
+            setSelectedJobDetail(job);
+          } else if (hasExternalLink) {
             window.open(job.url || job.link, '_blank', 'noopener,noreferrer');
+          } else {
+            setSelectedJobDetail(job);
           }
         }}
       >
-        {/* Top Badges & Favorite Button */}
+        {/* Top Badges & Action Buttons */}
         <div className="flex items-center justify-between gap-2 mb-3">
           <div className="flex items-center gap-1.5 flex-wrap">
-            {job.type === 'direct' && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 text-xs font-bold rounded-lg border border-emerald-300 dark:border-emerald-700">
-                <CheckCircle2 size={12} className="text-emerald-600 dark:text-emerald-400" />
-                직접 등록 구인처
-              </span>
-            )}
+            {job.type === 'direct' && (() => {
+              const linked = getLinkedSeekersForJob(job);
+              return (
+                <span className="inline-flex items-center gap-1.5 px-2.5 py-1 bg-emerald-100 dark:bg-emerald-900/50 text-emerald-800 dark:text-emerald-300 text-xs font-bold rounded-lg border border-emerald-300 dark:border-emerald-700">
+                  <CheckCircle2 size={12} className="text-emerald-600 dark:text-emerald-400" />
+                  <span>등록회사</span>
+                  {linked.length > 0 && (
+                    <>
+                      <span className="opacity-40 font-normal">|</span>
+                      <span className="text-emerald-700 dark:text-emerald-300 font-bold">{linked.length}명</span>
+                    </>
+                  )}
+                </span>
+              );
+            })()}
             {job.type === 'sns' && (
               <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-purple-100 dark:bg-purple-900/50 text-purple-800 dark:text-purple-300 text-xs font-bold rounded-lg border border-purple-300 dark:border-purple-700">
                 <Share2 size={12} className="text-purple-600 dark:text-purple-400" />
@@ -726,26 +1360,52 @@ export default function ImmigrationTasksJobs() {
             )}
           </div>
 
-          <button
-            onClick={(e) => toggleFavorite(job, e)}
-            className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors text-neutral-400 hover:text-pink-500"
-            title="관심 채용정보 저장"
-          >
-            <Heart 
-              size={18} 
-              className={isFav ? "fill-pink-500 text-pink-500" : "text-neutral-400 hover:text-pink-500"} 
-            />
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0" onClick={(e) => e.stopPropagation()}>
+            {job.type === 'direct' && (
+              <select
+                value={job.status || '등록'}
+                onChange={(e) => handleUpdateDirectJobStatus(job.id, e.target.value as any, e)}
+                className={cn(
+                  "text-xs font-bold px-2.5 py-1 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
+                  getDirectJobStatusBadgeStyle(job.status || '등록')
+                )}
+                title="구인회사 상태 변경"
+              >
+                {(['등록', '진행', '보류', '마감'] as const).map((st) => (
+                  <option key={st} value={st} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
+                    {st}
+                  </option>
+                ))}
+              </select>
+            )}
+
+            <button
+              type="button"
+              onClick={(e) => toggleFavorite(job, e)}
+              className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors text-neutral-400 hover:text-pink-500"
+              title="관심 채용정보 저장"
+            >
+              <Heart 
+                size={18} 
+                className={isFav ? "fill-pink-500 text-pink-500" : "text-neutral-400 hover:text-pink-500"} 
+              />
+            </button>
+          </div>
         </div>
 
         {/* Company Name */}
         <div className="flex items-center gap-1.5 text-sm font-bold text-neutral-800 dark:text-neutral-200 mb-1.5">
           <Building2 size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
           <span className="truncate">{job.company}</span>
+          {job.businessNumber && (
+            <span className="text-[11px] text-neutral-400 font-mono ml-auto shrink-0">
+              {job.businessNumber}
+            </span>
+          )}
         </div>
 
         {/* Job Title */}
-        <h3 className="text-base font-bold text-neutral-900 dark:text-white line-clamp-2 mb-3 leading-snug group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+        <h3 className="text-base font-bold text-neutral-900 dark:text-white line-clamp-2 mb-2 leading-snug group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
           {job.title}
         </h3>
 
@@ -756,27 +1416,70 @@ export default function ImmigrationTasksJobs() {
           </p>
         )}
 
-        {/* Meta Info: Occupation, Location, Salary */}
+        {/* Meta Info: Visa, Occupation, Location, Salary */}
         <div className="mt-auto pt-3 border-t border-neutral-100 dark:border-neutral-800 space-y-2 text-xs text-neutral-600 dark:text-neutral-400">
+          {job.visa && (
+            <div className="flex items-center gap-1.5 flex-wrap">
+              <span className="text-[11px] font-bold px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-md border border-blue-200 dark:border-blue-800">
+                비자: {job.visa}
+              </span>
+            </div>
+          )}
+
           {job.occupation && (
             <div className="flex items-center gap-1.5 truncate">
               <span className="w-1.5 h-1.5 rounded-full bg-blue-500 shrink-0"></span>
               <span className="font-medium text-neutral-700 dark:text-neutral-300 truncate">직종:</span>
               <span className="truncate">{job.occupation}</span>
+              {job.jobDuty && (
+                <span className="text-neutral-400 text-[11px] truncate">({job.jobDuty})</span>
+              )}
             </div>
           )}
 
-          {job.location && (
+          {(job.address || job.location) && (
             <div className="flex items-center gap-1.5 truncate">
               <MapPin size={13} className="text-neutral-400 shrink-0" />
-              <span className="truncate">{job.location}</span>
+              <span className="truncate">{job.address || job.location} {job.detailAddress || ''}</span>
             </div>
           )}
 
-          {job.salary && (
-            <div className="flex items-center gap-1.5 truncate font-medium text-blue-700 dark:text-blue-300">
-              <Banknote size={13} className="shrink-0" />
-              <span className="truncate">{job.salary}</span>
+          <div className="flex items-center justify-between gap-2 flex-wrap">
+            {job.salary && (
+              <div className="flex items-center gap-1.5 font-medium text-blue-700 dark:text-blue-300">
+                <Banknote size={13} className="shrink-0" />
+                <span className="truncate">{job.salary}</span>
+              </div>
+            )}
+            {job.bonus && (
+              <span className="text-[11px] px-2 py-0.5 bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 rounded font-semibold shrink-0">
+                상여: {job.bonus}
+              </span>
+            )}
+          </div>
+
+          {(job.workStartTime || job.dormitory || (job.meals && job.meals.length > 0)) && (
+            <div className="flex items-center gap-1.5 flex-wrap pt-0.5 text-[11px]">
+              {job.workStartTime && job.workEndTime && (
+                <span className="px-2 py-0.5 bg-neutral-100 dark:bg-neutral-800 rounded text-neutral-600 dark:text-neutral-300">
+                  {job.workStartTime}~{job.workEndTime}
+                </span>
+              )}
+              {job.dormitory && (
+                <span className={cn(
+                  "px-2 py-0.5 rounded font-bold",
+                  job.dormitory === 'O' 
+                    ? "bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300" 
+                    : "bg-neutral-100 dark:bg-neutral-800 text-neutral-500"
+                )}>
+                  기숙사 {job.dormitory}
+                </span>
+              )}
+              {job.meals && job.meals.length > 0 && (
+                <span className="px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded">
+                  식사 {job.meals.join(',')}
+                </span>
+              )}
             </div>
           )}
 
@@ -787,12 +1490,10 @@ export default function ImmigrationTasksJobs() {
               <span>등록: {job.regDate || '최근'}</span>
             </div>
 
-            {hasExternalLink && (
-              <span className="flex items-center gap-0.5 text-blue-600 dark:text-blue-400 font-semibold group-hover:underline">
-                상세보기
-                <ExternalLink size={11} />
-              </span>
-            )}
+            <span className="flex items-center gap-0.5 text-blue-600 dark:text-blue-400 font-semibold group-hover:underline">
+              상세보기
+              <ExternalLink size={11} />
+            </span>
           </div>
         </div>
       </motion.div>
@@ -1031,7 +1732,7 @@ export default function ImmigrationTasksJobs() {
                         className="absolute top-full left-0 mt-2 w-64 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-lg overflow-hidden flex flex-col z-50"
                       >
                         <div className="w-full max-h-64 overflow-y-auto p-1">
-                          {JOB_CATEGORIES.map(category => {
+                          {["전체", ...jobCategoriesList].map(category => {
                             const isSelected = category === "전체" 
                               ? selectedJobCategories.length === 0 
                               : selectedJobCategories.includes(category);
@@ -1106,10 +1807,59 @@ export default function ImmigrationTasksJobs() {
                     )}
                   </AnimatePresence>
                 </div>
+
+                {/* Status Dropdown (등록, 진행, 보류, 마감) */}
+                <div className="relative">
+                  <button 
+                    onClick={() => setOpenDropdown(openDropdown === 'status' ? null : 'status')}
+                    className="flex items-center gap-2 px-4 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors text-sm min-w-[110px] justify-between cursor-pointer"
+                  >
+                    <span className="text-neutral-500 dark:text-neutral-400">상태</span>
+                    <span className="font-bold text-neutral-900 dark:text-white truncate max-w-[80px]">
+                      {selectedStatus}
+                    </span>
+                    <ChevronDown size={14} className="text-neutral-400" />
+                  </button>
+                  <AnimatePresence>
+                    {openDropdown === 'status' && (
+                      <motion.div 
+                        initial={{ opacity: 0, y: 5 }}
+                        animate={{ opacity: 1, y: 0 }}
+                        exit={{ opacity: 0, y: 5 }}
+                        transition={{ duration: 0.15 }}
+                        className="absolute top-full left-0 mt-2 w-44 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-lg overflow-hidden flex flex-col z-50"
+                      >
+                        <div className="w-full p-1">
+                          {['전체', '등록', '진행', '보류', '마감'].map(st => {
+                            const isSelected = selectedStatus === st;
+                            return (
+                              <button
+                                key={st}
+                                onClick={() => {
+                                  setSelectedStatus(st);
+                                  setOpenDropdown(null);
+                                }}
+                                className={cn(
+                                  "w-full flex items-center justify-between px-4 py-2.5 text-sm rounded-lg transition-colors text-left cursor-pointer",
+                                  isSelected
+                                    ? "text-blue-600 dark:text-blue-400 font-bold bg-blue-50 dark:bg-blue-900/20"
+                                    : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                                )}
+                              >
+                                <span>{st}</span>
+                                {isSelected && <Check size={16} className="shrink-0" />}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </motion.div>
+                    )}
+                  </AnimatePresence>
+                </div>
               </div>
 
               {/* Badges row */}
-              {(selectedJobCategories.length > 0 || selectedLocations.length > 0) && (
+              {(selectedJobCategories.length > 0 || selectedLocations.length > 0 || selectedStatus !== '전체') && (
                 <div className="flex flex-wrap gap-2 pb-1">
                   {selectedJobCategories.map((cat, cIdx) => (
                     <span key={`cat-${cat}-${cIdx}`} className="inline-flex items-center gap-1 px-3 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded-full text-xs font-medium">
@@ -1123,8 +1873,14 @@ export default function ImmigrationTasksJobs() {
                       <button onClick={() => setSelectedLocations(prev => prev.filter(l => l !== loc))} className="hover:text-emerald-900 dark:hover:text-emerald-100 p-0.5 rounded-full hover:bg-emerald-200 dark:hover:bg-emerald-800 transition-colors"><X size={12} /></button>
                     </span>
                   ))}
+                  {selectedStatus !== '전체' && (
+                    <span className="inline-flex items-center gap-1 px-3 py-1 bg-amber-50 dark:bg-amber-900/30 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800 rounded-full text-xs font-medium">
+                      상태: {selectedStatus}
+                      <button onClick={() => setSelectedStatus('전체')} className="hover:text-amber-900 dark:hover:text-amber-100 p-0.5 rounded-full hover:bg-amber-200 dark:hover:bg-amber-800 transition-colors"><X size={12} /></button>
+                    </span>
+                  )}
                   <button 
-                    onClick={() => { setSelectedJobCategories([]); setSelectedLocations([]); }}
+                    onClick={() => { setSelectedJobCategories([]); setSelectedLocations([]); setSelectedStatus('전체'); }}
                     className="text-xs text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-300 px-2 underline underline-offset-2"
                   >
                     필터 초기화
@@ -1270,31 +2026,66 @@ export default function ImmigrationTasksJobs() {
       {/* Direct Company Registration Modal */}
       <AnimatePresence>
         {showAddModal && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-hidden">
             <motion.div
               initial={{ scale: 0.95, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.95, opacity: 0 }}
-              className="bg-white dark:bg-neutral-900 w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col max-h-[90vh]"
+              className="bg-white dark:bg-neutral-900 w-full max-w-2xl rounded-2xl overflow-hidden shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col max-h-[92vh] overflow-x-hidden"
             >
+              {/* Modal Header */}
               <div className="flex items-center justify-between p-5 border-b border-neutral-200 dark:border-neutral-800">
                 <div className="flex items-center gap-2.5">
                   <div className="p-2 bg-emerald-100 dark:bg-emerald-900/30 text-emerald-600 dark:text-emerald-400 rounded-xl">
                     <Building2 size={20} />
                   </div>
-                  <h3 className="font-bold text-lg text-neutral-900 dark:text-white">
-                    구인회사 직접 등록
-                  </h3>
+                  <div>
+                    <h3 className="font-bold text-lg text-neutral-900 dark:text-white">
+                      {editingJobId ? '구인회사 정보 수정' : '구인회사 직접 등록'}
+                    </h3>
+                    <p className="text-xs text-neutral-400">
+                      {editingJobId 
+                        ? '등록된 구인회사의 상세 정보 및 채용 요건을 수정합니다.' 
+                        : '외국인 인력 매칭 및 채용 관리를 위한 구인회사 상세정보를 등록합니다.'}
+                    </p>
+                  </div>
                 </div>
-                <button
-                  onClick={() => setShowAddModal(false)}
-                  className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors text-neutral-400"
-                >
-                  <X size={18} />
-                </button>
+
+                <div className="flex items-center gap-2.5">
+                  {/* 오른쪽 위 상단 상태 드롭다운 (구직자 등록 스타일과 동일) */}
+                  <select
+                    value={newJobForm.status}
+                    onChange={(e) => setNewJobForm({ ...newJobForm, status: e.target.value as any })}
+                    className={cn(
+                      "text-xs font-bold px-3 py-1.5 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
+                      getDirectJobStatusBadgeStyle(newJobForm.status)
+                    )}
+                    title="구인회사 등록 상태 선택"
+                  >
+                    {(['등록', '진행', '보류', '마감'] as const).map((st) => (
+                      <option key={st} value={st} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowAddModal(false);
+                      setEditingJobId(null);
+                      setNewJobForm(initialJobForm);
+                    }}
+                    className="p-1.5 rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors text-neutral-400"
+                  >
+                    <X size={18} />
+                  </button>
+                </div>
               </div>
 
-              <form onSubmit={handleCreateDirectJob} className="p-5 overflow-y-auto space-y-4">
+              {/* Form Body: [구성] 순서 준수 */}
+              <form onSubmit={handleCreateDirectJob} className="p-5 overflow-y-auto overflow-x-hidden space-y-4">
+                {/* 1. 회사명 */}
                 <div>
                   <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
                     회사명 <span className="text-red-500">*</span>
@@ -1309,84 +2100,506 @@ export default function ImmigrationTasksJobs() {
                   />
                 </div>
 
-                <div>
-                  <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                    채용제목 <span className="text-red-500">*</span>
+                {/* 2. 채용제목 및 비자 (2단 배치) */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                      채용제목 <span className="text-red-500">*</span>
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={newJobForm.title}
+                      onChange={(e) => setNewJobForm({ ...newJobForm, title: e.target.value })}
+                      placeholder="예: 전자부품 조립 및 검사원 모집"
+                      className="w-full px-3.5 py-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                    />
+                  </div>
+
+                  <div className="relative visa-dropdown-area">
+                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                      비자 (출입국 업무설정 연동)
+                    </label>
+                    <div className="relative flex items-center">
+                      <input
+                        type="text"
+                        value={newJobForm.visa}
+                        onChange={(e) => {
+                          setNewJobForm({ ...newJobForm, visa: e.target.value });
+                          setShowVisaDropdown(true);
+                        }}
+                        onFocus={() => setShowVisaDropdown(true)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            if (availableVisas.length > 0) {
+                              handleSelectVisa(availableVisas[0].code);
+                            }
+                          }
+                        }}
+                        placeholder="예: e74r, F-2 (검색 후 Enter 또는 클릭)"
+                        className="w-full px-3.5 py-2.5 pr-8 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm font-medium dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => setShowVisaDropdown(prev => !prev)}
+                        className="absolute right-2.5 p-1 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 cursor-pointer"
+                        title="비자 목록"
+                      >
+                        <ChevronDown size={16} />
+                      </button>
+                    </div>
+
+                    {/* Visa Selection Dropdown */}
+                    <AnimatePresence>
+                      {showVisaDropdown && (
+                        <motion.div
+                          initial={{ opacity: 0, y: 4 }}
+                          animate={{ opacity: 1, y: 0 }}
+                          exit={{ opacity: 0, y: 4 }}
+                          transition={{ duration: 0.15 }}
+                          className="absolute left-0 right-0 top-full mt-1.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-xl z-50 overflow-hidden flex flex-col"
+                        >
+                          <div className="p-2 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between text-xs font-bold text-neutral-500 bg-neutral-50/50 dark:bg-neutral-800/50">
+                            <span>
+                              선택 가능 비자 ({availableVisas.length}개)
+                              {currentVisaQuery.trim() && availableVisas.length > 0 && (
+                                <span className="ml-1.5 text-[11px] font-normal text-blue-600 dark:text-blue-400">
+                                  (Enter를 누르면 1순위 비자가 자동 추가됩니다)
+                                </span>
+                              )}
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setShowVisaDropdown(false)}
+                              className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 cursor-pointer"
+                            >
+                              닫기
+                            </button>
+                          </div>
+                          <div className="max-h-48 overflow-y-auto p-1 divide-y divide-neutral-100 dark:divide-neutral-800/40">
+                            {availableVisas.length === 0 ? (
+                              <div className="py-4 text-center text-xs text-neutral-400">
+                                {currentVisaQuery ? '검색된 비자가 없거나 이미 모두 선택되었습니다.' : '모든 비자가 이미 선택되었습니다.'}
+                              </div>
+                            ) : (
+                              availableVisas.map((v, idx) => {
+                                const isTopMatch = idx === 0 && Boolean(currentVisaQuery.trim());
+                                return (
+                                  <button
+                                    key={v.code}
+                                    type="button"
+                                    onClick={() => handleSelectVisa(v.code)}
+                                    className={cn(
+                                      "w-full px-3 py-2 text-left transition-colors flex items-center justify-between group cursor-pointer",
+                                      isTopMatch
+                                        ? "bg-blue-50/90 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50"
+                                        : "hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
+                                    )}
+                                  >
+                                    <div className="truncate mr-2 flex items-center gap-1.5">
+                                      <span className="font-bold text-xs text-blue-600 dark:text-blue-400">
+                                        {v.code}
+                                      </span>
+                                      <span className="text-xs text-neutral-700 dark:text-neutral-300">
+                                        {v.name}
+                                      </span>
+                                    </div>
+                                    <div className="flex items-center gap-1.5 shrink-0">
+                                      {isTopMatch && (
+                                        <span className="text-[10px] font-bold px-1.5 py-0.5 bg-blue-100 dark:bg-blue-800 text-blue-700 dark:text-blue-200 rounded font-mono">
+                                          Enter ↵
+                                        </span>
+                                      )}
+                                      <span className="text-[11px] text-neutral-400 group-hover:text-blue-500 font-medium">
+                                        + 추가
+                                      </span>
+                                    </div>
+                                  </button>
+                                );
+                              })
+                            )}
+                          </div>
+                        </motion.div>
+                      )}
+                    </AnimatePresence>
+
+                    {/* Selected visa tags preview with remove button */}
+                    {alreadySelectedVisaCodes.length > 0 && (
+                      <div className="flex flex-wrap gap-1 mt-1.5">
+                        {alreadySelectedVisaCodes.map((code) => {
+                          const orig = registeredVisas.find(v => v.code.toLowerCase() === code)?.code || code.toUpperCase();
+                          return (
+                            <span
+                              key={code}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 text-xs font-bold rounded-lg border border-blue-200 dark:border-blue-800"
+                            >
+                              <span>{orig}</span>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  const parts = (newJobForm.visa || '').split(',').map(s => s.trim()).filter(Boolean);
+                                  const filtered = parts.filter(p => normalizeVisaKey(p) !== normalizeVisaKey(code));
+                                  setNewJobForm(prev => ({
+                                    ...prev,
+                                    visa: filtered.length > 0 ? filtered.join(', ') + ', ' : ''
+                                  }));
+                                }}
+                                className="text-blue-500 hover:text-blue-800 dark:hover:text-blue-100 p-0.5 rounded-full cursor-pointer"
+                                title="제거"
+                              >
+                                <X size={11} />
+                              </button>
+                            </span>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 3. 회사주소 (주소검색 + 상세주소) */}
+                <div className="space-y-2">
+                  <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                    회사주소 / 근무지역
                   </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      readOnly
+                      value={newJobForm.address}
+                      placeholder="우측 [주소 검색] 버튼을 눌러 기본주소를 입력하세요"
+                      onClick={() => setShowAddressModal(true)}
+                      className="flex-1 px-3.5 py-2.5 bg-neutral-100 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white cursor-pointer select-none"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => setShowAddressModal(true)}
+                      className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors flex items-center gap-1.5 shrink-0 shadow-sm cursor-pointer"
+                    >
+                      <MapPin size={14} />
+                      주소검색
+                    </button>
+                  </div>
                   <input
                     type="text"
-                    required
-                    value={newJobForm.title}
-                    onChange={(e) => setNewJobForm({ ...newJobForm, title: e.target.value })}
-                    placeholder="예: 전자부품 조립 및 검사원 모집 (E-7 / F-2 비자 우대)"
+                    value={newJobForm.detailAddress}
+                    onChange={(e) => setNewJobForm({ ...newJobForm, detailAddress: e.target.value })}
+                    placeholder="상세주소 입력 (동, 호수, 층수, 공장동 등)"
                     className="w-full px-3.5 py-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
                   />
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                {/* 4. 연락처 | 사업자등록번호 */}
+                <div className="space-y-2.5">
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                    {/* 연락처 입력란: 왼쪽 누구연락처, 오른쪽 자동하이픈 번호 + 추가버튼 */}
+                    <div>
+                      <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                        연락처
+                      </label>
+                      <div className="flex items-center gap-1.5">
+                        <input
+                          type="text"
+                          value={contactLabelInput}
+                          onChange={(e) => setContactLabelInput(e.target.value)}
+                          placeholder="담당자 (예: 채용담당자)"
+                          className="w-2/5 px-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                        />
+                        <input
+                          type="tel"
+                          value={contactPhoneInput}
+                          onChange={(e) => setContactPhoneInput(formatPhoneNumber(e.target.value))}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter') {
+                              e.preventDefault();
+                              handleAddContact();
+                            }
+                          }}
+                          placeholder="010-0000-0000"
+                          className="w-3/5 px-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs font-mono dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                        />
+                        <button
+                          type="button"
+                          onClick={handleAddContact}
+                          className="px-3 py-2 bg-neutral-800 hover:bg-neutral-900 dark:bg-neutral-700 dark:hover:bg-neutral-600 text-white rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer"
+                        >
+                          추가
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* 사업자등록번호 */}
+                    <div>
+                      <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                        사업자등록번호
+                      </label>
+                      <input
+                        type="text"
+                        value={newJobForm.businessNumber}
+                        onChange={(e) => setNewJobForm({ ...newJobForm, businessNumber: formatBusinessNumber(e.target.value) })}
+                        placeholder="000-00-00000"
+                        maxLength={12}
+                        className="w-full px-3.5 py-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm font-mono dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  {/* 연락처와 사업자등록번호란 하단: 연락처 항목 박스로 구성, 너비 전체 사용 */}
+                  <div className="w-full p-3 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-neutral-200 dark:border-neutral-700/80">
+                    <div className="flex items-center justify-between mb-1.5">
+                      <span className="text-[11px] font-bold text-neutral-600 dark:text-neutral-400">
+                        등록된 연락처 항목 ({newJobForm.contacts.length}건)
+                      </span>
+                      <span className="text-[11px] text-neutral-400">
+                        여러 담당자 연락처를 등록할 수 있습니다
+                      </span>
+                    </div>
+                    {newJobForm.contacts.length === 0 ? (
+                      <p className="text-xs text-neutral-400 dark:text-neutral-500 py-1 text-center">
+                        등록된 연락처가 없습니다. 위 연락처란에서 누구 연락처인지와 번호를 입력 후 [추가]를 눌러주세요.
+                      </p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {newJobForm.contacts.map((c) => (
+                          <span
+                            key={c.id}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs shadow-sm"
+                          >
+                            <span className="font-bold text-blue-600 dark:text-blue-400">{c.label}</span>
+                            <span className="font-mono text-neutral-800 dark:text-neutral-200">{c.phone}</span>
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveContact(c.id)}
+                              className="text-neutral-400 hover:text-red-500 p-0.5 rounded transition-colors"
+                            >
+                              <X size={13} />
+                            </button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
+                {/* 5. 업종 | 직무 */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* 업종 (직종) - admin 카테고리 수정 기능 포함 */}
                   <div>
-                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                      직종
-                    </label>
+                    <div className="flex items-center justify-between mb-1">
+                      <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300">
+                        업종
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => setShowCategoryManager(true)}
+                        className="flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                        title="직종 카테고리 추가/수정/삭제"
+                      >
+                        <Settings size={12} />
+                        <span>카테고리 수정</span>
+                      </button>
+                    </div>
                     <select
                       value={newJobForm.occupation}
                       onChange={(e) => setNewJobForm({ ...newJobForm, occupation: e.target.value })}
                       className="w-full px-3.5 py-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
                     >
-                      <option value="전기·전자·정보통신">전기·전자·정보통신</option>
-                      <option value="화학·환경·섬유·식품">화학·환경·섬유·식품</option>
-                      <option value="인쇄·목재·제조 단순">인쇄·목재·제조 단순</option>
-                      <option value="기계·금속·재료">기계·금속·재료</option>
-                      <option value="사무/총무">사무/총무</option>
-                      <option value="기타">기타</option>
+                      {jobCategoriesList.map((cat) => (
+                        <option key={cat} value={cat}>{cat}</option>
+                      ))}
                     </select>
                   </div>
 
+                  {/* 직무 */}
                   <div>
                     <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                      근무지역
+                      직무
                     </label>
                     <input
                       type="text"
-                      value={newJobForm.location}
-                      onChange={(e) => setNewJobForm({ ...newJobForm, location: e.target.value })}
-                      placeholder="예: 충남 보령시"
+                      value={newJobForm.jobDuty}
+                      onChange={(e) => setNewJobForm({ ...newJobForm, jobDuty: e.target.value })}
+                      placeholder="예: 전자부품 조립, 금속 용접, 품질검사"
                       className="w-full px-3.5 py-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-3">
+                {/* 6. 근무시간 | 휴게시간 (타임피커로 구성) */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                      급여조건
+                      근무시간 (시작 ~ 종료)
                     </label>
-                    <input
-                      type="text"
-                      value={newJobForm.salary}
-                      onChange={(e) => setNewJobForm({ ...newJobForm, salary: e.target.value })}
-                      placeholder="예: 월급 2,800,000원 이상"
-                      className="w-full px-3.5 py-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
-                    />
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="time"
+                        value={newJobForm.workStartTime}
+                        onChange={(e) => setNewJobForm({ ...newJobForm, workStartTime: e.target.value })}
+                        className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs font-medium dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                      />
+                      <span className="text-neutral-400 text-xs font-bold">~</span>
+                      <input
+                        type="time"
+                        value={newJobForm.workEndTime}
+                        onChange={(e) => setNewJobForm({ ...newJobForm, workEndTime: e.target.value })}
+                        className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs font-medium dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                      />
+                    </div>
                   </div>
 
                   <div>
                     <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                      연락처
+                      휴게시간 (시작 ~ 종료)
+                    </label>
+                    <div className="flex items-center gap-2">
+                      <input
+                        type="time"
+                        value={newJobForm.breakStartTime}
+                        onChange={(e) => setNewJobForm({ ...newJobForm, breakStartTime: e.target.value })}
+                        className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs font-medium dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                      />
+                      <span className="text-neutral-400 text-xs font-bold">~</span>
+                      <input
+                        type="time"
+                        value={newJobForm.breakEndTime}
+                        onChange={(e) => setNewJobForm({ ...newJobForm, breakEndTime: e.target.value })}
+                        className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs font-medium dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* 7. 급여 | 상여금 */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                      급여
+                    </label>
+                    <div className="relative flex items-center">
+                      <input
+                        type="text"
+                        value={newJobForm.salary}
+                        onChange={(e) => setNewJobForm({ ...newJobForm, salary: formatSalary(e.target.value) })}
+                        placeholder="예: 280"
+                        className="w-full px-3.5 py-2.5 pr-14 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm font-medium dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                      />
+                      <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none select-none">
+                        <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400">만원</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                      상여금
                     </label>
                     <input
                       type="text"
-                      value={newJobForm.contact}
-                      onChange={(e) => setNewJobForm({ ...newJobForm, contact: e.target.value })}
-                      placeholder="예: 010-1234-5678"
+                      value={newJobForm.bonus}
+                      onChange={(e) => setNewJobForm({ ...newJobForm, bonus: e.target.value })}
+                      placeholder="예: 기본급 200%, 명절 상여, 연 300만원 등"
                       className="w-full px-3.5 py-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
                     />
                   </div>
                 </div>
 
+                {/* 8. 식사 | 기숙사 */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {/* 식사 (조식 | 점심 | 석식 다중 체크) */}
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                      식사 (다중 선택 가능)
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      {['조식', '점심', '석식'].map((meal) => {
+                        const isChecked = newJobForm.meals.includes(meal);
+                        return (
+                          <button
+                            key={meal}
+                            type="button"
+                            onClick={() => toggleMeal(meal)}
+                            className={cn(
+                              "flex-1 flex items-center justify-center gap-1.5 h-[42px] py-2 px-2 rounded-xl text-xs font-bold border transition-all cursor-pointer",
+                              isChecked
+                                ? "bg-blue-50 dark:bg-blue-900/30 border-blue-400 dark:border-blue-700 text-blue-700 dark:text-blue-300 shadow-sm"
+                                : "bg-neutral-50 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-700/50"
+                            )}
+                          >
+                            <Utensils size={13} className={isChecked ? "text-blue-600 dark:text-blue-400" : "text-neutral-400"} />
+                            <span>{meal}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* 기숙사 (너비 꽉 채운 후 X 선택 시 왼쪽으로 밀리며 기타 입력란 표시) */}
+                  <div className="overflow-hidden min-w-0">
+                    <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1.5">
+                      기숙사 여부
+                    </label>
+                    <div className="flex items-center gap-2 w-full min-w-0 overflow-hidden">
+                      <div className={cn(
+                        "flex gap-1 p-1 bg-neutral-100 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 rounded-2xl h-[42px] select-none shrink-0 transition-[width] duration-200 ease-out",
+                        newJobForm.dormitory === 'X' ? "w-32 sm:w-36" : "w-full"
+                      )}>
+                        <button
+                          type="button"
+                          onClick={() => setNewJobForm(prev => ({ ...prev, dormitory: 'O' }))}
+                          className={cn(
+                            "flex-1 text-sm rounded-xl transition-all flex items-center justify-center cursor-pointer",
+                            newJobForm.dormitory === 'O'
+                              ? "font-bold bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                              : "font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                          )}
+                        >
+                          O
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setNewJobForm(prev => ({ ...prev, dormitory: 'X' }))}
+                          className={cn(
+                            "flex-1 text-sm rounded-xl transition-all flex items-center justify-center cursor-pointer",
+                            newJobForm.dormitory === 'X'
+                              ? "font-bold bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                              : "font-medium text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200"
+                          )}
+                        >
+                          X
+                        </button>
+                      </div>
+
+                      {/* X 선택 시 왼쪽으로 밀리며 나타나는 기타 입력란 (가로 스크롤바 및 화면 흔들림 완전 방지) */}
+                      {newJobForm.dormitory === 'X' && (
+                        <div className="flex-1 min-w-0 overflow-hidden animate-in fade-in duration-200">
+                          <input
+                            type="text"
+                            ref={(el) => {
+                              if (el && document.activeElement !== el) {
+                                try {
+                                  el.focus({ preventScroll: true });
+                                } catch {
+                                  // ignore
+                                }
+                              }
+                            }}
+                            value={newJobForm.dormitoryNote}
+                            onChange={(e) => setNewJobForm({ ...newJobForm, dormitoryNote: e.target.value })}
+                            placeholder="기타 사유 / 비고 입력 (예: 주거지원금 지원 등)"
+                            className="w-full h-[42px] px-3.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                          />
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                </div>
+
+                {/* 9. 채용링크 (그대로 유지) */}
                 <div>
                   <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                    채용 링크 (웹사이트 URL)
+                    채용링크 (웹사이트 URL)
                   </label>
                   <input
                     type="url"
@@ -1397,34 +2610,40 @@ export default function ImmigrationTasksJobs() {
                   />
                 </div>
 
+                {/* 10. 상세내용 */}
                 <div>
                   <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                    상세 직무내용 및 비자 조건
+                    상세내용
                   </label>
                   <textarea
                     rows={3}
                     value={newJobForm.description}
                     onChange={(e) => setNewJobForm({ ...newJobForm, description: e.target.value })}
-                    placeholder="담당업무, 우대사항, 비자발급 지원여부 등"
+                    placeholder="담당업무, 우대사항, 비자발급 지원여부 등 상세 내용을 자유롭게 입력하세요"
                     className="w-full px-3.5 py-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none resize-none"
                   />
                 </div>
 
-                <div className="flex items-center justify-end gap-2 pt-2 border-t border-neutral-200 dark:border-neutral-800">
+                {/* Footer Buttons */}
+                <div className="flex items-center justify-end gap-2 pt-3 border-t border-neutral-200 dark:border-neutral-800">
                   <button
                     type="button"
-                    onClick={() => setShowAddModal(false)}
-                    className="px-4 py-2.5 text-sm font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors"
+                    onClick={() => {
+                      setShowAddModal(false);
+                      setEditingJobId(null);
+                      setNewJobForm(initialJobForm);
+                    }}
+                    className="px-4 py-2.5 text-sm font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors cursor-pointer"
                   >
                     취소
                   </button>
                   <button
                     type="submit"
                     disabled={isSubmittingDirect}
-                    className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold transition-colors disabled:opacity-50 flex items-center gap-1.5"
+                    className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold transition-colors disabled:opacity-50 flex items-center gap-1.5 shadow-sm shadow-blue-500/20 cursor-pointer"
                   >
                     {isSubmittingDirect && <Loader2 size={16} className="animate-spin" />}
-                    등록하기
+                    {editingJobId ? '수정 완료' : '등록하기'}
                   </button>
                 </div>
               </form>
@@ -1432,6 +2651,551 @@ export default function ImmigrationTasksJobs() {
           </div>
         )}
       </AnimatePresence>
+
+      {/* 직종 카테고리 관리 Modal (Admin 수정 기능) */}
+      <AnimatePresence>
+        {showCategoryManager && (
+          <div className="fixed inset-0 z-[60] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-md rounded-2xl overflow-hidden shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col max-h-[85vh]"
+            >
+              <div className="flex items-center justify-between p-4 border-b border-neutral-200 dark:border-neutral-800">
+                <div className="flex items-center gap-2">
+                  <div className="p-1.5 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-lg">
+                    <Settings size={18} />
+                  </div>
+                  <h4 className="font-bold text-base text-neutral-900 dark:text-white">
+                    직종 카테고리 관리
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowCategoryManager(false)}
+                  className="p-1 rounded-full text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-4 space-y-4 overflow-y-auto">
+                {/* 새 카테고리 추가 */}
+                <div>
+                  <label className="block text-xs font-bold text-neutral-600 dark:text-neutral-400 mb-1">
+                    새 직종 카테고리 추가
+                  </label>
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      value={newCategoryInput}
+                      onChange={(e) => setNewCategoryInput(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                          handleAddCategory();
+                        }
+                      }}
+                      placeholder="예: 조선·해양 플랜트"
+                      className="flex-1 px-3 py-2 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                    />
+                    <button
+                      type="button"
+                      onClick={handleAddCategory}
+                      className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                    >
+                      추가
+                    </button>
+                  </div>
+                </div>
+
+                {/* 카테고리 목록 */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-bold text-neutral-600 dark:text-neutral-400">
+                      등록된 직종 목록 ({jobCategoriesList.length}개)
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleResetCategories}
+                      className="text-[11px] text-neutral-400 hover:text-red-500 underline cursor-pointer"
+                    >
+                      기본값 복원
+                    </button>
+                  </div>
+
+                  <div className="max-h-60 overflow-y-auto space-y-1 pr-1">
+                    {jobCategoriesList.map((cat, idx) => (
+                      <div
+                        key={idx}
+                        className="flex items-center justify-between p-2 bg-neutral-50 dark:bg-neutral-800/60 rounded-xl border border-neutral-100 dark:border-neutral-800"
+                      >
+                        {editingCategoryIdx === idx ? (
+                          <div className="flex items-center gap-1.5 flex-1 mr-2">
+                            <input
+                              type="text"
+                              value={editingCategoryValue}
+                              onChange={(e) => setEditingCategoryValue(e.target.value)}
+                              className="w-full px-2 py-1 bg-white dark:bg-neutral-900 border border-blue-400 rounded-lg text-xs dark:text-white focus:outline-none"
+                              autoFocus
+                            />
+                            <button
+                              type="button"
+                              onClick={() => handleUpdateCategory(idx)}
+                              className="p-1 text-emerald-600 hover:bg-emerald-50 rounded"
+                            >
+                              <Check size={14} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setEditingCategoryIdx(null)}
+                              className="p-1 text-neutral-400 hover:bg-neutral-200 rounded"
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-xs font-medium text-neutral-800 dark:text-neutral-200 truncate">
+                            {cat}
+                          </span>
+                        )}
+
+                        {editingCategoryIdx !== idx && (
+                          <div className="flex items-center gap-1 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCategoryIdx(idx);
+                                setEditingCategoryValue(cat);
+                              }}
+                              className="px-2 py-0.5 text-neutral-500 hover:text-blue-600 rounded text-[11px] font-medium"
+                              title="수정"
+                            >
+                              수정
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteCategory(idx)}
+                              className="p-1 text-neutral-400 hover:text-red-600 rounded"
+                              title="삭제"
+                            >
+                              <Trash2 size={13} />
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              <div className="p-3 border-t border-neutral-200 dark:border-neutral-800 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setShowCategoryManager(false)}
+                  className="px-4 py-2 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                >
+                  닫기
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Daum Postcode 주소 검색 Modal */}
+      <AnimatePresence>
+        {showAddressModal && (
+          <div className="fixed inset-0 z-[70] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-lg rounded-2xl overflow-hidden shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col"
+            >
+              <div className="flex items-center justify-between p-4 border-b border-neutral-200 dark:border-neutral-800">
+                <div className="flex items-center gap-2">
+                  <div className="p-1.5 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-lg">
+                    <MapPin size={18} />
+                  </div>
+                  <h4 className="font-bold text-sm text-neutral-900 dark:text-white">
+                    우편번호 및 도로명 주소 검색
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowAddressModal(false)}
+                  className="p-1 rounded-full text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="p-2">
+                <DaumPostcodeEmbed
+                  onComplete={handleAddressComplete}
+                  autoClose={false}
+                  style={{ height: '440px' }}
+                />
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Job Detail View Modal (구인회사 상세 정보) */}
+      <AnimatePresence>
+        {selectedJobDetail && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm overflow-hidden">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className={cn(
+                "bg-white dark:bg-neutral-900 w-full rounded-2xl overflow-hidden shadow-2xl border border-neutral-200 dark:border-neutral-800 flex flex-col transition-all duration-200",
+                isDetailMaximized 
+                  ? "max-w-[96vw] h-[95vh]" 
+                  : "max-w-xl max-h-[90vh]"
+              )}
+            >
+              <div className="flex items-center justify-between p-5 border-b border-neutral-200 dark:border-neutral-800 shrink-0">
+                <div className="flex items-center gap-2.5">
+                  <div className="p-2 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-xl shrink-0">
+                    <Building2 size={20} />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[11px] font-bold px-2 py-0.5 bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 rounded">
+                        {selectedJobDetail.type === 'direct' ? '등록회사' : selectedJobDetail.type === 'sns' ? 'SNS 채용' : '고용24'}
+                      </span>
+                    </div>
+                    <h3 className="font-bold text-lg text-neutral-900 dark:text-white mt-0.5">
+                      {selectedJobDetail.company}
+                    </h3>
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-2">
+                  {/* 1. 상태변경일 */}
+                  {(() => {
+                    const dateStr = selectedJobDetail.statusUpdatedAt || selectedJobDetail.updatedAt || selectedJobDetail.regDate || selectedJobDetail.createdAt;
+                    if (!dateStr) return null;
+                    const clean = dateStr.substring(0, 10).replace(/-/g, '.');
+                    const formatted = clean.startsWith('20') ? clean.substring(2) : clean;
+                    return (
+                      <span className="text-[11px] font-mono text-neutral-400 dark:text-neutral-500 font-medium pb-0.5 select-none mr-0.5">
+                        {formatted}
+                      </span>
+                    );
+                  })()}
+
+                  {/* 2. 상태 드롭다운 */}
+                  {selectedJobDetail.type === 'direct' && (
+                    <select
+                      value={selectedJobDetail.status || '등록'}
+                      onChange={(e) => handleUpdateDirectJobStatus(selectedJobDetail.id, e.target.value as any, e)}
+                      className={cn(
+                        "text-xs font-bold px-3 py-1.5 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
+                        getDirectJobStatusBadgeStyle(selectedJobDetail.status || '등록')
+                      )}
+                      title="구인회사 상태 변경"
+                    >
+                      {(['등록', '진행', '보류', '마감'] as const).map((st) => (
+                        <option key={st} value={st} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
+                          {st}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {/* 3. 수정 버튼 */}
+                  {selectedJobDetail.type === 'direct' && (
+                    <button
+                      type="button"
+                      onClick={() => handleStartEditDirectJob(selectedJobDetail)}
+                      className="p-2 text-blue-600 bg-blue-50 dark:bg-blue-900/20 dark:text-blue-400 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors shadow-xs cursor-pointer"
+                      title="구인회사 정보 수정"
+                    >
+                      <Edit2 size={18} />
+                    </button>
+                  )}
+
+                  {/* 4. 해당 회사 자료 구글 드라이브 폴더 버튼 */}
+                  <button
+                    type="button"
+                    onClick={() => handleOpenCompanyDriveFolder(selectedJobDetail)}
+                    disabled={isOpeningDriveFolder}
+                    className="p-2 text-amber-600 bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/40 dark:text-amber-400 dark:hover:bg-amber-900/50 border border-amber-200 dark:border-amber-800/60 rounded-lg transition-colors flex items-center justify-center cursor-pointer shadow-xs disabled:opacity-50"
+                    title="해당 회사 Google Drive 전용 폴더 열기"
+                  >
+                    {isOpeningDriveFolder ? <Loader2 size={18} className="animate-spin text-amber-600" /> : <Folder size={18} />}
+                  </button>
+
+                  {/* 5. 확대/축소 버튼 */}
+                  <button
+                    type="button"
+                    onClick={() => setIsDetailMaximized(!isDetailMaximized)}
+                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors text-neutral-500 cursor-pointer"
+                    title={isDetailMaximized ? "창 크기 복원" : "전체화면 최대화"}
+                  >
+                    {isDetailMaximized ? <Minimize2 size={20} /> : <Maximize2 size={20} />}
+                  </button>
+
+                  {/* 6. 닫기 버튼 */}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSelectedJobDetail(null);
+                      setIsDetailMaximized(false);
+                    }}
+                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors text-neutral-500 cursor-pointer"
+                    title="닫기"
+                  >
+                    <X size={20} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="p-5 overflow-y-auto overflow-x-hidden space-y-4 text-sm">
+                <div>
+                  <h4 className="font-bold text-base text-neutral-900 dark:text-white mb-1">
+                    {selectedJobDetail.title}
+                  </h4>
+                  {selectedJobDetail.regDate && (
+                    <span className="text-xs text-neutral-400">등록일: {selectedJobDetail.regDate}</span>
+                  )}
+                </div>
+
+                <div className="grid grid-cols-2 gap-3 p-3.5 bg-neutral-50 dark:bg-neutral-800/60 rounded-xl border border-neutral-100 dark:border-neutral-800 text-xs">
+                  {selectedJobDetail.visa && (
+                    <div className="col-span-2 p-2.5 bg-blue-50/70 dark:bg-blue-900/20 rounded-lg border border-blue-200/70 dark:border-blue-800/50">
+                      <span className="text-blue-600 dark:text-blue-400 block mb-0.5 font-bold">비자 요건 / 해당 비자</span>
+                      <span className="font-bold text-neutral-900 dark:text-white text-xs">{selectedJobDetail.visa}</span>
+                    </div>
+                  )}
+                  {selectedJobDetail.businessNumber && (
+                    <div>
+                      <span className="text-neutral-400 block mb-0.5">사업자등록번호</span>
+                      <span className="font-bold font-mono text-neutral-800 dark:text-neutral-200">{selectedJobDetail.businessNumber}</span>
+                    </div>
+                  )}
+                  {selectedJobDetail.occupation && (
+                    <div>
+                      <span className="text-neutral-400 block mb-0.5">업종 (직종)</span>
+                      <span className="font-bold text-neutral-800 dark:text-neutral-200">{selectedJobDetail.occupation}</span>
+                    </div>
+                  )}
+                  {selectedJobDetail.jobDuty && (
+                    <div>
+                      <span className="text-neutral-400 block mb-0.5">직무</span>
+                      <span className="font-bold text-neutral-800 dark:text-neutral-200">{selectedJobDetail.jobDuty}</span>
+                    </div>
+                  )}
+                  {selectedJobDetail.salary && (
+                    <div>
+                      <span className="text-neutral-400 block mb-0.5">급여</span>
+                      <span className="font-bold text-blue-600 dark:text-blue-400">{selectedJobDetail.salary}</span>
+                    </div>
+                  )}
+                  {selectedJobDetail.bonus && (
+                    <div>
+                      <span className="text-neutral-400 block mb-0.5">상여금</span>
+                      <span className="font-bold text-neutral-800 dark:text-neutral-200">{selectedJobDetail.bonus}</span>
+                    </div>
+                  )}
+                  {(selectedJobDetail.workStartTime || selectedJobDetail.workEndTime) && (
+                    <div>
+                      <span className="text-neutral-400 block mb-0.5">근무시간</span>
+                      <span className="font-bold text-neutral-800 dark:text-neutral-200">
+                        {selectedJobDetail.workStartTime} ~ {selectedJobDetail.workEndTime}
+                      </span>
+                    </div>
+                  )}
+                  {(selectedJobDetail.breakStartTime || selectedJobDetail.breakEndTime) && (
+                    <div>
+                      <span className="text-neutral-400 block mb-0.5">휴게시간</span>
+                      <span className="font-bold text-neutral-800 dark:text-neutral-200">
+                        {selectedJobDetail.breakStartTime} ~ {selectedJobDetail.breakEndTime}
+                      </span>
+                    </div>
+                  )}
+                  {selectedJobDetail.meals && selectedJobDetail.meals.length > 0 && (
+                    <div>
+                      <span className="text-neutral-400 block mb-0.5">식사 제공</span>
+                      <span className="font-bold text-neutral-800 dark:text-neutral-200">{selectedJobDetail.meals.join(', ')}</span>
+                    </div>
+                  )}
+                  {selectedJobDetail.dormitory && (
+                    <div>
+                      <span className="text-neutral-400 block mb-0.5">기숙사</span>
+                      <span className="font-bold text-neutral-800 dark:text-neutral-200">
+                        {selectedJobDetail.dormitory === 'O' ? 'O (제공)' : `X (${selectedJobDetail.dormitoryNote || '미제공'})`}
+                      </span>
+                    </div>
+                  )}
+                </div>
+
+                {(selectedJobDetail.address || selectedJobDetail.location) && (
+                  <div>
+                    <span className="text-xs font-bold text-neutral-400 block mb-1">회사 주소 / 근무지역</span>
+                    <div className="p-3 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl text-xs font-medium text-neutral-800 dark:text-neutral-200 flex items-start gap-2">
+                      <MapPin size={15} className="text-blue-500 shrink-0 mt-0.5" />
+                      <span>{selectedJobDetail.address} {selectedJobDetail.detailAddress || ''}</span>
+                    </div>
+                  </div>
+                )}
+
+                {/* Contacts list */}
+                {((selectedJobDetail.contacts && selectedJobDetail.contacts.length > 0) || selectedJobDetail.contact) && (
+                  <div>
+                    <span className="text-xs font-bold text-neutral-400 block mb-1">연락처</span>
+                    <div className="space-y-1.5">
+                      {selectedJobDetail.contacts && selectedJobDetail.contacts.length > 0 ? (
+                        selectedJobDetail.contacts.map((c) => (
+                          <div key={c.id} className="flex items-center justify-between p-2.5 bg-neutral-50 dark:bg-neutral-800/50 rounded-xl text-xs">
+                            <span className="font-bold text-blue-600 dark:text-blue-400">{c.label}</span>
+                            <a href={`tel:${c.phone}`} className="font-mono font-bold text-neutral-900 dark:text-white hover:underline">{c.phone}</a>
+                          </div>
+                        ))
+                      ) : (
+                        <div className="p-2.5 bg-neutral-50 dark:bg-neutral-800/50 rounded-xl text-xs">
+                          <span className="font-mono text-neutral-800 dark:text-neutral-200">{selectedJobDetail.contact}</span>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                {selectedJobDetail.content && (
+                  <div>
+                    <span className="text-xs font-bold text-neutral-400 block mb-1">상세내용</span>
+                    <div className="p-3 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl text-xs leading-relaxed text-neutral-700 dark:text-neutral-300 whitespace-pre-wrap">
+                      {selectedJobDetail.content}
+                    </div>
+                  </div>
+                )}
+
+                {(selectedJobDetail.url || selectedJobDetail.link) && (
+                  <div>
+                    <a
+                      href={selectedJobDetail.url || selectedJobDetail.link}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1.5 px-4 py-2 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-xl text-xs font-bold hover:bg-blue-100 transition-colors"
+                    >
+                      <ExternalLink size={13} />
+                      채용 링크 바로가기
+                    </a>
+                  </div>
+                )}
+
+                {/* Linked Foreign Job Seekers Section */}
+                {selectedJobDetail.type === 'direct' && (() => {
+                  const linked = getLinkedSeekersForJob(selectedJobDetail);
+                  return (
+                    <div className="space-y-2 pt-2 border-t border-neutral-200 dark:border-neutral-800">
+                      <div className="flex items-center justify-between">
+                        <span className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
+                          <Users size={15} className="text-emerald-500" />
+                          연동된 구직 외국인 ({linked.length}명)
+                        </span>
+                      </div>
+
+                      {linked.length === 0 ? (
+                        <div className="p-3.5 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-dashed border-neutral-200 dark:border-neutral-700 text-center text-xs text-neutral-400">
+                          연동된 구직 외국인이 없습니다. [구직자 관리]의 [구직회사] 메뉴에서 이 회사를 연동할 수 있습니다.
+                        </div>
+                      ) : (
+                        <div className="space-y-2">
+                          {linked.map((seeker: any) => {
+                            const nameDisp = seeker.nameKor ? `${seeker.name} (${seeker.nameKor})` : (seeker.name || seeker.customerName || '이름 없음');
+                            return (
+                              <div
+                                key={seeker.id}
+                                onClick={() => setViewingForeignerSeeker(seeker)}
+                                className="p-3 bg-white dark:bg-neutral-800/80 hover:bg-blue-50/60 dark:hover:bg-blue-950/30 border border-neutral-200 dark:border-neutral-700 hover:border-blue-300 dark:hover:border-blue-700 rounded-xl transition-all flex items-center justify-between gap-3 cursor-pointer group shadow-2xs"
+                              >
+                                <div className="flex items-center gap-2.5 min-w-0">
+                                  <div className="w-8 h-8 rounded-full bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-300 flex items-center justify-center font-bold text-xs shrink-0">
+                                    {seeker.name?.charAt(0) || '외'}
+                                  </div>
+                                  <div className="min-w-0">
+                                    <div className="flex items-center gap-1.5 flex-wrap">
+                                      <span className="font-bold text-xs text-neutral-900 dark:text-white group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors">
+                                        {nameDisp}
+                                      </span>
+                                      {seeker.status && (
+                                        <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                          {seeker.status}
+                                        </span>
+                                      )}
+                                      {seeker.visaType && (
+                                        <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                                          {seeker.visaType}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="text-[11px] text-neutral-500 dark:text-neutral-400 flex items-center gap-2 truncate pt-0.5">
+                                      {seeker.nationality && <span>국적: {seeker.nationality}</span>}
+                                      {seeker.gender && <span>{seeker.gender === 'male' ? '남성' : seeker.gender === 'female' ? '여성' : seeker.gender}</span>}
+                                      {seeker.contact && <span className="font-mono">{seeker.contact}</span>}
+                                    </div>
+                                  </div>
+                                </div>
+
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setViewingForeignerSeeker(seeker);
+                                  }}
+                                  className="px-2.5 py-1 text-xs font-bold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 rounded-lg transition-colors shrink-0 flex items-center gap-1 cursor-pointer"
+                                >
+                                  상세보기
+                                  <ExternalLink size={12} />
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+              </div>
+
+              <div className="p-4 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
+                {selectedJobDetail.type === 'direct' ? (
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteDirectJob(selectedJobDetail.id)}
+                    className="flex items-center gap-1 px-3 py-2 text-xs font-bold text-red-600 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-xl transition-colors cursor-pointer"
+                  >
+                    <Trash2 size={14} />
+                    삭제하기
+                  </button>
+                ) : <div />}
+                <button
+                  type="button"
+                  onClick={() => setSelectedJobDetail(null)}
+                  className="px-4 py-2 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                >
+                  닫기
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      {/* Foreign Job Seeker Detail Modal (구직 외국인 상세정보 모달 - 2번째 사진과 100% 동일한 통합 서식 & 단일 소스 동기화) */}
+      <ForeignJobSeekerDetailModal
+        isOpen={Boolean(viewingForeignerSeeker)}
+        onClose={() => setViewingForeignerSeeker(null)}
+        seekerId={viewingForeignerSeeker?.id}
+        initialSeeker={viewingForeignerSeeker}
+        initialViewMode={true}
+      />
     </>
   );
 }

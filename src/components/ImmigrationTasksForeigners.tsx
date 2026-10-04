@@ -197,6 +197,19 @@ interface JobSeeker {
   taskSerialNumber?: string;
   taskContent?: string;
 
+  // 연동 구직회사 정보
+  targetJobId?: string;
+  targetJobCompany?: string;
+  targetJobTitle?: string;
+  targetJobVisa?: string;
+  targetJobLocation?: string;
+  targetJobSalary?: string;
+  targetJobContact?: string;
+  targetJobAddress?: string;
+  targetJobStatus?: string;
+  targetJobDriveFolderId?: string;
+  targetJobDriveFolderWebViewLink?: string;
+
   // 구글 드라이브 폴더 정보
   driveFolderId?: string;
   driveFolderName?: string;
@@ -3094,8 +3107,8 @@ export default function ImmigrationTasksForeigners() {
                   );
                 })()}
                 <div className="flex flex-col gap-0.5 min-w-0 flex-1">
-                  {/* 1. 관리번호 + 상태 뱃지 (목록 카드에서는 변경 불가, 뱃지로만 표시) */}
-                  <div className="flex items-center gap-2">
+                  {/* 1. 관리번호 + 상태 뱃지 + 연동 구직회사 뱃지 */}
+                  <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-xs font-mono text-neutral-400 dark:text-neutral-500">
                       {seeker.managementNo || '관리번호 미발급'}
                     </span>
@@ -3107,6 +3120,15 @@ export default function ImmigrationTasksForeigners() {
                     >
                       {getSeekerStatus(seeker)}
                     </span>
+                    {seeker.targetJobCompany && (
+                      <span 
+                        className="text-[11px] font-bold px-2 py-0.5 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 inline-flex items-center gap-1 shadow-2xs select-none truncate max-w-[200px]"
+                        title={`연동된 구직회사: ${seeker.targetJobCompany}`}
+                      >
+                        <Building2 size={11} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                        <span className="truncate">{seeker.targetJobCompany}</span>
+                      </span>
+                    )}
                   </div>
 
                   {/* 2. 이름: 프램(KHATRI PREM BAHADUR) - truncate로 인한 잘림 방지 및 화면 크기 대응 반응형 래핑 */}
