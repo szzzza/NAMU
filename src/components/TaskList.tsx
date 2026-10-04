@@ -101,6 +101,7 @@ import WarrantModal from "./WarrantModal";
 import AgencyConfirmationModal from "./AgencyConfirmationModal";
 import AgencyReceiptLedgerModal from "./AgencyReceiptLedgerModal";
 import DocumentViewerModal from "./DocumentViewerModal";
+import LinkedExpenseAccordion from "./LinkedExpenseAccordion";
 import { DocumentOcrButton } from "./document-ocr/DocumentOcrButton";
 import { Sparkles } from "lucide-react";
 import { useData } from "../contexts/DataContext";
@@ -9976,7 +9977,24 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     );
                   })()}
 
-                  <div className="h-px bg-neutral-100" />
+                  {/* Linked Expense Accordion */}
+                  <LinkedExpenseAccordion
+                    taskId={formData.id}
+                    taskSerialNumber={formData.serialNumber}
+                    jobSeekerId={formData.foreignJobSeekerId || formData.jobSeekerId}
+                    managementNo={formData.managementNo}
+                    customerId={formData.customerId}
+                    itemizedFees={formData.itemizedFees}
+                    totalFee={formData.totalFee}
+                    downPayment={formData.downPayment}
+                    downPaymentDate={formData.downPaymentDate}
+                    isDownPaymentPaid={formData.isDownPaymentPaid}
+                    balance={formData.balance}
+                    balanceDate={formData.balanceDate}
+                    isBalancePaid={formData.isBalancePaid}
+                  />
+
+                  <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
 
                   {/* Schedules Section */}
                   <div className="space-y-4">

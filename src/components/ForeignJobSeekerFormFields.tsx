@@ -40,6 +40,7 @@ import { useDriveSyncState } from '../services/driveAutoSyncService';
 import { checkDriveStatus, getDriveFileStreamUrl } from '../services/googleApiService';
 import { auth, db } from '../firebase';
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import LinkedExpenseAccordion from './LinkedExpenseAccordion';
 import { TaskSchedule, Customer } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 import {
@@ -1115,7 +1116,8 @@ export default function ForeignJobSeekerFormFields({
   };
 
   const isFormDisabled = isViewMode || isReadOnly;
-  const canEditFee = !isFormDisabled;
+  // 서류 및 첨부파일 이하(수임료, 일정 등)는 수정하기 버튼을 누르지 않아도 상시 수정 가능
+  const canEditFee = true;
 
   // Memoized options for SearchableSelect to guarantee readable name even when customers list is delayed
   const customerSelectOptions = React.useMemo(() => {
@@ -1155,7 +1157,9 @@ export default function ForeignJobSeekerFormFields({
   }, [customers, formData.customerId, matchedCustomerInfo, formData.name, formData.nameKor, formData.contact]);
 
   return (
-    <fieldset disabled={isFormDisabled} className={cn("job-seeker-form-theme space-y-8", isFormDisabled && "[&_input]:bg-neutral-100 dark:[&_input]:bg-neutral-800/50 [&_select]:bg-neutral-100 dark:[&_select]:bg-neutral-800/50 [&_textarea]:bg-neutral-100 dark:[&_textarea]:bg-neutral-800/50 [&_input]:opacity-70 [&_select]:opacity-70 [&_textarea]:opacity-70 [&_button]:opacity-70 [&_button]:pointer-events-none [&_input]:text-neutral-500 dark:[&_input]:text-neutral-400 [&_select]:text-neutral-500 dark:[&_select]:text-neutral-400 [&_textarea]:text-neutral-500 dark:[&_textarea]:text-neutral-400 [&_*]:cursor-default pointer-events-none select-none")}>
+    <div className="job-seeker-form-theme space-y-8">
+      {/* 1~6 상단 섹션 (인적사항 ~ 계정): 수정 모드에서만 수정 가능하도록 fieldset 적용 */}
+      <fieldset disabled={isFormDisabled} className={cn("space-y-8", isFormDisabled && "[&_input]:bg-neutral-100 dark:[&_input]:bg-neutral-800/50 [&_select]:bg-neutral-100 dark:[&_select]:bg-neutral-800/50 [&_textarea]:bg-neutral-100 dark:[&_textarea]:bg-neutral-800/50 [&_input]:opacity-70 [&_select]:opacity-70 [&_textarea]:opacity-70 [&_button]:opacity-70 [&_button]:pointer-events-none [&_input]:text-neutral-500 dark:[&_input]:text-neutral-400 [&_select]:text-neutral-500 dark:[&_select]:text-neutral-400 [&_textarea]:text-neutral-500 dark:[&_textarea]:text-neutral-400 [&_*]:cursor-default")}>
       
       {/* 1. 고객 불러오기 - Embedded 상태가 아닐 때만 렌더링 */}
       {!isEmbedded && onCustomerSelect && (
@@ -2463,7 +2467,9 @@ export default function ForeignJobSeekerFormFields({
           })()}
         </div>
       </section>
+      </fieldset>
 
+      {/* 서류 및 첨부파일 이하 (서류, 수임료, 일정): 수정하기 버튼을 누르지 않아도 상시 수정 가능 */}
       {/* 서류 및 첨부파일 (Google Drive 자동 연동) */}
       <section className="space-y-4 pt-2">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-neutral-200 dark:border-neutral-700 pb-2">
@@ -2610,22 +2616,20 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
-                {!isViewMode && (
-                  <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
-                    <Upload size={13} className="text-neutral-400" />
-                    <span>파일 선택</span>
-                    <input
-                      type="file"
-                      accept="image/*"
-                      className="hidden"
-                      onChange={(e) => {
-                        if (e.target.files && e.target.files[0]) {
-                          setProfilePhotoFile(e.target.files[0]);
-                        }
-                      }}
-                    />
-                  </label>
-                )}
+                <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                  <Upload size={13} className="text-neutral-400" />
+                  <span>파일 선택</span>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files[0]) {
+                        setProfilePhotoFile(e.target.files[0]);
+                      }
+                    }}
+                  />
+                </label>
               </div>
             );
           })()}
@@ -2721,22 +2725,20 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
-                {!isViewMode && (
-                  <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
-                    <Upload size={13} className="text-neutral-400" />
-                    <span>파일 선택</span>
-                    <input
-                      type="file"
-                      accept="image/*,application/pdf"
-                      className="hidden"
-                      onChange={(e) => {
-                        if (e.target.files && e.target.files[0]) {
-                          setChecklistFile(e.target.files[0]);
-                        }
-                      }}
-                    />
-                  </label>
-                )}
+                <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                  <Upload size={13} className="text-neutral-400" />
+                  <span>파일 선택</span>
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files[0]) {
+                        setChecklistFile(e.target.files[0]);
+                      }
+                    }}
+                  />
+                </label>
               </div>
             );
           })()}
@@ -2832,22 +2834,20 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
-                {!isViewMode && (
-                  <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
-                    <Upload size={13} className="text-neutral-400" />
-                    <span>파일 선택</span>
-                    <input
-                      type="file"
-                      accept="image/*,application/pdf"
-                      className="hidden"
-                      onChange={(e) => {
-                        if (e.target.files && e.target.files[0]) {
-                          setArcFile(e.target.files[0]);
-                        }
-                      }}
-                    />
-                  </label>
-                )}
+                <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                  <Upload size={13} className="text-neutral-400" />
+                  <span>파일 선택</span>
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files[0]) {
+                        setArcFile(e.target.files[0]);
+                      }
+                    }}
+                  />
+                </label>
               </div>
             );
           })()}
@@ -2943,22 +2943,20 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
-                {!isViewMode && (
-                  <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
-                    <Upload size={13} className="text-neutral-400" />
-                    <span>파일 선택</span>
-                    <input
-                      type="file"
-                      accept="image/*,application/pdf"
-                      className="hidden"
-                      onChange={(e) => {
-                        if (e.target.files && e.target.files[0]) {
-                          setPassportFile(e.target.files[0]);
-                        }
-                      }}
-                    />
-                  </label>
-                )}
+                <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                  <Upload size={13} className="text-neutral-400" />
+                  <span>파일 선택</span>
+                  <input
+                    type="file"
+                    accept="image/*,application/pdf"
+                    className="hidden"
+                    onChange={(e) => {
+                      if (e.target.files && e.target.files[0]) {
+                        setPassportFile(e.target.files[0]);
+                      }
+                    }}
+                  />
+                </label>
               </div>
             );
           })()}
@@ -3049,28 +3047,26 @@ export default function ForeignJobSeekerFormFields({
               </div>
             )}
 
-            {!isViewMode && (
-              <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
-                <Plus size={13} />
-                <span>파일 선택</span>
-                <input
-                  type="file"
-                  multiple
-                  className="hidden"
-                  onChange={(e) => {
-                    if (e.target.files && e.target.files.length > 0) {
-                      const newFiles = Array.from(e.target.files).map(f => ({
-                        file: f,
-                        name: f.name,
-                        id: `af-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
-                      }));
-                      setAdditionalFiles(prev => [...prev, ...newFiles]);
-                      e.target.value = '';
-                    }
-                  }}
-                />
-              </label>
-            )}
+            <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+              <Plus size={13} />
+              <span>파일 선택</span>
+              <input
+                type="file"
+                multiple
+                className="hidden"
+                onChange={(e) => {
+                  if (e.target.files && e.target.files.length > 0) {
+                    const newFiles = Array.from(e.target.files).map(f => ({
+                      file: f,
+                      name: f.name,
+                      id: `af-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`,
+                    }));
+                    setAdditionalFiles(prev => [...prev, ...newFiles]);
+                    e.target.value = '';
+                  }
+                }}
+              />
+            </label>
           </div>
         </div>
       </section>
@@ -3100,35 +3096,31 @@ export default function ForeignJobSeekerFormFields({
                     <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 flex items-center gap-1.5">
                       <Link size={13} /> 연동 업무: {serial} {linkedTask?.taskContent ? `(${linkedTask.taskContent})` : ''}
                     </span>
-                    {!isReadOnly && !isViewMode && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setTaskLinkSearch('');
-                          setIsTaskLinkModalOpen(true);
-                        }}
-                        className="text-xs font-bold text-blue-700 dark:text-blue-300 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/40 dark:hover:bg-blue-900/60 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-700 flex items-center gap-1 transition-all cursor-pointer shadow-xs"
-                        title="연동할 업무 카드를 변경합니다"
-                      >
-                        <RefreshCw size={11} className="text-blue-600 dark:text-blue-400" />
-                        <span>연동 업무 변경</span>
-                      </button>
-                    )}
-                  </div>
-                ) : (
-                  !isReadOnly && !isViewMode && (
                     <button
                       type="button"
                       onClick={() => {
                         setTaskLinkSearch('');
                         setIsTaskLinkModalOpen(true);
                       }}
-                      className="text-xs font-semibold text-neutral-600 dark:text-neutral-400 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 px-2.5 py-1 rounded-lg border border-neutral-300 dark:border-neutral-600 flex items-center gap-1 transition-all cursor-pointer shadow-xs"
+                      className="text-xs font-bold text-blue-700 dark:text-blue-300 bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/40 dark:hover:bg-blue-900/60 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-700 flex items-center gap-1 transition-all cursor-pointer shadow-xs"
+                      title="연동할 업무 카드를 변경합니다"
                     >
-                      <Link size={12} className="text-blue-500" />
-                      <span>업무 연동하기</span>
+                      <RefreshCw size={11} className="text-blue-600 dark:text-blue-400" />
+                      <span>연동 업무 변경</span>
                     </button>
-                  )
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTaskLinkSearch('');
+                      setIsTaskLinkModalOpen(true);
+                    }}
+                    className="text-xs font-semibold text-neutral-600 dark:text-neutral-400 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 px-2.5 py-1 rounded-lg border border-neutral-300 dark:border-neutral-600 flex items-center gap-1 transition-all cursor-pointer shadow-xs"
+                  >
+                    <Link size={12} className="text-blue-500" />
+                    <span>업무 연동하기</span>
+                  </button>
                 )}
               </div>
               <div className="flex items-center gap-2 flex-wrap">
@@ -3501,6 +3493,22 @@ export default function ForeignJobSeekerFormFields({
         );
       })()}
 
+      {/* 연동 지출 아코디언 */}
+      <LinkedExpenseAccordion
+        taskId={formData.taskId}
+        jobSeekerId={formData.id}
+        managementNo={formData.managementNo}
+        customerId={formData.customerId}
+        itemizedFees={formData.itemizedFees}
+        totalFee={formData.totalFee}
+        downPayment={formData.downPayment}
+        downPaymentDate={formData.downPaymentDate}
+        isDownPaymentPaid={formData.isDownPaymentPaid}
+        balance={formData.balance}
+        balanceDate={formData.balanceDate}
+        isBalancePaid={formData.isBalancePaid}
+      />
+
       {/* 7. 주요 일정 */}
       {!isEmbedded && (
         <section className="seeker-schedule-section space-y-4 pt-4 border-t border-neutral-100 dark:border-neutral-800">
@@ -3508,15 +3516,13 @@ export default function ForeignJobSeekerFormFields({
             <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
               <Calendar className="text-blue-500" size={20} /> 주요 일정
             </h4>
-            {!isReadOnly && !isViewMode && (
-              <button
-                type="button"
-                onClick={addSchedule}
-                className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-xs cursor-pointer"
-              >
-                <Plus size={14} /> 일정 추가
-              </button>
-            )}
+            <button
+              type="button"
+              onClick={addSchedule}
+              className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-xs cursor-pointer"
+            >
+              <Plus size={14} /> 일정 추가
+            </button>
           </div>
 
           <div className="space-y-3">
@@ -3530,7 +3536,7 @@ export default function ForeignJobSeekerFormFields({
               >
                 <div className="flex items-center gap-3">
                   <select
-                    disabled={schedule.completed || isReadOnly || isViewMode}
+                    disabled={schedule.completed}
                     className="schedule-type-select w-32 shrink-0 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white shadow-xs"
                     value={schedule.type || "meeting"}
                     onChange={(e) =>
@@ -3548,7 +3554,7 @@ export default function ForeignJobSeekerFormFields({
                     ))}
                   </select>
                   <input
-                    disabled={schedule.completed || isReadOnly || isViewMode}
+                    disabled={schedule.completed}
                     type="text"
                     placeholder="일정 제목"
                     className="schedule-label-input flex-1 min-w-0 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white shadow-xs"
@@ -3561,16 +3567,14 @@ export default function ForeignJobSeekerFormFields({
                       )
                     }
                   />
-                  {!isReadOnly && !isViewMode && (
-                    <button
-                      type="button"
-                      onClick={() => removeSchedule(schedule.id)}
-                      className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg cursor-pointer transition-colors shrink-0"
-                      title="일정 삭제"
-                    >
-                      <Trash2 size={16} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => removeSchedule(schedule.id)}
+                    className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-950/30 rounded-lg cursor-pointer transition-colors shrink-0"
+                    title="일정 삭제"
+                  >
+                    <Trash2 size={16} />
+                  </button>
                 </div>
 
                 <div className="flex items-center justify-between gap-4">
@@ -3585,7 +3589,7 @@ export default function ForeignJobSeekerFormFields({
                             date ? format(date, "yyyy-MM-dd") : "",
                           )
                         }
-                        disabled={schedule.completed || isReadOnly || isViewMode}
+                        disabled={schedule.completed}
                         dateFormat="yyyy-MM-dd"
                         locale="ko"
                         className="schedule-date-input w-32 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white shadow-xs"
@@ -3610,7 +3614,7 @@ export default function ForeignJobSeekerFormFields({
                           timeIntervals={15}
                           timeCaption="시간"
                           dateFormat="HH:mm"
-                          disabled={schedule.completed || isReadOnly || isViewMode}
+                          disabled={schedule.completed}
                           locale="ko"
                           className="schedule-time-input w-24 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white shadow-xs"
                         />
@@ -3619,11 +3623,11 @@ export default function ForeignJobSeekerFormFields({
                     <label
                       className={cn(
                         "flex items-center gap-2 text-xs font-medium cursor-pointer text-neutral-500 dark:text-neutral-400 select-none",
-                        (schedule.completed || isReadOnly || isViewMode) && "pointer-events-none",
+                        schedule.completed && "pointer-events-none",
                       )}
                     >
                       <input
-                        disabled={schedule.completed || isReadOnly || isViewMode}
+                        disabled={schedule.completed}
                         type="checkbox"
                         checked={schedule.isAllDay}
                         onChange={(e) =>
@@ -3641,7 +3645,7 @@ export default function ForeignJobSeekerFormFields({
                 </div>
 
                 <textarea
-                  disabled={schedule.completed || isReadOnly || isViewMode}
+                  disabled={schedule.completed}
                   placeholder="메모를 입력하세요..."
                   className={cn(
                     "schedule-memo-input w-full bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-blue-500 min-h-[60px] resize-none disabled:bg-neutral-100 dark:disabled:bg-neutral-900 text-neutral-800 dark:text-white shadow-xs",
@@ -3887,6 +3891,6 @@ export default function ForeignJobSeekerFormFields({
         </div>
       )}
 
-    </fieldset>
+    </div>
   );
 }

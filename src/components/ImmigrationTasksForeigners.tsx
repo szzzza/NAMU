@@ -628,6 +628,7 @@ export default function ImmigrationTasksForeigners() {
     | { type: 'prevWorkplace'; index: number };
 
   const [formData, setFormData] = useState(initialFormState);
+  const [initialSnapshot, setInitialSnapshot] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
   const [postcodeTarget, setPostcodeTarget] = useState<PostcodeTarget | null>(null);
@@ -772,6 +773,33 @@ export default function ImmigrationTasksForeigners() {
   const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
   const [uploadStatusMsg, setUploadStatusMsg] = useState<string>('');
   const [isDeletingSeeker, setIsDeletingSeeker] = useState(false);
+
+  // 서류/첨부파일 추가 여부 감지
+  const hasFilesChanged = !!(
+    profilePhotoFile ||
+    passportFile ||
+    arcFile ||
+    arcFrontFile ||
+    arcBackFile ||
+    checklistFile ||
+    (additionalFiles && additionalFiles.length > 0) ||
+    (commonFiles && commonFiles.length > 0)
+  );
+
+  // 폼 필드(수임료, 일정, 인적사항 등) 수정 여부 감지
+  const isFormDirty = React.useMemo(() => {
+    if (!isModalOpen) return false;
+    if (!(formData as any).id) return true; // 신규 등록 모드는 항상 등록 가능
+    if (!initialSnapshot) return false;
+    try {
+      return JSON.stringify(formData) !== initialSnapshot;
+    } catch {
+      return false;
+    }
+  }, [formData, initialSnapshot, isModalOpen]);
+
+  // 수정사항이 있을 때만 true
+  const hasChanges = isFormDirty || hasFilesChanged;
 
   const [isChecklistOcrModalOpen, setIsChecklistOcrModalOpen] = useState(false);
   const [isDriveConnected, setIsDriveConnected] = useState<boolean>(false);
@@ -2669,6 +2697,7 @@ export default function ImmigrationTasksForeigners() {
 
   const handleOpenRegistrationModal = async () => {
     setFormData(initialFormState);
+    setInitialSnapshot('');
     setIsFeeEditing(false);
     setProfilePhotoFile(null);
     setPassportFile(null);
@@ -2963,7 +2992,7 @@ export default function ImmigrationTasksForeigners() {
                       ? linkedTask.jobSearchInfo.accounts
                       : [{ id: 'acc-1', title: '', username: '', password: '' }];
 
-                setFormData({
+                const seekerPayload = {
                   ...initialFormState,
                   ...seeker,
                   taskId: linkedTask?.id || seeker.taskId || '',
@@ -2983,7 +3012,9 @@ export default function ImmigrationTasksForeigners() {
                   manualExperience: manualExps,
                   accounts: loadedAccounts,
                   consent: seeker.consent ?? (seeker as any).jobSearchInfo?.consent ?? linkedTask?.jobSearchInfo?.consent ?? false,
-                } as any);
+                };
+                setFormData(seekerPayload as any);
+                setInitialSnapshot(JSON.stringify(seekerPayload));
                 setIsFeeEditing(false);
                 setProfilePhotoFile(null);
                 setPassportFile(null);
@@ -3393,17 +3424,17 @@ export default function ImmigrationTasksForeigners() {
                     {isViewMode ? '닫기' : '취소'}
                   </button>
 
-                  {!isViewMode && (
+                  {(hasChanges || submitting) && (
                     <button
                       form="foreign-job-seeker-form"
                       type="submit"
                       disabled={submitting}
-                      className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium text-sm flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm"
+                      className="px-5 py-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors font-medium text-sm flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed shadow-sm animate-in fade-in zoom-in-95 duration-150"
                     >
                       {submitting && <Loader2 size={16} className="animate-spin" />}
                       <span>
                         {submitting
-                          ? (uploadStatusMsg || ((formData as any).id ? '수정 중...' : '등록 중...'))
+                          ? (uploadStatusMsg || ((formData as any).id ? '저장 중...' : '등록 중...'))
                           : ((formData as any).id ? '저장' : '등록')}
                       </span>
                     </button>
