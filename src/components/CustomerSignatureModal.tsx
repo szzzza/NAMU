@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import QRCode from 'qrcode';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Copy, Check, QrCode, Clock, CheckCircle2, ShieldCheck, RefreshCw, Eye } from 'lucide-react';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, onSnapshot, deleteDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getDriveFileStreamUrl } from '../services/googleApiService';
 import { getPublicSignatureUrl } from '../services/pdfSignatureService';
@@ -39,6 +39,12 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
   const activeListeningTokenRef = useRef<string | null>(null);
   const unsubListenerRef = useRef<(() => void) | null>(null);
   const fallbackPollTimerRef = useRef<NodeJS.Timeout | null>(null);
+  const currentTokenDocIdRef = useRef<string | null>(null);
+
+  // Keep ref in sync
+  useEffect(() => {
+    currentTokenDocIdRef.current = tokenDocId || token;
+  }, [tokenDocId, token]);
 
   // 5, 6. Complete cleanup helper for listener and polling timer
   const cleanupAllWatches = useCallback(() => {
@@ -57,8 +63,22 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
     activeListeningTokenRef.current = null;
   }, []);
 
-  // Completion handler: clean up immediately and propagate
-  const handleSignatureCompleted = useCallback((data: { fileId: string; version: number; fileName?: string }) => {
+  // One-time Token Document Cleanup (Deletes only the specific single tokenDocId)
+  const deleteTokenDocSafe = useCallback(async (docId?: string | null) => {
+    const targetId = docId || currentTokenDocIdRef.current;
+    if (!targetId) return;
+    try {
+      await deleteDoc(doc(db, 'signature_tokens', targetId));
+    } catch (e) {
+      console.warn('[CustomerSignatureModal] Token doc cleanup warning (non-fatal):', e);
+    }
+  }, []);
+
+  // Completion handler: clean up immediately, propagate, and remove one-time token doc
+  const handleSignatureCompleted = useCallback((
+    data: { fileId: string; version: number; fileName?: string },
+    completedTokenDocId?: string
+  ) => {
     cleanupAllWatches();
     setCompletedSignature(data);
     setStatus('COMPLETED');
@@ -71,11 +91,37 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
       consentAt: new Date().toISOString(),
       consentVersion: 'v1.0',
     });
-  }, [cleanupAllWatches, onSuccess]);
+
+    // Clean up one-time token document from Firestore after confirming completion
+    const docToDelete = completedTokenDocId || currentTokenDocIdRef.current;
+    if (docToDelete) {
+      deleteTokenDocSafe(docToDelete);
+    }
+  }, [cleanupAllWatches, onSuccess, deleteTokenDocSafe]);
+
+  // Expiration handler: clean up watches and remove expired token doc
+  const handleTokenExpired = useCallback((expiredTokenDocId?: string) => {
+    cleanupAllWatches();
+    setStatus('EXPIRED');
+    const docToDelete = expiredTokenDocId || currentTokenDocIdRef.current;
+    if (docToDelete) {
+      deleteTokenDocSafe(docToDelete);
+    }
+  }, [cleanupAllWatches, deleteTokenDocSafe]);
+
+  // Cancel Request explicitly by staff: deletes token doc and closes modal
+  const handleCancelRequest = async () => {
+    cleanupAllWatches();
+    if (currentTokenDocIdRef.current) {
+      await deleteTokenDocSafe(currentTokenDocIdRef.current);
+    }
+    onClose();
+  };
 
   // 1. Generate Token on Modal Open
   const generateToken = async () => {
     cleanupAllWatches();
+
     setStatus('LOADING');
     setErrorMessage('');
     setCompletedSignature(null);
@@ -112,6 +158,8 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
       generateToken();
     } else {
       cleanupAllWatches();
+      // NOTE: Do NOT delete token document on modal close.
+      // The customer remains able to sign on mobile within the 15-minute validity window.
       setToken(null);
       setTokenDocId(null);
       setExpiresAt(null);
@@ -154,8 +202,7 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
     const interval = setInterval(() => {
       const diff = Math.max(0, expiresAt - Date.now());
       if (diff <= 0) {
-        cleanupAllWatches();
-        setStatus('EXPIRED');
+        handleTokenExpired(currentTokenDocIdRef.current || undefined);
         clearInterval(interval);
       } else {
         const minutes = Math.floor(diff / 60000);
@@ -165,14 +212,14 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
     }, 1000);
 
     return () => clearInterval(interval);
-  }, [expiresAt, status, cleanupAllWatches]);
+  }, [expiresAt, status, handleTokenExpired]);
 
   // 4. Real-time Completion Check
   // Rule 1: 단건 onSnapshot 하나만 기본 사용
   // Rule 2: 정상 listener 연결 중 polling 절대 금지
   // Rule 3: listener 실패 시에만 fallback polling 허용
   // Rule 4: fallback polling 주기 12초 (10~15초 범위)
-  // Rule 5: COMPLETED / EXPIRED 감지 즉시 전체 watch cleanup
+  // Rule 5: COMPLETED / EXPIRED 감지 즉시 전체 watch cleanup 및 단건 token doc 삭제
   // Rule 6: unmount / 모달 닫기 시 즉시 cleanup
   // Rule 7: 동일 token에 중복 listener 생성 방지
   useEffect(() => {
@@ -202,15 +249,13 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
           if (res.ok) {
             const data = await res.json();
             if (data.status === 'COMPLETED' && data.fileId) {
-              cleanupAllWatches();
               handleSignatureCompleted({
                 fileId: data.fileId,
                 version: data.version || 1,
                 fileName: data.fileName,
-              });
+              }, targetDocId);
             } else if (data.status === 'EXPIRED') {
-              cleanupAllWatches();
-              setStatus('EXPIRED');
+              handleTokenExpired(targetDocId);
             }
           }
         } catch (e) {
@@ -228,15 +273,13 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
           if (!snap.exists()) return;
           const data = snap.data();
           if (data.status === 'COMPLETED' && data.fileId) {
-            cleanupAllWatches();
             handleSignatureCompleted({
               fileId: data.fileId,
               version: data.version || 1,
               fileName: data.fileName,
-            });
+            }, targetDocId);
           } else if (data.status === 'EXPIRED') {
-            cleanupAllWatches();
-            setStatus('EXPIRED');
+            handleTokenExpired(targetDocId);
           }
         },
         (err) => {
@@ -256,7 +299,7 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
     return () => {
       cleanupAllWatches();
     };
-  }, [token, tokenDocId, status, isOpen, cleanupAllWatches, handleSignatureCompleted]);
+  }, [token, tokenDocId, status, isOpen, cleanupAllWatches, handleSignatureCompleted, handleTokenExpired]);
 
   const handleCopyLink = () => {
     if (!mobileUrl) return;
@@ -400,6 +443,24 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
               <div className="flex items-center justify-center gap-1.5 text-[11px] text-neutral-400">
                 <ShieldCheck size={13} className="text-emerald-500" />
                 <span>기기 간 동일 네트워크 연결이 필요 없습니다 (원격 서명 가능)</span>
+              </div>
+
+              {/* Action Buttons: Cancel vs Close */}
+              <div className="flex items-center justify-between pt-2 border-t border-neutral-100 dark:border-neutral-800">
+                <button
+                  type="button"
+                  onClick={handleCancelRequest}
+                  className="text-xs font-semibold text-rose-500 hover:text-rose-700 dark:text-rose-400 dark:hover:text-rose-300 py-1 px-2 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/30 transition-colors cursor-pointer"
+                >
+                  서명 요청 취소
+                </button>
+                <button
+                  type="button"
+                  onClick={onClose}
+                  className="text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:text-neutral-900 dark:hover:text-white py-1.5 px-3 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
+                >
+                  창 닫기 (서명 대기 유지)
+                </button>
               </div>
             </div>
           )}

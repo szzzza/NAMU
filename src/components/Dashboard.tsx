@@ -1333,7 +1333,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
           if (card.id === 'totalCustomers') {
             return (
-              <div key={i} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
+              <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
                 <div className="flex items-start justify-between gap-2 mb-3.5">
                   <div className={cn("p-2.5 sm:p-3 rounded-xl shrink-0", card.bg)}>
                     <card.icon className={card.color} size={22} />
@@ -1377,7 +1377,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
             const totalSettlement = distAmount + myMonthlyExpense;
 
             return (
-              <div key={i} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
+              <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
                 <div className="flex items-start justify-between gap-2 mb-3.5">
                   <div className="relative group/icon shrink-0">
                     <div className={cn("p-2.5 sm:p-3 rounded-xl", card.bg)}>
@@ -1453,7 +1453,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
           }
 
           return (
-            <div key={i} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
+            <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
               {card.label === '월간 예상 급여액' && (
                 <button 
                   onClick={toggleSalaryVisibility}
@@ -1621,7 +1621,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                             <div className="p-1">
                               {hikoreaManuals.map((manual, idx) => (
                                 <a
-                                  key={idx}
+                                  key={`manual-${idx}-${encodeURIComponent(manual.title || '')}`}
                                   href={manual.link || "#"}
                                   target="_blank"
                                   rel="noopener noreferrer"
@@ -2145,9 +2145,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                   className="absolute top-2 bottom-7 right-2 flex pointer-events-auto z-10"
                   style={{ left: '32px' }}
                 >
-                  {taskStatusData.map((st) => (
+                  {taskStatusData.map((st, sIdx) => (
                     <button
-                      key={`clickzone-${st.name}`}
+                      key={`clickzone-${st.name}-${sIdx}`}
                       type="button"
                       onClick={() => {
                         setSelectedStatusFilter(prev => prev === st.name ? null : st.name);
@@ -2182,7 +2182,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
               const color = baseColors[idx % baseColors.length];
               return (
                 <button
-                  key={st.name}
+                  key={`status-filter-${st.name}-${idx}`}
                   type="button"
                   onClick={() => {
                     setSelectedStatusFilter(prev => prev === st.name ? null : st.name);
