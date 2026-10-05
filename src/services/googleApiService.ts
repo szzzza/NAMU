@@ -819,5 +819,41 @@ export const listDriveFolder = async (folderId: string): Promise<DriveFileInfo[]
   }
 };
 
+export interface EnsureCompanyFolderResult {
+  success: boolean;
+  folderId: string;
+  driveFolderId: string;
+  driveFolderName: string;
+  driveFolderWebViewLink: string;
+}
 
+export const ensureCompanyFolder = async (
+  companyId: string,
+  companyName: string,
+  extraData?: Record<string, any>
+): Promise<EnsureCompanyFolderResult> => {
+  try {
+    const payload: Record<string, any> = {
+      jobId: companyId,
+      companyId,
+      companyName,
+      userEmail: auth.currentUser?.email,
+      type: 'JOB_COMPANY',
+      ...extraData,
+    };
 
+    const res = await fetch('/api/ensure-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || '구인회사 드라이브 폴더 생성에 실패했습니다.');
+    }
+    return await res.json();
+  } catch (error: any) {
+    console.error('ensureCompanyFolder failed:', error);
+    throw new Error(error.message || '구인회사 폴더 생성 중 오류가 발생했습니다.');
+  }
+};

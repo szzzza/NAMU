@@ -1374,8 +1374,16 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   });
 
   app.post("/api/ensure-folder", async (req, res) => {
-    console.log("POST /api/ensure-folder requested");
-    if (req.body?.type === "CUSTOMER" || req.body?.type === "JOB_SEEKER" || req.body?.type === "TASK" || (req.body?.customerId && !req.body?.category)) {
+    if (
+      req.body?.type === "CUSTOMER" ||
+      req.body?.type === "JOB_SEEKER" ||
+      req.body?.type === "TASK" ||
+      req.body?.type === "JOB_COMPANY" ||
+      req.body?.type === "COMPANY" ||
+      req.body?.type === "DIRECT_JOB" ||
+      (req.body?.companyName && !req.body?.category) ||
+      (req.body?.customerId && !req.body?.category)
+    ) {
       return ensureFolderHandler(req, res);
     }
     try {

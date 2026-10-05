@@ -405,7 +405,94 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         ? "TASK"
         : body.managementNo
         ? "JOB_SEEKER"
+        : (body.companyName || body.company || body.jobId)
+        ? "JOB_COMPANY"
         : "CUSTOMER");
+
+    // Handle JOB_COMPANY (구인회사 DB: NAMU_Uploads -> 구인회사DB -> 회사명)
+    if (folderType === "JOB_COMPANY" || folderType === "COMPANY" || folderType === "DIRECT_JOB" || (body.companyName && !customerId)) {
+      const companyName = (body.companyName || body.company || body.name || "구인회사").trim();
+      const jobId = body.jobId || body.companyId || body.id || "";
+
+      const { google } = await import("googleapis");
+      const client = getOAuth2Client(google);
+      const drive = google.drive({ version: "v3", auth: client });
+
+      let db: any = null;
+      try {
+        db = await getLocalAdminDb();
+      } catch (e) {
+        console.warn("[ensure-folder] Firebase Admin not initialized:", e);
+      }
+
+      // 1. Ensure root "NAMU_Uploads" and "구인회사DB" folders
+      const rootFolder = await getFolderId(drive, null, "NAMU_Uploads", userEmail);
+      const companyDbFolder = await getFolderId(drive, rootFolder, "구인회사DB", userEmail);
+
+      // 2. Look for existing company folder under "구인회사DB"
+      const safeCompanyName = companyName.replace(/'/g, "\\'");
+      const searchRes = await drive.files.list({
+        q: `mimeType='application/vnd.google-apps.folder' and (name='${safeCompanyName}' or name contains '${safeCompanyName}') and '${companyDbFolder}' in parents and trashed=false`,
+        fields: "files(id, name, webViewLink)",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        corpora: "allDrives",
+      });
+
+      let targetCompanyFolderId: string;
+      let targetCompanyWebViewLink: string;
+
+      if (searchRes.data.files && searchRes.data.files.length > 0) {
+        const found = searchRes.data.files[0];
+        targetCompanyFolderId = found.id;
+        targetCompanyWebViewLink = found.webViewLink || `https://drive.google.com/drive/folders/${found.id}`;
+      } else {
+        const created = await drive.files.create({
+          requestBody: {
+            name: companyName,
+            mimeType: "application/vnd.google-apps.folder",
+            parents: [companyDbFolder],
+          },
+          fields: "id, webViewLink",
+        });
+        targetCompanyFolderId = created.data.id!;
+        targetCompanyWebViewLink = created.data.webViewLink || `https://drive.google.com/drive/folders/${targetCompanyFolderId}`;
+
+        if (userEmail && targetCompanyFolderId) {
+          try {
+            await drive.permissions.create({
+              fileId: targetCompanyFolderId,
+              requestBody: { role: "writer", type: "user", emailAddress: userEmail },
+            });
+          } catch (e) {}
+        }
+      }
+
+      // 3. Update Firestore jobs document if jobId provided
+      if (db && jobId) {
+        const cleanJobId = jobId.replace("direct_", "");
+        try {
+          await db.collection("jobs").doc(cleanJobId).set({
+            driveFolderId: targetCompanyFolderId,
+            driveFolderName: companyName,
+            driveFolderWebViewLink: targetCompanyWebViewLink,
+          }, { merge: true });
+        } catch (dbErr) {
+          console.warn("[ensure-folder] Failed to update jobs driveFolderId:", dbErr);
+        }
+      }
+
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({
+        success: true,
+        folderId: targetCompanyFolderId,
+        driveFolderId: targetCompanyFolderId,
+        driveFolderName: companyName,
+        driveFolderWebViewLink: targetCompanyWebViewLink,
+      }));
+      return;
+    }
 
     if (!customerId) {
       res.statusCode = 400;

@@ -101,13 +101,15 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     jobSeekersIsFull,
     announcements, 
     snsPosts,
-    loadDashboardSummary
+    loadDashboardSummary,
+    subscribeTasks
   } = useData();
 
-  // 대시보드 마운트 시 요약 데이터(limit 20)만 온디맨드로 로드 (전체 컬렉션 구독 완전 금지)
+  // 대시보드 마운트 시 요약 데이터 로드 및 전체 업무 구독 연결
   useEffect(() => {
     loadDashboardSummary();
-  }, [loadDashboardSummary]);
+    subscribeTasks();
+  }, [loadDashboardSummary, subscribeTasks]);
 
   const [stats, setStats] = useState({
     totalCustomers: 0,
@@ -126,6 +128,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   const [upcomingSubmissionDeadlines, setUpcomingSubmissionDeadlines] = useState<Task[]>([]);
   const [upcomingSNS, setUpcomingSNS] = useState<SNSPost[]>([]);
   const [taskStatusData, setTaskStatusData] = useState<any[]>([]);
+  const [selectedStatusFilter, setSelectedStatusFilter] = useState<string | null>(null);
   const [taskStatuses, setTaskStatuses] = useState<TaskStatusItem[]>([]);
   const [statusConfig, setStatusConfig] = useState<FullStatusConfig | null>(null);
 
@@ -966,6 +969,34 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     setUpcomingSNS(sns);
   }, [snsPosts, dashboardSettings.snsDays]);
 
+  const displayedRecentTasks = useMemo(() => {
+    const sourceTasks = (allTasks && allTasks.length > 0) ? allTasks : (dashboardSummaryTasks || []);
+    const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const viewableTasks = tasksViewMode === 'all' ? sourceTasks : sourceTasks.filter(t => t.assignedStaffId === profile.uid);
+    const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
+
+    const sortedTasks = [...viewableTasks].filter(t => !t.isDeleted).sort((a, b) => {
+      const timeA = parseDateToTime(a.contractDate || a.createdAt);
+      const timeB = parseDateToTime(b.contractDate || b.createdAt);
+      return timeB - timeA;
+    });
+
+    if (!selectedStatusFilter) {
+      return sortedTasks.slice(0, 5);
+    }
+
+    return sortedTasks.filter(t => {
+      const rawStatus = (t.status || '').trim();
+      const matched = currentStatuses.find(ts => 
+        ts.key.toLowerCase() === rawStatus.toLowerCase() || 
+        ts.label.toLowerCase() === rawStatus.toLowerCase() ||
+        ts.id.toLowerCase() === rawStatus.toLowerCase()
+      );
+      const label = matched ? matched.label : (rawStatus || '상담');
+      return label.toLowerCase() === selectedStatusFilter.toLowerCase();
+    });
+  }, [selectedStatusFilter, allTasks, dashboardSummaryTasks, profile, taskStatuses]);
+
   const filteredTasksForCalendar = useMemo(() => {
     const viewMode = profile.permissions?.calendarViewMode || (profile.role === 'admin' ? 'all' : 'own');
     if (viewMode === 'all') return allTasks;
@@ -1779,63 +1810,203 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Task Status Chart */}
-        <div className="lg:col-span-2 bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
-          <h3 className="text-lg font-bold mb-6 dark:text-white">업무 진행 현황</h3>
-          <div className="h-80">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={taskStatusData}>
-                <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? '#333' : '#f0f0f0'} />
-                <XAxis dataKey="name" axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: theme === 'dark' ? '#999' : '#666' }} />
-                <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: theme === 'dark' ? '#999' : '#666' }} />
-                <Tooltip 
-                  contentStyle={{ 
-                    borderRadius: '12px', 
-                    border: 'none', 
-                    boxShadow: '0 10px 15px -3px rgb(0 0 0 / 0.1)',
-                    backgroundColor: theme === 'dark' ? '#171717' : '#fff',
-                    color: theme === 'dark' ? '#fff' : '#000'
-                  }}
-                  itemStyle={{ color: theme === 'dark' ? '#fff' : '#000' }}
-                  cursor={{ fill: theme === 'dark' ? '#262626' : '#f8fafc' }}
-                />
-                <Bar dataKey="value" fill="#3b82f6" radius={[4, 4, 0, 0]} barSize={40}>
-                  {taskStatusData.map((entry, index) => (
-                    <Cell key={`cell-${index}`} fill={['#3b82f6', '#f59e0b', '#10b981', '#8b5cf6', '#ef4444', '#6366f1'][index % 6]} />
+        <div className="lg:col-span-2 bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex flex-col justify-between">
+          <div>
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2 flex-wrap">
+                <h3 className="text-lg font-bold dark:text-white">업무 진행 현황</h3>
+                {selectedStatusFilter && (
+                  <span className="text-xs px-2.5 py-0.5 rounded-full bg-blue-50 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 font-bold border border-blue-200 dark:border-blue-800/80 animate-in fade-in duration-150">
+                    '{selectedStatusFilter}' 선택됨
+                  </span>
+                )}
+              </div>
+              {selectedStatusFilter && (
+                <button
+                  type="button"
+                  onClick={() => setSelectedStatusFilter(null)}
+                  className="text-xs text-neutral-500 hover:text-neutral-800 dark:text-neutral-400 dark:hover:text-white font-medium hover:underline cursor-pointer"
+                >
+                  전체 초기화
+                </button>
+              )}
+            </div>
+            <div className="relative h-72 select-none outline-none [&_*]:outline-none [&_*]:focus:outline-none [&_*]:focus-visible:outline-none [&_svg]:outline-none [&_.recharts-surface]:outline-none [&_.recharts-wrapper]:outline-none">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart 
+                  data={taskStatusData}
+                  margin={{ top: 10, right: 10, left: -20, bottom: 20 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} stroke={theme === 'dark' ? '#333' : '#f0f0f0'} />
+                  <XAxis 
+                    dataKey="name" 
+                    axisLine={false} 
+                    tickLine={false} 
+                    tick={{ fontSize: 12, fill: theme === 'dark' ? '#999' : '#666' }}
+                  />
+                  <YAxis axisLine={false} tickLine={false} tick={{ fontSize: 12, fill: theme === 'dark' ? '#999' : '#666' }} />
+                  <Tooltip 
+                    cursor={{ 
+                      fill: theme === 'dark' ? 'rgba(255,255,255,0.06)' : 'rgba(0,0,0,0.04)', 
+                      radius: 8,
+                      style: { pointerEvents: 'none' } 
+                    }}
+                    content={({ active, payload, label }) => {
+                      if (active && payload && payload.length) {
+                        const data = payload[0];
+                        const name = data.payload?.name || label || '';
+                        const count = data.value;
+                        return (
+                          <div className="px-3 py-2 bg-white dark:bg-neutral-850 rounded-xl shadow-xl border border-neutral-200/80 dark:border-neutral-700 text-xs pointer-events-none select-none">
+                            <p className="font-bold text-neutral-900 dark:text-white">{name} {count}건</p>
+                          </div>
+                        );
+                      }
+                      return null;
+                    }}
+                  />
+                  <Bar 
+                    dataKey="value" 
+                    fill="#3b82f6" 
+                    radius={[6, 6, 0, 0]} 
+                    barSize={38}
+                  >
+                    {taskStatusData.map((entry, index) => {
+                      const isSelected = selectedStatusFilter === entry.name;
+                      const isAnySelected = Boolean(selectedStatusFilter);
+                      const baseColors = ['#3b82f6', '#f59e0b', '#10b981', '#8b5cf6', '#ef4444', '#6366f1'];
+                      const fill = baseColors[index % baseColors.length];
+                      return (
+                        <Cell 
+                          key={`cell-${index}`} 
+                          fill={fill}
+                          fillOpacity={isAnySelected ? (isSelected ? 1 : 0.25) : 1}
+                          className="transition-all duration-200"
+                        />
+                      );
+                    })}
+                  </Bar>
+                </BarChart>
+              </ResponsiveContainer>
+
+              {/* 100% Reliable HTML overlay click columns */}
+              {taskStatusData.length > 0 && (
+                <div 
+                  className="absolute top-2 bottom-7 right-2 flex pointer-events-auto z-10"
+                  style={{ left: '32px' }}
+                >
+                  {taskStatusData.map((st) => (
+                    <button
+                      key={`clickzone-${st.name}`}
+                      type="button"
+                      onClick={() => {
+                        setSelectedStatusFilter(prev => prev === st.name ? null : st.name);
+                        subscribeTasks();
+                      }}
+                      title={`${st.name} (${st.value}건) 클릭하여 최근 업무 보기`}
+                      className="flex-1 h-full cursor-pointer bg-transparent hover:bg-neutral-500/5 active:bg-neutral-500/10 transition-colors focus:outline-none rounded-lg"
+                    />
                   ))}
-                </Bar>
-              </BarChart>
-            </ResponsiveContainer>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Quick Filter Pill Buttons under Chart */}
+          <div className="flex items-center gap-1.5 flex-wrap pt-3 border-t border-neutral-100 dark:border-neutral-800">
+            <button
+              type="button"
+              onClick={() => setSelectedStatusFilter(null)}
+              className={cn(
+                "px-2.5 py-1 rounded-lg text-xs font-bold transition-all cursor-pointer",
+                !selectedStatusFilter 
+                  ? "bg-neutral-900 text-white dark:bg-white dark:text-neutral-900 shadow-2xs"
+                  : "bg-neutral-100 hover:bg-neutral-200 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400 dark:hover:text-white"
+              )}
+            >
+              전체
+            </button>
+            {taskStatusData.map((st, idx) => {
+              const isSelected = selectedStatusFilter === st.name;
+              const baseColors = ['#3b82f6', '#f59e0b', '#10b981', '#8b5cf6', '#ef4444', '#6366f1'];
+              const color = baseColors[idx % baseColors.length];
+              return (
+                <button
+                  key={st.name}
+                  type="button"
+                  onClick={() => {
+                    setSelectedStatusFilter(prev => prev === st.name ? null : st.name);
+                    subscribeTasks();
+                  }}
+                  className={cn(
+                    "px-2.5 py-1 rounded-lg text-xs font-bold transition-all flex items-center gap-1.5 cursor-pointer shadow-2xs",
+                    isSelected
+                      ? "text-white shadow-xs"
+                      : "bg-neutral-50 hover:bg-neutral-100 text-neutral-700 dark:bg-neutral-850 dark:hover:bg-neutral-800 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700"
+                  )}
+                  style={isSelected ? { backgroundColor: color } : {}}
+                >
+                  <span className="w-2 h-2 rounded-full" style={{ backgroundColor: isSelected ? '#ffffff' : color }} />
+                  <span>{st.name}</span>
+                  <span className={cn("text-[10px] px-1 rounded font-bold", isSelected ? "bg-black/20 text-white" : "bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300")}>
+                    {st.value}
+                  </span>
+                </button>
+              );
+            })}
           </div>
         </div>
 
-        {/* Recent Tasks */}
-        <div className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
-          <div className="flex items-center justify-between mb-6">
-            <h3 className="text-lg font-bold dark:text-white">최근 업무</h3>
-            <button 
-              onClick={onViewAllTasks}
-              className="text-sm text-blue-600 dark:text-blue-400 font-medium hover:underline"
-            >
-              전체보기
-            </button>
+        {/* Recent Tasks / Filtered Tasks List */}
+        <div className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex flex-col">
+          <div className="flex items-center justify-between mb-4 pb-2 border-b border-neutral-100 dark:border-neutral-800">
+            <div className="flex items-center gap-2 min-w-0">
+              <h3 className="text-lg font-bold dark:text-white truncate">
+                {selectedStatusFilter ? `${selectedStatusFilter}` : '최근 업무'}
+              </h3>
+              {selectedStatusFilter && (
+                <span className="px-2 py-0.5 bg-blue-100 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 rounded-full text-xs font-bold shrink-0">
+                  {displayedRecentTasks.length}건
+                </span>
+              )}
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {selectedStatusFilter ? (
+                <button 
+                  type="button"
+                  onClick={() => setSelectedStatusFilter(null)}
+                  className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  전체보기
+                </button>
+              ) : (
+                <button 
+                  type="button"
+                  onClick={onViewAllTasks}
+                  className="text-sm text-blue-600 dark:text-blue-400 font-medium hover:underline cursor-pointer"
+                >
+                  전체보기
+                </button>
+              )}
+            </div>
           </div>
-          <div className="space-y-4">
-            {recentTasks.map((task, idx) => (
+          <div className="space-y-3 overflow-y-auto max-h-[310px] pr-1">
+            {displayedRecentTasks.map((task, idx) => (
               <div 
                 key={task.id ? `rec-${task.id}-${idx}` : `rec-${idx}`} 
                 onClick={() => onTaskClick(task.id)}
-                className="flex items-start gap-4 p-3 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-xl transition-colors cursor-pointer"
+                className="flex items-start gap-3 p-3 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-xl transition-colors cursor-pointer border border-transparent hover:border-neutral-200 dark:hover:border-neutral-700 shadow-2xs"
               >
                 <div className={cn(
-                  "mt-1 w-2 h-2 rounded-full shrink-0",
+                  "mt-1 w-2.5 h-2.5 rounded-full shrink-0",
                   isTaskCompleted(task.status, taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES) ? "bg-emerald-500" : "bg-blue-500"
                 )} />
                 <div className="flex-1 min-w-0">
                   <p className="text-sm font-bold truncate dark:text-white">{task.type}</p>
                   <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{getTaskCustomerDisplayName(task, customers)}</p>
                 </div>
-                <div className="text-right">
-                  <p className="text-xs font-medium text-neutral-400 dark:text-neutral-500">{formatDate(task.contractDate)}</p>
+                <div className="text-right shrink-0">
+                  <p className="text-xs font-medium text-neutral-400 dark:text-neutral-500">{formatDate(task.contractDate || task.createdAt)}</p>
                   <p className={cn(
                     "text-[10px] font-bold px-2 py-0.5 rounded-full inline-block mt-1",
                     isTaskCompleted(task.status, taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES)
@@ -1855,10 +2026,12 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                 </div>
               </div>
             ))}
-            {recentTasks.length === 0 && (
+            {displayedRecentTasks.length === 0 && (
               <div className="text-center py-8 text-neutral-400">
                 <Clock size={32} className="mx-auto mb-2 opacity-20" />
-                <p className="text-sm">최근 업무가 없습니다.</p>
+                <p className="text-sm">
+                  {selectedStatusFilter ? `'${selectedStatusFilter}' 상태의 업무가 없습니다.` : '최근 업무가 없습니다.'}
+                </p>
               </div>
             )}
           </div>

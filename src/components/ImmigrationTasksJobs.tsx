@@ -30,7 +30,15 @@ import {
   Users,
   UserPlus,
   UserCheck,
-  Phone
+  Phone,
+  Upload,
+  FileText,
+  FileCheck,
+  Paperclip,
+  Eye,
+  File,
+  PlusCircle,
+  Sparkles
 } from 'lucide-react';
 import DaumPostcodeEmbed from 'react-daum-postcode';
 import * as XLSX from 'xlsx';
@@ -42,7 +50,8 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { Work24Job, SNSPost } from '../types';
 import { getInitialFallbackJobs, parseRawJobItem } from '../utils/jobDataHelper';
 import { useData } from '../contexts/DataContext';
-import { ensureCustomerFolder } from '../services/googleApiService';
+import { ensureCompanyFolder, uploadFileToDrive, trashDriveFile, getDriveFileStreamUrl } from '../services/googleApiService';
+import DocumentViewerModal from './DocumentViewerModal';
 import ForeignJobSeekerDetailModal from './ForeignJobSeekerDetailModal';
 
 export interface UnifiedJobCard {
@@ -81,9 +90,28 @@ export interface UnifiedJobCard {
   status?: '등록' | '진행' | '보류' | '마감';
   statusUpdatedAt?: string;
   driveFolderId?: string;
+  driveFolderName?: string;
   driveFolderWebViewLink?: string;
+  domesticWorkerCount?: number | string;
+  foreignWorkers?: { id: string; visa: string; count: number | string }[];
   createdAt?: string;
   updatedAt?: string;
+}
+
+export interface CompanyFile {
+  id: string;
+  jobId: string;
+  companyName: string;
+  fileName: string;
+  originalName: string;
+  size: number;
+  mimeType: string;
+  driveFileId: string;
+  driveFolderId?: string;
+  driveFolderWebViewLink?: string;
+  webViewLink?: string;
+  createdAt: string;
+  createdByName?: string;
 }
 
 const DEFAULT_JOB_CATEGORIES = [
@@ -142,6 +170,229 @@ export const getDirectJobStatusBadgeStyle = (status: string) => {
     default:
       return 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800';
   }
+};
+
+export const normalizeVisaKey = (str: string) => (str || '').toLowerCase().replace(/[^a-z0-9가-힣]/g, '');
+
+interface RowVisaSearchInputProps {
+  value: string;
+  onChange: (val: string) => void;
+  registeredVisas: { code: string; name: string; description?: string }[];
+  placeholder?: string;
+}
+
+const RowVisaSearchInput: React.FC<RowVisaSearchInputProps> = ({
+  value,
+  onChange,
+  registeredVisas,
+  placeholder = "비자 선택/검색 (예: E-7, F-2)"
+}) => {
+  const [isOpen, setIsOpen] = useState(false);
+  const [query, setQuery] = useState(value || '');
+  const containerRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    setQuery(value || '');
+  }, [value]);
+
+  useEffect(() => {
+    const handleClickOutside = (e: MouseEvent) => {
+      if (containerRef.current && !containerRef.current.contains(e.target as Node)) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  const filteredVisas = useMemo(() => {
+    const rawQ = query.trim().toLowerCase();
+    const normQ = normalizeVisaKey(rawQ);
+    if (!rawQ && !normQ) return registeredVisas;
+
+    const filtered = registeredVisas.filter(v => {
+      const normCode = normalizeVisaKey(v.code);
+      const normName = normalizeVisaKey(v.name);
+      const normDesc = normalizeVisaKey(v.description || '');
+      return (
+        normCode.includes(normQ) ||
+        normName.includes(normQ) ||
+        normDesc.includes(normQ) ||
+        v.code.toLowerCase().includes(rawQ) ||
+        (v.name && v.name.toLowerCase().includes(rawQ))
+      );
+    });
+
+    return [...filtered].sort((a, b) => {
+      const aNormCode = normalizeVisaKey(a.code);
+      const bNormCode = normalizeVisaKey(b.code);
+      const aNormName = normalizeVisaKey(a.name);
+      const bNormName = normalizeVisaKey(b.name);
+
+      const getScore = (normCode: string, normName: string) => {
+        if (normCode === normQ) return 0;
+        if (normCode.startsWith(normQ)) return 1;
+        if (normCode.includes(normQ)) return 2;
+        if (normName.startsWith(normQ)) return 3;
+        if (normName.includes(normQ)) return 4;
+        return 5;
+      };
+
+      const scoreA = getScore(aNormCode, aNormName);
+      const scoreB = getScore(bNormCode, bNormName);
+      if (scoreA !== scoreB) return scoreA - scoreB;
+      return a.code.localeCompare(b.code);
+    });
+  }, [registeredVisas, query]);
+
+  const handleSelect = (code: string) => {
+    onChange(code);
+    setQuery(code);
+    setIsOpen(false);
+  };
+
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      if (filteredVisas.length > 0) {
+        handleSelect(filteredVisas[0].code);
+      } else if (query.trim()) {
+        handleSelect(query.trim().toUpperCase());
+      }
+    }
+  };
+
+  // Find if matching registered visa exists
+  const matchedRegistered = registeredVisas.find(v => normalizeVisaKey(v.code) === normalizeVisaKey(value));
+
+  return (
+    <div ref={containerRef} className="relative w-full">
+      <div className="relative flex items-center">
+        <input
+          type="text"
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            onChange(e.target.value);
+            setIsOpen(true);
+          }}
+          onFocus={() => setIsOpen(true)}
+          onKeyDown={handleKeyDown}
+          placeholder={placeholder}
+          className="w-full px-2.5 py-1.5 pr-7 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs font-semibold text-neutral-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+        />
+        <button
+          type="button"
+          onClick={() => setIsOpen(prev => !prev)}
+          className="absolute right-1.5 p-1 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 cursor-pointer"
+          title="비자 목록"
+        >
+          <ChevronDown size={14} />
+        </button>
+      </div>
+
+      {/* Matching visa tag / description if selected */}
+      {value && matchedRegistered && (
+        <div className="flex items-center gap-1 mt-1">
+          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 bg-blue-50 dark:bg-blue-900/40 text-blue-700 dark:text-blue-300 text-[10px] font-bold rounded border border-blue-200 dark:border-blue-800">
+            <span>{matchedRegistered.code}</span>
+            {matchedRegistered.name && (
+              <span className="text-neutral-500 dark:text-neutral-400 font-normal">({matchedRegistered.name})</span>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                onChange('');
+                setQuery('');
+              }}
+              className="text-blue-500 hover:text-blue-800 p-0.2 rounded-full cursor-pointer ml-0.5"
+              title="비자 선택 초기화"
+            >
+              <X size={10} />
+            </button>
+          </span>
+        </div>
+      )}
+
+      {/* Dropdown */}
+      <AnimatePresence>
+        {isOpen && (
+          <motion.div
+            initial={{ opacity: 0, y: 4 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: 4 }}
+            transition={{ duration: 0.12 }}
+            className="absolute left-0 right-0 top-full mt-1 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-xl z-50 overflow-hidden flex flex-col min-w-[200px]"
+          >
+            <div className="p-1.5 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between text-[11px] font-bold text-neutral-500 bg-neutral-50/50 dark:bg-neutral-800/50">
+              <span>선택 가능 비자 ({filteredVisas.length}개)</span>
+              <button
+                type="button"
+                onClick={() => setIsOpen(false)}
+                className="text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 text-[10px] cursor-pointer"
+              >
+                닫기
+              </button>
+            </div>
+            <div className="max-h-40 overflow-y-auto p-1 divide-y divide-neutral-100 dark:divide-neutral-800/40">
+              {filteredVisas.length === 0 ? (
+                <div className="py-3 text-center text-xs text-neutral-400">
+                  {query ? (
+                    <div>
+                      <span>일치하는 비자가 없습니다.</span>
+                      <button
+                        type="button"
+                        onClick={() => handleSelect(query.trim().toUpperCase())}
+                        className="block mx-auto mt-1 text-blue-600 dark:text-blue-400 font-bold hover:underline cursor-pointer"
+                      >
+                        "{query.trim().toUpperCase()}" 직접 입력 사용
+                      </button>
+                    </div>
+                  ) : '등록된 비자가 없습니다.'}
+                </div>
+              ) : (
+                filteredVisas.map((v, idx) => {
+                  const isTopMatch = idx === 0 && Boolean(query.trim());
+                  const isSelected = normalizeVisaKey(v.code) === normalizeVisaKey(value);
+                  return (
+                    <button
+                      key={v.code}
+                      type="button"
+                      onClick={() => handleSelect(v.code)}
+                      className={cn(
+                        "w-full px-2.5 py-1.5 text-left transition-colors flex items-center justify-between group cursor-pointer text-xs",
+                        isSelected
+                          ? "bg-blue-50 dark:bg-blue-900/40 font-bold text-blue-600 dark:text-blue-400"
+                          : isTopMatch
+                          ? "bg-neutral-100 dark:bg-neutral-800"
+                          : "hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
+                      )}
+                    >
+                      <div className="truncate mr-1.5 flex items-center gap-1.5">
+                        <span className="font-bold text-blue-600 dark:text-blue-400">
+                          {v.code}
+                        </span>
+                        {v.name && (
+                          <span className="text-[11px] text-neutral-600 dark:text-neutral-300 truncate">
+                            {v.name}
+                          </span>
+                        )}
+                      </div>
+                      {isTopMatch && (
+                        <span className="text-[9px] font-mono font-bold px-1 bg-blue-100 dark:bg-blue-800 text-blue-700 dark:text-blue-200 rounded shrink-0">
+                          Enter ↵
+                        </span>
+                      )}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+    </div>
+  );
 };
 
 export default function ImmigrationTasksJobs() {
@@ -213,6 +464,7 @@ export default function ImmigrationTasksJobs() {
   const [isSubmittingDirect, setIsSubmittingDirect] = useState(false);
 
   // Initial form values
+  // Initial form values
   const initialJobForm = {
     company: '',
     title: '',
@@ -235,7 +487,9 @@ export default function ImmigrationTasksJobs() {
     dormitoryNote: '',
     status: '등록' as '등록' | '진행' | '보류' | '마감',
     link: '',
-    description: ''
+    description: '',
+    domesticWorkerCount: '',
+    foreignWorkers: [] as { id: string; visa: string; count: string }[]
   };
   const [newJobForm, setNewJobForm] = useState(initialJobForm);
   const [contactLabelInput, setContactLabelInput] = useState('채용담당자');
@@ -243,6 +497,257 @@ export default function ImmigrationTasksJobs() {
   const [selectedJobDetail, setSelectedJobDetail] = useState<UnifiedJobCard | null>(null);
   const [isDetailMaximized, setIsDetailMaximized] = useState(false);
   const [isOpeningDriveFolder, setIsOpeningDriveFolder] = useState(false);
+
+  // Company Files & Staging
+  const [companyFiles, setCompanyFiles] = useState<CompanyFile[]>([]);
+  const [isLoadingCompanyFiles, setIsLoadingCompanyFiles] = useState(false);
+  const [stagingUploadFile, setStagingUploadFile] = useState<{
+    file: File;
+    fileNameWithoutExt: string;
+    ext: string;
+  } | null>(null);
+  const [isUploadingCompanyFile, setIsUploadingCompanyFile] = useState(false);
+  const [stagedNewCompanyFiles, setStagedNewCompanyFiles] = useState<{
+    id: string;
+    file: File;
+    fileName: string;
+    size: number;
+    ext: string;
+  }[]>([]);
+  const [editingFileItem, setEditingFileItem] = useState<{ id: string; currentName: string; ext: string } | null>(null);
+  const [isSavingFileName, setIsSavingFileName] = useState(false);
+  const [viewingDocFiles, setViewingDocFiles] = useState<any[] | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  // Helper to fetch company files
+  const fetchCompanyFilesForJob = useCallback(async (jobId: string, companyName?: string) => {
+    if (!jobId && !companyName) {
+      setCompanyFiles([]);
+      return;
+    }
+    setIsLoadingCompanyFiles(true);
+    try {
+      const fsId = jobId.replace('direct_', '');
+      const filesRef = collection(db, 'company_files');
+      const q1 = query(filesRef, where('jobId', '==', fsId));
+      const snap1 = await getDocs(q1);
+      const list: CompanyFile[] = [];
+      const seenIds = new Set<string>();
+
+      snap1.forEach(docSnap => {
+        seenIds.add(docSnap.id);
+        list.push({ id: docSnap.id, ...docSnap.data() } as CompanyFile);
+      });
+
+      if (companyName && companyName.trim()) {
+        const q2 = query(filesRef, where('companyName', '==', companyName.trim()));
+        const snap2 = await getDocs(q2);
+        snap2.forEach(docSnap => {
+          if (!seenIds.has(docSnap.id)) {
+            seenIds.add(docSnap.id);
+            list.push({ id: docSnap.id, ...docSnap.data() } as CompanyFile);
+          }
+        });
+      }
+
+      list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      setCompanyFiles(list);
+    } catch (err) {
+      console.warn('Error fetching company files:', err);
+    } finally {
+      setIsLoadingCompanyFiles(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    if (selectedJobDetail && selectedJobDetail.type === 'direct') {
+      fetchCompanyFilesForJob(selectedJobDetail.id, selectedJobDetail.company);
+    } else {
+      setCompanyFiles([]);
+    }
+  }, [selectedJobDetail, fetchCompanyFilesForJob]);
+
+  useEffect(() => {
+    if (editingJobId) {
+      fetchCompanyFilesForJob(editingJobId, newJobForm.company);
+    }
+  }, [editingJobId, newJobForm.company, fetchCompanyFilesForJob]);
+
+  // Foreign Worker Rows
+  const handleAddForeignWorkerRow = () => {
+    const newRow = {
+      id: Date.now().toString() + Math.random().toString().slice(2, 6),
+      visa: '',
+      count: ''
+    };
+    setNewJobForm(prev => ({
+      ...prev,
+      foreignWorkers: [...prev.foreignWorkers, newRow]
+    }));
+  };
+
+  const handleUpdateForeignWorkerRow = (id: string, field: 'visa' | 'count', value: string) => {
+    setNewJobForm(prev => ({
+      ...prev,
+      foreignWorkers: prev.foreignWorkers.map(row => row.id === id ? { ...row, [field]: value } : row)
+    }));
+  };
+
+  const handleRemoveForeignWorkerRow = (id: string) => {
+    setNewJobForm(prev => ({
+      ...prev,
+      foreignWorkers: prev.foreignWorkers.filter(row => row.id !== id)
+    }));
+  };
+
+  // Company File Actions
+  const handleSelectCompanyFileToStage = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+
+    const originalName = file.name;
+    const lastDot = originalName.lastIndexOf('.');
+    const ext = lastDot !== -1 ? originalName.substring(lastDot) : '';
+    const baseName = lastDot !== -1 ? originalName.substring(0, lastDot) : originalName;
+
+    setStagingUploadFile({
+      file,
+      fileNameWithoutExt: baseName,
+      ext
+    });
+    e.target.value = '';
+  };
+
+  const handleConfirmUploadStagedFile = async (targetJob?: UnifiedJobCard | null) => {
+    if (!stagingUploadFile) return;
+    const { file, fileNameWithoutExt, ext } = stagingUploadFile;
+    const finalFileName = `${fileNameWithoutExt.trim()}${ext}`;
+
+    const isNew = !editingJobId && !targetJob && !selectedJobDetail;
+
+    if (isNew) {
+      setStagedNewCompanyFiles(prev => [
+        ...prev,
+        {
+          id: Date.now().toString(),
+          file,
+          fileName: finalFileName,
+          size: file.size,
+          ext
+        }
+      ]);
+      setStagingUploadFile(null);
+      return;
+    }
+
+    const activeJob = targetJob || selectedJobDetail || (editingJobId ? { id: editingJobId, company: newJobForm.company, businessNumber: newJobForm.businessNumber } : null);
+    if (!activeJob) return;
+
+    setIsUploadingCompanyFile(true);
+    try {
+      const fsId = (activeJob.id || '').replace('direct_', '');
+      const compName = activeJob.company || newJobForm.company || '구인회사';
+
+      const folderRes = await ensureCompanyFolder(fsId, compName, {
+        businessNumber: activeJob.businessNumber || newJobForm.businessNumber
+      });
+
+      const folderId = folderRes.driveFolderId || folderRes.folderId;
+      if (!folderId) {
+        throw new Error('구글 드라이브 구인회사 폴더를 생성할 수 없습니다.');
+      }
+
+      const uploadRes = await uploadFileToDrive(file, folderId, finalFileName);
+      const user = auth.currentUser;
+      const fileDoc = {
+        jobId: fsId,
+        companyName: compName,
+        fileName: finalFileName,
+        originalName: file.name,
+        size: file.size,
+        mimeType: file.type || 'application/octet-stream',
+        driveFileId: uploadRes.id,
+        driveFolderId: folderId,
+        driveFolderWebViewLink: folderRes.driveFolderWebViewLink || `https://drive.google.com/drive/folders/${folderId}`,
+        webViewLink: uploadRes.webViewLink || '',
+        createdAt: new Date().toISOString(),
+        createdById: user?.uid || '',
+        createdByName: user?.displayName || '관리자'
+      };
+
+      const docRef = await addDoc(collection(db, 'company_files'), fileDoc);
+      setCompanyFiles(prev => [{ id: docRef.id, ...fileDoc }, ...prev]);
+      setStagingUploadFile(null);
+      alert(`'${finalFileName}' 파일이 구글 드라이브 구인회사DB에 성공적으로 저장되었습니다.`);
+    } catch (err: any) {
+      console.error('Company file upload failed:', err);
+      alert(err.message || '파일 업로드 중 오류가 발생했습니다.');
+    } finally {
+      setIsUploadingCompanyFile(false);
+    }
+  };
+
+  const handleDeleteCompanyFile = async (fileId: string, driveFileId?: string) => {
+    if (!window.confirm("이 첨부파일을 삭제하시겠습니까?")) return;
+    try {
+      await deleteDoc(doc(db, 'company_files', fileId));
+      if (driveFileId) {
+        await trashDriveFile(driveFileId).catch(() => {});
+      }
+      setCompanyFiles(prev => prev.filter(f => f.id !== fileId));
+    } catch (err) {
+      console.error('Delete company file error:', err);
+      alert("파일 삭제 중 오류가 발생했습니다.");
+    }
+  };
+
+  const handleStartRenameCompanyFile = (file: CompanyFile) => {
+    const origName = file.fileName || file.originalName || '';
+    const lastDot = origName.lastIndexOf('.');
+    const ext = lastDot !== -1 ? origName.substring(lastDot) : '';
+    const baseName = lastDot !== -1 ? origName.substring(0, lastDot) : origName;
+
+    setEditingFileItem({
+      id: file.id,
+      currentName: baseName,
+      ext
+    });
+  };
+
+  const handleSaveRenamedCompanyFile = async () => {
+    if (!editingFileItem || !editingFileItem.currentName.trim()) return;
+    setIsSavingFileName(true);
+    try {
+      const finalName = `${editingFileItem.currentName.trim()}${editingFileItem.ext}`;
+      await setDoc(doc(db, 'company_files', editingFileItem.id), {
+        fileName: finalName,
+        updatedAt: new Date().toISOString()
+      }, { merge: true });
+
+      setCompanyFiles(prev => prev.map(f => f.id === editingFileItem.id ? { ...f, fileName: finalName } : f));
+      setEditingFileItem(null);
+      alert("파일명이 수정되었습니다.");
+    } catch (err) {
+      console.error('Rename company file error:', err);
+      alert("파일명 수정 중 오류가 발생했습니다.");
+    } finally {
+      setIsSavingFileName(false);
+    }
+  };
+
+  const handleDownloadCompanyFile = (file: CompanyFile) => {
+    if (file.driveFileId) {
+      const streamUrl = getDriveFileStreamUrl(file.driveFileId, true);
+      const a = document.createElement('a');
+      a.href = streamUrl;
+      a.download = file.fileName || file.originalName || 'download';
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+    } else if (file.webViewLink) {
+      window.open(file.webViewLink, '_blank');
+    }
+  };
 
   const handleOpenCompanyDriveFolder = async (job: UnifiedJobCard) => {
     try {
@@ -257,21 +762,20 @@ export default function ImmigrationTasksJobs() {
       }
 
       const fsId = job.id.replace('direct_', '');
-      const res = await ensureCustomerFolder(fsId, {
-        name: job.company || '구인회사',
-        company: job.company,
+      const res = await ensureCompanyFolder(fsId, job.company || '구인회사', {
         businessNumber: job.businessNumber
-      } as any);
+      });
 
-      const folderId = (res as any)?.folderId || (res as any)?.driveFolderId;
-      const webViewLink = (res as any)?.webViewLink || (res as any)?.driveFolderWebViewLink || (folderId ? `https://drive.google.com/drive/folders/${folderId}` : null);
+      const folderId = res?.driveFolderId || res?.folderId;
+      const webViewLink = res?.driveFolderWebViewLink || (folderId ? `https://drive.google.com/drive/folders/${folderId}` : null);
 
       if (folderId || webViewLink) {
         const linkToOpen = webViewLink || `https://drive.google.com/drive/folders/${folderId}`;
         if (job.type === 'direct') {
           await setDoc(doc(db, 'jobs', fsId), {
             driveFolderId: folderId || '',
-            driveFolderWebViewLink: webViewLink || ''
+            driveFolderWebViewLink: webViewLink || '',
+            driveFolderName: res?.driveFolderName || job.company
           }, { merge: true });
           setSelectedJobDetail(prev => prev ? { ...prev, driveFolderId: folderId, driveFolderWebViewLink: webViewLink } : prev);
           setDirectJobs(prev => prev.map(j => j.id === job.id ? { ...j, driveFolderId: folderId, driveFolderWebViewLink: webViewLink } : j));
@@ -315,8 +819,16 @@ export default function ImmigrationTasksJobs() {
       dormitoryNote: job.dormitoryNote || '',
       status: (job.status as any) || '등록',
       link: job.link || job.url || '',
-      description: job.content || ''
+      description: job.content || '',
+      domesticWorkerCount: job.domesticWorkerCount !== undefined ? String(job.domesticWorkerCount) : '',
+      foreignWorkers: Array.isArray(job.foreignWorkers) ? job.foreignWorkers.map(fw => ({
+        id: fw.id || Date.now().toString() + Math.random().toString().slice(2, 6),
+        visa: fw.visa || '',
+        count: fw.count !== undefined ? String(fw.count) : ''
+      })) : []
     });
+    setStagedNewCompanyFiles([]);
+    setStagingUploadFile(null);
     setSelectedJobDetail(null);
     setIsDetailMaximized(false);
     setShowAddModal(true);
@@ -644,11 +1156,13 @@ export default function ImmigrationTasksJobs() {
             source: 'direct',
             tags: data.tags || ['직접등록', '구인회사'],
             content: data.description || data.content || '',
-            author: data.createdByName || '',
             status: (data.status as any) || '등록',
             statusUpdatedAt: data.statusUpdatedAt || data.updatedAt || data.createdAt || '',
             driveFolderId: data.driveFolderId || '',
+            driveFolderName: data.driveFolderName || '',
             driveFolderWebViewLink: data.driveFolderWebViewLink || '',
+            domesticWorkerCount: data.domesticWorkerCount !== undefined ? data.domesticWorkerCount : '',
+            foreignWorkers: Array.isArray(data.foreignWorkers) ? data.foreignWorkers : [],
             createdAt: data.createdAt || '',
             updatedAt: data.updatedAt || ''
           });
@@ -960,6 +1474,12 @@ export default function ImmigrationTasksJobs() {
         dormitoryNote: newJobForm.dormitoryNote.trim(),
         link: newJobForm.link.trim(),
         description: newJobForm.description.trim(),
+        domesticWorkerCount: newJobForm.domesticWorkerCount ? Number(String(newJobForm.domesticWorkerCount).replace(/[^0-9]/g, '')) : 0,
+        foreignWorkers: (newJobForm.foreignWorkers || []).map(fw => ({
+          id: fw.id || Date.now().toString() + Math.random().toString().slice(2, 6),
+          visa: (fw.visa || '').trim(),
+          count: fw.count ? Number(String(fw.count).replace(/[^0-9]/g, '')) : 0
+        })).filter(fw => fw.visa || fw.count > 0),
         source: 'direct',
         status: newJobForm.status || '등록',
         tags: ['직접등록', newJobForm.occupation || '구인회사'],
@@ -968,9 +1488,10 @@ export default function ImmigrationTasksJobs() {
         createdByName: user?.displayName || '관리자'
       };
 
+      let savedFsId = '';
       if (editingJobId) {
-        const fsId = editingJobId.replace('direct_', '');
-        await setDoc(doc(db, 'jobs', fsId), {
+        savedFsId = editingJobId.replace('direct_', '');
+        await setDoc(doc(db, 'jobs', savedFsId), {
           ...docData,
           updatedAt: new Date().toISOString(),
           updatedById: user?.uid || '',
@@ -978,13 +1499,61 @@ export default function ImmigrationTasksJobs() {
         }, { merge: true });
         alert("구인회사 정보가 성공적으로 수정되었습니다.");
       } else {
-        await addDoc(collection(db, 'jobs'), docData);
+        const addedRef = await addDoc(collection(db, 'jobs'), docData);
+        savedFsId = addedRef.id;
         alert("구인회사가 성공적으로 등록되었습니다.");
+      }
+
+      // Auto ensure Google Drive folder: NAMU_Uploads/구인회사DB/{companyName}
+      if (savedFsId) {
+        try {
+          const compFolder = await ensureCompanyFolder(savedFsId, newJobForm.company.trim(), {
+            businessNumber: newJobForm.businessNumber.trim()
+          });
+
+          if (compFolder?.driveFolderId) {
+            await setDoc(doc(db, 'jobs', savedFsId), {
+              driveFolderId: compFolder.driveFolderId,
+              driveFolderWebViewLink: compFolder.driveFolderWebViewLink,
+              driveFolderName: compFolder.driveFolderName
+            }, { merge: true });
+
+            // Upload any staged files for this company
+            if (stagedNewCompanyFiles.length > 0) {
+              for (const sf of stagedNewCompanyFiles) {
+                try {
+                  const up = await uploadFileToDrive(sf.file, compFolder.driveFolderId, sf.fileName);
+                  await addDoc(collection(db, 'company_files'), {
+                    jobId: savedFsId,
+                    companyName: newJobForm.company.trim(),
+                    fileName: sf.fileName,
+                    originalName: sf.file.name,
+                    size: sf.size,
+                    mimeType: sf.file.type || 'application/octet-stream',
+                    driveFileId: up.id,
+                    driveFolderId: compFolder.driveFolderId,
+                    driveFolderWebViewLink: compFolder.driveFolderWebViewLink,
+                    webViewLink: up.webViewLink || '',
+                    createdAt: new Date().toISOString(),
+                    createdById: user?.uid || '',
+                    createdByName: user?.displayName || '관리자'
+                  });
+                } catch (fileErr) {
+                  console.warn('Failed uploading staged file:', sf.fileName, fileErr);
+                }
+              }
+            }
+          }
+        } catch (driveErr) {
+          console.warn('Auto ensure company drive folder error:', driveErr);
+        }
       }
 
       setShowAddModal(false);
       setEditingJobId(null);
       setNewJobForm(initialJobForm);
+      setStagedNewCompanyFiles([]);
+      setStagingUploadFile(null);
       setContactPhoneInput('');
       setContactLabelInput('채용담당자');
       await fetchDirectJobs();
@@ -2382,6 +2951,143 @@ export default function ImmigrationTasksJobs() {
                   </div>
                 </div>
 
+                {/* 5. 근로자 현황 (내국인, 외국인 비자별) */}
+                <div className="p-4 bg-gradient-to-br from-neutral-50/90 to-blue-50/40 dark:from-neutral-800/60 dark:to-blue-950/20 rounded-2xl border border-neutral-200 dark:border-neutral-700/80 space-y-3.5">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="p-1.5 bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 rounded-lg">
+                        <Users size={16} />
+                      </div>
+                      <div>
+                        <h4 className="text-xs font-bold text-neutral-900 dark:text-white flex items-center gap-1.5">
+                          <span>근로자 현황</span>
+                        </h4>
+                        <p className="text-[11px] text-neutral-400">
+                          내국인 및 비자별 외국인 근로자 인원을 관리합니다.
+                        </p>
+                      </div>
+                    </div>
+
+                    {/* 총 근로자 합계 요약 */}
+                    {(() => {
+                      const domestic = Number(String(newJobForm.domesticWorkerCount || 0).replace(/[^0-9]/g, '')) || 0;
+                      const foreign = (newJobForm.foreignWorkers || []).reduce((acc, fw) => acc + (Number(String(fw.count || 0).replace(/[^0-9]/g, '')) || 0), 0);
+                      const total = domestic + foreign;
+                      return (
+                        <div className="px-3 py-1 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs font-bold text-neutral-700 dark:text-neutral-300 shadow-2xs flex items-center gap-1.5">
+                          <span className="text-neutral-400 font-normal">총 인원:</span>
+                          <span className="text-blue-600 dark:text-blue-400 font-black">{total}명</span>
+                          <span className="text-[10px] text-neutral-400 font-normal">
+                            (내국인 {domestic} / 외국인 {foreign})
+                          </span>
+                        </div>
+                      );
+                    })()}
+                  </div>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    {/* 내국인 근로자 (숫자만 입력 + "명" 고정) */}
+                    <div>
+                      <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                        내국인 근로자
+                      </label>
+                      <div className="relative flex items-center">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          value={newJobForm.domesticWorkerCount}
+                          onChange={(e) => setNewJobForm({ ...newJobForm, domesticWorkerCount: e.target.value.replace(/[^0-9]/g, '') })}
+                          placeholder="0"
+                          className="w-full px-3.5 py-2.5 pr-10 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm font-semibold dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
+                        />
+                        <span className="absolute right-3.5 text-xs font-bold text-neutral-400 select-none pointer-events-none">
+                          명
+                        </span>
+                      </div>
+                    </div>
+
+                    {/* 외국인 근로자 총합 표시 */}
+                    <div>
+                      <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
+                        외국인 근로자 총계
+                      </label>
+                      <div className="h-[42px] px-3.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl flex items-center justify-between text-sm font-bold text-neutral-700 dark:text-neutral-300 shadow-2xs">
+                        <span className="text-xs text-neutral-400 font-medium">비자별 합계</span>
+                        <span className="text-emerald-600 dark:text-emerald-400 font-bold">
+                          {(newJobForm.foreignWorkers || []).reduce((acc, fw) => acc + (Number(String(fw.count || 0).replace(/[^0-9]/g, '')) || 0), 0)}명
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* 외국인 근로자 비자별 항목들 */}
+                  <div className="space-y-2 pt-2 border-t border-neutral-200/80 dark:border-neutral-700/80">
+                    <div className="flex items-center justify-between">
+                      <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
+                        <span>외국인 근로자 (비자별)</span>
+                        {newJobForm.foreignWorkers.length > 0 && (
+                          <span className="text-[11px] text-neutral-400 font-normal">({newJobForm.foreignWorkers.length}개 비자)</span>
+                        )}
+                      </label>
+                      <button
+                        type="button"
+                        onClick={handleAddForeignWorkerRow}
+                        className="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer shadow-2xs"
+                      >
+                        <Plus size={13} />
+                        <span>외국인 비자 추가</span>
+                      </button>
+                    </div>
+
+                    {newJobForm.foreignWorkers.length === 0 ? (
+                      <div className="py-3 px-4 bg-white/70 dark:bg-neutral-900/70 border border-dashed border-neutral-200 dark:border-neutral-700 rounded-xl text-center text-xs text-neutral-400">
+                        등록된 외국인 근로자 정보가 없습니다. <button type="button" onClick={handleAddForeignWorkerRow} className="text-blue-600 dark:text-blue-400 font-bold hover:underline ml-1 cursor-pointer">+ 외국인 비자 추가</button> 버튼을 눌러 추가하세요.
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        {newJobForm.foreignWorkers.map((fw) => (
+                          <div key={fw.id} className="flex items-start gap-2 bg-white dark:bg-neutral-900 p-2 rounded-xl border border-neutral-200 dark:border-neutral-700 shadow-2xs">
+                            {/* Front: Short Visa Selection / Search linked to Admin Settings */}
+                            <div className="w-1/2 sm:w-2/5 min-w-0">
+                              <RowVisaSearchInput
+                                value={fw.visa}
+                                onChange={(val) => handleUpdateForeignWorkerRow(fw.id, 'visa', val)}
+                                registeredVisas={registeredVisas}
+                                placeholder="비자 검색/선택"
+                              />
+                            </div>
+
+                            {/* Back: Worker count input (numeric only + fixed "명") */}
+                            <div className="flex-1 relative flex items-center min-w-0 mt-0">
+                              <input
+                                type="text"
+                                inputMode="numeric"
+                                value={fw.count}
+                                onChange={(e) => handleUpdateForeignWorkerRow(fw.id, 'count', e.target.value.replace(/[^0-9]/g, ''))}
+                                placeholder="인원수"
+                                className="w-full h-[32px] px-2.5 pr-8 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs font-semibold text-neutral-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                              />
+                              <span className="absolute right-2.5 text-xs font-bold text-neutral-400 select-none pointer-events-none">
+                                명
+                              </span>
+                            </div>
+
+                            {/* Delete row button */}
+                            <button
+                              type="button"
+                              onClick={() => handleRemoveForeignWorkerRow(fw.id)}
+                              className="p-1.5 mt-0.5 text-neutral-400 hover:text-red-500 hover:bg-red-50 dark:hover:bg-red-950/40 rounded-lg transition-colors cursor-pointer shrink-0"
+                              title="항목 삭제"
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                </div>
+
                 {/* 5. 업종 | 직무 */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   {/* 업종 (직종) - admin 카테고리 수정 기능 포함 */}
@@ -2622,6 +3328,177 @@ export default function ImmigrationTasksJobs() {
                     placeholder="담당업무, 우대사항, 비자발급 지원여부 등 상세 내용을 자유롭게 입력하세요"
                     className="w-full px-3.5 py-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none resize-none"
                   />
+                </div>
+
+                {/* 11. 회사 첨부파일 (서류 업로드 및 파일명 수정/저장) */}
+                <div className="p-4 bg-neutral-50/80 dark:bg-neutral-800/50 rounded-2xl border border-neutral-200 dark:border-neutral-700/80 space-y-3">
+                  <div className="flex items-center justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2">
+                      <div className="p-1.5 bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 rounded-lg">
+                        <Folder size={16} />
+                      </div>
+                      <div>
+                        <h4 className="text-xs font-bold text-neutral-900 dark:text-white">
+                          회사 첨부파일 (구인회사DB 드라이브 연동)
+                        </h4>
+                        <p className="text-[11px] text-neutral-400">
+                          사업자등록증, 고용보험 가입자명부 등 서류를 첨부하고 저장 전 파일명을 지정할 수 있습니다.
+                        </p>
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                    >
+                      <Upload size={13} />
+                      <span>파일 첨부</span>
+                    </button>
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      className="hidden"
+                      onChange={handleSelectCompanyFileToStage}
+                    />
+                  </div>
+
+                  {/* Staging Area: 파일 선택 후 저장 전 파일명 수정 박스 */}
+                  {stagingUploadFile && (
+                    <div className="p-3 bg-blue-50/80 dark:bg-blue-900/30 border border-blue-200 dark:border-blue-800 rounded-xl space-y-2 animate-in fade-in duration-150">
+                      <div className="text-xs font-bold text-blue-700 dark:text-blue-300 flex items-center justify-between">
+                        <span className="flex items-center gap-1">
+                          <Pencil size={12} />
+                          <span>저장할 파일명 확인 및 수정</span>
+                        </span>
+                        <span className="text-[11px] text-neutral-500 dark:text-neutral-400 font-normal">
+                          원문: {stagingUploadFile.file.name}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <div className="flex-1 flex items-center bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-600 rounded-lg px-2.5 py-1.5 shadow-2xs">
+                          <input
+                            type="text"
+                            value={stagingUploadFile.fileNameWithoutExt}
+                            onChange={(e) => setStagingUploadFile({ ...stagingUploadFile, fileNameWithoutExt: e.target.value })}
+                            placeholder="파일명 입력"
+                            className="flex-1 text-xs font-bold text-neutral-900 dark:text-white bg-transparent focus:outline-none"
+                            autoFocus
+                          />
+                          <span className="text-xs font-mono font-bold text-neutral-400 select-none shrink-0 ml-1">
+                            {stagingUploadFile.ext}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleConfirmUploadStagedFile()}
+                          disabled={isUploadingCompanyFile || !stagingUploadFile.fileNameWithoutExt.trim()}
+                          className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-xs font-bold transition-all shadow-xs flex items-center gap-1 shrink-0 cursor-pointer disabled:opacity-50"
+                        >
+                          {isUploadingCompanyFile ? <Loader2 size={13} className="animate-spin" /> : <Check size={13} />}
+                          <span>{editingJobId ? '드라이브 저장' : '첨부 목록에 추가'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setStagingUploadFile(null)}
+                          className="p-1.5 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 rounded-lg cursor-pointer"
+                          title="취소"
+                        >
+                          <X size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 신규 등록 시 임시 첨부된 파일 목록 */}
+                  {!editingJobId && stagedNewCompanyFiles.length > 0 && (
+                    <div className="space-y-1.5">
+                      <span className="text-[11px] font-bold text-neutral-500">등록 대기 파일 ({stagedNewCompanyFiles.length}건 - 회사 등록 시 함께 업로드됩니다)</span>
+                      <div className="space-y-1">
+                        {stagedNewCompanyFiles.map(sf => (
+                          <div key={sf.id} className="flex items-center justify-between p-2 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <FileText size={15} className="text-blue-500 shrink-0" />
+                              <span className="font-bold text-neutral-800 dark:text-neutral-200 truncate">{sf.fileName}</span>
+                              <span className="text-[10px] text-neutral-400 font-mono">({(sf.size / 1024).toFixed(1)} KB)</span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() => setStagedNewCompanyFiles(prev => prev.filter(f => f.id !== sf.id))}
+                              className="p-1 text-neutral-400 hover:text-red-500 rounded cursor-pointer"
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* 기존 등록된 회사 파일 목록 (수정 모드일 때) */}
+                  {editingJobId && (
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between">
+                        <span className="text-[11px] font-bold text-neutral-500">저장된 첨부파일 ({companyFiles.length}건)</span>
+                        {isLoadingCompanyFiles && <Loader2 size={12} className="animate-spin text-blue-500" />}
+                      </div>
+
+                      {companyFiles.length === 0 && !isLoadingCompanyFiles ? (
+                        <div className="py-3 text-center text-xs text-neutral-400 border border-dashed border-neutral-200 dark:border-neutral-700 rounded-xl">
+                          첨부된 서류가 없습니다. 위 [파일 첨부] 버튼을 눌러 서류를 등록하세요.
+                        </div>
+                      ) : (
+                        <div className="space-y-1.5">
+                          {companyFiles.map(file => (
+                            <div key={file.id} className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs shadow-2xs">
+                              <div className="flex items-center gap-2 min-w-0 flex-1 mr-2">
+                                <FileText size={16} className="text-blue-500 shrink-0" />
+                                <span
+                                  onClick={() => setViewingDocFiles([file])}
+                                  className="font-bold text-neutral-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 truncate cursor-pointer"
+                                  title="미리보기"
+                                >
+                                  {file.fileName || file.originalName}
+                                </span>
+                                {file.size ? (
+                                  <span className="text-[10px] text-neutral-400 font-mono shrink-0">
+                                    ({(file.size / 1024).toFixed(1)} KB)
+                                  </span>
+                                ) : null}
+                              </div>
+
+                              <div className="flex items-center gap-1 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleStartRenameCompanyFile(file)}
+                                  className="p-1 text-neutral-400 hover:text-blue-600 rounded cursor-pointer"
+                                  title="파일명 수정"
+                                >
+                                  <Pencil size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadCompanyFile(file)}
+                                  className="p-1 text-neutral-400 hover:text-green-600 rounded cursor-pointer"
+                                  title="다운로드"
+                                >
+                                  <Download size={13} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeleteCompanyFile(file.id, file.driveFileId)}
+                                  className="p-1 text-neutral-400 hover:text-red-500 rounded cursor-pointer"
+                                  title="삭제"
+                                >
+                                  <Trash2 size={13} />
+                                </button>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
                 </div>
 
                 {/* Footer Buttons */}
@@ -3086,6 +3963,136 @@ export default function ImmigrationTasksJobs() {
                       <ExternalLink size={13} />
                       채용 링크 바로가기
                     </a>
+                  </div>
+                )}
+
+                {/* Direct Job: Worker Status Box (근로자 현황) */}
+                {selectedJobDetail.type === 'direct' && (selectedJobDetail.domesticWorkerCount !== undefined || (selectedJobDetail.foreignWorkers && selectedJobDetail.foreignWorkers.length > 0)) && (() => {
+                  const domestic = Number(String(selectedJobDetail.domesticWorkerCount || 0).replace(/[^0-9]/g, '')) || 0;
+                  const foreignList = selectedJobDetail.foreignWorkers || [];
+                  const foreignTotal = foreignList.reduce((acc, fw) => acc + (Number(String(fw.count || 0).replace(/[^0-9]/g, '')) || 0), 0);
+                  const total = domestic + foreignTotal;
+
+                  return (
+                    <div className="p-4 bg-gradient-to-br from-neutral-50/90 to-blue-50/40 dark:from-neutral-800/60 dark:to-blue-950/20 rounded-2xl border border-neutral-200 dark:border-neutral-700/80 space-y-3">
+                      <div className="flex items-center justify-between flex-wrap gap-2">
+                        <div className="flex items-center gap-2">
+                          <div className="p-1.5 bg-blue-100 dark:bg-blue-900/40 text-blue-600 dark:text-blue-400 rounded-lg">
+                            <Users size={16} />
+                          </div>
+                          <div>
+                            <h4 className="text-xs font-bold text-neutral-900 dark:text-white">근로자 현황</h4>
+                            <p className="text-[11px] text-neutral-400">내국인 및 비자별 외국인 근로자 현황입니다.</p>
+                          </div>
+                        </div>
+
+                        <div className="px-3 py-1 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs font-bold text-neutral-700 dark:text-neutral-300 shadow-2xs flex items-center gap-1.5">
+                          <span className="text-neutral-400 font-normal">총 인원:</span>
+                          <span className="text-blue-600 dark:text-blue-400 font-black">{total}명</span>
+                          <span className="text-[10px] text-neutral-400 font-normal">
+                            (내국인 {domestic} / 외국인 {foreignTotal})
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="grid grid-cols-2 gap-2 text-xs">
+                        <div className="p-2.5 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-700 flex items-center justify-between">
+                          <span className="text-neutral-500 font-medium">내국인 근로자</span>
+                          <span className="font-bold text-neutral-900 dark:text-white">{domestic}명</span>
+                        </div>
+                        <div className="p-2.5 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-700 flex items-center justify-between">
+                          <span className="text-neutral-500 font-medium">외국인 근로자 합계</span>
+                          <span className="font-bold text-emerald-600 dark:text-emerald-400">{foreignTotal}명</span>
+                        </div>
+                      </div>
+
+                      {foreignList.length > 0 && (
+                        <div className="space-y-1.5 pt-1">
+                          <span className="text-[11px] font-bold text-neutral-500 block">비자별 외국인 인원</span>
+                          <div className="flex flex-wrap gap-2">
+                            {foreignList.map((fw, idx) => (
+                              <div key={fw.id || idx} className="px-2.5 py-1 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs flex items-center gap-1.5 shadow-2xs">
+                                <span className="font-bold text-blue-600 dark:text-blue-400">{fw.visa || '기타'}</span>
+                                <span className="text-neutral-300 dark:text-neutral-700">|</span>
+                                <span className="font-semibold text-neutral-800 dark:text-neutral-200">{fw.count}명</span>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* Direct Job: Company Files (회사 첨부파일) */}
+                {selectedJobDetail.type === 'direct' && (
+                  <div className="p-4 bg-neutral-50/80 dark:bg-neutral-800/50 rounded-2xl border border-neutral-200 dark:border-neutral-700/80 space-y-3">
+                    <div className="flex items-center justify-between flex-wrap gap-2">
+                      <div className="flex items-center gap-2">
+                        <div className="p-1.5 bg-amber-100 dark:bg-amber-900/30 text-amber-600 dark:text-amber-400 rounded-lg">
+                          <Folder size={16} />
+                        </div>
+                        <div>
+                          <h4 className="text-xs font-bold text-neutral-900 dark:text-white">
+                            회사 첨부파일 ({companyFiles.length}건)
+                          </h4>
+                          <p className="text-[11px] text-neutral-400">
+                            구인회사DB 폴더에 저장된 서류 목록입니다.
+                          </p>
+                        </div>
+                      </div>
+
+                      {selectedJobDetail.driveFolderWebViewLink && (
+                        <a
+                          href={selectedJobDetail.driveFolderWebViewLink}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="px-2.5 py-1 bg-white dark:bg-neutral-900 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-700 dark:text-neutral-300 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer shadow-2xs"
+                        >
+                          <Folder size={12} className="text-amber-500" />
+                          <span>드라이브 열기</span>
+                          <ExternalLink size={10} />
+                        </a>
+                      )}
+                    </div>
+
+                    {isLoadingCompanyFiles ? (
+                      <div className="py-4 flex items-center justify-center gap-2 text-xs text-neutral-400">
+                        <Loader2 size={14} className="animate-spin text-blue-500" />
+                        <span>파일 목록 불러오는 중...</span>
+                      </div>
+                    ) : companyFiles.length === 0 ? (
+                      <div className="py-3 px-4 bg-white/70 dark:bg-neutral-900/70 border border-dashed border-neutral-200 dark:border-neutral-700 rounded-xl text-center text-xs text-neutral-400">
+                        첨부된 회사 파일이 없습니다. [수정] 모달에서 파일을 첨부할 수 있습니다.
+                      </div>
+                    ) : (
+                      <div className="space-y-1.5">
+                        {companyFiles.map(file => (
+                          <div key={file.id} className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs shadow-2xs">
+                            <div className="flex items-center gap-2 min-w-0 flex-1 mr-2">
+                              <FileText size={16} className="text-blue-500 shrink-0" />
+                              <span
+                                onClick={() => setViewingDocFiles([file])}
+                                className="font-semibold text-neutral-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 truncate cursor-pointer"
+                                title="미리보기"
+                              >
+                                {file.fileName || file.originalName}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => handleDownloadCompanyFile(file)}
+                                className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-colors cursor-pointer"
+                                title="다운로드"
+                              >
+                                <Download size={13} />
+                              </button>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
                 )}
 
