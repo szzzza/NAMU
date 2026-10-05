@@ -11,6 +11,27 @@ interface TokenInfo {
   expiresAt?: number;
 }
 
+function getApiUrl(path: string): string {
+  const customBase = (
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_NAMU_API_BASE_URL) ||
+    (typeof import.meta !== 'undefined' && import.meta.env?.VITE_API_BASE_URL) ||
+    ''
+  ).trim().replace(/\/+$/, '');
+
+  if (customBase) {
+    return `${customBase}${path.startsWith('/') ? '' : '/'}${path}`;
+  }
+
+  if (typeof window !== 'undefined') {
+    const hostname = window.location.hostname || '';
+    if (hostname.includes('sign-') && hostname.includes('vercel.app')) {
+      return `https://mp-namu.vercel.app${path.startsWith('/') ? '' : '/'}${path}`;
+    }
+  }
+
+  return path;
+}
+
 export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token }) => {
   const [tokenInfo, setTokenInfo] = useState<TokenInfo | null>(null);
   const [loading, setLoading] = useState(true);
@@ -27,10 +48,17 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
 
   // 1. Fetch Token Info (Validates token existence, customer connection & status)
   const fetchTokenInfo = useCallback(async () => {
+    if (!token || token.trim().length < 8) {
+      setTokenInfo({ status: 'NOT_FOUND', customerName: '' });
+      setLoading(false);
+      return;
+    }
+
     setLoading(true);
     setErrorMsg('');
     try {
-      const res = await fetch(`/api/drive-action?action=GET_SIGNATURE_TOKEN&token=${encodeURIComponent(token)}`);
+      const url = getApiUrl(`/api/drive-action?action=GET_SIGNATURE_TOKEN&token=${encodeURIComponent(token)}`);
+      const res = await fetch(url);
       if (!res.ok) {
         if (res.status === 404 || res.status === 403 || res.status === 410) {
           setTokenInfo({ status: 'NOT_FOUND', customerName: '' });
@@ -245,7 +273,8 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
 
     setIsSubmitting(true);
     try {
-      const res = await fetch('/api/drive-action', {
+      const submitUrl = getApiUrl('/api/drive-action');
+      const res = await fetch(submitUrl, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

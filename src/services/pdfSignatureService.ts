@@ -7,14 +7,14 @@ import { getDriveFileStreamUrl } from "./googleApiService";
 
 /**
  * Extracts raw signature token from the current URL if visiting a signature route.
- * Checks path, query parameters, hash fragments, and full URL string.
+ * Checks /s/:token, /sign/:token, query parameters, hash fragments, and full URL string.
  */
 export function extractSignatureToken(): string | null {
   if (typeof window === "undefined") return null;
   try {
     const { pathname, search, hash, href } = window.location;
 
-    // 1. Check query parameters (?signToken=..., ?token=..., ?t=..., ?rawToken=...)
+    // 1. Check query parameters (?signToken=..., ?token=..., ?t=..., ?s=..., ?rawToken=...)
     if (search) {
       const params = new URLSearchParams(search);
       const token =
@@ -22,18 +22,19 @@ export function extractSignatureToken(): string | null {
         params.get("token") ||
         params.get("signatureToken") ||
         params.get("rawToken") ||
-        params.get("t");
+        params.get("t") ||
+        params.get("s");
       if (token && token.trim().length >= 8) {
         return decodeURIComponent(token.trim());
       }
     }
 
-    // 2. Check path segments (/sign/:token, /signature/:token)
+    // 2. Check path segments (/s/:token, /sign/:token, /signature/:token)
     if (pathname) {
       const parts = pathname.split("/").filter(Boolean);
       for (let i = 0; i < parts.length; i++) {
         const seg = parts[i].toLowerCase();
-        if ((seg === "sign" || seg === "signature") && parts[i + 1]) {
+        if ((seg === "s" || seg === "sign" || seg === "signature") && parts[i + 1]) {
           const raw = parts[i + 1].split("?")[0].split("#")[0];
           if (raw && raw.trim().length >= 8) {
             return decodeURIComponent(raw.trim());
@@ -42,7 +43,7 @@ export function extractSignatureToken(): string | null {
       }
     }
 
-    // 3. Check hash (#/sign/:token, #sign/:token, #/sign?token=...)
+    // 3. Check hash (#/s/:token, #/sign/:token, #s/:token, #/s?token=...)
     if (hash) {
       const cleanHash = hash.replace(/^#\/?/, "");
       if (cleanHash.includes("?")) {
@@ -53,7 +54,8 @@ export function extractSignatureToken(): string | null {
           hashParams.get("token") ||
           hashParams.get("signatureToken") ||
           hashParams.get("rawToken") ||
-          hashParams.get("t");
+          hashParams.get("t") ||
+          hashParams.get("s");
         if (token && token.trim().length >= 8) {
           return decodeURIComponent(token.trim());
         }
@@ -61,7 +63,7 @@ export function extractSignatureToken(): string | null {
       const hashParts = cleanHash.split("?")[0].split("/").filter(Boolean);
       for (let i = 0; i < hashParts.length; i++) {
         const seg = hashParts[i].toLowerCase();
-        if ((seg === "sign" || seg === "signature") && hashParts[i + 1]) {
+        if ((seg === "s" || seg === "sign" || seg === "signature") && hashParts[i + 1]) {
           const raw = hashParts[i + 1];
           if (raw && raw.trim().length >= 8) {
             return decodeURIComponent(raw.trim());
@@ -71,7 +73,7 @@ export function extractSignatureToken(): string | null {
     }
 
     // 4. Regex fallback on entire href
-    const match = href.match(/(?:sign|signature)[/=]([a-zA-Z0-9_-]{16,})/i);
+    const match = href.match(/(?:sign|signature|s)[/=]([a-zA-Z0-9_-]{16,})/i);
     if (match && match[1]) {
       return decodeURIComponent(match[1]);
     }
@@ -82,48 +84,29 @@ export function extractSignatureToken(): string | null {
 }
 
 /**
- * Generates the public URL for mobile electronic signature.
+ * Generates the public customer URL for mobile electronic signature.
  * 
  * Rules:
- * 1. Respects VITE_PUBLIC_APP_URL or APP_URL env variable if provided.
- * 2. If running in pure local dev (localhost/127.0.0.1), allows local origin.
- * 3. In AI Studio Preview (ais-dev-... / ais-pre-... / run.app) or production, uses official production URL:
- *    https://mp-namu.vercel.app/sign/{rawToken}
- *    (prevents Google IAP 403 authorization failures on mobile devices).
+ * 1. Strictly isolated from staff app domain (never exposes mp-namu.vercel.app to customers).
+ * 2. Uses dedicated randomized customer project domain (e.g. https://sign-7k2m9x.vercel.app/s/{rawToken}).
+ * 3. Priority: VITE_SIGNATURE_PUBLIC_URL > fallback (https://sign-7k2m9x.vercel.app).
+ * 4. URL contains ONLY rawToken (no customerId, no name, no phone, no staff info).
  */
 export function getPublicSignatureUrl(rawToken: string): string {
   if (!rawToken) return "";
 
-  const envPublicUrl = (
-    (typeof import.meta !== "undefined" && import.meta.env?.VITE_PUBLIC_APP_URL) ||
-    (typeof import.meta !== "undefined" && import.meta.env?.VITE_APP_URL) ||
+  const configuredSignatureUrl = (
+    (typeof import.meta !== "undefined" && import.meta.env?.VITE_SIGNATURE_PUBLIC_URL) ||
+    (typeof import.meta !== "undefined" && import.meta.env?.VITE_PUBLIC_SIGNATURE_URL) ||
     ""
   ).trim().replace(/\/+$/, "");
 
-  if (envPublicUrl) {
-    return `${envPublicUrl}/sign/${encodeURIComponent(rawToken)}`;
+  if (configuredSignatureUrl) {
+    return `${configuredSignatureUrl}/s/${encodeURIComponent(rawToken)}`;
   }
 
-  if (typeof window !== "undefined") {
-    const hostname = window.location.hostname || "";
-    // Local development only
-    if (hostname === "localhost" || hostname === "127.0.0.1" || hostname.endsWith(".local")) {
-      return `${window.location.origin}/sign/${encodeURIComponent(rawToken)}`;
-    }
-    // If already running on production domain (e.g. mp-namu.vercel.app or custom domain, not AI Studio preview)
-    if (
-      hostname.includes("vercel.app") ||
-      (!hostname.includes("ais-dev") &&
-        !hostname.includes("ais-pre") &&
-        !hostname.includes("run.app") &&
-        !hostname.includes("googleusercontent.com"))
-    ) {
-      return `${window.location.origin}/sign/${encodeURIComponent(rawToken)}`;
-    }
-  }
-
-  // Fallback to official public production URL
-  return `https://mp-namu.vercel.app/sign/${encodeURIComponent(rawToken)}`;
+  // Fallback to customer dedicated randomized Vercel URL
+  return `https://sign-7k2m9x.vercel.app/s/${encodeURIComponent(rawToken)}`;
 }
 
 /**

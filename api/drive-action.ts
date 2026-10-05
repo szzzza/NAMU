@@ -30,80 +30,10 @@ function getOAuth2Client(googleObj: any) {
   return client;
 }
 
-let cachedAdminDb: any = null;
+import { getAdminDb } from "./_firebaseAdmin";
 
 async function getLocalAdminDb() {
-  if (cachedAdminDb) return cachedAdminDb;
-  try {
-    const adminApp = await import("firebase-admin/app");
-    const adminFirestore = await import("firebase-admin/firestore");
-
-    let app: any = null;
-    if (adminApp.getApps().length) {
-      app = adminApp.getApps()[0];
-    } else {
-      let config: any = {};
-      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-      if (fs.existsSync(configPath)) {
-        try {
-          config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-        } catch {}
-      }
-
-      const saKeyEnv =
-        process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
-        process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
-      const saPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-      const localSaPath = path.join(process.cwd(), "service-account.json");
-      const backendProjectId = process.env.FIREBASE_PROJECT_ID || config?.projectId;
-
-      if (saKeyEnv) {
-        const serviceAccount = JSON.parse(saKeyEnv.trim());
-        app = adminApp.initializeApp({
-          credential: adminApp.cert(serviceAccount),
-          projectId: backendProjectId || serviceAccount.project_id,
-        });
-      } else if (saPath && fs.existsSync(saPath)) {
-        const serviceAccount = JSON.parse(fs.readFileSync(saPath, "utf8"));
-        app = adminApp.initializeApp({
-          credential: adminApp.cert(serviceAccount),
-          projectId: backendProjectId || serviceAccount.project_id,
-        });
-      } else if (fs.existsSync(localSaPath)) {
-        const serviceAccount = JSON.parse(fs.readFileSync(localSaPath, "utf8"));
-        app = adminApp.initializeApp({
-          credential: adminApp.cert(serviceAccount),
-          projectId: backendProjectId || serviceAccount.project_id,
-        });
-      } else if (backendProjectId) {
-        app = adminApp.initializeApp({
-          projectId: backendProjectId,
-          storageBucket: config?.storageBucket,
-        });
-      } else {
-        app = adminApp.initializeApp();
-      }
-    }
-
-    let config: any = {};
-    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-    if (fs.existsSync(configPath)) {
-      try {
-        config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      } catch {}
-    }
-
-    const backendDbId = process.env.FIREBASE_DATABASE_ID || config?.firestoreDatabaseId;
-    if (backendDbId) {
-      cachedAdminDb = adminFirestore.getFirestore(app, backendDbId);
-    } else {
-      cachedAdminDb = adminFirestore.getFirestore(app);
-    }
-    return cachedAdminDb;
-  } catch (err) {
-    console.warn("[drive-action] Firebase Admin DB init warning:", err);
-    return null;
-  }
+  return await getAdminDb();
 }
 
 async function getOrCreateFolder(drive: any, parentId: string | null, name: string): Promise<string> {
@@ -182,9 +112,34 @@ async function parseBody(req: IncomingMessage): Promise<any> {
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
-  res.setHeader("Access-Control-Allow-Origin", "*");
+
+  // Strict CORS Handling for Staff App & Customer Signature App
+  const origin = req.headers.origin || "";
+  const configuredSignOrigin = (cleanEnv(process.env.SIGNATURE_PUBLIC_URL) || cleanEnv(process.env.VITE_SIGNATURE_PUBLIC_URL) || "https://sign-7k2m9x.vercel.app").replace(/\/+$/, "");
+  const staffOrigin = (cleanEnv(process.env.APP_URL) || cleanEnv(process.env.VITE_PUBLIC_APP_URL) || "https://mp-namu.vercel.app").replace(/\/+$/, "");
+
+  const allowedOrigins = [
+    configuredSignOrigin,
+    "https://sign-7k2m9x.vercel.app",
+    staffOrigin,
+    "https://mp-namu.vercel.app",
+    "http://localhost:3000",
+    "http://localhost:5173",
+    "http://127.0.0.1:3000",
+    "http://127.0.0.1:5173",
+  ];
+
+  if (origin && (allowedOrigins.includes(origin) || origin.endsWith(".vercel.app") || origin.includes("ais-dev") || origin.includes("ais-pre") || origin.includes("run.app"))) {
+    res.setHeader("Access-Control-Allow-Origin", origin);
+    res.setHeader("Access-Control-Allow-Credentials", "true");
+  } else if (!origin) {
+    res.setHeader("Access-Control-Allow-Origin", configuredSignOrigin);
+  } else {
+    res.setHeader("Access-Control-Allow-Origin", configuredSignOrigin);
+  }
+
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS, DELETE");
-  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Requested-With");
 
   if (req.method === "OPTIONS") {
     res.statusCode = 204;
@@ -277,10 +232,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const now = Date.now();
       const expiresAt = now + 15 * 60 * 1000; // 15 mins
 
-      const db = await getLocalAdminDb();
+      let db: any = null;
+      try {
+        db = await getLocalAdminDb();
+      } catch (err: any) {
+        console.error("[drive-action] Firebase Admin DB init error:", err?.message || err);
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: err?.message || "FIREBASE_SERVICE_ACCOUNT_KEY is not configured" }));
+        return;
+      }
       if (!db) {
         res.statusCode = 500;
-        res.end(JSON.stringify({ error: "Database not available" }));
+        res.end(JSON.stringify({ error: "FIREBASE_SERVICE_ACCOUNT_KEY is not configured" }));
         return;
       }
 
@@ -319,10 +282,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         return;
       }
 
-      const db = await getLocalAdminDb();
+      let db: any = null;
+      try {
+        db = await getLocalAdminDb();
+      } catch (err: any) {
+        console.error("[drive-action] Firebase Admin DB init error:", err?.message || err);
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: err?.message || "FIREBASE_SERVICE_ACCOUNT_KEY is not configured" }));
+        return;
+      }
       if (!db) {
         res.statusCode = 500;
-        res.end(JSON.stringify({ error: "Database not available" }));
+        res.end(JSON.stringify({ error: "FIREBASE_SERVICE_ACCOUNT_KEY is not configured" }));
         return;
       }
 
@@ -857,10 +828,18 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         return;
       }
 
-      const db = await getLocalAdminDb();
+      let db: any = null;
+      try {
+        db = await getLocalAdminDb();
+      } catch (err: any) {
+        console.error("[drive-action] Firebase Admin DB init error:", err?.message || err);
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: err?.message || "FIREBASE_SERVICE_ACCOUNT_KEY is not configured" }));
+        return;
+      }
       if (!db) {
         res.statusCode = 500;
-        res.end(JSON.stringify({ error: "Database not available" }));
+        res.end(JSON.stringify({ error: "FIREBASE_SERVICE_ACCOUNT_KEY is not configured" }));
         return;
       }
 

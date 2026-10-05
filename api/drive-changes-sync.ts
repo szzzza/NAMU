@@ -2,77 +2,11 @@ import type { IncomingMessage, ServerResponse } from "http";
 import path from "path";
 import fs from "fs";
 
-let cachedAdminApp: any = null;
-let cachedAdminDb: any = null;
-let cachedAdminAuth: any = null;
-
-let firestoreQuotaCooldownUntil = 0;
-
-function isFirestoreQuotaError(err: any): boolean {
-  if (!err) return false;
-  const msg = (err.message || String(err)).toLowerCase();
-  const details = (err.details || "").toLowerCase();
-  return (
-    err.code === 8 ||
-    err.code === "RESOURCE_EXHAUSTED" ||
-    msg.includes("quota limit exceeded") ||
-    msg.includes("quota exceeded") ||
-    msg.includes("resource_exhausted") ||
-    details.includes("quota")
-  );
-}
+import { getAdminApp, getAdminDb, getAdminAuth } from "./_firebaseAdmin";
 
 async function getLocalAdminApp() {
-  if (cachedAdminApp) return cachedAdminApp;
   try {
-    const adminApp = await import("firebase-admin/app");
-    if (adminApp.getApps().length) {
-      cachedAdminApp = adminApp.getApps()[0];
-      return cachedAdminApp;
-    }
-
-    let config: any = {};
-    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-    if (fs.existsSync(configPath)) {
-      try {
-        config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      } catch {}
-    }
-
-    const saKeyEnv =
-      process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
-      process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
-    const saPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
-    const localSaPath = path.join(process.cwd(), "service-account.json");
-    const backendProjectId = process.env.FIREBASE_PROJECT_ID || config?.projectId;
-
-    if (saKeyEnv) {
-      const serviceAccount = JSON.parse(saKeyEnv.trim());
-      cachedAdminApp = adminApp.initializeApp({
-        credential: adminApp.cert(serviceAccount),
-        projectId: backendProjectId || serviceAccount.project_id,
-      });
-    } else if (saPath && fs.existsSync(saPath)) {
-      const serviceAccount = JSON.parse(fs.readFileSync(saPath, "utf8"));
-      cachedAdminApp = adminApp.initializeApp({
-        credential: adminApp.cert(serviceAccount),
-        projectId: backendProjectId || serviceAccount.project_id,
-      });
-    } else if (fs.existsSync(localSaPath)) {
-      const serviceAccount = JSON.parse(fs.readFileSync(localSaPath, "utf8"));
-      cachedAdminApp = adminApp.initializeApp({
-        credential: adminApp.cert(serviceAccount),
-        projectId: backendProjectId || serviceAccount.project_id,
-      });
-    } else if (backendProjectId) {
-      cachedAdminApp = adminApp.initializeApp({
-        projectId: backendProjectId,
-        storageBucket: config?.storageBucket,
-      });
-    } else {
-      cachedAdminApp = adminApp.initializeApp();
-    }
-    return cachedAdminApp;
+    return await getAdminApp();
   } catch (err) {
     console.warn("[drive-changes-sync] Firebase Admin app init warning:", err);
     return null;
@@ -80,27 +14,8 @@ async function getLocalAdminApp() {
 }
 
 async function getLocalAdminDb() {
-  if (cachedAdminDb) return cachedAdminDb;
   try {
-    const app = await getLocalAdminApp();
-    if (!app) return null;
-    const adminFirestore = await import("firebase-admin/firestore");
-
-    let config: any = {};
-    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
-    if (fs.existsSync(configPath)) {
-      try {
-        config = JSON.parse(fs.readFileSync(configPath, "utf8"));
-      } catch {}
-    }
-
-    const backendDbId = process.env.FIREBASE_DATABASE_ID || config?.firestoreDatabaseId;
-    if (backendDbId) {
-      cachedAdminDb = adminFirestore.getFirestore(app, backendDbId);
-    } else {
-      cachedAdminDb = adminFirestore.getFirestore(app);
-    }
-    return cachedAdminDb;
+    return await getAdminDb();
   } catch (err) {
     console.warn("[drive-changes-sync] Firebase Admin DB init warning:", err);
     return null;
@@ -108,13 +23,8 @@ async function getLocalAdminDb() {
 }
 
 async function getLocalAdminAuth() {
-  if (cachedAdminAuth) return cachedAdminAuth;
   try {
-    const app = await getLocalAdminApp();
-    if (!app) return null;
-    const adminAuth = await import("firebase-admin/auth");
-    cachedAdminAuth = adminAuth.getAuth(app);
-    return cachedAdminAuth;
+    return await getAdminAuth();
   } catch (err) {
     console.warn("[drive-changes-sync] Firebase Admin Auth init warning:", err);
     return null;

@@ -47,6 +47,22 @@ function Root() {
     return <MobileSignaturePage token={token} />;
   }
 
+  // If accessed on a dedicated signature domain (e.g. sign-*.vercel.app) or signature route without token,
+  // render the isolated invalid signature screen instead of exposing the NAMU staff login shell.
+  if (typeof window !== 'undefined') {
+    const hostname = window.location.hostname || '';
+    const pathname = window.location.pathname || '';
+    if (
+      (hostname.includes('sign-') && hostname.includes('vercel.app')) ||
+      pathname.startsWith('/s/') ||
+      pathname === '/s' ||
+      pathname.startsWith('/sign/') ||
+      pathname === '/sign'
+    ) {
+      return <MobileSignaturePage token="" />;
+    }
+  }
+
   // All other NAMU internal routes require full Google Staff Auth and DataContext protection.
   return (
     <ErrorBoundary>
