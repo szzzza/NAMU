@@ -346,8 +346,33 @@ export interface Customer {
   profilePhotoFileId?: string;
   profilePhotoUpdatedAt?: number;
   driveFolderId?: string;
+  activeSignature?: CustomerActiveSignature | null;
+  signatureVersionCount?: number;
   createdAt: string;
   updatedAt?: string;
+}
+
+export interface CustomerActiveSignature {
+  fileId: string;
+  fileName?: string;
+  webViewLink?: string;
+  version: number;
+  capturedAt: string;
+  updatedAt: string;
+  consentAt: string;
+  consentVersion: string;
+}
+
+export interface SignatureToken {
+  token: string;
+  customerId: string;
+  customerName: string;
+  createdAt: string;
+  expiresAt: number;
+  usedAt?: number | null;
+  status: 'PENDING' | 'COMPLETED' | 'EXPIRED';
+  fileId?: string;
+  version?: number;
 }
 
 export type ConsultationType = 'phone' | 'kakao' | 'sms' | 'email';

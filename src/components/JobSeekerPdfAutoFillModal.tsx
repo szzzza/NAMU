@@ -48,6 +48,7 @@ import { resolveInitialTemplateKeyForTask } from "../services/taskTemplateDefaul
 import { getJobSeekerTemplateConfig, JobSeekerTemplateConfig } from "../services/jobSeekerTemplateConfigService";
 import PdfCoordinateEditorModal from "./admin/PdfCoordinateEditorModal";
 import { getDriveFileStreamUrl } from "../services/googleApiService";
+import { PdfSignatureOptionBanner } from "./PdfSignatureOptionBanner";
 
 // PDF.js worker configuration
 if (!pdfjsLib.GlobalWorkerOptions.workerSrc) {
@@ -184,6 +185,7 @@ export default function JobSeekerPdfAutoFillModal({
   const [zoom, setZoom] = useState(1.0);
   const [isMaximized, setIsMaximized] = useState(false);
   const [isInspectorOpen, setIsInspectorOpen] = useState(false);
+  const [useSignature, setUseSignature] = useState(true);
 
   // Coordinate Editor Modal state
   const [isCoordinateEditorOpen, setIsCoordinateEditorOpen] = useState(false);
@@ -397,7 +399,7 @@ export default function JobSeekerPdfAutoFillModal({
 
   // Generate PDF trigger
   const triggerPdfGeneration = useCallback(
-    async (tKey: string, seekerData: any) => {
+    async (tKey: string, seekerData: any, signatureOption?: boolean) => {
       if (!tKey || tKey.trim() === "") {
         const classified = classifyPdfError(
           new Error("templateKey가 지정되지 않았습니다."),
@@ -417,12 +419,15 @@ export default function JobSeekerPdfAutoFillModal({
       setErrorInfo(null);
       setCurrentPage(1);
 
+      const effectiveUseSignature = signatureOption !== undefined ? signatureOption : useSignature;
+
       try {
         const result = await generateJobSeekerFilledPdf(tKey, seekerData, {
           customer: linkedCustomer,
           task: linkedTask,
           profile: adminProfile,
-          applicationDate: new Date()
+          applicationDate: new Date(),
+          useCustomerSignature: effectiveUseSignature,
         });
 
         cleanupObjectUrl();
@@ -450,8 +455,15 @@ export default function JobSeekerPdfAutoFillModal({
         setGenerating(false);
       }
     },
-    [linkedCustomer, linkedTask, adminProfile, cleanupObjectUrl, initialTemplateDoc, templates]
+    [linkedCustomer, linkedTask, adminProfile, cleanupObjectUrl, initialTemplateDoc, templates, useSignature]
   );
+
+  const handleToggleUseSignature = (val: boolean) => {
+    setUseSignature(val);
+    if (selectedTemplateKey && currentSeeker) {
+      triggerPdfGeneration(selectedTemplateKey, currentSeeker, val);
+    }
+  };
 
   // Auto-generate on modal open or template change
   useEffect(() => {
@@ -1326,6 +1338,18 @@ export default function JobSeekerPdfAutoFillModal({
                   <RotateCw size={11} className={isSavingDrive ? "animate-spin" : ""} />
                   <span>{saveDriveError.pendingUpload ? "메타데이터만 재시도 (중복방지)" : "다시 시도"}</span>
                 </button>
+              </div>
+            )}
+
+            {/* Electronic Signature Option Banner */}
+            {generatedResult && generatedResult.hasSignatureField && (
+              <div className="px-4 py-2 border-b border-neutral-200 dark:border-neutral-800 bg-white/70 dark:bg-neutral-900/70">
+                <PdfSignatureOptionBanner
+                  hasSignatureField={generatedResult.hasSignatureField}
+                  activeSignature={generatedResult.activeSignature}
+                  useSignature={useSignature}
+                  onToggleUseSignature={handleToggleUseSignature}
+                />
               </div>
             )}
 

@@ -3,6 +3,7 @@ import { getPdfFieldMetadata } from "./pdfFieldMetadata";
 export interface PdfFormDataBindingDefinition {
   key: string;
   labelKo: string;
+  shortLabelKo?: string;
   descriptionKo: string;
   sourcePathKo: string;
   categoryKo: string;
@@ -323,10 +324,23 @@ const jobSeekerChecklistKeys = [
   "consultationDate",
   "consultant",
   "notes",
+
+  // 전자서명
+  "customerSignature",
 ];
 
 // Specific metadata overrides for fields that need custom labels or missing ones
 const customMetadataOverrides: Record<string, Partial<PdfFormDataBindingDefinition>> = {
+  customerSignature: {
+    labelKo: "고객 전자서명",
+    shortLabelKo: "전자서명",
+    descriptionKo: "고객이 직접 서명한 전자서명 이미지 (PNG)",
+    sourcePathKo: "고객정보 > activeSignature > 전자서명 이미지",
+    categoryKo: "전자서명",
+    sampleValue: "고객 전자서명 (PNG)",
+    defaultMappingType: "IMAGE",
+    supportedMappingTypes: ["IMAGE", "image"]
+  },
   homeCountryAddress_fallback: {
     labelKo: "본국 주소 (대체 레이아웃)",
     descriptionKo: "본국 주소 출력이 길어지는 경우 하단에 보완 출력하는 주소",
@@ -337,14 +351,15 @@ const customMetadataOverrides: Record<string, Partial<PdfFormDataBindingDefiniti
 };
 
 // Map template key to its list of fields
+// Map template key to its list of fields (all include customerSignature)
 const templateKeysMap: Record<string, string[]> = {
-  warrant_general: warrantGeneralKeys,
-  warrant_immigration: warrantImmigrationKeys,
-  agency_confirmation: agencyConfirmationKeys,
-  delegation_contract: delegationContractKeys,
-  residence_provider: residenceProviderKeys,
-  integrated_application: integratedApplicationKeys,
-  job_seeker_checklist: jobSeekerChecklistKeys,
+  warrant_general: [...warrantGeneralKeys, "customerSignature"],
+  warrant_immigration: [...warrantImmigrationKeys, "customerSignature"],
+  agency_confirmation: [...agencyConfirmationKeys, "customerSignature"],
+  delegation_contract: [...delegationContractKeys, "customerSignature"],
+  residence_provider: [...residenceProviderKeys, "customerSignature"],
+  integrated_application: [...integratedApplicationKeys, "customerSignature"],
+  job_seeker_checklist: [...jobSeekerChecklistKeys, "customerSignature"],
 };
 
 // Helper to resolve type classification for a binding key
@@ -353,6 +368,15 @@ function getBindingTypeInfo(key: string): {
   defaultMappingType: string;
   supportedMappingTypes: string[];
 } {
+  // 0. Image / Signature fields
+  if (key === "customerSignature" || key.endsWith("_signature_image") || key === "signature_image") {
+    return {
+      valueType: "text",
+      defaultMappingType: "IMAGE",
+      supportedMappingTypes: ["IMAGE", "image"]
+    };
+  }
+
   // 1. Erase fields
   if (key.includes("_erase")) {
     return {

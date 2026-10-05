@@ -9,6 +9,14 @@ export interface PdfFieldMetadata {
 
 // Common dictionary for fields reused across multiple templates or with consistent meanings
 export const commonFieldMetadata: Record<string, PdfFieldMetadata> = {
+  // Electronic Signature
+  customerSignature: {
+    labelKo: "고객 전자서명",
+    shortLabelKo: "전자서명",
+    descriptionKo: "고객이 직접 서명한 전자서명 이미지 (PNG)",
+    sourcePathKo: "고객정보 > activeSignature > 전자서명 이미지",
+    categoryKo: "전자서명",
+  },
   // Personal Info
   surname: {
     labelKo: "성(영문)",

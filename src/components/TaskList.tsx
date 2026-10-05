@@ -77,6 +77,9 @@ import {
   RefreshCw,
   Loader2,
   Paperclip,
+  UserCheck,
+  Unlink,
+  UserSearch,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import DaumPostcodeEmbed from "react-daum-postcode";
@@ -6869,9 +6872,13 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             </div>
                           )}
                           {formData.customerId && (
-                            <>
-                              <span className="text-[9px] text-emerald-600 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 px-1.5 py-0.5 rounded font-bold shrink-0">
-                                기존 고객 연결됨
+                            <div className="inline-flex items-center gap-1 shrink-0">
+                              <span
+                                title="기존 고객 연결됨"
+                                aria-label="기존 고객 연결됨"
+                                className="inline-flex items-center justify-center p-1 rounded-md text-emerald-600 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 shrink-0 cursor-default"
+                              >
+                                <UserCheck size={12} />
                               </span>
                               <button
                                 type="button"
@@ -6884,9 +6891,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   setCustomerCandidates([]);
                                   setToast({ message: "고객 연결이 해제되었습니다. 새로운 검색이 가능합니다.", type: "info" });
                                 }}
-                                className="text-[9px] text-red-600 bg-red-50 dark:text-red-400 dark:bg-red-950/40 border border-red-200 dark:border-red-800 px-1.5 py-0.5 rounded font-bold shrink-0 hover:bg-red-100 dark:hover:bg-red-900 transition-colors"
+                                title="고객 연결 해제"
+                                aria-label="고객 연결 해제"
+                                className="inline-flex items-center justify-center p-1 rounded-md text-red-600 bg-red-50 dark:text-red-400 dark:bg-red-950/40 border border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors shrink-0 cursor-pointer"
                               >
-                                연결 해제
+                                <Unlink size={12} />
                               </button>
                               <button
                                 type="button"
@@ -6899,11 +6908,13 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   setCustomerCandidates([]);
                                   setToast({ message: "다른 고객을 찾기 위해 검색을 재시작합니다.", type: "info" });
                                 }}
-                                className="text-[9px] text-blue-600 bg-blue-50 dark:text-blue-400 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-1.5 py-0.5 rounded font-bold shrink-0 hover:bg-blue-100 dark:hover:bg-blue-900 transition-colors"
+                                title="다른 고객 찾기"
+                                aria-label="다른 고객 찾기"
+                                className="inline-flex items-center justify-center p-1 rounded-md text-blue-600 bg-blue-50 dark:text-blue-400 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors shrink-0 cursor-pointer"
                               >
-                                다른 고객 찾기
+                                <UserSearch size={12} />
                               </button>
-                            </>
+                            </div>
                           )}
                         </div>
                         <div className="relative">

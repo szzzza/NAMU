@@ -96,6 +96,15 @@ service cloud.firestore {
       }
     }
 
+    // Signature Tokens
+    match /signature_tokens {
+      allow list: if isAuthenticated();
+      match /{tokenId} {
+        allow read, write: if isAuthenticated();
+        allow get: if true;
+      }
+    }
+
     // Customer Documents
     match /customer_documents {
       allow read, list: if isAuthenticated();

@@ -464,9 +464,28 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["taskId", "amount", "status"]
+    },
+    "SignatureToken": {
+      "title": "SignatureToken",
+      "description": "One-time disposable token for electronic signature requests",
+      "type": "object",
+      "properties": {
+        "token": { "type": "string" },
+        "customerId": { "type": "string" },
+        "customerName": { "type": "string" },
+        "createdAt": { "type": "string" },
+        "expiresAt": { "type": "number" },
+        "usedAt": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "COMPLETED", "EXPIRED"] }
+      },
+      "required": ["token", "customerId", "status"]
     }
   },
   "firestore": {
+    "/signature_tokens/{tokenId}": {
+      "schema": "SignatureToken",
+      "description": "Electronic signature request tokens"
+    },
     "/financial_transactions/{transactionId}": {
       "schema": "FinancialTransaction",
       "description": "Financial settlement transactions (income and expense records)"

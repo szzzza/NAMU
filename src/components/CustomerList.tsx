@@ -63,13 +63,14 @@ import {
   UnifiedFileRecord 
 } from '../services/unifiedFileService';
 import { useData } from '../contexts/DataContext';
-import { Customer, UserProfile, Task } from '../types';
+import { Customer, UserProfile, Task, CustomerActiveSignature } from '../types';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 import { syncFromCustomer } from '../utils/entitySync';
 import { formatDate, parseDate, formatCurrency, cn, formatPhoneNumber, formatRegistrationNumber, getSafeImageUrl, escapeMarkdownLists, formatVisaInfoModal, formatVisaCardContent, normalizeName, normalizeBirthDate, getCustomerDisplayName } from '../lib/utils';
 import ResidenceProviderModal from './ResidenceProviderModal';
 import IdentityGuarantorModal from './IdentityGuarantorModal';
 import { JobSearchInfoSection } from './JobSearchInfoSection';
+import { CustomerSignatureSection } from './CustomerSignatureSection';
 import { prepareImageForOcr } from '../utils/ocrImageResizer';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
@@ -1565,6 +1566,27 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                       />
                     )}
                   </AnimatePresence>
+
+                  {/* Electronic Signature Section */}
+                  {selectedCustomer && (
+                    <CustomerSignatureSection
+                      customer={selectedCustomer}
+                      isReadOnly={false}
+                      onSignatureUpdated={(newSig: CustomerActiveSignature) => {
+                        setSelectedCustomer(prev => prev ? {
+                          ...prev,
+                          activeSignature: newSig,
+                          signatureVersionCount: newSig.version,
+                        } : null);
+                        setFormData(prev => ({
+                          ...prev,
+                          activeSignature: newSig,
+                          signatureVersionCount: newSig.version,
+                        }));
+                        setToast({ message: `고객 전자서명이 등록되었습니다 (v${newSig.version})`, type: 'success' });
+                      }}
+                    />
+                  )}
 
                   {/* CUSTOMER Scope Common Documents Section */}
                   {selectedCustomer && (

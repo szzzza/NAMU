@@ -15,6 +15,8 @@ import { renderPdfMappings } from '../utils/renderPdfMappings';
 import { agencyConfirmationMapping } from '../config/pdfMappings/agencyConfirmationMapping';
 import { resolveProductionPdfSource } from '../services/productionPdfTemplateService';
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
+import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureService';
+import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
 
 registerLocale('ko', ko);
 
@@ -70,6 +72,11 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
   const [coordVersion, setCoordVersion] = useState<number | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [pdfGenerationError, setPdfGenerationError] = useState<string | null>(null);
+  const [useSignature, setUseSignature] = useState(true);
+  const [sigInfo, setSigInfo] = useState<{
+    hasSignatureField: boolean;
+    activeSignature: any | null;
+  }>({ hasSignatureField: false, activeSignature: null });
 
   const [formData, setFormData] = useState({
     foreignerName: '',
@@ -89,6 +96,8 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
       setPdfUrl(null);
       setPdfBlob(null);
       setPdfGenerationError(null);
+      setUseSignature(true);
+      setSigInfo({ hasSignatureField: false, activeSignature: null });
       
       setFormData(prev => ({
         ...prev,
@@ -105,9 +114,10 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
     }
   }, [isOpen, task, profile]);
 
-  const generatePdf = async () => {
+  const generatePdf = async (signatureOption?: boolean) => {
     setIsGenerating(true);
     setPdfGenerationError(null);
+    const effectiveUseSig = signatureOption !== undefined ? signatureOption : useSignature;
     try {
       const [sourceResult, mappingResult] = await Promise.all([
         resolveProductionPdfSource("agency_confirmation"),
@@ -138,7 +148,7 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
       const tasksStr = formData.delegatedTasks.join(', ') + 
         (formData.delegatedTasks.includes('기타신고') && formData.otherTaskDetail ? ` (${formData.otherTaskDetail})` : '');
 
-      const fieldValues = {
+      const fieldValues: Record<string, any> = {
         foreignerName: formData.foreignerName,
         foreignerBirthDate: formData.foreignerBirthDate,
         foreignerPassportNo: formData.foreignerPassportNo,
@@ -147,6 +157,22 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
         foreignerVisaStatus: formData.foreignerVisaStatus,
         tasksStr: tasksStr
       };
+
+      if (mappingResult?.mapping?.fields) {
+        const sigRes = await injectCustomerSignatureIfAvailable({
+          pdfDoc,
+          mappingFields: mappingResult.mapping.fields,
+          fieldValues,
+          customerId: task.customerId,
+          useSignature: effectiveUseSig,
+          templateId: "agency_confirmation",
+          templateVersionId: mappingResult.activeVersionId,
+        });
+        setSigInfo({
+          hasSignatureField: sigRes.hasSignatureField,
+          activeSignature: sigRes.activeSignature,
+        });
+      }
 
       renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
 
@@ -398,6 +424,21 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
                     </div>
                   </div>
                 )}
+
+                {/* Electronic Signature Option Banner */}
+                {sigInfo.hasSignatureField && (
+                  <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
+                    <PdfSignatureOptionBanner
+                      hasSignatureField={sigInfo.hasSignatureField}
+                      activeSignature={sigInfo.activeSignature}
+                      useSignature={useSignature}
+                      onToggleUseSignature={(val) => {
+                        setUseSignature(val);
+                        generatePdf(val);
+                      }}
+                    />
+                  </div>
+                )}
                 {pdfBlob ? (
                   <div className="p-8">
                     <Document
@@ -420,7 +461,7 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
             {step === 1 ? (
               <div className="w-full flex justify-end">
                   <button
-                    onClick={generatePdf}
+                    onClick={() => generatePdf()}
                     disabled={isGenerating}
                     className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white px-8 py-2.5 rounded-lg font-bold text-[0.85rem] tracking-wide transition-colors flex items-center justify-center gap-2 shadow-sm"
                   >

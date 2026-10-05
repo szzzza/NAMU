@@ -17,6 +17,14 @@ import {
   UnifiedFilePayload,
   UnifiedFileRecord
 } from "./unifiedFileService";
+import {
+  resolveCustomerActiveSignature,
+  fetchSignaturePngBytes,
+  templateHasSignatureMapping,
+  createSignatureUsageMeta,
+} from "./pdfSignatureService";
+import { CustomerActiveSignature } from "../types";
+import { PdfSignatureUsage } from "../types/pdfMapping";
 
 export interface JobSeekerPdfGenerationOptions {
   task?: any;
@@ -24,6 +32,7 @@ export interface JobSeekerPdfGenerationOptions {
   profile?: UserProfile | null;
   customFieldValues?: Record<string, any>;
   applicationDate?: Date;
+  useCustomerSignature?: boolean;
 }
 
 export interface GeneratedJobSeekerPdfResult {
@@ -39,6 +48,9 @@ export interface GeneratedJobSeekerPdfResult {
   sourceType: string;
   stats: RenderPdfStats;
   fieldValues: Record<string, any>;
+  signatureUsage?: PdfSignatureUsage | null;
+  hasSignatureField?: boolean;
+  activeSignature?: CustomerActiveSignature | null;
 }
 
 /**
@@ -794,6 +806,48 @@ export async function generateJobSeekerFilledPdf(
   // 5. Build field values from Job Seeker
   const fieldValues = buildJobSeekerPdfFieldValues(jobSeeker, options);
 
+  // 5.5. Electronic Signature Resolution & Embedding (IMAGE Mapping)
+  const hasSignatureField = templateHasSignatureMapping(mappingFields);
+  let activeSignature: CustomerActiveSignature | null = null;
+  let signatureUsage: PdfSignatureUsage | null = null;
+
+  if (hasSignatureField) {
+    const targetCustomerId =
+      jobSeeker.customerId ||
+      jobSeeker._linkedCustomer?.id ||
+      options.customer?.id ||
+      options.task?.customerId;
+
+    if (targetCustomerId) {
+      activeSignature = await resolveCustomerActiveSignature(
+        targetCustomerId,
+        options.customer ? [options.customer] : (jobSeeker._linkedCustomer ? [jobSeeker._linkedCustomer] : undefined)
+      );
+
+      // Only embed if customer has an active signature AND useCustomerSignature is not explicitly false
+      if (activeSignature && activeSignature.fileId && options.useCustomerSignature !== false) {
+        try {
+          const pngBytes = await fetchSignaturePngBytes(activeSignature.fileId);
+          const pdfImage = await pdfDoc.embedPng(pngBytes);
+          fieldValues["customerSignature"] = pdfImage;
+          signatureUsage = createSignatureUsageMeta({
+            customerId: targetCustomerId,
+            activeSignature,
+            templateId: templateKey,
+            templateVersionId: resolvedMapping.activeVersionId,
+          });
+        } catch (sigErr) {
+          console.warn("[jobSeekerPdfFillService] Failed to load/embed customer signature PNG:", sigErr);
+          fieldValues["customerSignature"] = null;
+        }
+      } else {
+        fieldValues["customerSignature"] = null;
+      }
+    } else {
+      fieldValues["customerSignature"] = null;
+    }
+  }
+
   // 6. Draw mappings onto PDF pages
   const pages = pdfDoc.getPages();
   const stats = renderPdfMappings(pages, mappingFields, fieldValues, customFont);
@@ -823,7 +877,10 @@ export async function generateJobSeekerFilledPdf(
     activeVersionNumber: resolvedMapping.activeVersionNumber,
     sourceType: sourceResult.sourceType,
     stats,
-    fieldValues
+    fieldValues,
+    signatureUsage,
+    hasSignatureField,
+    activeSignature
   };
 }
 
@@ -1035,7 +1092,8 @@ export async function saveJobSeekerPdfToDrive(
       pageCount: generatedResult.pageCount,
       generatedAt: new Date().toISOString(),
       source: "PDF_AUTO_FILL",
-      reusedDriveUpload
+      reusedDriveUpload,
+      signatureUsage: generatedResult.signatureUsage || null,
     },
     syncStatus: "SYNCED",
     uploadedAt: new Date().toISOString()

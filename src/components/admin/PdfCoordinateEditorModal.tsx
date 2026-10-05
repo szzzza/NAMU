@@ -33,6 +33,7 @@ import {
   ChevronDown,
   Upload,
   Plus,
+  PenTool,
 } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
 import { PdfTemplateRegistryEntry } from "../../config/pdfTemplateRegistry";
@@ -619,7 +620,18 @@ export default function PdfCoordinateEditorModal({
         ...prev,
         fields: prev.fields.map((f) => {
           if (f.id === fieldId) {
-            return { ...f, [key]: value };
+            const updated = { ...f, [key]: value };
+            const isImg = f.type === "IMAGE" || f.type === "image" || f.bindingKey === "customerSignature";
+            if (isImg) {
+              if (key === "maxWidth") {
+                updated.width = value;
+                if (updated.imageRect) updated.imageRect = { ...updated.imageRect, width: value };
+              } else if (key === "maxHeight") {
+                updated.height = value;
+                if (updated.imageRect) updated.imageRect = { ...updated.imageRect, height: value };
+              }
+            }
+            return updated;
           }
           return f;
         }),
@@ -716,17 +728,27 @@ export default function PdfCoordinateEditorModal({
               
               if (handleType === "right" || handleType === "corner") {
                 let newWidth = initialMaxWidth;
-                if (f.align === "center") {
+                if (f.align === "center" && f.type !== "IMAGE" && f.type !== "image") {
                   newWidth = initialMaxWidth + 2 * deltaPdfX;
                 } else {
                   newWidth = initialMaxWidth + deltaPdfX;
                 }
-                updated.maxWidth = Number(Math.max(1, newWidth).toFixed(2));
+                const roundedWidth = Number(Math.max(10, newWidth).toFixed(2));
+                updated.maxWidth = roundedWidth;
+                updated.width = roundedWidth;
+                if (updated.imageRect) {
+                  updated.imageRect = { ...updated.imageRect, width: roundedWidth };
+                }
               }
 
               if (handleType === "bottom" || handleType === "corner") {
                 let newHeight = initialMaxHeight + deltaPdfY;
-                updated.maxHeight = Number(Math.max(1, newHeight).toFixed(2));
+                const roundedHeight = Number(Math.max(10, newHeight).toFixed(2));
+                updated.maxHeight = roundedHeight;
+                updated.height = roundedHeight;
+                if (updated.imageRect) {
+                  updated.imageRect = { ...updated.imageRect, height: roundedHeight };
+                }
               }
 
               return updated;
@@ -912,9 +934,15 @@ export default function PdfCoordinateEditorModal({
     const dragWidth = boxRight - boxLeft;
     const dragHeight = boxBottom - boxTop;
 
+    const isImage =
+      activePlacingBinding.key === "customerSignature" ||
+      activePlacingBinding.defaultMappingType === "IMAGE" ||
+      activePlacingBinding.defaultMappingType === "image";
+
     const isCheck =
-      activePlacingBinding.defaultMappingType === "check" ||
-      activePlacingBinding.valueType === "boolean";
+      !isImage &&
+      (activePlacingBinding.defaultMappingType === "check" ||
+       activePlacingBinding.valueType === "boolean");
     const fontSize = isCheck ? 12 : 10;
 
     // Convert screen coordinates to PDF coordinates
@@ -930,7 +958,13 @@ export default function PdfCoordinateEditorModal({
     let pdfMaxHeight: number | undefined;
     let autoWrap = true;
 
-    if (dragWidth >= 10 && dragHeight >= 8) {
+    if (isImage) {
+      pdfX = Math.round(pdfLeft * 100) / 100;
+      pdfY = Math.round(pdfBottom * 100) / 100;
+      pdfMaxWidth = dragWidth >= 10 ? Math.round(Math.abs(pdfRight - pdfLeft) * 100) / 100 : 120;
+      pdfMaxHeight = dragHeight >= 8 ? Math.round(Math.abs(pdfTop - pdfBottom) * 100) / 100 : 50;
+      autoWrap = false;
+    } else if (dragWidth >= 10 && dragHeight >= 8) {
       pdfX = Math.round(pdfLeft * 100) / 100;
       // In PDF text rendering and outputAreaRect:
       // pdfTop = field.y + fontSize
@@ -963,15 +997,18 @@ export default function PdfCoordinateEditorModal({
       pageIndex: pageIndex,
       x: pdfX,
       y: pdfY,
+      width: isImage ? pdfMaxWidth : undefined,
+      height: isImage ? pdfMaxHeight : undefined,
+      imageRect: isImage ? { width: pdfMaxWidth, height: pdfMaxHeight } : undefined,
       maxWidth: pdfMaxWidth,
       maxHeight: pdfMaxHeight,
       fontSize: fontSize,
       lineHeight: isCheck ? 14 : Math.round(fontSize * 1.25 * 10) / 10,
       autoWrap: autoWrap,
       enabled: true,
-      align: "left",
-      verticalAlign: isCheck ? undefined : "middle",
-      type: isCheck ? "check" : ((activePlacingBinding.defaultMappingType || "text") as any),
+      align: isImage ? "center" : "left",
+      verticalAlign: isImage ? "middle" : isCheck ? undefined : "middle",
+      type: isImage ? "IMAGE" : isCheck ? "check" : ((activePlacingBinding.defaultMappingType || "text") as any),
       bindingKey: activePlacingBinding.key,
       isCustom: true,
     };
@@ -2740,7 +2777,12 @@ ${warningText}`;
                     const screenEraseWidth = (eraseWidth / pdfWidth) * renderedWidth;
                     const screenEraseHeight = (eraseHeight / pdfHeight) * renderedHeight;
 
-                    const isCompatibleForWrap = field.type === undefined || field.type === "text" || field.type === "text-array";
+                    const isImageField =
+                      field.type === "IMAGE" ||
+                      field.type === "image" ||
+                      field.bindingKey === "customerSignature" ||
+                      field.fieldKey === "customerSignature";
+                    const isCompatibleForWrap = (field.type === undefined || field.type === "text" || field.type === "text-array") && !isImageField;
                     const isWrapActive = field.maxWidth !== undefined && field.maxHeight !== undefined && field.maxHeight > 0 && isCompatibleForWrap;
 
                     const textVal = getFieldPreviewText(field);
@@ -2877,10 +2919,103 @@ ${warningText}`;
                       );
                     }
 
+                    let imageAreaRect = null;
+                    if (isImageField) {
+                      const imgBoxWidth = field.width || field.imageRect?.width || field.maxWidth || 120;
+                      const imgBoxHeight = field.height || field.imageRect?.height || field.maxHeight || 50;
+                      const { x: sLeft, y: sTop } = pdfToScreen(
+                        field.x,
+                        field.y + imgBoxHeight,
+                        renderedWidth,
+                        renderedHeight,
+                        pdfWidth,
+                        pdfHeight
+                      );
+                      const sWidth = (imgBoxWidth / pdfWidth) * renderedWidth;
+                      const sHeight = (imgBoxHeight / pdfHeight) * renderedHeight;
+
+                      imageAreaRect = (
+                        <div
+                          style={{
+                            position: "absolute",
+                            left: sLeft,
+                            top: sTop,
+                            width: sWidth,
+                            height: sHeight,
+                            pointerEvents: "auto",
+                            zIndex: isSelected ? 36 : 22,
+                          }}
+                          onPointerDown={(e) => {
+                            if (!isSelected) {
+                              setSelectedFieldId(field.id);
+                            }
+                            handlePointerDown(e, field.id);
+                          }}
+                          title={`고객 전자서명 영역\n위치: X=${field.x}, Y=${field.y}\n크기: 가로 ${Math.round(imgBoxWidth)}pt, 세로 ${Math.round(imgBoxHeight)}pt`}
+                          className={cn(
+                            "border-2 border-dashed transition-all cursor-move flex flex-col items-center justify-center select-none rounded-sm",
+                            isSelected
+                              ? "border-blue-600 bg-blue-500/15 shadow-lg ring-2 ring-blue-500/20"
+                              : "border-blue-400/80 bg-blue-50/10 hover:border-blue-500 hover:bg-blue-50/20"
+                          )}
+                        >
+                          {isSelected && (
+                            <PdfFloatingFieldToolbar
+                              field={field}
+                              templateKey={entry.templateKey}
+                              onUpdateField={(updated) => handleUpdateFieldPartial(field.id, updated)}
+                              onDeleteField={() => handleDeleteFieldDirect(field.id)}
+                              onDuplicateField={handleDuplicateSelectedField}
+                              zoom={zoom}
+                              style={{
+                                position: "absolute",
+                                left: "50%",
+                                top: "-38px",
+                                transform: "translateX(-50%)",
+                              }}
+                            />
+                          )}
+
+                          <div className="flex items-center gap-1.5 pointer-events-none text-blue-700 dark:text-blue-300 font-bold text-center p-1">
+                            <PenTool size={14} className="shrink-0 text-blue-600 dark:text-blue-400" />
+                            <div className="flex flex-col text-left">
+                              <span className="text-[11px] leading-tight font-bold">고객 전자서명</span>
+                              <span className="text-[9px] font-mono opacity-80">
+                                {Math.round(imgBoxWidth)} × {Math.round(imgBoxHeight)} pt
+                              </span>
+                            </div>
+                          </div>
+
+                          {isSelected && (
+                            <>
+                              <div
+                                onPointerDown={(e) => handleResizePointerDown(e, field.id, "right")}
+                                className="absolute right-[-4px] top-1/2 translate-y-[-50%] w-[8px] h-[16px] bg-blue-600 dark:bg-blue-400 rounded-sm cursor-col-resize z-50 shadow-sm"
+                                title="너비 조절"
+                              />
+                              <div
+                                onPointerDown={(e) => handleResizePointerDown(e, field.id, "bottom")}
+                                className="absolute bottom-[-4px] left-1/2 translate-x-[-50%] w-[16px] h-[8px] bg-blue-600 dark:bg-blue-400 rounded-sm cursor-row-resize z-50 shadow-sm"
+                                title="높이 조절"
+                              />
+                              <div
+                                onPointerDown={(e) => handleResizePointerDown(e, field.id, "corner")}
+                                className="absolute bottom-[-5px] right-[-5px] w-[10px] h-[10px] bg-blue-600 dark:bg-blue-400 rounded-full cursor-nwse-resize z-50 border-2 border-white shadow-sm"
+                                title="너비 및 높이 조절"
+                              />
+                            </>
+                          )}
+                        </div>
+                      );
+                    }
+
                     return (
                       <React.Fragment key={field.id}>
                         {/* 0. Output-Area Rectangle */}
                         {outputAreaRect}
+
+                        {/* 0.5. IMAGE / Customer Signature Rectangle */}
+                        {imageAreaRect}
 
                         {/* 1. Erase Rectangle visual preview */}
                         {field.type === "erase" && (
@@ -2954,109 +3089,111 @@ ${warningText}`;
                           </div>
                         )}
 
-                        {/* 4. Draggable Anchor Point */}
-                        <div
-                          style={{
-                            position: "absolute",
-                            left: screenX,
-                            top: screenY,
-                            transform: "translate(-50%, -50%)",
-                            touchAction: "none",
-                            zIndex: isSelected ? 30 : 20,
-                            pointerEvents: isPlacing ? "none" : "auto",
-                          }}
-                          onPointerDown={(e) => handlePointerDown(e, field.id)}
-                          className={cn(
-                            "group/anchor cursor-move transition-opacity duration-150",
-                            isSelected
-                              ? "opacity-100"
-                              : showLivePreview
-                              ? "opacity-0 hover:opacity-100 focus-within:opacity-100"
-                              : "opacity-40 hover:opacity-100"
-                          )}
-                          title={[
-                            `한글명: ${
-                              field.isCustom
-                                ? (getPdfFormDataBinding(entry.templateKey, field.bindingKey || "")?.labelKo || field.bindingKey || "사용자 추가")
-                                : getPdfFieldMetadata(entry.templateKey, field.fieldKey).labelKo
-                            }`,
-                            `필드 키: ${field.fieldKey}`,
-                            `좌표: X=${field.x}, Y=${field.y}`,
-                            `정렬: ${field.align || "left"}`,
-                            `폰트 크기: ${field.fontSize || 11}pt`
-                          ].join("\n")}
-                        >
-                          {/* Circle Handle */}
+                        {/* 4. Draggable Anchor Point (for text, check, and table fields) */}
+                        {!isImageField && (
                           <div
+                            style={{
+                              position: "absolute",
+                              left: screenX,
+                              top: screenY,
+                              transform: "translate(-50%, -50%)",
+                              touchAction: "none",
+                              zIndex: isSelected ? 30 : 20,
+                              pointerEvents: isPlacing ? "none" : "auto",
+                            }}
+                            onPointerDown={(e) => handlePointerDown(e, field.id)}
                             className={cn(
-                              "rounded-full border-2 bg-white flex items-center justify-center transition-all duration-150 shadow-md",
-                              isWrapActive
-                                ? (isSelected ? "w-2.5 h-2.5 border-blue-500 bg-blue-500 ring-2 ring-blue-200" : "w-2 h-2 border-neutral-400 bg-neutral-400")
-                                : (isSelected
-                                    ? "w-4 h-4 border-blue-600 scale-125 ring-4 ring-blue-100 dark:ring-blue-900/30"
-                                    : "w-3.5 h-3.5 border-neutral-400 hover:border-blue-500"),
-                              !field.enabled && "border-red-400 bg-red-50 dark:bg-red-950/20 border-dashed"
+                              "group/anchor cursor-move transition-opacity duration-150",
+                              isSelected
+                                ? "opacity-100"
+                                : showLivePreview
+                                ? "opacity-0 hover:opacity-100 focus-within:opacity-100"
+                                : "opacity-40 hover:opacity-100"
                             )}
+                            title={[
+                              `한글명: ${
+                                field.isCustom
+                                  ? (getPdfFormDataBinding(entry.templateKey, field.bindingKey || "")?.labelKo || field.bindingKey || "사용자 추가")
+                                  : getPdfFieldMetadata(entry.templateKey, field.fieldKey).labelKo
+                              }`,
+                              `필드 키: ${field.fieldKey}`,
+                              `좌표: X=${field.x}, Y=${field.y}`,
+                              `정렬: ${field.align || "left"}`,
+                              `폰트 크기: ${field.fontSize || 11}pt`
+                            ].join("\n")}
                           >
-                            {!isWrapActive && (
+                            {/* Circle Handle */}
+                            <div
+                              className={cn(
+                                "rounded-full border-2 bg-white flex items-center justify-center transition-all duration-150 shadow-md",
+                                isWrapActive
+                                  ? (isSelected ? "w-2.5 h-2.5 border-blue-500 bg-blue-500 ring-2 ring-blue-200" : "w-2 h-2 border-neutral-400 bg-neutral-400")
+                                  : (isSelected
+                                      ? "w-4 h-4 border-blue-600 scale-125 ring-4 ring-blue-100 dark:ring-blue-900/30"
+                                      : "w-3.5 h-3.5 border-neutral-400 hover:border-blue-500"),
+                                !field.enabled && "border-red-400 bg-red-50 dark:bg-red-950/20 border-dashed"
+                              )}
+                            >
+                              {!isWrapActive && (
+                                <div
+                                  className={cn(
+                                    "w-1 h-1 rounded-full",
+                                    isSelected ? "bg-blue-600" : "bg-neutral-500",
+                                    !field.enabled && "bg-red-500"
+                                  )}
+                                />
+                              )}
+                            </div>
+
+                            {/* Floating Side Label (Only shown on hover for unselected fields) */}
+                            {!isSelected && (
                               <div
+                                style={{
+                                  position: "absolute",
+                                  left: "14px",
+                                  top: "-10px",
+                                  whiteSpace: "nowrap",
+                                }}
                                 className={cn(
-                                  "w-1 h-1 rounded-full",
-                                  isSelected ? "bg-blue-600" : "bg-neutral-500",
-                                  !field.enabled && "bg-red-500"
+                                  "px-1.5 py-0.5 rounded text-[10px] font-bold select-none shadow-md border pointer-events-none transition-all flex items-center gap-1",
+                                  "bg-white/95 dark:bg-neutral-850/95 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 opacity-0 group-hover/anchor:opacity-100"
                                 )}
+                              >
+                                <span>
+                                  {(() => {
+                                    if (field.isCustom) {
+                                      const binding = getPdfFormDataBinding(entry.templateKey, field.bindingKey || "");
+                                      return binding ? (binding.labelKo) : (field.bindingKey || "사용자 추가");
+                                    }
+                                    const meta = getPdfFieldMetadata(entry.templateKey, field.fieldKey);
+                                    return meta.shortLabelKo || meta.labelKo;
+                                  })()}
+                                </span>
+                                {field.type && (
+                                  <span className="text-[8px] opacity-60 font-mono">[{field.type}]</span>
+                                )}
+                              </div>
+                            )}
+
+                            {/* Floating Field Toolbar for selected standard (non-wrapped) field */}
+                            {isSelected && !isWrapActive && (
+                              <PdfFloatingFieldToolbar
+                                field={field}
+                                templateKey={entry.templateKey}
+                                onUpdateField={(updated) => handleUpdateFieldPartial(field.id, updated)}
+                                onDeleteField={() => handleDeleteFieldDirect(field.id)}
+                                onDuplicateField={handleDuplicateSelectedField}
+                                zoom={zoom}
+                                style={{
+                                  position: "absolute",
+                                  left: "50%",
+                                  top: "-42px",
+                                  transform: "translateX(-50%)",
+                                }}
                               />
                             )}
                           </div>
-
-                          {/* Floating Side Label (Only shown on hover for unselected fields) */}
-                          {!isSelected && (
-                            <div
-                              style={{
-                                position: "absolute",
-                                left: "14px",
-                                top: "-10px",
-                                whiteSpace: "nowrap",
-                              }}
-                              className={cn(
-                                "px-1.5 py-0.5 rounded text-[10px] font-bold select-none shadow-md border pointer-events-none transition-all flex items-center gap-1",
-                                "bg-white/95 dark:bg-neutral-850/95 text-neutral-700 dark:text-neutral-300 border-neutral-300 dark:border-neutral-700 opacity-0 group-hover/anchor:opacity-100"
-                              )}
-                            >
-                              <span>
-                                {(() => {
-                                  if (field.isCustom) {
-                                    const binding = getPdfFormDataBinding(entry.templateKey, field.bindingKey || "");
-                                    return binding ? (binding.labelKo) : (field.bindingKey || "사용자 추가");
-                                  }
-                                  const meta = getPdfFieldMetadata(entry.templateKey, field.fieldKey);
-                                  return meta.shortLabelKo || meta.labelKo;
-                                })()}
-                              </span>
-                              {field.type && (
-                                <span className="text-[8px] opacity-60 font-mono">[{field.type}]</span>
-                              )}
-                            </div>
-                          )}
-
-                          {/* Floating Field Toolbar for selected standard (non-wrapped) field */}
-                          {isSelected && !isWrapActive && (
-                            <PdfFloatingFieldToolbar
-                              field={field}
-                              templateKey={entry.templateKey}
-                              onUpdateField={(updated) => handleUpdateFieldPartial(field.id, updated)}
-                              onDeleteField={() => handleDeleteFieldDirect(field.id)}
-                              onDuplicateField={handleDuplicateSelectedField}
-                              zoom={zoom}
-                              style={{
-                                position: "absolute",
-                                left: "50%",
-                                top: "-42px",
-                                transform: "translateX(-50%)",
-                              }}
-                            />
-                          )}
-                        </div>
+                        )}
 
                         {/* 4.5. Text-Start Indicator for Output Area */}
                         {isWrapActive && isSelected && (
@@ -4152,6 +4289,52 @@ ${warningText}`;
                             ...selectedField.eraseRect,
                             height: val,
                           });
+                        }}
+                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500 font-bold"
+                      />
+                    </div>
+                  </div>
+                )}
+
+                {/* Image (Electronic Signature) sizes */}
+                {(selectedField.type === "IMAGE" || selectedField.type === "image" || selectedField.bindingKey === "customerSignature") && (
+                  <div className="space-y-3 pt-2 border-t border-neutral-100 dark:border-neutral-800">
+                    <div className="p-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/40 flex items-center gap-2 text-xs font-bold text-blue-900 dark:text-blue-300">
+                      <PenTool size={14} className="text-blue-600" />
+                      <span>고객 전자서명 영역 (IMAGE)</span>
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">서명 가로 크기 (너비, pt)</label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="10"
+                        value={selectedField.width || selectedField.imageRect?.width || selectedField.maxWidth || 120}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10) || 10;
+                          updateFieldProperty(selectedField.id, "width", val);
+                          updateFieldProperty(selectedField.id, "maxWidth", val);
+                          if (selectedField.imageRect) {
+                            updateFieldProperty(selectedField.id, "imageRect", { ...selectedField.imageRect, width: val });
+                          }
+                        }}
+                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500 font-bold"
+                      />
+                    </div>
+                    <div className="space-y-1.5">
+                      <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">서명 세로 크기 (높이, pt)</label>
+                      <input
+                        type="number"
+                        step="1"
+                        min="10"
+                        value={selectedField.height || selectedField.imageRect?.height || selectedField.maxHeight || 50}
+                        onChange={(e) => {
+                          const val = parseInt(e.target.value, 10) || 10;
+                          updateFieldProperty(selectedField.id, "height", val);
+                          updateFieldProperty(selectedField.id, "maxHeight", val);
+                          if (selectedField.imageRect) {
+                            updateFieldProperty(selectedField.id, "imageRect", { ...selectedField.imageRect, height: val });
+                          }
                         }}
                         className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500 font-bold"
                       />

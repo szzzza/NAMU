@@ -1,4 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "http";
+import path from "path";
+import fs from "fs";
+import { Readable } from "stream";
+import crypto from "crypto";
 
 const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
@@ -24,6 +28,132 @@ function getOAuth2Client(googleObj: any) {
   );
   client.setCredentials({ refresh_token: adminRefreshToken });
   return client;
+}
+
+let cachedAdminDb: any = null;
+
+async function getLocalAdminDb() {
+  if (cachedAdminDb) return cachedAdminDb;
+  try {
+    const adminApp = await import("firebase-admin/app");
+    const adminFirestore = await import("firebase-admin/firestore");
+
+    let app: any = null;
+    if (adminApp.getApps().length) {
+      app = adminApp.getApps()[0];
+    } else {
+      let config: any = {};
+      const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+      if (fs.existsSync(configPath)) {
+        try {
+          config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+        } catch {}
+      }
+
+      const saKeyEnv =
+        process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
+        process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
+      const saPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+      const localSaPath = path.join(process.cwd(), "service-account.json");
+      const backendProjectId = process.env.FIREBASE_PROJECT_ID || config?.projectId;
+
+      if (saKeyEnv) {
+        const serviceAccount = JSON.parse(saKeyEnv.trim());
+        app = adminApp.initializeApp({
+          credential: adminApp.cert(serviceAccount),
+          projectId: backendProjectId || serviceAccount.project_id,
+        });
+      } else if (saPath && fs.existsSync(saPath)) {
+        const serviceAccount = JSON.parse(fs.readFileSync(saPath, "utf8"));
+        app = adminApp.initializeApp({
+          credential: adminApp.cert(serviceAccount),
+          projectId: backendProjectId || serviceAccount.project_id,
+        });
+      } else if (fs.existsSync(localSaPath)) {
+        const serviceAccount = JSON.parse(fs.readFileSync(localSaPath, "utf8"));
+        app = adminApp.initializeApp({
+          credential: adminApp.cert(serviceAccount),
+          projectId: backendProjectId || serviceAccount.project_id,
+        });
+      } else if (backendProjectId) {
+        app = adminApp.initializeApp({
+          projectId: backendProjectId,
+          storageBucket: config?.storageBucket,
+        });
+      } else {
+        app = adminApp.initializeApp();
+      }
+    }
+
+    let config: any = {};
+    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+    if (fs.existsSync(configPath)) {
+      try {
+        config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      } catch {}
+    }
+
+    const backendDbId = process.env.FIREBASE_DATABASE_ID || config?.firestoreDatabaseId;
+    if (backendDbId) {
+      cachedAdminDb = adminFirestore.getFirestore(app, backendDbId);
+    } else {
+      cachedAdminDb = adminFirestore.getFirestore(app);
+    }
+    return cachedAdminDb;
+  } catch (err) {
+    console.warn("[drive-action] Firebase Admin DB init warning:", err);
+    return null;
+  }
+}
+
+async function getOrCreateFolder(drive: any, parentId: string | null, name: string): Promise<string> {
+  const safeName = name.replace(/'/g, "\\'");
+  const q = parentId
+    ? `mimeType='application/vnd.google-apps.folder' and name='${safeName}' and '${parentId}' in parents and trashed=false`
+    : `mimeType='application/vnd.google-apps.folder' and name='${safeName}' and trashed=false`;
+
+  const res = await drive.files.list({
+    q,
+    fields: "files(id, name)",
+    pageSize: 10,
+    includeItemsFromAllDrives: true,
+    supportsAllDrives: true,
+    corpora: "allDrives",
+  });
+
+  if (res.data.files && res.data.files.length > 0) {
+    return res.data.files[0].id;
+  }
+
+  const createParams: any = {
+    requestBody: {
+      name,
+      mimeType: "application/vnd.google-apps.folder",
+      parents: parentId ? [parentId] : undefined,
+    },
+    fields: "id",
+    supportsAllDrives: true,
+  };
+
+  const createRes = await drive.files.create(createParams);
+  return createRes.data.id;
+}
+
+async function ensureCustomerSignatureFolder(
+  drive: any,
+  customerName: string,
+  customerDriveFolderId?: string | null
+): Promise<string> {
+  const rootId = await getOrCreateFolder(drive, null, "NAMU_Uploads");
+  const customerDocsId = await getOrCreateFolder(drive, rootId, "고객문서");
+
+  let custFolderId = customerDriveFolderId;
+  if (!custFolderId) {
+    custFolderId = await getOrCreateFolder(drive, customerDocsId, customerName || "고객");
+  }
+  const commonFolderId = await getOrCreateFolder(drive, custFolderId, "공통서류");
+  const signatureFolderId = await getOrCreateFolder(drive, commonFolderId, "전자서명");
+  return signatureFolderId;
 }
 
 async function parseBody(req: IncomingMessage): Promise<any> {
@@ -52,6 +182,15 @@ async function parseBody(req: IncomingMessage): Promise<any> {
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS, DELETE");
+  res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+
+  if (req.method === "OPTIONS") {
+    res.statusCode = 204;
+    res.end();
+    return;
+  }
 
   try {
     const urlObj = new URL(req.url || "", "http://localhost");
@@ -120,6 +259,127 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         res.statusCode = 200;
         res.end(JSON.stringify({ connected: false, error: e?.message }));
       }
+      return;
+    }
+
+    // 1.1 CREATE_SIGNATURE_TOKEN
+    else if (resolvedAction === "CREATE_SIGNATURE_TOKEN") {
+      const { customerId, customerName } = body;
+      if (!customerId) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Missing customerId" }));
+        return;
+      }
+
+      // Generate 64-char hex cryptographically random token (256-bit entropy)
+      const rawToken = crypto.randomBytes(32).toString("hex");
+      const tokenHash = crypto.createHash("sha256").update(rawToken).digest("hex");
+      const now = Date.now();
+      const expiresAt = now + 15 * 60 * 1000; // 15 mins
+
+      const db = await getLocalAdminDb();
+      if (!db) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: "Database not available" }));
+        return;
+      }
+
+      const tokenData = {
+        tokenHash,
+        customerId,
+        customerName: customerName || "고객",
+        createdAt: new Date().toISOString(),
+        expiresAt,
+        usedAt: null,
+        status: "PENDING",
+      };
+
+      // Store in DB indexed by tokenHash (raw token never stored)
+      await db.collection("signature_tokens").doc(tokenHash).set(tokenData);
+
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          success: true,
+          token: rawToken,
+          tokenDocId: tokenHash,
+          expiresAt,
+          status: "PENDING",
+        })
+      );
+      return;
+    }
+
+    // 1.2 GET_SIGNATURE_TOKEN
+    else if (resolvedAction === "GET_SIGNATURE_TOKEN") {
+      const token = body.token || urlObj.searchParams.get("token");
+      if (!token) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Missing token" }));
+        return;
+      }
+
+      const db = await getLocalAdminDb();
+      if (!db) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: "Database not available" }));
+        return;
+      }
+
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      let docRef = db.collection("signature_tokens").doc(tokenHash);
+      let docSnap = await docRef.get();
+      if (!docSnap.exists) {
+        // Fallback for legacy unhashed tokens
+        docRef = db.collection("signature_tokens").doc(token);
+        docSnap = await docRef.get();
+      }
+
+      if (!docSnap.exists) {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: "Token not found", status: "NOT_FOUND" }));
+        return;
+      }
+
+      const data = docSnap.data();
+      const now = Date.now();
+
+      if (data.customerId) {
+        const custRef = db.collection("customers").doc(data.customerId);
+        const custSnap = await custRef.get();
+        if (!custSnap.exists) {
+          res.statusCode = 404;
+          res.end(JSON.stringify({ error: "Customer not found", status: "NOT_FOUND" }));
+          return;
+        }
+      }
+
+      if (data.status === "PENDING" && now > data.expiresAt) {
+        await docRef.update({
+          status: "EXPIRED",
+        });
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            status: "EXPIRED",
+            customerName: data.customerName,
+            expiresAt: data.expiresAt,
+          })
+        );
+        return;
+      }
+
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          status: data.status,
+          customerName: data.customerName,
+          expiresAt: data.expiresAt,
+          fileId: data.fileId || null,
+          fileName: data.fileName || null,
+          version: data.version || null,
+        })
+      );
       return;
     }
 
@@ -580,6 +840,169 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       res.statusCode = 200;
       res.end(JSON.stringify(allTemplates));
+      return;
+    }
+
+    // 6. SUBMIT_SIGNATURE
+    else if (resolvedAction === "SUBMIT_SIGNATURE") {
+      const { token, pngBase64, consent } = body;
+      if (!token || !pngBase64) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Missing token or signature image" }));
+        return;
+      }
+      if (!consent) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Consent is required" }));
+        return;
+      }
+
+      const db = await getLocalAdminDb();
+      if (!db) {
+        res.statusCode = 500;
+        res.end(JSON.stringify({ error: "Database not available" }));
+        return;
+      }
+
+      const tokenHash = crypto.createHash("sha256").update(token).digest("hex");
+      let tokenRef = db.collection("signature_tokens").doc(tokenHash);
+      let tokenSnap = await tokenRef.get();
+      if (!tokenSnap.exists) {
+        // Fallback for legacy unhashed tokens
+        tokenRef = db.collection("signature_tokens").doc(token);
+        tokenSnap = await tokenRef.get();
+      }
+      if (!tokenSnap.exists) {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: "Token not found" }));
+        return;
+      }
+
+      const tokenData = tokenSnap.data();
+      if (tokenData.status === "COMPLETED") {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Token has already been used", status: "COMPLETED" }));
+        return;
+      }
+
+      if (Date.now() > tokenData.expiresAt) {
+        await tokenRef.update({ status: "EXPIRED" });
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Token has expired", status: "EXPIRED" }));
+        return;
+      }
+
+      const { customerId, customerName } = tokenData;
+
+      const customerRef = db.collection("customers").doc(customerId);
+      const customerSnap = await customerRef.get();
+      if (!customerSnap.exists) {
+        res.statusCode = 404;
+        res.end(JSON.stringify({ error: "Customer not found" }));
+        return;
+      }
+      const customerData = customerSnap.data() || {};
+      const currentVersion = Number(customerData.signatureVersionCount || customerData.activeSignature?.version || 0);
+      const nextVersion = currentVersion + 1;
+
+      // Step 1: Upload to Google Drive
+      // Location: NAMU_Uploads / 고객문서 / {고객명} / 공통서류 / 전자서명
+      const signatureFolderId = await ensureCustomerSignatureFolder(
+        drive,
+        customerName || customerData.name || "고객",
+        customerData.driveFolderId
+      );
+
+      const yyyymmdd = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+      const fileName = `전자서명_v${nextVersion}_${yyyymmdd}.png`;
+
+      const base64Data = pngBase64.replace(/^data:image\/png;base64,/, "");
+      const buffer = Buffer.from(base64Data, "base64");
+
+      const fileRes = await drive.files.create({
+        requestBody: {
+          name: fileName,
+          parents: [signatureFolderId],
+          mimeType: "image/png",
+        },
+        media: {
+          mimeType: "image/png",
+          body: Readable.from(buffer),
+        },
+        fields: "id, name, webViewLink, size",
+        supportsAllDrives: true,
+      });
+
+      const driveFileId = fileRes.data.id;
+      if (!driveFileId) {
+        throw new Error("Failed to upload signature file to Google Drive");
+      }
+
+      // Ensure reader permission
+      try {
+        await drive.permissions.create({
+          fileId: driveFileId,
+          requestBody: { role: "reader", type: "anyone" },
+        });
+      } catch {}
+
+      // Step 2: Metadata save in task_files
+      const nowIso = new Date().toISOString();
+      const fileMeta = {
+        name: fileName,
+        originalName: fileName,
+        mimeType: "image/png",
+        size: buffer.length,
+        category: "전자서명",
+        fileScope: "CUSTOMER",
+        scopeKey: `customer_${customerId}`,
+        customerId,
+        driveFileId,
+        driveFolderId: signatureFolderId,
+        webViewLink: fileRes.data.webViewLink || "",
+        uploadedAt: nowIso,
+        version: nextVersion,
+        createdAt: nowIso,
+      };
+      await db.collection("task_files").add(fileMeta);
+
+      // Step 3: Update customer.activeSignature (Source of Truth)
+      const activeSignature = {
+        fileId: driveFileId,
+        fileName,
+        webViewLink: fileRes.data.webViewLink || "",
+        version: nextVersion,
+        capturedAt: nowIso,
+        updatedAt: nowIso,
+        consentAt: nowIso,
+        consentVersion: "v1.0",
+      };
+
+      await customerRef.update({
+        activeSignature,
+        signatureVersionCount: nextVersion,
+        updatedAt: nowIso,
+      });
+
+      // Step 4: Token COMPLETED
+      await tokenRef.update({
+        status: "COMPLETED",
+        usedAt: Date.now(),
+        fileId: driveFileId,
+        fileName,
+        version: nextVersion,
+      });
+
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          success: true,
+          version: nextVersion,
+          fileId: driveFileId,
+          fileName,
+          activeSignature,
+        })
+      );
       return;
     }
 

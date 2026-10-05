@@ -12,6 +12,8 @@ import { renderPdfMappings } from '../utils/renderPdfMappings';
 import { integratedApplicationMapping } from '../config/pdfMappings/integratedApplicationMapping';
 import { resolveProductionPdfSource } from '../services/productionPdfTemplateService';
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
+import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureService';
+import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
 import fontkit from '@pdf-lib/fontkit';
 import { embedKoreanFont } from '../utils/pdfFontLoader';
 import { Buffer } from 'buffer';
@@ -122,6 +124,11 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
   const [numPages, setNumPages] = useState<number | null>(null);
   const [pageNumber, setPageNumber] = useState(1);
   const [selectedDescriptionModal, setSelectedDescriptionModal] = useState<{ title: string, content: string } | null>(null);
+  const [useSignature, setUseSignature] = useState(true);
+  const [sigInfo, setSigInfo] = useState<{
+    hasSignatureField: boolean;
+    activeSignature: any;
+  }>({ hasSignatureField: false, activeSignature: null });
 
   const [formData, setFormData] = useState({
     surname: '',
@@ -290,8 +297,9 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
     }));
   };
 
-  const generatePdf = async () => {
+  const generatePdf = async (signatureOption?: boolean) => {
     setIsGenerating(true);
+    const effectiveUseSig = signatureOption !== undefined ? signatureOption : useSignature;
     try {
       const taskRef = doc(db, 'tasks', task.id);
       try {
@@ -577,6 +585,22 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
       }
 
       const pages = pdfDoc.getPages();
+      if (mappingResult?.mapping?.fields) {
+        const sigRes = await injectCustomerSignatureIfAvailable({
+          pdfDoc,
+          mappingFields: mappingResult.mapping.fields,
+          fieldValues,
+          customerId: task.customerId,
+          useSignature: effectiveUseSig,
+          templateId: "integrated_application",
+          templateVersionId: mappingResult.activeVersionId,
+        });
+        setSigInfo({
+          hasSignatureField: sigRes.hasSignatureField,
+          activeSignature: sigRes.activeSignature,
+        });
+      }
+
       renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
       const pdfBytes = await pdfDoc.save();
 
@@ -1110,6 +1134,21 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
                     </div>
                   </div>
                 )}
+
+                {/* Electronic Signature Option Banner */}
+                {sigInfo.hasSignatureField && (
+                  <div className="w-full max-w-[800px] mt-3 px-4 shrink-0">
+                    <PdfSignatureOptionBanner
+                      hasSignatureField={sigInfo.hasSignatureField}
+                      activeSignature={sigInfo.activeSignature}
+                      useSignature={useSignature}
+                      onToggleUseSignature={(val) => {
+                        setUseSignature(val);
+                        generatePdf(val);
+                      }}
+                    />
+                  </div>
+                )}
                 {pdfBlob ? (
                   <div className="p-8 pb-32 flex flex-col items-center max-w-full">
                     <Document
@@ -1156,7 +1195,7 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
             {step === 1 ? (
               <div className="w-full flex justify-end">
                 <button 
-                  onClick={generatePdf}
+                  onClick={() => generatePdf()}
                   disabled={isGenerating}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white px-8 py-2.5 rounded-lg font-bold text-[0.85rem] tracking-wide transition-colors flex items-center justify-center gap-2 shadow-sm"
                 >

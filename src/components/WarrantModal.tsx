@@ -18,6 +18,8 @@ import { warrantMapping } from '../config/pdfMappings/warrantMapping';
 import { renderPdfMappings } from '../utils/renderPdfMappings';
 import { resolveProductionPdfSource } from '../services/productionPdfTemplateService';
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
+import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureService';
+import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
 
 registerLocale('ko', ko);
 
@@ -82,6 +84,11 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
   const [coordSourceType, setCoordSourceType] = useState<'version' | 'published' | 'built_in' | null>(null);
   const [coordVersion, setCoordVersion] = useState<number | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [useSignature, setUseSignature] = useState(true);
+  const [sigInfo, setSigInfo] = useState<{
+    hasSignatureField: boolean;
+    activeSignature: any;
+  }>({ hasSignatureField: false, activeSignature: null });
 
   
   const [formData, setFormData] = useState({
@@ -197,8 +204,9 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
     }));
   };
 
-  const generatePdf = async () => {
+  const generatePdf = async (customUseSig?: boolean) => {
     setIsGenerating(true);
+    const effectiveUseSig = customUseSig !== undefined ? customUseSig : useSignature;
     try {
       const taskRef = doc(db, 'tasks', task.id);
       try {
@@ -330,6 +338,22 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
                 if (formData.warrantYear) fieldValues['std_warrantYear'] = formData.warrantYear;
                 if (formData.warrantMonth) fieldValues['std_warrantMonth'] = formData.warrantMonth;
                 if (formData.warrantDay) fieldValues['std_warrantDay'] = formData.warrantDay;
+              }
+
+              if (mappingResult?.mapping?.fields) {
+                const sigRes = await injectCustomerSignatureIfAvailable({
+                  pdfDoc,
+                  mappingFields: mappingResult.mapping.fields,
+                  fieldValues,
+                  customerId: task.customerId,
+                  useSignature: effectiveUseSig,
+                  templateId: templateKey,
+                  templateVersionId: mappingResult.activeVersionId,
+                });
+                setSigInfo({
+                  hasSignatureField: sigRes.hasSignatureField,
+                  activeSignature: sigRes.activeSignature,
+                });
               }
 
               renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
@@ -750,6 +774,21 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
                     </div>
                   </div>
                 )}
+
+                {/* Electronic Signature Option Banner */}
+                {sigInfo.hasSignatureField && (
+                  <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
+                    <PdfSignatureOptionBanner
+                      hasSignatureField={sigInfo.hasSignatureField}
+                      activeSignature={sigInfo.activeSignature}
+                      useSignature={useSignature}
+                      onToggleUseSignature={(val) => {
+                        setUseSignature(val);
+                        generatePdf(val);
+                      }}
+                    />
+                  </div>
+                )}
                 {pdfBlob ? (
                   <div className="p-8">
                     <Document
@@ -773,7 +812,7 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
             {step === 1 ? (
               <div className="w-full flex justify-end">
                 <button 
-                  onClick={generatePdf}
+                  onClick={() => generatePdf()}
                   disabled={isGenerating}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white px-8 py-2.5 rounded-lg font-bold text-[0.85rem] tracking-wide transition-colors flex items-center justify-center gap-2 shadow-sm"
                 >

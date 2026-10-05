@@ -1,6 +1,6 @@
 export type PdfFieldAlign = "left" | "center" | "right";
 
-export type PdfFieldType = "text" | "text-array" | "table" | "numbered-list" | "erase" | "check";
+export type PdfFieldType = "text" | "text-array" | "table" | "numbered-list" | "erase" | "check" | "image" | "IMAGE";
 
 export type PdfTableColumn = {
   key: string;
@@ -22,6 +22,8 @@ export type PdfFieldMapping = {
   align?: PdfFieldAlign;
   verticalAlign?: "top" | "middle" | "bottom";
   type?: PdfFieldType;
+  width?: number;            // image rect width
+  height?: number;           // image rect height
   lineHeight?: number;       // used for text-array or table
   rowSpacing?: number;       // used for table
   tableColumns?: PdfTableColumn[]; // used for table
@@ -31,12 +33,23 @@ export type PdfFieldMapping = {
   wrapOffsetY?: number;
   indentWidth?: number;
   eraseRect?: { width: number; height: number };
+  imageRect?: { width: number; height: number };
   bindingKey?: string;
   checkConditionValue?: string;
   checkStyle?: "check" | "circle" | "cross" | "box";
   isCustom?: boolean;
   isDuplicate?: boolean;
 };
+
+export interface PdfSignatureUsage {
+  customerId: string;
+  signatureFileId: string;
+  signatureVersion: number;
+  capturedAt: string;
+  usedAt: string;
+  templateId?: string;
+  templateVersionId?: string;
+}
 
 export type PdfTemplateMapping = {
   templateKey: string;

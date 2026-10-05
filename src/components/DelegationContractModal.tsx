@@ -16,6 +16,8 @@ import { renderPdfMappings } from '../utils/renderPdfMappings';
 import { delegationContractMapping } from '../config/pdfMappings/delegationContractMapping';
 import { resolveProductionPdfSource } from '../services/productionPdfTemplateService';
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
+import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureService';
+import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
 
 registerLocale('ko', ko);
 
@@ -111,6 +113,11 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
   const [coordSourceType, setCoordSourceType] = useState<'version' | 'published' | 'built_in' | null>(null);
   const [coordVersion, setCoordVersion] = useState<number | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [useSignature, setUseSignature] = useState(true);
+  const [sigInfo, setSigInfo] = useState<{
+    hasSignatureField: boolean;
+    activeSignature: any | null;
+  }>({ hasSignatureField: false, activeSignature: null });
 
   const [formData, setFormData] = useState({
     gapName: '',
@@ -145,6 +152,8 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
         setStep(1);
         setPdfUrl(null);
         setPdfBlob(null);
+        setUseSignature(true);
+        setSigInfo({ hasSignatureField: false, activeSignature: null });
 
         const today = new Date();
         const contractDate = task.contractDate ? new Date(task.contractDate) : today;
@@ -198,7 +207,7 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
     }));
   };
 
-  const generatePdf = async () => {
+  const generatePdf = async (signatureOption?: boolean) => {
     setIsGenerating(true);
     try {
       // Save form data to task
@@ -238,7 +247,8 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
         payDateStr = `${formData.payYear || '    '}년 ${formData.payMonth || '  '}월 ${formData.payDay || '  '}일`;
       }
 
-      const fieldValues = {
+      const effectiveUseSig = signatureOption !== undefined ? signatureOption : useSignature;
+      const fieldValues: Record<string, any> = {
         gapRepresentative_erase1: !!formData.gapRepresentative,
         gapRepresentative: formData.gapRepresentative ? `(대표: ${formData.gapRepresentative})` : '',
         gapName_withRep: formData.gapRepresentative ? formData.gapName : '',
@@ -275,6 +285,22 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
 
         eulAddress: formData.eulAddress || '',
       };
+
+      if (mappingResult?.mapping?.fields) {
+        const sigRes = await injectCustomerSignatureIfAvailable({
+          pdfDoc,
+          mappingFields: mappingResult.mapping.fields,
+          fieldValues,
+          customerId: task.customerId,
+          useSignature: effectiveUseSig,
+          templateId: "delegation_contract",
+          templateVersionId: mappingResult.activeVersionId,
+        });
+        setSigInfo({
+          hasSignatureField: sigRes.hasSignatureField,
+          activeSignature: sigRes.activeSignature,
+        });
+      }
 
       renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
 
@@ -526,6 +552,21 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
                     </div>
                   </div>
                 )}
+
+                {/* Electronic Signature Option Banner */}
+                {sigInfo.hasSignatureField && (
+                  <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
+                    <PdfSignatureOptionBanner
+                      hasSignatureField={sigInfo.hasSignatureField}
+                      activeSignature={sigInfo.activeSignature}
+                      useSignature={useSignature}
+                      onToggleUseSignature={(val) => {
+                        setUseSignature(val);
+                        generatePdf(val);
+                      }}
+                    />
+                  </div>
+                )}
                 {pdfBlob ? (
                   <div className="p-8">
                     <Document
@@ -550,7 +591,7 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
             {step === 1 ? (
               <div className="w-full flex justify-end">
                 <button 
-                  onClick={generatePdf}
+                  onClick={() => generatePdf()}
                   disabled={isGenerating}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white px-8 py-2.5 rounded-lg font-bold text-[0.85rem] tracking-wide transition-colors flex items-center justify-center gap-2 shadow-sm"
                 >

@@ -117,6 +117,224 @@ const DEFAULT_FALLBACK_NOTICES: HiKoreaNotice[] = [
   },
 ];
 
+interface ImmigrationPressItem {
+  id: string;
+  title: string;
+  department: string;
+  date: string;
+  detailUrl: string;
+}
+
+const DEFAULT_FALLBACK_PRESS_RELEASES: ImmigrationPressItem[] = [
+  {
+    id: "1",
+    title: "출입국·외국인정책본부 보도자료 바로가기",
+    department: "출입국·외국인정책본부",
+    date: new Date().toISOString().split("T")[0].replace(/-/g, "."),
+    detailUrl: "https://www.immigration.go.kr/immigration/1502/subview.do",
+  },
+];
+
+async function handleImmigrationPress(
+  req: IncomingMessage,
+  res: ServerResponse,
+  adminDb: any,
+  isForce: boolean
+) {
+  const cacheTtlMs = 60 * 60 * 1000; // 1 hour TTL
+
+  // 1. Check Firestore cache first if not forced
+  if (!isForce && adminDb) {
+    try {
+      const cacheSnap = await adminDb.collection("system_cache").doc("immigration_press").get();
+      if (cacheSnap.exists) {
+        const cacheData = cacheSnap.data();
+        if (cacheData && Array.isArray(cacheData.items) && cacheData.items.length > 0) {
+          const lastFetch = cacheData.fetchedAt || cacheData.lastFetchTime || 0;
+          const age = Date.now() - lastFetch;
+          if (age < cacheTtlMs) {
+            res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=1800");
+            res.statusCode = 200;
+            res.end(
+              JSON.stringify({
+                items: cacheData.items.slice(0, 5),
+                lastFetchTime: lastFetch,
+                sourceUrl: cacheData.sourceUrl || "https://www.immigration.go.kr/immigration/1502/subview.do",
+                fromCache: true,
+              })
+            );
+            return;
+          }
+        }
+      }
+    } catch (e: any) {
+      console.warn("[Immigration Press API] Error reading Firestore cache:", e.message);
+    }
+  }
+
+  // 2. Scrape live immigration.go.kr press releases
+  const targetUrl = `https://www.immigration.go.kr/immigration/1502/subview.do?_=${Date.now()}`;
+  let htmlData: string | null = null;
+
+  try {
+    const directRes = await axios.get(targetUrl, {
+      headers: {
+        "User-Agent":
+          "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+        "Accept":
+          "text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8",
+        "Accept-Language": "ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7",
+        "Cache-Control": "no-cache",
+        "Pragma": "no-cache",
+      },
+      timeout: 10000,
+    });
+    if (directRes.status === 200 && typeof directRes.data === "string" && directRes.data.includes("table")) {
+      htmlData = directRes.data;
+    }
+  } catch (err: any) {
+    console.warn("[Immigration Press API] Direct fetch failed:", err.message);
+  }
+
+  // ScrapingAnt fallback if needed
+  if (!htmlData) {
+    const apiKey = process.env.SCRAPING_ANT_API_KEY || "c36f76be971e4e698f4f2cdf7f8850d1";
+    try {
+      const saRes = await axios.get("https://api.scrapingant.com/v2/general", {
+        params: {
+          url: targetUrl,
+          "x-api-key": apiKey,
+          proxy_country: "KR",
+        },
+        timeout: 15000,
+      });
+      if (saRes.status === 200 && typeof saRes.data === "string" && saRes.data.includes("table")) {
+        htmlData = saRes.data;
+      }
+    } catch (err: any) {
+      console.warn("[Immigration Press API] ScrapingAnt fallback failed:", err.message);
+    }
+  }
+
+  const items: ImmigrationPressItem[] = [];
+  if (htmlData) {
+    try {
+      const $ = cheerio.load(htmlData);
+      $("table tbody tr").each((_, el) => {
+        if (items.length >= 10) return;
+        const row = $(el);
+        const cells = row.find("td");
+        if (cells.length < 3) return;
+
+        const idText = $(cells[0]).text().trim();
+        const linkEl = $(cells[1]).find("a");
+        if (!linkEl.length) return;
+
+        let href = linkEl.attr("href") || "";
+        if (href && !href.startsWith("http")) {
+          href = "https://www.immigration.go.kr" + (href.startsWith("/") ? "" : "/") + href;
+        }
+
+        linkEl.find("span.sound_only, span.sr-only, .sound_only, .sr-only").remove();
+        let title = linkEl.text().trim();
+        title = title.replace(/새글작성|NEW|첨부파일|파일/gi, "").replace(/\s+/g, " ").trim();
+
+        const department = cells.length >= 4 ? $(cells[3]).text().trim() : "출입국·외국인정책본부";
+
+        let date = cells.length >= 6 ? $(cells[5]).text().trim() : "";
+        if (!/^\d{4}[\.-]\d{2}[\.-]\d{2}$/.test(date)) {
+          cells.each((_, cel) => {
+            const txt = $(cel).text().trim();
+            if (/^\d{4}[\.-]\d{2}[\.-]\d{2}$/.test(txt)) {
+              date = txt.replace(/-/g, ".");
+            }
+          });
+        } else {
+          date = date.replace(/-/g, ".");
+        }
+
+        if (title && href && !title.includes("등록된 게시물이 없습니다")) {
+          items.push({
+            id: idText || String(items.length + 1),
+            title,
+            department: department || "출입국·외국인정책본부",
+            date: date || new Date().toISOString().split("T")[0].replace(/-/g, "."),
+            detailUrl: href,
+          });
+        }
+      });
+    } catch (e: any) {
+      console.warn("[Immigration Press API] Cheerio parsing failed:", e.message);
+    }
+  }
+
+  // 3. Save to cache if succeeded
+  if (items.length > 0) {
+    const fetchTime = Date.now();
+    if (adminDb) {
+      try {
+        await adminDb.collection("system_cache").doc("immigration_press").set(
+          {
+            items: items.slice(0, 10),
+            fetchedAt: fetchTime,
+            lastFetchTime: fetchTime,
+            sourceUrl: "https://www.immigration.go.kr/immigration/1502/subview.do",
+          },
+          { merge: true }
+        );
+      } catch (err: any) {
+        console.warn("[Immigration Press API] Failed to save cache in Firestore:", err.message);
+      }
+    }
+
+    res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=1800");
+    res.statusCode = 200;
+    res.end(
+      JSON.stringify({
+        items: items.slice(0, 5),
+        lastFetchTime: fetchTime,
+        sourceUrl: "https://www.immigration.go.kr/immigration/1502/subview.do",
+      })
+    );
+    return;
+  }
+
+  // 4. If scraping failed, try stale cache
+  if (adminDb) {
+    try {
+      const fallbackSnap = await adminDb.collection("system_cache").doc("immigration_press").get();
+      if (fallbackSnap.exists) {
+        const fbData = fallbackSnap.data();
+        if (fbData && Array.isArray(fbData.items) && fbData.items.length > 0) {
+          res.statusCode = 200;
+          res.end(
+            JSON.stringify({
+              items: fbData.items.slice(0, 5),
+              lastFetchTime: fbData.fetchedAt || fbData.lastFetchTime || Date.now(),
+              sourceUrl: "https://www.immigration.go.kr/immigration/1502/subview.do",
+              stale: true,
+            })
+          );
+          return;
+        }
+      }
+    } catch (e: any) {
+      console.warn("[Immigration Press API] Failed to retrieve fallback cache:", e.message);
+    }
+  }
+
+  // 5. Default fallback
+  res.statusCode = 200;
+  res.end(
+    JSON.stringify({
+      items: DEFAULT_FALLBACK_PRESS_RELEASES,
+      lastFetchTime: Date.now(),
+      sourceUrl: "https://www.immigration.go.kr/immigration/1502/subview.do",
+      fallback: true,
+    })
+  );
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   try {
     // CORS & Security Headers
@@ -131,8 +349,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
-    const url = req.url || "";
-    const isForce = url.includes("force=true");
+    const rawUrl = (req as any).originalUrl || req.url || "";
+    const urlObj = new URL(rawUrl, "http://localhost");
+    const queryParams = (req as any).query || {};
+    const isForce =
+      rawUrl.includes("force=true") ||
+      urlObj.searchParams.get("force") === "true" ||
+      queryParams.force === "true" ||
+      queryParams.force === true;
+
+    const rawSource =
+      queryParams.source ||
+      queryParams.action ||
+      urlObj.searchParams.get("source") ||
+      urlObj.searchParams.get("action") ||
+      "hikorea";
+    const source = String(rawSource).toLowerCase();
 
     let adminDb: any = null;
     try {
@@ -141,6 +373,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       console.warn("[HiKorea API] Firebase Admin DB not available, proceeding with direct fetch:", err.message);
     }
 
+    // Branch 1: Immigration Press Releases
+    if (source === "immigrationpress" || source === "press" || source === "immigration_press") {
+      await handleImmigrationPress(req, res, adminDb, isForce);
+      return;
+    }
+
+    // Branch 2: HiKorea Notices (Default)
     // 1. Check Firestore cache first if not forced
     if (!isForce && adminDb) {
       try {

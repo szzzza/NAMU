@@ -35,12 +35,30 @@ if (typeof window !== 'undefined') {
   }, true);
 }
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode>
+import { MobileSignaturePage } from './components/MobileSignaturePage';
+import { extractSignatureToken } from './services/pdfSignatureService';
+
+function Root() {
+  const token = extractSignatureToken();
+
+  // If a valid signature token is found in the route, render ONLY the isolated Electronic Signature Page.
+  // Bypass DataContext, Google Staff Auth guard, Sidebar/Header/Dashboard, and full App shell.
+  if (token) {
+    return <MobileSignaturePage token={token} />;
+  }
+
+  // All other NAMU internal routes require full Google Staff Auth and DataContext protection.
+  return (
     <ErrorBoundary>
       <DataProvider>
         <App />
       </DataProvider>
     </ErrorBoundary>
+  );
+}
+
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
+    <Root />
   </StrictMode>,
 );

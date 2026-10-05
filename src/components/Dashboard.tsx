@@ -280,6 +280,49 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   const [isShortcutsDropdownOpen, setIsShortcutsDropdownOpen] = useState(false);
   const [isRefreshingHikorea, setIsRefreshingHikorea] = useState(false);
 
+  // 출입국·외국인정책본부 보도자료 State
+  const [immigrationPressItems, setImmigrationPressItems] = useState<{
+    id: string;
+    title: string;
+    department: string;
+    date: string;
+    detailUrl: string;
+  }[]>(() => {
+    try {
+      const cachedStr = localStorage.getItem('immigrationPress_frontend_cache');
+      if (cachedStr) {
+        const parsed = JSON.parse(cachedStr);
+        if (Array.isArray(parsed.items) && parsed.items.length > 0) return parsed.items;
+        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+      }
+    } catch (e) {}
+    return [];
+  });
+  const [isImmigrationPressOpen, setIsImmigrationPressOpen] = useState(true);
+  const [isRefreshingImmigrationPress, setIsRefreshingImmigrationPress] = useState(false);
+  const [isImmigrationPressLoading, setIsImmigrationPressLoading] = useState(false);
+  const [immigrationPressError, setImmigrationPressError] = useState<string | null>(null);
+  const [immigrationPressLastFetchTime, setImmigrationPressLastFetchTime] = useState<number | null>(() => {
+    try {
+      const cachedStr = localStorage.getItem('immigrationPress_frontend_cache');
+      if (cachedStr) {
+        const parsed = JSON.parse(cachedStr);
+        return parsed.lastFetchTime || null;
+      }
+    } catch (e) {}
+    return null;
+  });
+
+  const DEFAULT_IMMIGRATION_PRESS_FALLBACK = [
+    {
+      id: "1",
+      title: "출입국·외국인정책본부 보도자료 바로가기",
+      department: "출입국·외국인정책본부",
+      date: new Date().toISOString().split("T")[0].replace(/-/g, "."),
+      detailUrl: "https://www.immigration.go.kr/immigration/1502/subview.do",
+    }
+  ];
+
   const DEFAULT_HIKOREA_FALLBACK_NOTICES = [
     {
       isNotice: true,
@@ -439,8 +482,100 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     }
   };
 
+  const fetchImmigrationPress = async (force: boolean = false) => {
+    try {
+      if (force) {
+        setIsRefreshingImmigrationPress(true);
+      } else {
+        setIsImmigrationPressLoading(true);
+      }
+      setImmigrationPressError(null);
+
+      let hasFreshData = false;
+      let currentCacheFetchTime = 0;
+
+      if (!force) {
+        // 1. Try Firestore single doc cache (system_cache/immigration_press)
+        try {
+          const cacheDoc = await getDoc(doc(db, 'system_cache', 'immigration_press'));
+          if (cacheDoc.exists()) {
+            const data = cacheDoc.data();
+            if (data && Array.isArray(data.items) && data.items.length > 0) {
+              setImmigrationPressItems(data.items.slice(0, 5));
+              const lastFetch = data.fetchedAt || data.lastFetchTime || null;
+              if (lastFetch) {
+                setImmigrationPressLastFetchTime(lastFetch);
+                currentCacheFetchTime = lastFetch;
+              }
+              hasFreshData = true;
+            }
+          }
+        } catch (e) {
+          handleFirestoreError(e, OperationType.GET, 'system_cache/immigration_press');
+        }
+
+        // 2. Try localStorage cache
+        const cachedStr = localStorage.getItem('immigrationPress_frontend_cache');
+        if (!hasFreshData && cachedStr) {
+          try {
+            const cached = JSON.parse(cachedStr);
+            if (cached.items && Array.isArray(cached.items) && cached.items.length > 0) {
+              setImmigrationPressItems(cached.items.slice(0, 5));
+              if (cached.lastFetchTime && cached.lastFetchTime > currentCacheFetchTime) {
+                setImmigrationPressLastFetchTime(cached.lastFetchTime);
+                currentCacheFetchTime = cached.lastFetchTime;
+              }
+              hasFreshData = true;
+            }
+          } catch (e) {}
+        }
+      }
+
+      // 3. Fetch from API endpoint /api/hikorea-notices?source=immigrationPress
+      const res = await fetch(`/api/hikorea-notices?source=immigrationPress${force ? '&force=true' : ''}`);
+      if (res.ok) {
+        const text = await res.text();
+        let data: any = null;
+        try {
+          data = JSON.parse(text);
+        } catch (jsonErr) {
+          console.warn('[Immigration Press] Received non-JSON response from server:', text.slice(0, 100));
+        }
+
+        if (data && Array.isArray(data.items) && data.items.length > 0) {
+          const items = data.items.slice(0, 5);
+          const fetchTime = data.lastFetchTime || Date.now();
+          setImmigrationPressItems(items);
+          setImmigrationPressLastFetchTime(fetchTime);
+
+          try {
+            localStorage.setItem('immigrationPress_frontend_cache', JSON.stringify({
+              items,
+              lastFetchTime: fetchTime,
+            }));
+          } catch (e) {}
+        } else if (!hasFreshData) {
+          setImmigrationPressItems(DEFAULT_IMMIGRATION_PRESS_FALLBACK);
+        }
+      } else {
+        if (!hasFreshData) {
+          setImmigrationPressItems(DEFAULT_IMMIGRATION_PRESS_FALLBACK);
+        }
+      }
+    } catch (err: any) {
+      console.warn('Failed to fetch Immigration press releases:', err);
+      if (immigrationPressItems.length === 0) {
+        setImmigrationPressItems(DEFAULT_IMMIGRATION_PRESS_FALLBACK);
+      }
+    } finally {
+      setIsRefreshingImmigrationPress(false);
+      setIsImmigrationPressLoading(false);
+    }
+  };
+
   useEffect(() => {
     fetchHikorea();
+    fetchImmigrationPress();
   }, []);
 
   const toggleSalaryVisibility = () => {
@@ -1550,6 +1685,121 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
               </AnimatePresence>
             </div>
           )}
+
+          {/* 출입국·외국인정책본부 보도자료 (항상 렌더링) */}
+          <div className="mb-6 p-4 rounded-xl border border-purple-200 dark:border-purple-900/40 bg-purple-50/50 dark:bg-purple-900/10 shadow-sm">
+            <div 
+              className="w-full flex items-center justify-between cursor-pointer group"
+              onClick={() => setIsImmigrationPressOpen(!isImmigrationPressOpen)}
+            >
+              <div className="flex items-center gap-1.5 group-hover:opacity-85 transition-opacity">
+                <span className="w-2 h-2 rounded-full bg-purple-600"></span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-sm font-bold text-black dark:text-white">출입국·외국인정책본부 보도자료</span>
+                  {immigrationPressLastFetchTime && (
+                    <span className="text-[11px] text-neutral-400 dark:text-neutral-500 font-normal">
+                      {(() => {
+                        const d = new Date(immigrationPressLastFetchTime);
+                        const yy = d.getFullYear();
+                        const mm = String(d.getMonth() + 1).padStart(2, '0');
+                        const dd = String(d.getDate()).padStart(2, '0');
+                        const hh = String(d.getHours()).padStart(2, '0');
+                        const min = String(d.getMinutes()).padStart(2, '0');
+                        return `${yy}.${mm}.${dd}. ${hh}:${min}`;
+                      })()}
+                    </span>
+                  )}
+                  <button 
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      fetchImmigrationPress(true);
+                    }}
+                    disabled={isRefreshingImmigrationPress}
+                    className="flex items-center justify-center p-1 text-purple-400 hover:text-purple-700 dark:text-purple-400 dark:hover:text-purple-200 transition-colors disabled:opacity-50 hover:bg-purple-200/50 dark:hover:bg-purple-900/40 rounded-md -ml-0.5"
+                    title="새로고침"
+                  >
+                    <RefreshCw size={12} className={cn(isRefreshingImmigrationPress && "animate-spin")} />
+                  </button>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5 justify-end">
+                <a 
+                  href="https://www.immigration.go.kr/immigration/1502/subview.do" 
+                  target="_blank" 
+                  rel="noopener noreferrer"
+                  onClick={(e) => e.stopPropagation()}
+                  className="text-[11px] font-bold text-purple-600/90 dark:text-purple-400/90 px-2.5 py-1 rounded-md border border-transparent hover:bg-white/60 dark:hover:bg-purple-900/40 hover:border-purple-200/50 dark:hover:border-purple-800/50 hover:text-purple-700 dark:hover:text-purple-300 transition-all"
+                >
+                  + 더보기
+                </a>
+                <div className="text-neutral-500 group-hover:text-neutral-700 dark:group-hover:text-neutral-300 transition-colors">
+                  {isImmigrationPressOpen ? <ChevronUp size={18} /> : <ChevronDown size={18} />}
+                </div>
+              </div>
+            </div>
+
+            <AnimatePresence>
+              {isImmigrationPressOpen && (
+                <motion.div
+                  initial={{ height: 0, opacity: 0 }}
+                  animate={{ height: 'auto', opacity: 1 }}
+                  exit={{ height: 0, opacity: 0 }}
+                  className="overflow-hidden space-y-2 pt-4 pb-1"
+                >
+                  {isImmigrationPressLoading && immigrationPressItems.length === 0 && (
+                    <div className="py-6 text-center text-xs text-purple-700/70 dark:text-purple-300/70 flex items-center justify-center gap-2">
+                      <RefreshCw size={14} className="animate-spin text-purple-600" />
+                      <span>보도자료를 불러오는 중입니다.</span>
+                    </div>
+                  )}
+
+                  {!isImmigrationPressLoading && immigrationPressError && immigrationPressItems.length === 0 && (
+                    <div className="py-6 text-center text-xs text-neutral-500 dark:text-neutral-400">
+                      보도자료를 불러오지 못했습니다.
+                    </div>
+                  )}
+
+                  {!isImmigrationPressLoading && !immigrationPressError && immigrationPressItems.length === 0 && (
+                    <div className="py-6 text-center text-xs text-neutral-500 dark:text-neutral-400">
+                      등록된 보도자료가 없습니다.
+                    </div>
+                  )}
+
+                  {immigrationPressItems.slice(0, 5).map((item, idx) => (
+                    <a 
+                      key={item.id ? `press-${item.id}-${idx}` : `press-${idx}`}
+                      href={item.detailUrl || "https://www.immigration.go.kr/immigration/1502/subview.do"}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 p-3 bg-white dark:bg-neutral-900 rounded-lg border border-purple-100 dark:border-purple-900/50 hover:border-purple-300 dark:hover:border-purple-700 hover:shadow-sm transition-all shadow-sm group/item"
+                    >
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="w-1.5 h-1.5 rounded-full bg-purple-500 flex-shrink-0"></span>
+                        <span 
+                          className="text-sm font-medium text-purple-950 dark:text-purple-100 truncate group-hover/item:text-purple-700 dark:group-hover/item:text-purple-300 transition-colors" 
+                          title={item.title}
+                        >
+                          {item.title}
+                        </span>
+                      </div>
+                      <div className="flex items-center gap-2 flex-shrink-0 justify-between sm:justify-end">
+                        {item.department && (
+                          <span className="text-[11px] text-purple-600/70 dark:text-purple-400/70 font-medium">
+                            {item.department}
+                          </span>
+                        )}
+                        <span className="text-xs text-purple-800/60 dark:text-purple-300/60 font-medium">
+                          {item.date}
+                        </span>
+                      </div>
+                    </a>
+                  ))}
+                </motion.div>
+              )}
+            </AnimatePresence>
+          </div>
+
           {announcements.length > 0 ? (
             <div className="space-y-3">
               {announcements.map((ann, aIdx) => (

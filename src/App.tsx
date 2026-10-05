@@ -127,6 +127,7 @@ const getNavBreadcrumbs = (items: any[], currentNav: string): string[] => {
 };
 
 export default function App() {
+
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [companyName, setCompanyName] = useState(() => {

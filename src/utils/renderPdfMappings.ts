@@ -189,6 +189,56 @@ export const renderPdfMappings = (
         page.drawRectangle({ x: mapping.x, y: mapping.y, width: mapping.eraseRect.width, height: mapping.eraseRect.height, color: rgb(1, 1, 1) });
         stats.renderedCount++;
       }
+    } else if (
+      mapping.type === "image" ||
+      mapping.type === "IMAGE" ||
+      mapping.bindingKey === "customerSignature" ||
+      mapping.fieldKey === "customerSignature"
+    ) {
+      // IMAGE mapping (Electronic Signature / Customer Signature)
+      const imgObj = value;
+      const actualImage =
+        imgObj && typeof imgObj === "object" && "width" in imgObj && "height" in imgObj
+          ? imgObj
+          : (imgObj?.image || null);
+
+      if (actualImage && typeof page.drawImage === "function") {
+        const boxWidth = mapping.width || mapping.imageRect?.width || mapping.maxWidth || 120;
+        const boxHeight = mapping.height || mapping.imageRect?.height || mapping.maxHeight || 50;
+        const imgWidth = Number(actualImage.width) || 0;
+        const imgHeight = Number(actualImage.height) || 0;
+
+        if (imgWidth > 0 && imgHeight > 0 && boxWidth > 0 && boxHeight > 0) {
+          const imgRatio = imgWidth / imgHeight;
+          const boxRatio = boxWidth / boxHeight;
+
+          let drawWidth = boxWidth;
+          let drawHeight = boxHeight;
+
+          // Contain scale: preserve aspect ratio, never exceed bounding box
+          if (imgRatio > boxRatio) {
+            drawWidth = boxWidth;
+            drawHeight = boxWidth / imgRatio;
+          } else {
+            drawHeight = boxHeight;
+            drawWidth = boxHeight * imgRatio;
+          }
+
+          // Center alignment within the box
+          const offsetX = (boxWidth - drawWidth) / 2;
+          const offsetY = (boxHeight - drawHeight) / 2;
+
+          page.drawImage(actualImage, {
+            x: mapping.x + offsetX,
+            y: mapping.y + offsetY,
+            width: drawWidth,
+            height: drawHeight,
+          });
+          stats.renderedCount++;
+        }
+      } else {
+        stats.skippedKeys.push(mapping.fieldKey);
+      }
     } else if (mapping.type === "check") {
       if (value) {
         const checkStyle = mapping.checkStyle || "check";
