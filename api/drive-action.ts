@@ -30,10 +30,261 @@ function getOAuth2Client(googleObj: any) {
   return client;
 }
 
-import { getAdminDb } from "./_firebaseAdmin";
+let cachedAdminApp: any = null;
+let cachedAdminDb: any = null;
 
-async function getLocalAdminDb() {
-  return await getAdminDb();
+function isGcpMetadataEnvironment(): boolean {
+  return !!(
+    process.env.K_SERVICE ||
+    process.env.FUNCTION_TARGET ||
+    process.env.GAE_SERVICE ||
+    process.env.CLOUD_RUN_JOB ||
+    process.env.GOOGLE_CLOUD_PROJECT
+  );
+}
+
+function isVercelOrExternalProduction(): boolean {
+  if (process.env.VERCEL === "1" || process.env.VERCEL_ENV || process.env.NOW_REGION) {
+    return true;
+  }
+  if (process.env.NODE_ENV === "production" && !isGcpMetadataEnvironment()) {
+    return true;
+  }
+  return false;
+}
+
+function parseServiceAccount(raw: string): any {
+  let text = raw.trim();
+  if (!text.startsWith("{") && text.length > 50) {
+    try {
+      const decoded = Buffer.from(text, "base64").toString("utf8");
+      if (decoded.trim().startsWith("{")) {
+        text = decoded.trim();
+      }
+    } catch {}
+  }
+  const sa = JSON.parse(text);
+  if (sa.private_key && typeof sa.private_key === "string") {
+    sa.private_key = sa.private_key.replace(/\\n/g, "\n");
+  }
+  return sa;
+}
+
+function getFirebaseAdminDiagnostics(): Record<string, any> {
+  const saKeyEnv =
+    process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
+    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
+  const saPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  const localSaPath = path.join(process.cwd(), "service-account.json");
+
+  const hasKeyEnv = !!saKeyEnv;
+  const hasSaPath = !!(saPath && fs.existsSync(saPath));
+  const hasLocalSaPath = fs.existsSync(localSaPath);
+
+  let isBase64 = false;
+  let jsonParseSuccess = false;
+  let hasProjectId = false;
+  let projectId: string | null = null;
+  let hasClientEmail = false;
+  let clientEmail: string | null = null;
+  let hasPrivateKey = false;
+  let privateKeyValidHeader = false;
+
+  if (saKeyEnv) {
+    const trimmed = saKeyEnv.trim();
+    if (!trimmed.startsWith("{") && trimmed.length > 50) {
+      isBase64 = true;
+    }
+    try {
+      const sa = parseServiceAccount(saKeyEnv);
+      jsonParseSuccess = true;
+      hasProjectId = !!sa.project_id;
+      projectId = sa.project_id || null;
+      hasClientEmail = !!sa.client_email;
+      clientEmail = sa.client_email || null;
+      hasPrivateKey = !!sa.private_key;
+      if (typeof sa.private_key === "string") {
+        privateKeyValidHeader =
+          sa.private_key.trim().startsWith("-----BEGIN PRIVATE KEY-----") ||
+          sa.private_key.includes("-----BEGIN PRIVATE KEY-----");
+      }
+    } catch {
+      jsonParseSuccess = false;
+    }
+  }
+
+  return {
+    isVercel: isVercelOrExternalProduction(),
+    isGcp: isGcpMetadataEnvironment(),
+    hasKeyEnv,
+    isBase64,
+    jsonParseSuccess,
+    hasSaPath,
+    hasLocalSaPath,
+    hasProjectId,
+    projectId,
+    hasClientEmail,
+    clientEmail,
+    hasPrivateKey,
+    privateKeyValidHeader,
+    cachedAppReady: !!cachedAdminApp,
+    cachedDbReady: !!cachedAdminDb,
+  };
+}
+
+async function getLocalAdminApp(): Promise<any> {
+  if (cachedAdminApp) return cachedAdminApp;
+
+  const adminApp = await import("firebase-admin/app");
+  if (adminApp.getApps().length > 0) {
+    cachedAdminApp = adminApp.getApps()[0];
+    return cachedAdminApp;
+  }
+
+  let config: any = {};
+  const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+  if (fs.existsSync(configPath)) {
+    try {
+      config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    } catch {}
+  }
+
+  const saKeyEnv =
+    process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
+    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
+  const saPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  const localSaPath = path.join(process.cwd(), "service-account.json");
+  const backendProjectId = process.env.FIREBASE_PROJECT_ID || config?.projectId;
+
+  let serviceAccount: any = null;
+
+  if (saKeyEnv) {
+    try {
+      serviceAccount = parseServiceAccount(saKeyEnv);
+    } catch (err: any) {
+      const e: any = new Error(`Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY JSON: ${err?.message || err}`);
+      e.errorCode = "FIREBASE_ADMIN_CONFIG_INVALID";
+      throw e;
+    }
+
+    if (!serviceAccount || typeof serviceAccount !== "object") {
+      const e: any = new Error("FIREBASE_SERVICE_ACCOUNT_KEY is not a valid JSON object.");
+      e.errorCode = "FIREBASE_ADMIN_CONFIG_INVALID";
+      throw e;
+    }
+
+    if (!serviceAccount.client_email) {
+      const e: any = new Error("FIREBASE_SERVICE_ACCOUNT_KEY is missing 'client_email'.");
+      e.errorCode = "FIREBASE_ADMIN_CONFIG_INVALID";
+      throw e;
+    }
+
+    if (!serviceAccount.private_key) {
+      const e: any = new Error("FIREBASE_SERVICE_ACCOUNT_KEY is missing 'private_key'.");
+      e.errorCode = "FIREBASE_ADMIN_CONFIG_INVALID";
+      throw e;
+    }
+
+    if (
+      typeof serviceAccount.private_key !== "string" ||
+      !serviceAccount.private_key.includes("-----BEGIN PRIVATE KEY-----")
+    ) {
+      const e: any = new Error(
+        "FIREBASE_SERVICE_ACCOUNT_KEY private_key is malformed (must contain '-----BEGIN PRIVATE KEY-----')."
+      );
+      e.errorCode = "FIREBASE_ADMIN_CONFIG_INVALID";
+      throw e;
+    }
+  } else if (saPath && fs.existsSync(saPath)) {
+    try {
+      serviceAccount = parseServiceAccount(fs.readFileSync(saPath, "utf8"));
+    } catch (err: any) {
+      const e: any = new Error(`Failed to read GOOGLE_APPLICATION_CREDENTIALS file: ${err?.message || err}`);
+      e.errorCode = "FIREBASE_ADMIN_CONFIG_INVALID";
+      throw e;
+    }
+  } else if (fs.existsSync(localSaPath)) {
+    try {
+      serviceAccount = parseServiceAccount(fs.readFileSync(localSaPath, "utf8"));
+    } catch (err: any) {
+      const e: any = new Error(`Failed to read local service-account.json: ${err?.message || err}`);
+      e.errorCode = "FIREBASE_ADMIN_CONFIG_INVALID";
+      throw e;
+    }
+  }
+
+  if (serviceAccount) {
+    try {
+      cachedAdminApp = adminApp.initializeApp({
+        credential: adminApp.cert(serviceAccount),
+        projectId: backendProjectId || serviceAccount.project_id,
+        storageBucket: config?.storageBucket,
+      });
+      return cachedAdminApp;
+    } catch (initErr: any) {
+      const e: any = new Error(`Firebase Admin SDK initializeApp failed: ${initErr?.message || initErr}`);
+      e.errorCode = "FIREBASE_ADMIN_INIT_FAILED";
+      throw e;
+    }
+  }
+
+  // If no service account credential provided:
+  if (isVercelOrExternalProduction()) {
+    const e: any = new Error(
+      "FIREBASE_SERVICE_ACCOUNT_KEY is not configured in Vercel environment variables. Please add FIREBASE_SERVICE_ACCOUNT_KEY with your Firebase Service Account JSON."
+    );
+    e.errorCode = "FIREBASE_ADMIN_CONFIG_MISSING";
+    throw e;
+  }
+
+  // Allowed ONLY in Google Cloud / AI Studio dev container where GCP metadata service provides ADC
+  try {
+    if (backendProjectId) {
+      cachedAdminApp = adminApp.initializeApp({
+        projectId: backendProjectId,
+        storageBucket: config?.storageBucket,
+      });
+    } else {
+      cachedAdminApp = adminApp.initializeApp();
+    }
+  } catch (adcErr: any) {
+    const e: any = new Error(`Firebase Admin ADC initialization failed: ${adcErr?.message || adcErr}`);
+    e.errorCode = "FIREBASE_ADMIN_INIT_FAILED";
+    throw e;
+  }
+
+  return cachedAdminApp;
+}
+
+async function getLocalAdminDb(): Promise<any> {
+  if (cachedAdminDb) return cachedAdminDb;
+
+  const app = await getLocalAdminApp();
+  if (!app) return null;
+
+  const adminFirestore = await import("firebase-admin/firestore");
+
+  let config: any = {};
+  const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+  if (fs.existsSync(configPath)) {
+    try {
+      config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    } catch {}
+  }
+
+  const backendDbId = process.env.FIREBASE_DATABASE_ID || config?.firestoreDatabaseId;
+  try {
+    if (backendDbId) {
+      cachedAdminDb = adminFirestore.getFirestore(app, backendDbId);
+    } else {
+      cachedAdminDb = adminFirestore.getFirestore(app);
+    }
+  } catch (fsErr: any) {
+    const e: any = new Error(`Firestore initialization failed: ${fsErr?.message || fsErr}`);
+    e.errorCode = "FIREBASE_ADMIN_INIT_FAILED";
+    throw e;
+  }
+  return cachedAdminDb;
 }
 
 async function getOrCreateFolder(drive: any, parentId: string | null, name: string): Promise<string> {
@@ -222,9 +473,33 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const { customerId, customerName } = body;
       if (!customerId) {
         res.statusCode = 400;
-        res.end(JSON.stringify({ error: "Missing customerId" }));
+        res.end(
+          JSON.stringify({
+            success: false,
+            errorCode: "INVALID_REQUEST",
+            message: "Missing customerId",
+            error: "[INVALID_REQUEST] Missing customerId",
+          })
+        );
         return;
       }
+
+      const diag = getFirebaseAdminDiagnostics();
+      console.log("[drive-action] CREATE_SIGNATURE_TOKEN initiated:", {
+        action: "CREATE_SIGNATURE_TOKEN",
+        customerId,
+        hasCustomerName: !!customerName,
+        isVercel: diag.isVercel,
+        isGcp: diag.isGcp,
+        hasKeyEnv: diag.hasKeyEnv,
+        isBase64: diag.isBase64,
+        jsonParseSuccess: diag.jsonParseSuccess,
+        hasProjectId: diag.hasProjectId,
+        projectId: diag.projectId,
+        hasClientEmail: diag.hasClientEmail,
+        hasPrivateKey: diag.hasPrivateKey,
+        privateKeyValidHeader: diag.privateKeyValidHeader,
+      });
 
       // Generate 64-char hex cryptographically random token (256-bit entropy)
       const rawToken = crypto.randomBytes(32).toString("hex");
@@ -235,15 +510,43 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       let db: any = null;
       try {
         db = await getLocalAdminDb();
+        console.log("[drive-action] CREATE_SIGNATURE_TOKEN getLocalAdminDb success:", {
+          hasDb: !!db,
+        });
       } catch (err: any) {
-        console.error("[drive-action] Firebase Admin DB init error:", err?.message || err);
+        const errorCode = err?.errorCode || "FIREBASE_ADMIN_INIT_FAILED";
+        const message = err?.message || "Firebase Admin initialization failed.";
+        console.error("[drive-action] CREATE_SIGNATURE_TOKEN Admin DB error:", {
+          errorCode,
+          name: err?.name,
+          code: err?.code,
+          message,
+        });
         res.statusCode = 500;
-        res.end(JSON.stringify({ error: err?.message || "FIREBASE_SERVICE_ACCOUNT_KEY is not configured" }));
+        res.end(
+          JSON.stringify({
+            success: false,
+            errorCode,
+            message,
+            error: `[${errorCode}] ${message}`,
+          })
+        );
         return;
       }
+
       if (!db) {
+        const errorCode = "FIREBASE_ADMIN_CONFIG_MISSING";
+        const message = "Firestore DB instance could not be initialized.";
+        console.error("[drive-action] CREATE_SIGNATURE_TOKEN: DB instance is null");
         res.statusCode = 500;
-        res.end(JSON.stringify({ error: "FIREBASE_SERVICE_ACCOUNT_KEY is not configured" }));
+        res.end(
+          JSON.stringify({
+            success: false,
+            errorCode,
+            message,
+            error: `[${errorCode}] ${message}`,
+          })
+        );
         return;
       }
 
@@ -258,7 +561,39 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       };
 
       // Store in DB indexed by tokenHash (raw token never stored)
-      await db.collection("signature_tokens").doc(tokenHash).set(tokenData);
+      try {
+        await db.collection("signature_tokens").doc(tokenHash).set(tokenData);
+        console.log("[drive-action] CREATE_SIGNATURE_TOKEN Firestore write success:", {
+          tokenDocId: tokenHash,
+          expiresAt,
+        });
+      } catch (writeErr: any) {
+        const msg = (writeErr?.message || "").toLowerCase();
+        const isPermDenied =
+          writeErr?.code === 7 ||
+          writeErr?.code === "PERMISSION_DENIED" ||
+          msg.includes("permission-denied") ||
+          msg.includes("permission_denied") ||
+          msg.includes("insufficient permissions");
+        const errorCode = isPermDenied ? "FIRESTORE_PERMISSION_DENIED" : "SIGNATURE_TOKEN_WRITE_FAILED";
+        const message = writeErr?.message || "Failed to write signature token to Firestore.";
+        console.error("[drive-action] CREATE_SIGNATURE_TOKEN Firestore write error:", {
+          errorCode,
+          name: writeErr?.name,
+          code: writeErr?.code,
+          message,
+        });
+        res.statusCode = 500;
+        res.end(
+          JSON.stringify({
+            success: false,
+            errorCode,
+            message,
+            error: `[${errorCode}] ${message}`,
+          })
+        );
+        return;
+      }
 
       res.statusCode = 200;
       res.end(

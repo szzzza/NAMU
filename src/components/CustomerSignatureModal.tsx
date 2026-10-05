@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import QRCode from 'qrcode';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Copy, Check, QrCode, Clock, CheckCircle2, ShieldCheck, RefreshCw, Eye } from 'lucide-react';
+import { X, Copy, Check, QrCode, Clock, CheckCircle2, ShieldCheck, RefreshCw, Eye, AlertCircle } from 'lucide-react';
 import { doc, onSnapshot, deleteDoc } from 'firebase/firestore';
 import { db } from '../firebase';
 import { getDriveFileStreamUrl } from '../services/googleApiService';
@@ -32,6 +32,7 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
     fileName?: string;
   } | null>(null);
   const [isCopied, setIsCopied] = useState(false);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState('');
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
@@ -123,6 +124,7 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
     cleanupAllWatches();
 
     setStatus('LOADING');
+    setErrorCode(null);
     setErrorMessage('');
     setCompletedSignature(null);
     try {
@@ -136,18 +138,23 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
         }),
       });
 
-      if (!res.ok) {
-        const errData = await res.json().catch(() => ({}));
-        throw new Error(errData.error || '토큰 생성 실패');
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || data.success === false) {
+        const code = data.errorCode || 'UNKNOWN_ERROR';
+        const msg = data.message || data.error || '서명 요청 토큰을 생성하지 못했습니다.';
+        setErrorCode(code);
+        setErrorMessage(msg);
+        setStatus('ERROR');
+        return;
       }
 
-      const data = await res.json();
       setToken(data.token);
       setTokenDocId(data.tokenDocId || data.token);
       setExpiresAt(data.expiresAt);
       setStatus('PENDING');
     } catch (err: any) {
       console.error('Failed to create signature token:', err);
+      setErrorCode('NETWORK_OR_SERVER_ERROR');
       setErrorMessage(err.message || '서명 요청 토큰을 생성하지 못했습니다.');
       setStatus('ERROR');
     }
@@ -361,11 +368,28 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
 
           {status === 'ERROR' && (
             <div className="py-8 text-center space-y-4">
-              <p className="text-sm text-rose-600 dark:text-rose-400 font-semibold">{errorMessage}</p>
+              <div className="w-12 h-12 rounded-full bg-rose-50 dark:bg-rose-950/40 text-rose-600 dark:text-rose-400 mx-auto flex items-center justify-center">
+                <AlertCircle size={24} />
+              </div>
+              <div className="space-y-2 px-2">
+                <p className="text-sm font-bold text-neutral-800 dark:text-neutral-200">
+                  토큰 생성 실패
+                </p>
+                {errorCode && (
+                  <div>
+                    <span className="inline-block px-2.5 py-1 rounded-md bg-rose-100 dark:bg-rose-900/50 text-rose-700 dark:text-rose-300 font-mono text-xs font-bold border border-rose-200 dark:border-rose-800">
+                      [{errorCode}]
+                    </span>
+                  </div>
+                )}
+                <p className="text-xs text-neutral-600 dark:text-neutral-400 max-w-sm mx-auto break-words leading-relaxed font-mono">
+                  {errorMessage}
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={generateToken}
-                className="px-4 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-colors"
+                className="px-4 py-2 bg-blue-600 text-white rounded-xl text-xs font-bold hover:bg-blue-700 transition-colors cursor-pointer shadow-xs"
               >
                 다시 시도
               </button>

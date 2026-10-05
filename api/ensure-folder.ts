@@ -150,13 +150,156 @@ export function buildJobSeekerFolderName(
   return repName;
 }
 
-import { getAdminDb } from "./_firebaseAdmin";
+let cachedAdminApp: any = null;
+let cachedAdminDb: any = null;
 
-async function getLocalAdminDb() {
+function isGcpMetadataEnvironment(): boolean {
+  return !!(
+    process.env.K_SERVICE ||
+    process.env.FUNCTION_TARGET ||
+    process.env.GAE_SERVICE ||
+    process.env.CLOUD_RUN_JOB ||
+    process.env.GOOGLE_CLOUD_PROJECT
+  );
+}
+
+function isVercelOrExternalProduction(): boolean {
+  if (process.env.VERCEL === "1" || process.env.VERCEL_ENV || process.env.NOW_REGION) {
+    return true;
+  }
+  if (process.env.NODE_ENV === "production" && !isGcpMetadataEnvironment()) {
+    return true;
+  }
+  return false;
+}
+
+function parseServiceAccount(raw: string): any {
+  let text = raw.trim();
+  if (!text.startsWith("{") && text.length > 50) {
+    try {
+      const decoded = Buffer.from(text, "base64").toString("utf8");
+      if (decoded.trim().startsWith("{")) {
+        text = decoded.trim();
+      }
+    } catch {}
+  }
+  const sa = JSON.parse(text);
+  if (sa.private_key && typeof sa.private_key === "string") {
+    sa.private_key = sa.private_key.replace(/\\n/g, "\n");
+  }
+  return sa;
+}
+
+async function getLocalAdminApp(): Promise<any> {
+  if (cachedAdminApp) return cachedAdminApp;
+
+  const adminApp = await import("firebase-admin/app");
+  if (adminApp.getApps().length > 0) {
+    cachedAdminApp = adminApp.getApps()[0];
+    return cachedAdminApp;
+  }
+
+  let config: any = {};
+  const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+  if (fs.existsSync(configPath)) {
+    try {
+      config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+    } catch {}
+  }
+
+  const saKeyEnv =
+    process.env.FIREBASE_SERVICE_ACCOUNT_KEY ||
+    process.env.GOOGLE_APPLICATION_CREDENTIALS_JSON;
+  const saPath = process.env.GOOGLE_APPLICATION_CREDENTIALS;
+  const localSaPath = path.join(process.cwd(), "service-account.json");
+  const backendProjectId = process.env.FIREBASE_PROJECT_ID || config?.projectId;
+
+  let serviceAccount: any = null;
+
+  if (saKeyEnv) {
+    try {
+      serviceAccount = parseServiceAccount(saKeyEnv);
+    } catch (err: any) {
+      console.warn("[ensure-folder] Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY:", err?.message || err);
+      return null;
+    }
+  } else if (saPath && fs.existsSync(saPath)) {
+    try {
+      serviceAccount = parseServiceAccount(fs.readFileSync(saPath, "utf8"));
+    } catch (err: any) {
+      console.warn("[ensure-folder] Failed to read GOOGLE_APPLICATION_CREDENTIALS:", err?.message || err);
+      return null;
+    }
+  } else if (fs.existsSync(localSaPath)) {
+    try {
+      serviceAccount = parseServiceAccount(fs.readFileSync(localSaPath, "utf8"));
+    } catch (err: any) {
+      console.warn("[ensure-folder] Failed to read service-account.json:", err?.message || err);
+      return null;
+    }
+  }
+
+  if (serviceAccount) {
+    try {
+      cachedAdminApp = adminApp.initializeApp({
+        credential: adminApp.cert(serviceAccount),
+        projectId: backendProjectId || serviceAccount.project_id,
+        storageBucket: config?.storageBucket,
+      });
+      return cachedAdminApp;
+    } catch (initErr: any) {
+      console.warn("[ensure-folder] Firebase Admin cert init warning:", initErr?.message || initErr);
+      return null;
+    }
+  }
+
+  if (isVercelOrExternalProduction()) {
+    console.warn("[ensure-folder] FIREBASE_SERVICE_ACCOUNT_KEY is not configured on Vercel. Skipping Admin init.");
+    return null;
+  }
+
   try {
-    return await getAdminDb();
+    if (backendProjectId) {
+      cachedAdminApp = adminApp.initializeApp({
+        projectId: backendProjectId,
+        storageBucket: config?.storageBucket,
+      });
+    } else {
+      cachedAdminApp = adminApp.initializeApp();
+    }
+    return cachedAdminApp;
+  } catch (adcErr: any) {
+    console.warn("[ensure-folder] Firebase Admin ADC init warning:", adcErr?.message || adcErr);
+    return null;
+  }
+}
+
+async function getLocalAdminDb(): Promise<any> {
+  if (cachedAdminDb) return cachedAdminDb;
+
+  try {
+    const app = await getLocalAdminApp();
+    if (!app) return null;
+
+    const adminFirestore = await import("firebase-admin/firestore");
+
+    let config: any = {};
+    const configPath = path.join(process.cwd(), "firebase-applet-config.json");
+    if (fs.existsSync(configPath)) {
+      try {
+        config = JSON.parse(fs.readFileSync(configPath, "utf8"));
+      } catch {}
+    }
+
+    const backendDbId = process.env.FIREBASE_DATABASE_ID || config?.firestoreDatabaseId;
+    if (backendDbId) {
+      cachedAdminDb = adminFirestore.getFirestore(app, backendDbId);
+    } else {
+      cachedAdminDb = adminFirestore.getFirestore(app);
+    }
+    return cachedAdminDb;
   } catch (err) {
-    console.warn("[ensure-folder] Firebase Admin init skipped or failed:", err);
+    console.warn("[ensure-folder] Firebase Admin DB init warning:", err);
     return null;
   }
 }
