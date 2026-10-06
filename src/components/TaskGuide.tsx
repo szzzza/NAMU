@@ -1,5 +1,16 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { uploadFileToDrive, deleteFileFromDrive, deleteFolderFromDrive, uploadMarkdownImageToDrive, extractDriveImageIds, cleanupMarkdownImages, getDriveFileStreamUrl } from '../services/googleApiService';
+import { 
+  uploadFileToDrive, 
+  deleteFileFromDrive, 
+  deleteFolderFromDrive, 
+  uploadMarkdownImageToDrive, 
+  uploadGuideContentImageToDrive,
+  extractDriveImageIds, 
+  cleanupMarkdownImages, 
+  getDriveFileStreamUrl,
+  ensureGuidePostFolder,
+  getYYMMDD
+} from '../services/googleApiService';
 import { 
   collection, 
   onSnapshot, 
@@ -28,11 +39,13 @@ import {
   Smile,
   MoreVertical,
   User,
-  Clock
+  Clock,
+  ExternalLink,
+  FolderOpen
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
-import { GuidePost, UserProfile, GuideComment } from '../types';
+import { GuidePost, UserProfile, GuideComment, GuideDriveFolders, GuideAttachment } from '../types';
 import { formatDate, formatDateTime, cn, escapeMarkdownLists } from '../lib/utils';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
@@ -47,7 +60,7 @@ interface TaskGuideProps {
   initialCategory?: string;
 }
 
-const CATEGORY_LABELS = {
+const CATEGORY_LABELS: Record<string, string> = {
   visa: '출입국(VISA)',
   permit: '인허가',
   corp: '기업인증',
@@ -55,7 +68,7 @@ const CATEGORY_LABELS = {
   etc: '기타'
 };
 
-const CATEGORY_COLORS = {
+const CATEGORY_COLORS: Record<string, string> = {
   visa: 'bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400 border-blue-100 dark:border-blue-800',
   permit: 'bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 border-emerald-100 dark:border-emerald-800',
   corp: 'bg-purple-50 text-purple-600 dark:bg-purple-900/20 dark:text-purple-400 border-purple-100 dark:border-purple-800',
@@ -97,7 +110,8 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     category: 'visa',
     title: '',
     content: '',
-    attachments: []
+    attachments: [],
+    driveFolders: undefined
   });
 
   useEffect(() => {
@@ -135,7 +149,8 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
         category: 'visa',
         title: '',
         content: '',
-        attachments: []
+        attachments: [],
+        driveFolders: undefined
       });
       setIsEditMode(true);
     }
@@ -146,10 +161,18 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     const file = e.target.files?.[0];
     if (!file) return;
 
-    // Size limit check
+    // Reset input value so re-selecting same file triggers onChange
+    e.target.value = '';
+
+    // Size limit check (1GB)
     const MAX_SIZE = 1000 * 1024 * 1024;
     if (file.size > MAX_SIZE) {
       setToast({ message: `파일 크기가 너무 큽니다. (최대 1GB 지원. 현재: ${(file.size / (1024 * 1024)).toFixed(1)}MB)`, type: 'error' });
+      return;
+    }
+
+    if (!formData.title?.trim()) {
+      setToast({ message: '파일을 첨부하기 전에 먼저 제목을 입력해주세요.', type: 'error' });
       return;
     }
 
@@ -158,45 +181,49 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     const abortController = new AbortController();
     uploadAbortControllerRef.current = abortController;
     try {
-      const currentFolder = formData.title;
-      if (!currentFolder) {
-        setToast({ message: '파일을 첨부하기 전에 먼저 제목을 입력해주세요.', type: 'error' });
-        setIsUploading(false);
-        return;
-      }
-      
-      const categoryType = formData.category || 'etc';
+      const postDate = formData.createdAt || selectedPost?.createdAt || new Date();
+      const folderRes = await ensureGuidePostFolder({
+        title: formData.title.trim(),
+        category: formData.category || 'etc',
+        postDate,
+        targetSubType: 'ATTACHMENT',
+        existingFolderIds: formData.driveFolders || selectedPost?.driveFolders
+      });
       
       const driveFile = await uploadFileToDrive(
         file, 
         '업무톡톡', 
-        categoryType, 
+        folderRes.categoryName || '기타', 
         (progress) => {
           setUploadProgress(progress);
         }, 
         abortController.signal,
-        currentFolder
+        folderRes.postFolderName,
+        folderRes.attachmentFolderId || folderRes.folderId
       );
       
-      const newAttachment = {
+      const newAttachment: GuideAttachment = {
         name: file.name,
         size: file.size,
         type: file.type,
         data: driveFile.webViewLink,
         driveFileId: driveFile.id,
-        driveFolderId: driveFile.folderId
+        driveFolderId: folderRes.attachmentFolderId || folderRes.folderId,
+        webViewLink: driveFile.webViewLink
       };
       setFormData(prev => ({
         ...prev,
-        attachments: [...(prev.attachments || []), newAttachment]
+        attachments: [...(prev.attachments || []), newAttachment],
+        driveFolders: folderRes.driveFolders,
+        driveFolderId: folderRes.postFolderId
       }));
-      setToast({ message: '파일이 업로드되었습니다.', type: 'success' });
+      setToast({ message: '파일이 구글 드라이브(업무톡톡/첨부파일)에 업로드되었습니다.', type: 'success' });
     } catch (error: any) {
       if (error.message === 'Upload cancelled') {
         return;
       }
       console.error('Error uploading file to Drive:', error);
-      setToast({ message: '파일 업로드 중 오류가 발생했습니다.', type: 'error' });
+      setToast({ message: error?.message || '파일 업로드 중 오류가 발생했습니다.', type: 'error' });
     } finally {
       setIsUploading(false);
       setUploadProgress(0);
@@ -218,7 +245,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     }));
   };
 
-  const handleFileDownload = async (file: { name: string, data: string, type: string, driveFileId?: string, webViewLink?: string }, forceDownload = false) => {
+  const handleFileDownload = async (file: GuideAttachment, forceDownload = false) => {
     if (!forceDownload) {
       if (file.driveFileId) {
         window.open(getDriveFileStreamUrl(file.driveFileId, false), '_blank', 'noopener,noreferrer');
@@ -259,7 +286,13 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
-    if (!formData.title || !formData.content) {
+
+    if (isUploading) {
+      setToast({ message: '파일 업로드가 진행 중입니다. 완료 후 저장해주세요.', type: 'info' });
+      return;
+    }
+
+    if (!formData.title?.trim() || !formData.content?.trim()) {
       setToast({ message: '제목과 내용을 입력해주세요.', type: 'error' });
       return;
     }
@@ -267,24 +300,54 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     setIsSaving(true);
     try {
       if (selectedPost) {
+        let updatedDriveFolders = formData.driveFolders || selectedPost.driveFolders;
+
+        // If post has an existing Drive folder, sync rename or category move if title/category changed
+        if (selectedPost.driveFolders?.postFolderId || selectedPost.driveFolderId) {
+          try {
+            const folderSyncRes = await ensureGuidePostFolder({
+              title: formData.title!.trim(),
+              category: formData.category || 'etc',
+              postDate: selectedPost.createdAt,
+              targetSubType: 'ALL',
+              existingFolderIds: formData.driveFolders || selectedPost.driveFolders || {
+                postFolderId: selectedPost.driveFolderId
+              }
+            });
+            if (folderSyncRes?.driveFolders) {
+              updatedDriveFolders = folderSyncRes.driveFolders;
+            }
+          } catch (syncErr) {
+            console.warn('Folder sync on post update warning:', syncErr);
+          }
+        }
+
         const oldImageIds = extractDriveImageIds(selectedPost.content);
         const newImageIds = extractDriveImageIds(formData.content || '');
         const deletedImageIds = oldImageIds.filter(id => !newImageIds.includes(id));
         if (deletedImageIds.length > 0) {
-          const categoryType = selectedPost.category || 'etc';
-          const folderPaths = ['업무톡톡', categoryType, selectedPost.title];
-          cleanupMarkdownImages(deletedImageIds, selectedPost.title, folderPaths).catch(console.error);
+          for (const imgId of deletedImageIds) {
+            try { await deleteFileFromDrive(imgId); } catch (e) {}
+          }
         }
+
+        const categoryName = CATEGORY_LABELS[formData.category || 'etc'] || formData.category || '기타';
 
         await updateDoc(doc(db, 'guide_posts', selectedPost.id), {
           ...formData,
           category: formData.category || 'etc',
+          categoryName,
+          driveFolders: updatedDriveFolders || null,
+          driveFolderId: updatedDriveFolders?.postFolderId || selectedPost.driveFolderId || null,
           updatedAt: new Date().toISOString()
         });
         setToast({ message: '게시글이 수정되었습니다.', type: 'success' });
       } else {
+        const categoryName = CATEGORY_LABELS[formData.category || 'etc'] || formData.category || '기타';
         await addDoc(collection(db, 'guide_posts'), {
           ...formData,
+          category: formData.category || 'etc',
+          categoryName,
           createdById: profile.uid,
           createdByName: profile.displayName,
           authorPhoto: profile.photoURL || '',
@@ -308,27 +371,29 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     try {
       const postToDel = posts.find(p => p.id === deleteConfirmId);
       if (postToDel) {
-        const markdownImageIds = extractDriveImageIds(postToDel.content);
-        if (markdownImageIds.length > 0) {
-          const categoryType = postToDel.category || 'etc';
-          const folderPaths = ['업무톡톡', categoryType, postToDel.title];
-          cleanupMarkdownImages(markdownImageIds, postToDel.title, folderPaths).catch(console.error);
-        }
-        
-        if (postToDel.attachments) {
-          let folderIdToDelete = null;
+        // If post has a postFolderId, delete that post folder directly from Drive
+        const postFolderId = postToDel.driveFolders?.postFolderId || postToDel.driveFolderId;
+        if (postFolderId) {
+          try {
+            await deleteFolderFromDrive(postFolderId);
+          } catch (delErr) {
+            console.warn('Error deleting post folder from drive:', delErr);
+          }
+        } else if (postToDel.attachments && postToDel.attachments.length > 0) {
+          // Fallback for legacy attachments
           for (const attachment of postToDel.attachments) {
-          if (attachment.driveFileId) {
-            try { await deleteFileFromDrive(attachment.driveFileId); } catch(e) {}
-          }
-          if (attachment.driveFolderId && !folderIdToDelete) {
-            folderIdToDelete = attachment.driveFolderId;
+            if (attachment.driveFileId) {
+              try { await deleteFileFromDrive(attachment.driveFileId); } catch(e) {}
+            }
           }
         }
-        if (folderIdToDelete) {
-          try { await deleteFolderFromDrive(folderIdToDelete); } catch(e) {}
+
+        const markdownImageIds = extractDriveImageIds(postToDel.content);
+        if (markdownImageIds.length > 0 && !postFolderId) {
+          for (const imgId of markdownImageIds) {
+            try { await deleteFileFromDrive(imgId); } catch (e) {}
+          }
         }
-      }
       }
       
       await deleteDoc(doc(db, 'guide_posts', deleteConfirmId));
@@ -634,22 +699,36 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                         title={formData.title}
                         hidePreview
                         onImageAdd={async (file) => {
-                          if (!formData.title) {
+                          if (!formData.title?.trim()) {
                             setToast({ message: '파일을 첨부하기 전에 먼저 제목을 입력해주세요.', type: 'error' });
-                            setIsUploading(false); // just in case
+                            setIsUploading(false);
                             throw new Error('Title required');
                           }
-                          const categoryType = formData.category || 'etc';
-                          const folderPaths = ['업무톡톡', categoryType, formData.title];
-                          const url = await uploadMarkdownImageToDrive(file, formData.title, undefined, undefined, folderPaths);
-                          return url || '';
+                          const postDate = formData.createdAt || selectedPost?.createdAt || new Date();
+                          const result = await uploadGuideContentImageToDrive(
+                            file,
+                            {
+                              title: formData.title.trim(),
+                              category: formData.category || 'etc',
+                              postDate,
+                              existingFolderIds: formData.driveFolders || selectedPost?.driveFolders
+                            }
+                          );
+                          if (result.driveFolders) {
+                            setFormData(prev => ({
+                              ...prev,
+                              driveFolders: result.driveFolders,
+                              driveFolderId: result.driveFolders.postFolderId
+                            }));
+                          }
+                          return result.url || '';
                         }}
                       />
                     </div>
                     
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
-                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">첨부파일 (1MB 이하)</label>
+                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">첨부파일 (구글 드라이브 보관 · 최대 1GB)</label>
                         <label className="cursor-pointer bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors flex items-center gap-1">
                           <Paperclip size={14} />
                           파일 추가
@@ -764,27 +843,32 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                       {/* Media Display */}
                       {selectedPost?.attachments && selectedPost.attachments.some(f => f.type.startsWith('image/') || f.type.startsWith('video/')) && (
                         <div className="space-y-4 mb-6">
-                          {selectedPost.attachments.filter(f => f.type.startsWith('image/')).map((file, idx) => (
-                            file.data ? (
+                          {selectedPost.attachments.filter(f => f.type.startsWith('image/')).map((file, idx) => {
+                            const imgSrc = file.driveFileId ? getDriveFileStreamUrl(file.driveFileId, false) : file.data;
+                            return imgSrc ? (
                               <div 
                                 key={`img-${idx}`} 
                                 className="rounded-2xl overflow-hidden border border-neutral-100 dark:border-neutral-800 cursor-pointer hover:opacity-90 transition-opacity"
                                 onClick={() => {
-                                  if (!file.data) return;
-                                  const imgAttachments = selectedPost.attachments.filter(f => f.type.startsWith('image/') && f.data).map(f => f.data as string);
-                                  const src = file.data;
-                                  const index = imgAttachments.indexOf(src);
+                                  if (!imgSrc) return;
+                                  const imgAttachments = selectedPost.attachments
+                                    ? selectedPost.attachments
+                                        .filter(f => f.type.startsWith('image/'))
+                                        .map(f => f.driveFileId ? getDriveFileStreamUrl(f.driveFileId, false) : f.data)
+                                        .filter(Boolean) as string[]
+                                    : [imgSrc];
+                                  const index = imgAttachments.indexOf(imgSrc);
                                   setSelectedImage({
-                                    src,
+                                    src: imgSrc,
                                     index: Math.max(0, index),
-                                    images: imgAttachments.length > 0 ? imgAttachments : [src]
+                                    images: imgAttachments.length > 0 ? imgAttachments : [imgSrc]
                                   });
                                 }}
                               >
-                                <img src={file.data} alt={file.name} className="w-full h-auto max-h-[500px] object-contain bg-neutral-50 dark:bg-neutral-900" referrerPolicy="no-referrer" />
+                                <img src={imgSrc} alt={file.name} className="w-full h-auto max-h-[500px] object-contain bg-neutral-50 dark:bg-neutral-900" referrerPolicy="no-referrer" />
                               </div>
-                            ) : null
-                          ))}
+                            ) : null;
+                          })}
                           {selectedPost.attachments.filter(f => f.type.startsWith('video/')).map((file, idx) => (
                             file.data ? (
                               <div key={`vid-${idx}`} className="rounded-2xl overflow-hidden border border-neutral-100 dark:border-neutral-800">
@@ -797,7 +881,20 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                       
                       {selectedPost?.attachments && selectedPost.attachments.length > 0 && (
                         <div className="space-y-2">
-                          <p className="text-xs font-bold text-neutral-500">첨부파일</p>
+                          <div className="flex items-center justify-between">
+                            <p className="text-xs font-bold text-neutral-500">첨부파일 ({selectedPost.attachments.length})</p>
+                            {(selectedPost.driveFolders?.postFolderId || selectedPost.driveFolderId) && (
+                              <a
+                                href={`https://drive.google.com/drive/folders/${selectedPost.driveFolders?.postFolderId || selectedPost.driveFolderId}`}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="text-xs text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 font-medium"
+                              >
+                                <FolderOpen size={13} />
+                                드라이브 폴더 열기
+                              </a>
+                            )}
+                          </div>
                           <div className="grid grid-cols-1 md:grid-cols-2 gap-2">
                             {selectedPost.attachments.map((file, index) => (
                               <div key={index} className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl border border-neutral-100 dark:border-neutral-700">

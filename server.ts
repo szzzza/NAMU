@@ -1381,6 +1381,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       req.body?.type === "JOB_COMPANY" ||
       req.body?.type === "COMPANY" ||
       req.body?.type === "DIRECT_JOB" ||
+      req.body?.type === "TASK_GUIDE" ||
+      req.body?.type === "GUIDE_POST" ||
+      req.body?.category === "업무톡톡" ||
       (req.body?.companyName && !req.body?.category) ||
       (req.body?.customerId && !req.body?.category)
     ) {

@@ -63,6 +63,7 @@ import {
   UnifiedFileRecord 
 } from '../services/unifiedFileService';
 import { useData } from '../contexts/DataContext';
+import { firestoreReadManager } from '../services/firestoreReadManager';
 import { Customer, UserProfile, Task, CustomerActiveSignature } from '../types';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 import { syncFromCustomer } from '../utils/entitySync';
@@ -88,8 +89,9 @@ interface CustomerListProps {
 export default function CustomerList({ profile, onNavigateToTask, initialSelectedCustomerId, onCustomerOpened }: CustomerListProps) {
   const { customers, visaTypes, tasks, loading, jobSeekers, subscribeCustomers } = useData();
 
-  // 고객관리 진입 -> customers 구독 시작, 나가면 해제
+  // 고객관리 진입 -> customers 구독 시작 및 화면 설정
   useEffect(() => {
+    firestoreReadManager.setScreen('CustomerList');
     const unsub = subscribeCustomers();
     return () => {
       unsub();

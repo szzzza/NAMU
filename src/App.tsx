@@ -81,6 +81,7 @@ import Dashboard from './components/Dashboard';
 import type { FinanceTab } from './types/finance';
 import Toast from './components/Toast';
 import ImmigrationFloatingSubmenu from './components/ImmigrationFloatingSubmenu';
+import { FirestoreReadDiagnosticsBadge } from './components/FirestoreReadDiagnosticsBadge';
 import { playNamuNotificationSound, playNamuMessageSound } from './utils/sound';
 
 const CustomerList = React.lazy(() => import('./components/CustomerList'));
@@ -1440,6 +1441,9 @@ export default function App() {
           setIsImmigrationTasksOpen(false);
         }}
       />
+
+      {/* Dev Firestore Read Diagnostics Tracker */}
+      <FirestoreReadDiagnosticsBadge userEmail={user?.email || profile?.email} />
     </div>
   );
 }

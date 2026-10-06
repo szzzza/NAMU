@@ -45,6 +45,7 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const isDrawingRef = useRef(false);
   const lastPointRef = useRef<{ x: number; y: number } | null>(null);
+  const lastMidRef = useRef<{ x: number; y: number } | null>(null);
 
   // 1. Fetch Token Info (Validates token existence, customer connection & status)
   const fetchTokenInfo = useCallback(async () => {
@@ -117,13 +118,13 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
   }, [loading, tokenInfo?.status, isJustSaved, setupCanvas]);
 
   // 3. Pointer Events for all input types: Finger, S Pen, Apple Pencil, Mouse
-  const getCoordinates = (e: React.PointerEvent<HTMLCanvasElement>) => {
+  const getCoordinatesFromEvent = (evt: { clientX: number; clientY: number }) => {
     const canvas = canvasRef.current;
     if (!canvas) return { x: 0, y: 0 };
     const rect = canvas.getBoundingClientRect();
     return {
-      x: e.clientX - rect.left,
-      y: e.clientY - rect.top,
+      x: evt.clientX - rect.left,
+      y: evt.clientY - rect.top,
     };
   };
 
@@ -136,14 +137,16 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
       canvas.setPointerCapture(e.pointerId);
     } catch {}
 
-    const { x, y } = getCoordinates(e);
+    const { x, y } = getCoordinatesFromEvent(e);
     isDrawingRef.current = true;
     lastPointRef.current = { x, y };
+    lastMidRef.current = { x, y };
 
     const ctx = canvas.getContext('2d');
     if (ctx) {
       ctx.beginPath();
       ctx.arc(x, y, 1.75, 0, Math.PI * 2);
+      ctx.fillStyle = ctx.strokeStyle;
       ctx.fill();
     }
     setHasDrawn(true);
@@ -159,23 +162,48 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
 
-    const { x, y } = getCoordinates(e);
-    const midX = (lastPointRef.current.x + x) / 2;
-    const midY = (lastPointRef.current.y + y) / 2;
+    const events = (e.nativeEvent as any).getCoalescedEvents
+      ? (e.nativeEvent as any).getCoalescedEvents()
+      : [e];
 
-    ctx.beginPath();
-    ctx.moveTo(lastPointRef.current.x, lastPointRef.current.y);
-    ctx.quadraticCurveTo(lastPointRef.current.x, lastPointRef.current.y, midX, midY);
-    ctx.stroke();
+    for (const evt of events) {
+      const pt = getCoordinatesFromEvent(evt);
+      if (!lastPointRef.current || !lastMidRef.current) {
+        lastPointRef.current = pt;
+        lastMidRef.current = pt;
+        continue;
+      }
 
-    lastPointRef.current = { x, y };
+      const midX = (lastPointRef.current.x + pt.x) / 2;
+      const midY = (lastPointRef.current.y + pt.y) / 2;
+
+      ctx.beginPath();
+      ctx.moveTo(lastMidRef.current.x, lastMidRef.current.y);
+      ctx.quadraticCurveTo(lastPointRef.current.x, lastPointRef.current.y, midX, midY);
+      ctx.stroke();
+
+      lastPointRef.current = pt;
+      lastMidRef.current = { x: midX, y: midY };
+    }
+
     setHasDrawn(true);
   };
 
   const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
     if (!isDrawingRef.current) return;
+    const canvas = canvasRef.current;
+    if (canvas && lastPointRef.current && lastMidRef.current) {
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.beginPath();
+        ctx.moveTo(lastMidRef.current.x, lastMidRef.current.y);
+        ctx.lineTo(lastPointRef.current.x, lastPointRef.current.y);
+        ctx.stroke();
+      }
+    }
     isDrawingRef.current = false;
     lastPointRef.current = null;
+    lastMidRef.current = null;
     try {
       e.currentTarget.releasePointerCapture(e.pointerId);
     } catch {}
@@ -188,6 +216,9 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
     const ctx = canvas.getContext('2d');
     if (!ctx) return;
     ctx.clearRect(0, 0, canvas.width, canvas.height);
+    isDrawingRef.current = false;
+    lastPointRef.current = null;
+    lastMidRef.current = null;
     setHasDrawn(false);
     setValidationError(null);
   };

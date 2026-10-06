@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from "react";
+import { firestoreReadManager } from "../services/firestoreReadManager";
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
 import { subscribeUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder } from "../services/unifiedFileService";
@@ -80,6 +81,7 @@ import {
   UserCheck,
   Unlink,
   UserSearch,
+  PenTool,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import DaumPostcodeEmbed from "react-daum-postcode";
@@ -106,11 +108,13 @@ import AgencyReceiptLedgerModal from "./AgencyReceiptLedgerModal";
 import DocumentViewerModal from "./DocumentViewerModal";
 import LinkedExpenseAccordion from "./LinkedExpenseAccordion";
 import { DocumentOcrButton } from "./document-ocr/DocumentOcrButton";
+import { CustomerSignatureModal } from "./CustomerSignatureModal";
 import { Sparkles } from "lucide-react";
 import { useData } from "../contexts/DataContext";
 import {
   Task,
   UserProfile,
+  Customer,
   TaskStatus,
   TaskSchedule,
   VisaType,
@@ -432,8 +436,9 @@ export default function TaskList({
     subscribeTasks,
   } = useData();
 
-  // 업무관리 진입 -> tasks 세션 Lazy Persistent 구독 (전체 고객/구직자 전체 구독 제거)
+  // 업무관리 진입 -> tasks 세션 Lazy Persistent 구독 및 화면 설정
   useEffect(() => {
+    firestoreReadManager.setScreen('TaskList');
     const unsubTasks = subscribeTasks();
     return () => {
       unsubTasks();
@@ -510,6 +515,8 @@ export default function TaskList({
   const [isResidenceProviderModalOpen, setIsResidenceProviderModalOpen] =
     useState(false);
   const [isIdentityGuarantorModalOpen, setIsIdentityGuarantorModalOpen] =
+    useState(false);
+  const [isCustomerSignatureModalOpen, setIsCustomerSignatureModalOpen] =
     useState(false);
   const [taskFiles, setTaskFiles] = useState<any[]>([]);
   const [customerCandidates, setCustomerCandidates] = useState<any[]>([]);
@@ -6871,51 +6878,79 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               </button>
                             </div>
                           )}
-                          {formData.customerId && (
-                            <div className="inline-flex items-center gap-1 shrink-0">
-                              <span
-                                title="기존 고객 연결됨"
-                                aria-label="기존 고객 연결됨"
-                                className="inline-flex items-center justify-center p-1 rounded-md text-emerald-600 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 shrink-0 cursor-default"
-                              >
-                                <UserCheck size={12} />
-                              </span>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setFormData(prev => ({
-                                    ...prev,
-                                    customerId: undefined,
-                                  }));
-                                  setIsNewCustomerSelected(false);
-                                  setCustomerCandidates([]);
-                                  setToast({ message: "고객 연결이 해제되었습니다. 새로운 검색이 가능합니다.", type: "info" });
-                                }}
-                                title="고객 연결 해제"
-                                aria-label="고객 연결 해제"
-                                className="inline-flex items-center justify-center p-1 rounded-md text-red-600 bg-red-50 dark:text-red-400 dark:bg-red-950/40 border border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors shrink-0 cursor-pointer"
-                              >
-                                <Unlink size={12} />
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setFormData(prev => ({
-                                    ...prev,
-                                    customerId: undefined,
-                                  }));
-                                  setIsNewCustomerSelected(false);
-                                  setCustomerCandidates([]);
-                                  setToast({ message: "다른 고객을 찾기 위해 검색을 재시작합니다.", type: "info" });
-                                }}
-                                title="다른 고객 찾기"
-                                aria-label="다른 고객 찾기"
-                                className="inline-flex items-center justify-center p-1 rounded-md text-blue-600 bg-blue-50 dark:text-blue-400 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors shrink-0 cursor-pointer"
-                              >
-                                <UserSearch size={12} />
-                              </button>
-                            </div>
-                          )}
+                          {formData.customerId && (() => {
+                            const linkedCust = customers.find(c => c.id === formData.customerId);
+                            const hasSignature = !!(linkedCust?.activeSignature?.fileId || (formData as any).activeSignature?.fileId);
+                            const sigVersion = linkedCust?.activeSignature?.version || (formData as any).activeSignature?.version;
+                            return (
+                              <div className="inline-flex items-center gap-1 shrink-0">
+                                <span
+                                  title="기존 고객 연결됨"
+                                  aria-label="기존 고객 연결됨"
+                                  className="inline-flex items-center justify-center p-1 rounded-md text-emerald-600 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 shrink-0 cursor-default"
+                                >
+                                  <UserCheck size={12} />
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFormData(prev => ({
+                                      ...prev,
+                                      customerId: undefined,
+                                    }));
+                                    setIsNewCustomerSelected(false);
+                                    setCustomerCandidates([]);
+                                    setToast({ message: "고객 연결이 해제되었습니다. 새로운 검색이 가능합니다.", type: "info" });
+                                  }}
+                                  title="고객 연결 해제"
+                                  aria-label="고객 연결 해제"
+                                  className="inline-flex items-center justify-center p-1 rounded-md text-red-600 bg-red-50 dark:text-red-400 dark:bg-red-950/40 border border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors shrink-0 cursor-pointer"
+                                >
+                                  <Unlink size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setFormData(prev => ({
+                                      ...prev,
+                                      customerId: undefined,
+                                    }));
+                                    setIsNewCustomerSelected(false);
+                                    setCustomerCandidates([]);
+                                    setToast({ message: "다른 고객을 찾기 위해 검색을 재시작합니다.", type: "info" });
+                                  }}
+                                  title="다른 고객 찾기"
+                                  aria-label="다른 고객 찾기"
+                                  className="inline-flex items-center justify-center p-1 rounded-md text-blue-600 bg-blue-50 dark:text-blue-400 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors shrink-0 cursor-pointer"
+                                >
+                                  <UserSearch size={12} />
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setIsCustomerSignatureModalOpen(true);
+                                  }}
+                                  title={
+                                    hasSignature
+                                      ? `전자서명 등록됨 (v${sigVersion || 1}) - 클릭하여 QR 서명 새로받기/확인`
+                                      : "전자서명 없음 - 클릭하여 QR 서명 요청"
+                                  }
+                                  aria-label={
+                                    hasSignature
+                                      ? `전자서명 등록됨 (v${sigVersion || 1})`
+                                      : "전자서명 요청"
+                                  }
+                                  className={`inline-flex items-center justify-center p-1 rounded-md border transition-colors shrink-0 cursor-pointer ${
+                                    hasSignature
+                                      ? "text-purple-600 bg-purple-50 dark:text-purple-400 dark:bg-purple-950/40 border-purple-200 dark:border-purple-800 hover:bg-purple-100 dark:hover:bg-purple-900/50"
+                                      : "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 hover:text-neutral-700 dark:hover:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-700/70"
+                                  }`}
+                                >
+                                  <PenTool size={12} />
+                                </button>
+                              </div>
+                            );
+                          })()}
                         </div>
                         <div className="relative">
                           <User
@@ -10419,6 +10454,41 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         onSave={(data) => setFormData({ ...formData, identityGuarantor: data })}
         initialData={formData.identityGuarantor}
       />
+
+      {isCustomerSignatureModalOpen && formData.customerId && (() => {
+        const linkedCust = customers.find(c => c.id === formData.customerId);
+        const signatureTargetCust: Customer = linkedCust || {
+          id: formData.customerId,
+          name: formData.customerName || "고객",
+          nameKor: formData.customerNameKor || "",
+          contact: formData.customerContact || "",
+          email: formData.customerEmail || "",
+          birthDate: formData.customerBirthDate || "",
+          gender: formData.customerGender || "male",
+          type: formData.customerType === "domestic" ? "domestic" : "foreigner",
+          activeSignature: (formData as any).activeSignature || null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+
+        return (
+          <CustomerSignatureModal
+            customer={signatureTargetCust}
+            isOpen={isCustomerSignatureModalOpen}
+            onClose={() => setIsCustomerSignatureModalOpen(false)}
+            onSuccess={(newSig) => {
+              setToast({
+                message: `고객 전자서명이 성공적으로 등록되었습니다. (v${newSig.version})`,
+                type: "success",
+              });
+              setFormData(prev => ({
+                ...prev,
+                activeSignature: newSig,
+              }));
+            }}
+          />
+        );
+      })()}
 
       {selectedDescriptionModal && (
         <AnimatePresence>

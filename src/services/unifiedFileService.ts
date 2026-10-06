@@ -1,6 +1,7 @@
 import { db } from '../firebase';
 import { collection, query, where, getDocs, doc, getDoc, addDoc, deleteDoc, onSnapshot, updateDoc, writeBatch, setDoc } from 'firebase/firestore';
 import { trashDriveFile, listDriveFolder, uploadFileToDrive, DriveFileInfo } from './googleApiService';
+import { firestoreReadManager } from './firestoreReadManager';
 
 export interface UnifiedFileRecord {
   id: string;
@@ -917,32 +918,31 @@ export function subscribeUnifiedFiles(
   const customerId = links.customerId?.trim() || '';
   const jobSeekerId = links.jobSeekerId?.trim() || links.foreignJobSeekerId?.trim() || '';
 
-  // If taskOnly is requested and taskId is provided:
-  // Query strictly by taskId so that files from other tasks or general job seeker registration NEVER leak into this task.
   if (links.taskOnly && taskId) {
     const q = query(
       collection(db, 'task_files'),
       where('taskId', '==', taskId)
     );
 
-    const unsub = onSnapshot(
+    const queryKey = `task_files:task:${taskId}`;
+    return firestoreReadManager.registerQueryListener<UnifiedFileRecord>(
+      queryKey,
       q,
-      (snap) => {
-        const records = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as UnifiedFileRecord));
-        records.sort((a, b) => {
+      (records) => {
+        const sorted = [...records].sort((a, b) => {
           if (a.uploadedAt && b.uploadedAt) {
             return b.uploadedAt.localeCompare(a.uploadedAt);
           }
           return (a.name || '').localeCompare(b.name || '');
         });
-        callback(records);
+        callback(sorted);
       },
       (err) => {
         console.error('subscribeUnifiedFiles task-only error:', err);
         if (onError) onError(err);
-      }
+      },
+      { source: 'unifiedFileService:taskOnly', isSessionPersistent: false }
     );
-    return unsub;
   }
 
   const scopeKeys: string[] = [];
@@ -961,33 +961,31 @@ export function subscribeUnifiedFiles(
     return () => {};
   }
 
+  const sortedScopeKeys = [...scopeKeys].sort();
   const q = query(
     collection(db, 'task_files'),
-    where('scopeKey', 'in', scopeKeys)
+    where('scopeKey', 'in', sortedScopeKeys)
   );
 
-  const unsub = onSnapshot(
+  const queryKey = `task_files:${sortedScopeKeys.join(',')}`;
+  return firestoreReadManager.registerQueryListener<UnifiedFileRecord>(
+    queryKey,
     q,
-    (snap) => {
-      const records = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as UnifiedFileRecord));
-      
-      // Sort files by uploadedAt desc
-      records.sort((a, b) => {
+    (records) => {
+      const sorted = [...records].sort((a, b) => {
         if (a.uploadedAt && b.uploadedAt) {
           return b.uploadedAt.localeCompare(a.uploadedAt);
         }
         return (a.name || '').localeCompare(b.name || '');
       });
-
-      callback(records);
+      callback(sorted);
     },
     (err) => {
       console.error('subscribeUnifiedFiles single-query error:', err);
       if (onError) onError(err);
-    }
+    },
+    { source: 'unifiedFileService:scopes', isSessionPersistent: false }
   );
-
-  return unsub;
 }
 
 /**
@@ -1012,15 +1010,19 @@ export async function getUnifiedFiles(links: {
         collection(db, 'task_files'),
         where('taskId', '==', taskId)
       );
-      const snap = await getDocs(q);
-      const records = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as UnifiedFileRecord));
-      records.sort((a, b) => {
+      const queryKey = `task_files:task:${taskId}`;
+      const records = await firestoreReadManager.getQueryOrFetch<UnifiedFileRecord>(
+        queryKey,
+        q,
+        { source: 'unifiedFileService:getUnifiedFilesTaskOnly', ttlMs: 60 * 1000 }
+      );
+      const sorted = [...records].sort((a, b) => {
         if (a.uploadedAt && b.uploadedAt) {
           return b.uploadedAt.localeCompare(a.uploadedAt);
         }
         return (a.name || '').localeCompare(b.name || '');
       });
-      return records;
+      return sorted;
     } catch (err) {
       console.error('getUnifiedFiles task-only query error:', err);
       return [];
@@ -1040,23 +1042,26 @@ export async function getUnifiedFiles(links: {
 
   if (scopeKeys.length === 0) return [];
 
+  const sortedScopeKeys = [...scopeKeys].sort();
   const q = query(
     collection(db, 'task_files'),
-    where('scopeKey', 'in', scopeKeys)
+    where('scopeKey', 'in', sortedScopeKeys)
   );
 
   try {
-    const snap = await getDocs(q);
-    const records = snap.docs.map((d) => ({ id: d.id, ...(d.data() as any) } as UnifiedFileRecord));
-    
-    records.sort((a, b) => {
+    const queryKey = `task_files:${sortedScopeKeys.join(',')}`;
+    const records = await firestoreReadManager.getQueryOrFetch<UnifiedFileRecord>(
+      queryKey,
+      q,
+      { source: 'unifiedFileService:getUnifiedFilesScopes', ttlMs: 60 * 1000 }
+    );
+    const sorted = [...records].sort((a, b) => {
       if (a.uploadedAt && b.uploadedAt) {
         return b.uploadedAt.localeCompare(a.uploadedAt);
       }
       return (a.name || '').localeCompare(b.name || '');
     });
-
-    return records;
+    return sorted;
   } catch (err) {
     console.error('getUnifiedFiles query error:', err);
     return [];

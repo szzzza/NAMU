@@ -28,7 +28,12 @@ import {
   File,
   AlertCircle,
   Search,
+  UserCheck,
+  Unlink,
+  UserSearch,
+  PenTool,
 } from 'lucide-react';
+import { CustomerSignatureModal } from './CustomerSignatureModal';
 import DatePicker from 'react-datepicker';
 import { format } from 'date-fns';
 import PeriodPickerField, { parsePeriodString } from './PeriodPickerField';
@@ -253,6 +258,7 @@ export default function ForeignJobSeekerFormFields({
   const [feeWarningMessage, setFeeWarningMessage] = useState<string>('');
   const [matchedCustomerInfo, setMatchedCustomerInfo] = useState<Customer | null>(null);
   const [isNewCustomerSelected, setIsNewCustomerSelected] = useState<boolean>(false);
+  const [isCustomerSignatureModalOpen, setIsCustomerSignatureModalOpen] = useState<boolean>(false);
   const prevInputRef = React.useRef({ name: formData.name, nameKor: formData.nameKor, contact: formData.contact });
 
   // Task linking modal state
@@ -1320,7 +1326,75 @@ export default function ForeignJobSeekerFormFields({
         <div className="grid grid-cols-1 md:grid-cols-12 gap-x-5 gap-y-4">
           {/* 1행: 성명(영문), 성명(한글), 성별, 생년월일 */}
           <div className="md:col-span-3">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">성명(영문)</label>
+            <div className="flex items-center justify-between mb-1.5 flex-wrap gap-1 min-h-[22px]">
+              <div className="flex items-center gap-1.5 flex-wrap">
+                <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">성명(영문)</label>
+                {formData.customerId && (() => {
+                  const linkedCust = (customers || []).find((c: Customer) => c.id === formData.customerId) || (matchedCustomerInfo?.id === formData.customerId ? matchedCustomerInfo : null);
+                  const hasSignature = !!(linkedCust?.activeSignature?.fileId || (formData as any).activeSignature?.fileId);
+                  const sigVersion = linkedCust?.activeSignature?.version || (formData as any).activeSignature?.version;
+                  return (
+                    <div className="inline-flex items-center gap-1 shrink-0">
+                      <span
+                        title="기존 고객 연결됨"
+                        aria-label="기존 고객 연결됨"
+                        className="inline-flex items-center justify-center p-1 rounded-md text-emerald-600 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 shrink-0 cursor-default"
+                      >
+                        <UserCheck size={12} />
+                      </span>
+                      {!isViewMode && !isReadOnly && (
+                        <button
+                          type="button"
+                          onClick={handleUnlinkCustomer}
+                          title="고객 연결 해제"
+                          aria-label="고객 연결 해제"
+                          className="inline-flex items-center justify-center p-1 rounded-md text-red-600 bg-red-50 dark:text-red-400 dark:bg-red-950/40 border border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors shrink-0 cursor-pointer"
+                        >
+                          <Unlink size={12} />
+                        </button>
+                      )}
+                      {!isViewMode && !isReadOnly && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            handleUnlinkCustomer();
+                            setIsNewCustomerSelected(false);
+                          }}
+                          title="다른 고객 찾기"
+                          aria-label="다른 고객 찾기"
+                          className="inline-flex items-center justify-center p-1 rounded-md text-blue-600 bg-blue-50 dark:text-blue-400 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors shrink-0 cursor-pointer"
+                        >
+                          <UserSearch size={12} />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setIsCustomerSignatureModalOpen(true);
+                        }}
+                        title={
+                          hasSignature
+                            ? `전자서명 등록됨 (v${sigVersion || 1}) - 클릭하여 QR 서명 새로받기/확인`
+                            : "전자서명 없음 - 클릭하여 QR 서명 요청"
+                        }
+                        aria-label={
+                          hasSignature
+                            ? `전자서명 등록됨 (v${sigVersion || 1})`
+                            : "전자서명 요청"
+                        }
+                        className={`inline-flex items-center justify-center p-1 rounded-md border transition-colors shrink-0 cursor-pointer ${
+                          hasSignature
+                            ? "text-purple-600 bg-purple-50 dark:text-purple-400 dark:bg-purple-950/40 border-purple-200 dark:border-purple-800 hover:bg-purple-100 dark:hover:bg-purple-900/50"
+                            : "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 hover:text-neutral-700 dark:hover:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-700/70"
+                        }`}
+                      >
+                        <PenTool size={12} />
+                      </button>
+                    </div>
+                  );
+                })()}
+              </div>
+            </div>
             <input 
               type="text" 
               name="name" 
@@ -3898,6 +3972,37 @@ export default function ForeignJobSeekerFormFields({
           </div>
         </div>
       )}
+
+      {isCustomerSignatureModalOpen && formData.customerId && (() => {
+        const linkedCust = (customers || []).find((c: Customer) => c.id === formData.customerId) || (matchedCustomerInfo?.id === formData.customerId ? matchedCustomerInfo : null);
+        const signatureTargetCust: Customer = linkedCust || {
+          id: formData.customerId,
+          name: formData.name || "고객",
+          nameKor: formData.nameKor || "",
+          contact: formData.contact || "",
+          email: formData.email || "",
+          birthDate: formData.birthDate || "",
+          gender: formData.gender || "male",
+          type: "foreigner",
+          activeSignature: (formData as any).activeSignature || null,
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+
+        return (
+          <CustomerSignatureModal
+            customer={signatureTargetCust}
+            isOpen={isCustomerSignatureModalOpen}
+            onClose={() => setIsCustomerSignatureModalOpen(false)}
+            onSuccess={(newSig) => {
+              setFormData((prev: any) => ({
+                ...prev,
+                activeSignature: newSig,
+              }));
+            }}
+          />
+        );
+      })()}
 
     </div>
   );

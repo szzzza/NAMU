@@ -857,3 +857,145 @@ export const ensureCompanyFolder = async (
     throw new Error(error.message || '구인회사 폴더 생성 중 오류가 발생했습니다.');
   }
 };
+
+import { GuideDriveFolders } from '../types';
+
+export interface EnsureGuidePostFolderParams {
+  title: string;
+  category?: string;
+  postDate?: string | Date;
+  targetSubType?: 'ATTACHMENT' | 'CONTENT_IMAGE' | 'ALL';
+  existingFolderIds?: GuideDriveFolders;
+}
+
+export interface EnsureGuidePostFolderResult {
+  success: boolean;
+  folderId: string;
+  targetFolderId: string;
+  categoryFolderId: string;
+  categoryName: string;
+  postFolderId: string;
+  postFolderName: string;
+  attachmentFolderId: string;
+  contentImageFolderId: string;
+  driveFolders: GuideDriveFolders;
+  webViewLink: string;
+  driveFolderUrl?: string;
+}
+
+export const getYYMMDD = (val?: string | Date): string => {
+  const d = val ? new Date(val) : new Date();
+  const validD = isNaN(d.getTime()) ? new Date() : d;
+  const yy = String(validD.getFullYear()).slice(2);
+  const mm = String(validD.getMonth() + 1).padStart(2, '0');
+  const dd = String(validD.getDate()).padStart(2, '0');
+  return `${yy}${mm}${dd}`;
+};
+
+export const ensureGuidePostFolder = async (
+  paramsOrTitle: string | EnsureGuidePostFolderParams,
+  postDate?: string | Date,
+  category?: string
+): Promise<EnsureGuidePostFolderResult> => {
+  try {
+    let payload: Record<string, any>;
+    if (typeof paramsOrTitle === 'string') {
+      payload = {
+        type: 'TASK_GUIDE',
+        title: paramsOrTitle.trim(),
+        postTitle: paramsOrTitle.trim(),
+        postDate: postDate ? (postDate instanceof Date ? postDate.toISOString() : postDate) : undefined,
+        category: category || 'etc',
+        targetSubType: 'ATTACHMENT',
+        userEmail: auth.currentUser?.email,
+      };
+    } else {
+      payload = {
+        type: 'TASK_GUIDE',
+        title: paramsOrTitle.title.trim(),
+        postTitle: paramsOrTitle.title.trim(),
+        postDate: paramsOrTitle.postDate
+          ? paramsOrTitle.postDate instanceof Date
+            ? paramsOrTitle.postDate.toISOString()
+            : paramsOrTitle.postDate
+          : undefined,
+        category: paramsOrTitle.category || 'etc',
+        targetSubType: paramsOrTitle.targetSubType || 'ATTACHMENT',
+        existingFolderIds: paramsOrTitle.existingFolderIds,
+        userEmail: auth.currentUser?.email,
+      };
+    }
+
+    const res = await fetch('/api/ensure-folder', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      throw new Error(data.error || '업무톡톡 게시글 드라이브 폴더 생성에 실패했습니다.');
+    }
+    return await res.json();
+  } catch (error: any) {
+    console.error('ensureGuidePostFolder failed:', error);
+    throw new Error(error.message || '업무톡톡 게시글 폴더 생성 중 오류가 발생했습니다.');
+  }
+};
+
+export const uploadGuideContentImageToDrive = async (
+  file: File,
+  params: {
+    title: string;
+    category?: string;
+    postDate?: string | Date;
+    existingFolderIds?: GuideDriveFolders;
+  },
+  onProgress?: (progress: number) => void,
+  signal?: AbortSignal
+): Promise<{ url: string; driveFileId: string; driveFolders: GuideDriveFolders }> => {
+  const folderRes = await ensureGuidePostFolder({
+    title: params.title,
+    category: params.category,
+    postDate: params.postDate,
+    targetSubType: 'CONTENT_IMAGE',
+    existingFolderIds: params.existingFolderIds,
+  });
+
+  const baseName = params.title ? `${params.title.trim().replace(/[/\\?%*:|"<>]/g, '_')}_${Date.now()}` : `img_${Date.now()}`;
+  const filename = `${baseName}_${file.name}`;
+  const folderId = folderRes.contentImageFolderId || folderRes.folderId;
+
+  const sessionRes = await fetch('/api/drive-action', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      action: 'UPLOAD_SESSION',
+      folderId,
+      filename,
+      contentType: file.type,
+      fileSize: file.size,
+      origin: window.location.origin,
+    }),
+    signal,
+  });
+
+  if (!sessionRes.ok) {
+    const errData = await sessionRes.json().catch(() => ({}));
+    throw new Error(`본문 이미지 업로드 세션 생성 실패: ${errData.error || sessionRes.statusText}`);
+  }
+
+  const { uploadUrl } = await sessionRes.json();
+  const directResult = await uploadDirectlyToGoogle(uploadUrl, file, folderId, onProgress, signal);
+
+  const fileId = directResult.id;
+  const url = fileId && fileId !== 'done' ? getDriveFileStreamUrl(fileId, false) : directResult.webViewLink;
+
+  return {
+    url,
+    driveFileId: fileId,
+    driveFolders: folderRes.driveFolders,
+  };
+};
+
+
+

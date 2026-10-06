@@ -11,6 +11,7 @@ import {
 } from 'firebase/firestore';
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType, auth, subscribeQuotaExceeded, getQuotaExceeded } from '../firebase';
+import { firestoreReadManager } from '../services/firestoreReadManager';
 import { 
   UserProfile, 
   VisaType,
@@ -171,7 +172,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (!user) {
         masterDataFetchedRef.current = null;
         setLoading(false);
-        // Clean up session persistent listeners on logout
+        // Clean up all persistent singleton listeners in read manager on logout
+        firestoreReadManager.cleanupSessionListeners();
         if (tasksUnsubRef.current) {
           tasksUnsubRef.current();
           tasksUnsubRef.current = null;
@@ -211,19 +213,24 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return () => unsubscribeAuth();
   }, []);
 
-  // Live subscription for users collection (single source of truth for users)
+  // Live subscription for users collection (single source of truth for users) via firestoreReadManager
   useEffect(() => {
     if (!currentUser) return;
-    const unsub = onSnapshot(collection(db, 'users'), (snap) => {
-      const docs = snap.docs.map(doc => ({ ...doc.data(), uid: doc.id } as UserProfile));
-      docs.sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
-      setUsers(docs);
-      try {
-        localStorage.setItem('cached_users_list', JSON.stringify(docs));
-      } catch (e) {}
-    }, (error) => {
-      handleFirestoreError(error, OperationType.LIST, 'users');
-    });
+    const unsub = firestoreReadManager.registerQueryListener<UserProfile>(
+      'users:list',
+      collection(db, 'users'),
+      (docs) => {
+        const sorted = [...docs].sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
+        setUsers(sorted);
+        try {
+          localStorage.setItem('cached_users_list', JSON.stringify(sorted));
+        } catch (e) {}
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'users');
+      },
+      { source: 'DataContext:users', isSessionPersistent: true }
+    );
 
     return () => unsub();
   }, [currentUser]);
@@ -238,12 +245,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       const fetchAnnouncements = async () => {
         try {
-          const snap = await getDocs(collection(db, 'announcements'));
-          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Announcement));
-          docs.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-          setAnnouncements(docs);
+          const docs = await firestoreReadManager.getQueryOrFetch<Announcement>(
+            'master:announcements',
+            collection(db, 'announcements'),
+            { source: 'DataContext:masterData' }
+          );
+          const sorted = [...docs].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+          setAnnouncements(sorted);
           try {
-            localStorage.setItem('cached_announcements_list', JSON.stringify(docs));
+            localStorage.setItem('cached_announcements_list', JSON.stringify(sorted));
           } catch (e) {}
         } catch (error) {
           handleFirestoreError(error, OperationType.LIST, 'announcements');
@@ -256,9 +266,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       const fetchVisaTypes = async () => {
         try {
-          const snap = await getDocs(collection(db, 'visa_types'));
-          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as VisaType));
-          docs.sort((a, b) => {
+          const docs = await firestoreReadManager.getQueryOrFetch<VisaType>(
+            'master:visa_types',
+            collection(db, 'visa_types'),
+            { source: 'DataContext:masterData' }
+          );
+          const sorted = [...docs].sort((a, b) => {
             const codeA = a.code || '';
             const codeB = b.code || '';
             const partsA = codeA.match(/([a-zA-Z]+|[0-9]+)/g) || [];
@@ -276,8 +289,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
             }
             return 0;
           });
-          setVisaTypes(docs);
-          try { localStorage.setItem('cached_visa_types', JSON.stringify(docs)); } catch (e) {}
+          setVisaTypes(sorted);
+          try { localStorage.setItem('cached_visa_types', JSON.stringify(sorted)); } catch (e) {}
         } catch (error) {
           handleFirestoreError(error, OperationType.LIST, 'visa_types');
           try {
@@ -289,11 +302,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       const fetchNationalities = async () => {
         try {
-          const snap = await getDocs(collection(db, 'nationalities'));
-          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Nationality));
-          docs.sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
-          setNationalities(docs);
-          try { localStorage.setItem('cached_nationalities', JSON.stringify(docs)); } catch (e) {}
+          const docs = await firestoreReadManager.getQueryOrFetch<Nationality>(
+            'master:nationalities',
+            collection(db, 'nationalities'),
+            { source: 'DataContext:masterData' }
+          );
+          const sorted = [...docs].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
+          setNationalities(sorted);
+          try { localStorage.setItem('cached_nationalities', JSON.stringify(sorted)); } catch (e) {}
         } catch (error) {
           handleFirestoreError(error, OperationType.LIST, 'nationalities');
           try {
@@ -305,11 +321,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       const fetchVisaTaskContents = async () => {
         try {
-          const snap = await getDocs(collection(db, 'visa_task_contents'));
-          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as VisaTaskContent));
-          docs.sort((a, b) => (a.order || 0) - (b.order || 0));
-          setVisaTaskContents(docs);
-          try { localStorage.setItem('cached_visa_task_contents', JSON.stringify(docs)); } catch (e) {}
+          const docs = await firestoreReadManager.getQueryOrFetch<VisaTaskContent>(
+            'master:visa_task_contents',
+            collection(db, 'visa_task_contents'),
+            { source: 'DataContext:masterData' }
+          );
+          const sorted = [...docs].sort((a, b) => (a.order || 0) - (b.order || 0));
+          setVisaTaskContents(sorted);
+          try { localStorage.setItem('cached_visa_task_contents', JSON.stringify(sorted)); } catch (e) {}
         } catch (error) {
           handleFirestoreError(error, OperationType.LIST, 'visa_task_contents');
           try {
@@ -321,15 +340,18 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       const fetchTaskChecklists = async () => {
         try {
-          const snap = await getDocs(collection(db, 'task_checklists'));
-          const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as TaskChecklist));
-          docs.sort((a, b) => {
+          const docs = await firestoreReadManager.getQueryOrFetch<TaskChecklist>(
+            'master:task_checklists',
+            collection(db, 'task_checklists'),
+            { source: 'DataContext:masterData' }
+          );
+          const sorted = [...docs].sort((a, b) => {
             const dateA = a.createdAt || '';
             const dateB = b.createdAt || '';
             return dateB.localeCompare(dateA);
           });
-          setTaskChecklists(docs);
-          try { localStorage.setItem('cached_task_checklists', JSON.stringify(docs)); } catch (e) {}
+          setTaskChecklists(sorted);
+          try { localStorage.setItem('cached_task_checklists', JSON.stringify(sorted)); } catch (e) {}
         } catch (error) {
           handleFirestoreError(error, OperationType.LIST, 'task_checklists');
           try {
@@ -341,9 +363,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       const fetchChecklistOrders = async () => {
         try {
-          const snap = await getDoc(doc(db, 'settings', 'checklistOrders'));
-          if (snap.exists()) {
-            const data = snap.data();
+          const data = await firestoreReadManager.getDocOrFetch<any>(
+            'master:settings:checklistOrders',
+            doc(db, 'settings', 'checklistOrders'),
+            { source: 'DataContext:masterData' }
+          );
+          if (data) {
             setCategoryTaskOrder(data.categoryTaskOrder || {});
             setTaskChecklistOrder(data.taskChecklistOrder || {});
             try { localStorage.setItem('cached_checklist_orders', JSON.stringify(data)); } catch (e) {}
@@ -363,9 +388,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
       const fetchBadgeDescriptions = async () => {
         try {
-          const snap = await getDoc(doc(db, 'settings', 'badgeDescriptions'));
-          if (snap.exists()) {
-            const data = snap.data() as Record<string, string>;
+          const data = await firestoreReadManager.getDocOrFetch<Record<string, string>>(
+            'master:settings:badgeDescriptions',
+            doc(db, 'settings', 'badgeDescriptions'),
+            { source: 'DataContext:masterData' }
+          );
+          if (data) {
             setBadgeDescriptions(data);
             try { localStorage.setItem('cached_badge_descriptions', JSON.stringify(data)); } catch (e) {}
           }
@@ -450,99 +478,115 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const jobSeekersListenerStartedRef = useRef(false);
   const jobSeekersUnsubRef = useRef<(() => void) | null>(null);
 
-  // 1. Tasks On-Demand Lazy Persistent Subscription
+  // 1. Tasks On-Demand Lazy Persistent Subscription via firestoreReadManager
   const subscribeTasks = useCallback(() => {
-    if (tasksListenerStartedRef.current || tasksUnsubRef.current) {
-      // 이미 시작되었으므로 중복 생성 금지, no-op 반환
+    if (tasksListenerStartedRef.current) {
       return () => {};
     }
     tasksListenerStartedRef.current = true;
     const qTasks = query(collection(db, 'tasks'), orderBy('createdAt', 'desc'));
-    tasksUnsubRef.current = onSnapshot(qTasks, (snap) => {
-      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Task));
-      docs.sort((a, b) => {
-        const valA = a.createdAt || a.serialNumber || '';
-        const valB = b.createdAt || b.serialNumber || '';
-        return valB.localeCompare(valA);
-      });
-      setTasks(docs);
-      setTasksIsFull(true);
-      setTasksLastLoadedAt(Date.now());
-      try {
-        localStorage.setItem('cached_tasks_list', JSON.stringify(docs));
-      } catch (e) {}
-    }, (error) => {
-      tasksListenerStartedRef.current = false;
-      tasksUnsubRef.current = null;
-      handleFirestoreError(error, OperationType.LIST, 'tasks');
-      try {
-        const cached = localStorage.getItem('cached_tasks_list');
-        if (cached) setTasks(JSON.parse(cached));
-      } catch (e) {}
-    });
 
-    // 세션 단위 유지를 위해 화면 unmount 시 해제하지 않고 로그아웃 시에만 정리
+    tasksUnsubRef.current = firestoreReadManager.registerQueryListener<Task>(
+      'tasks:list',
+      qTasks,
+      (docs) => {
+        const sorted = [...docs].sort((a, b) => {
+          const valA = a.createdAt || a.serialNumber || '';
+          const valB = b.createdAt || b.serialNumber || '';
+          return valB.localeCompare(valA);
+        });
+        setTasks(sorted);
+        setTasksIsFull(true);
+        setTasksLastLoadedAt(Date.now());
+        try {
+          localStorage.setItem('cached_tasks_list', JSON.stringify(sorted));
+        } catch (e) {}
+      },
+      (error) => {
+        tasksListenerStartedRef.current = false;
+        tasksUnsubRef.current = null;
+        handleFirestoreError(error, OperationType.LIST, 'tasks');
+        try {
+          const cached = localStorage.getItem('cached_tasks_list');
+          if (cached) setTasks(JSON.parse(cached));
+        } catch (e) {}
+      },
+      { source: 'DataContext:tasks', isSessionPersistent: true }
+    );
+
     return () => {};
   }, []);
 
-  // 2. Customers On-Demand Lazy Persistent Subscription
+  // 2. Customers On-Demand Lazy Persistent Subscription via firestoreReadManager
   const subscribeCustomers = useCallback(() => {
-    if (customersListenerStartedRef.current || customersUnsubRef.current) {
+    if (customersListenerStartedRef.current) {
       return () => {};
     }
     customersListenerStartedRef.current = true;
     const qCust = query(collection(db, 'customers'), orderBy('name', 'asc'));
-    customersUnsubRef.current = onSnapshot(qCust, (snap) => {
-      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Customer));
-      docs.sort((a, b) => (a.name || '').localeCompare(b.name || ''));
-      setCustomers(docs);
-      setCustomersIsFull(true);
-      setCustomersLastLoadedAt(Date.now());
-      try {
-        localStorage.setItem('cached_customers_list', JSON.stringify(docs));
-      } catch (e) {}
-    }, (error) => {
-      customersListenerStartedRef.current = false;
-      customersUnsubRef.current = null;
-      handleFirestoreError(error, OperationType.LIST, 'customers');
-      try {
-        const cached = localStorage.getItem('cached_customers_list');
-        if (cached) setCustomers(JSON.parse(cached));
-      } catch (e) {}
-    });
+
+    customersUnsubRef.current = firestoreReadManager.registerQueryListener<Customer>(
+      'customers:list',
+      qCust,
+      (docs) => {
+        const sorted = [...docs].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        setCustomers(sorted);
+        setCustomersIsFull(true);
+        setCustomersLastLoadedAt(Date.now());
+        try {
+          localStorage.setItem('cached_customers_list', JSON.stringify(sorted));
+        } catch (e) {}
+      },
+      (error) => {
+        customersListenerStartedRef.current = false;
+        customersUnsubRef.current = null;
+        handleFirestoreError(error, OperationType.LIST, 'customers');
+        try {
+          const cached = localStorage.getItem('cached_customers_list');
+          if (cached) setCustomers(JSON.parse(cached));
+        } catch (e) {}
+      },
+      { source: 'DataContext:customers', isSessionPersistent: true }
+    );
 
     return () => {};
   }, []);
 
-  // 3. Job Seekers On-Demand Lazy Persistent Subscription
+  // 3. Job Seekers On-Demand Lazy Persistent Subscription via firestoreReadManager
   const subscribeJobSeekers = useCallback(() => {
-    if (jobSeekersListenerStartedRef.current || jobSeekersUnsubRef.current) {
+    if (jobSeekersListenerStartedRef.current) {
       return () => {};
     }
     jobSeekersListenerStartedRef.current = true;
     const qJobSeekers = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
-    jobSeekersUnsubRef.current = onSnapshot(qJobSeekers, (snap) => {
-      const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
-      setJobSeekers(docs);
-      setJobSeekersIsFull(true);
-      setJobSeekersLastLoadedAt(Date.now());
-      try {
-        localStorage.setItem('cached_job_seekers_list', JSON.stringify(docs));
-      } catch (e) {}
-    }, (error) => {
-      jobSeekersListenerStartedRef.current = false;
-      jobSeekersUnsubRef.current = null;
-      handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
-      try {
-        const cached = localStorage.getItem('cached_job_seekers_list');
-        if (cached) setJobSeekers(JSON.parse(cached));
-      } catch (e) {}
-    });
+
+    jobSeekersUnsubRef.current = firestoreReadManager.registerQueryListener<any>(
+      'jobseekers:list',
+      qJobSeekers,
+      (docs) => {
+        setJobSeekers(docs);
+        setJobSeekersIsFull(true);
+        setJobSeekersLastLoadedAt(Date.now());
+        try {
+          localStorage.setItem('cached_job_seekers_list', JSON.stringify(docs));
+        } catch (e) {}
+      },
+      (error) => {
+        jobSeekersListenerStartedRef.current = false;
+        jobSeekersUnsubRef.current = null;
+        handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
+        try {
+          const cached = localStorage.getItem('cached_job_seekers_list');
+          if (cached) setJobSeekers(JSON.parse(cached));
+        } catch (e) {}
+      },
+      { source: 'DataContext:jobSeekers', isSessionPersistent: true }
+    );
 
     return () => {};
   }, []);
 
-  // 4. Dashboard Summary On-Demand Reader (전체 데이터와 완전히 분리된 요약 전용 로더)
+  // 4. Dashboard Summary On-Demand Reader
   const loadDashboardSummary = useCallback(async () => {
     try {
       const promises: Promise<any>[] = [];
@@ -550,9 +594,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (dashboardSummaryTasks.length === 0) {
         const qSummaryTasks = query(collection(db, 'tasks'), orderBy('createdAt', 'desc'), limit(20));
         promises.push(
-          getDocs(qSummaryTasks).then(snap => {
-            if (!snap.empty) {
-              const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Task));
+          firestoreReadManager.getQueryOrFetch<Task>('dashboard:summary:tasks', qSummaryTasks, {
+            source: 'Dashboard:summaryTasks',
+            ttlMs: 5 * 60 * 1000,
+          }).then(docs => {
+            if (docs && docs.length > 0) {
               setDashboardSummaryTasks(docs);
             }
           }).catch(e => console.warn('[DataContext] Summary tasks error:', e))
@@ -562,9 +608,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (dashboardSummaryCustomers.length === 0) {
         const qSummaryCust = query(collection(db, 'customers'), orderBy('createdAt', 'desc'), limit(20));
         promises.push(
-          getDocs(qSummaryCust).then(snap => {
-            if (!snap.empty) {
-              const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Customer));
+          firestoreReadManager.getQueryOrFetch<Customer>('dashboard:summary:customers', qSummaryCust, {
+            source: 'Dashboard:summaryCustomers',
+            ttlMs: 5 * 60 * 1000,
+          }).then(docs => {
+            if (docs && docs.length > 0) {
               setDashboardSummaryCustomers(docs);
             }
           }).catch(e => console.warn('[DataContext] Summary cust error:', e))
@@ -574,9 +622,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (dashboardSummaryJobSeekers.length === 0) {
         const qSummarySeekers = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'), limit(20));
         promises.push(
-          getDocs(qSummarySeekers).then(snap => {
-            if (!snap.empty) {
-              const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
+          firestoreReadManager.getQueryOrFetch<any>('dashboard:summary:jobSeekers', qSummarySeekers, {
+            source: 'Dashboard:summaryJobSeekers',
+            ttlMs: 5 * 60 * 1000,
+          }).then(docs => {
+            if (docs && docs.length > 0) {
               setDashboardSummaryJobSeekers(docs);
             }
           }).catch(e => console.warn('[DataContext] Summary seekers error:', e))
@@ -589,7 +639,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }
   }, [dashboardSummaryTasks.length, dashboardSummaryCustomers.length, dashboardSummaryJobSeekers.length]);
 
-  // 5. 개별 문서 단건 조회 및 캐시 보완 (로그/상세 화면에서 누락된 데이터 보완용)
+  // 5. 개별 문서 단건 조회 및 캐시 보완 (FirestoreReadManager 연동)
   const getOrFetchTask = useCallback(async (taskId: string): Promise<Task | null> => {
     if (!taskId) return null;
     const fromFull = tasks.find(t => t.id === taskId);
@@ -599,9 +649,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
     if (supplementalTasks[taskId]) return supplementalTasks[taskId];
 
     try {
-      const snap = await getDoc(doc(db, 'tasks', taskId));
-      if (snap.exists()) {
-        const fetched = { ...snap.data(), id: snap.id } as Task;
+      const fetched = await firestoreReadManager.getDocOrFetch<Task>(
+        `tasks:${taskId}`,
+        doc(db, 'tasks', taskId),
+        { source: 'DataContext:getOrFetchTask' }
+      );
+      if (fetched) {
         setSupplementalTasks(prev => ({ ...prev, [taskId]: fetched }));
         return fetched;
       }
@@ -620,9 +673,12 @@ export function DataProvider({ children }: { children: ReactNode }) {
     if (supplementalCustomers[customerId]) return supplementalCustomers[customerId];
 
     try {
-      const snap = await getDoc(doc(db, 'customers', customerId));
-      if (snap.exists()) {
-        const fetched = { ...snap.data(), id: snap.id } as Customer;
+      const fetched = await firestoreReadManager.getDocOrFetch<Customer>(
+        `customers:${customerId}`,
+        doc(db, 'customers', customerId),
+        { source: 'DataContext:getOrFetchCustomer' }
+      );
+      if (fetched) {
         setSupplementalCustomers(prev => ({ ...prev, [customerId]: fetched }));
         return fetched;
       }

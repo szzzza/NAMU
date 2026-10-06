@@ -446,6 +446,43 @@ async function parseBody(req: IncomingMessage): Promise<any> {
   });
 }
 
+export const GUIDE_CATEGORY_LABELS: Record<string, string> = {
+  visa: "출입국(VISA)",
+  permit: "인허가",
+  corp: "기업인증",
+  land: "토지보상",
+  etc: "기타",
+  all: "기타",
+};
+
+export function normalizeGuideCategoryName(cat?: string): string {
+  if (!cat) return "기타";
+  const trimmed = cat.trim();
+  if (GUIDE_CATEGORY_LABELS[trimmed]) {
+    return GUIDE_CATEGORY_LABELS[trimmed];
+  }
+  const cleaned = trimmed.replace(/[/\\?%*:|"<>]/g, "_").replace(/\s+/g, " ").trim();
+  return cleaned || "기타";
+}
+
+export function formatYYMMDD(val?: string | Date): string {
+  const d = val ? new Date(val) : new Date();
+  const validD = isNaN(d.getTime()) ? new Date() : d;
+  const yy = String(validD.getFullYear()).slice(2);
+  const mm = String(validD.getMonth() + 1).padStart(2, "0");
+  const dd = String(validD.getDate()).padStart(2, "0");
+  return `${yy}${mm}${dd}`;
+}
+
+export function buildGuidePostFolderName(title: string, postDate?: string | Date): string {
+  const cleanTitle = (title || "게시글").trim().replace(/[/\\?%*:|"<>]/g, "_").replace(/\s+/g, " ");
+  if (/^\d{6}_/.test(cleanTitle)) {
+    return cleanTitle;
+  }
+  const yymmdd = formatYYMMDD(postDate);
+  return `${yymmdd}_${cleanTitle}`;
+}
+
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   if (req.method !== "POST") {
     res.statusCode = 405;
@@ -456,7 +493,141 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   try {
     const body = await parseBody(req);
-    const { customerId, userEmail, managementNo, category, userName, taskFolder } = body;
+    const { customerId, userEmail, managementNo, category, userName, taskFolder, postTitle, postDate, title } = body;
+
+    const folderType =
+      body.type ||
+      (body.category === "업무톡톡" || category === "업무톡톡" || body.type === "TASK_GUIDE" || body.type === "GUIDE_POST"
+        ? "TASK_GUIDE"
+        : body.taskId || (body.serialNumber && !body.managementNo) || req.url?.includes("ensure-task-folder")
+        ? "TASK"
+        : body.managementNo
+        ? "JOB_SEEKER"
+        : (body.companyName || body.company || body.jobId)
+        ? "JOB_COMPANY"
+        : "CUSTOMER");
+
+    // Handle TASK_GUIDE (업무톡톡: NAMU_Uploads -> 업무톡톡 -> {카테고리명} -> {YYMMDD_게시글명} -> 첨부파일 / 본문이미지)
+    if (folderType === "TASK_GUIDE" || folderType === "GUIDE_POST" || category === "업무톡톡" || body.category === "업무톡톡" || body.guideCategory) {
+      const rawCategory = body.guideCategory || (category !== "업무톡톡" ? category : "") || body.categoryName || body.category || "etc";
+      const categoryName = normalizeGuideCategoryName(rawCategory);
+
+      const rawTitle = (postTitle || title || taskFolder || userName || "게시글").trim();
+      const rawDate = postDate || body.createdAt || body.date;
+      const targetFolderName = buildGuidePostFolderName(rawTitle, rawDate);
+
+      const existingFolderIds = body.existingFolderIds || body.driveFolders || {};
+      const targetSubType = (body.targetSubType || body.subType || "ATTACHMENT").toUpperCase();
+
+      const { google } = await import("googleapis");
+      const client = getOAuth2Client(google);
+      const drive = google.drive({ version: "v3", auth: client });
+
+      // 1. Ensure root "NAMU_Uploads" and "업무톡톡" folders
+      const rootFolder = await getFolderId(drive, null, "NAMU_Uploads", userEmail);
+      const taskGuideFolder = await getFolderId(drive, rootFolder, "업무톡톡", userEmail);
+
+      // 2. Ensure Category folder (e.g. "출입국(VISA)") under "업무톡톡"
+      let categoryFolderId = existingFolderIds.categoryFolderId;
+      if (!categoryFolderId || existingFolderIds.categoryName !== categoryName) {
+        categoryFolderId = await getFolderId(drive, taskGuideFolder, categoryName, userEmail);
+      } else {
+        const isValid = await isFolderValid(drive, categoryFolderId);
+        if (!isValid) {
+          categoryFolderId = await getFolderId(drive, taskGuideFolder, categoryName, userEmail);
+        }
+      }
+
+      // 3. Ensure Post folder (YYMMDD_게시글명) under Category folder
+      let postFolderId = existingFolderIds.postFolderId || body.driveFolderId;
+      if (postFolderId) {
+        try {
+          const folderMeta = await drive.files.get({
+            fileId: postFolderId,
+            fields: "id, name, parents, trashed",
+            supportsAllDrives: true,
+          });
+
+          if (folderMeta.data && !folderMeta.data.trashed) {
+            const currentParents: string[] = folderMeta.data.parents || [];
+            
+            // Check if post folder needs to be moved to the new category folder (Category Change)
+            if (!currentParents.includes(categoryFolderId)) {
+              console.log(`[ensure-folder] Moving post folder ${postFolderId} to category ${categoryName} (${categoryFolderId})`);
+              await drive.files.update({
+                fileId: postFolderId,
+                addParents: categoryFolderId,
+                removeParents: currentParents.join(","),
+                fields: "id, parents",
+                supportsAllDrives: true,
+              });
+            }
+
+            // Check if post title changed (Title Change -> Rename folder)
+            if (folderMeta.data.name !== targetFolderName) {
+              console.log(`[ensure-folder] Renaming post folder ${postFolderId} from '${folderMeta.data.name}' to '${targetFolderName}'`);
+              await drive.files.update({
+                fileId: postFolderId,
+                requestBody: { name: targetFolderName },
+                fields: "id, name",
+                supportsAllDrives: true,
+              });
+            }
+          } else {
+            postFolderId = null;
+          }
+        } catch (err: any) {
+          console.warn(`[ensure-folder] Existing postFolderId ${postFolderId} check failed, recreating:`, err?.message || err);
+          postFolderId = null;
+        }
+      }
+
+      if (!postFolderId) {
+        postFolderId = await getFolderId(drive, categoryFolderId, targetFolderName, userEmail);
+      }
+
+      // 4. Ensure Subfolders: "첨부파일" & "본문이미지" under Post folder
+      let attachmentFolderId = existingFolderIds.attachmentFolderId;
+      if (!attachmentFolderId || !(await isFolderValid(drive, attachmentFolderId))) {
+        attachmentFolderId = await getFolderId(drive, postFolderId, "첨부파일", userEmail);
+      }
+
+      let contentImageFolderId = existingFolderIds.contentImageFolderId;
+      if (!contentImageFolderId || !(await isFolderValid(drive, contentImageFolderId))) {
+        contentImageFolderId = await getFolderId(drive, postFolderId, "본문이미지", userEmail);
+      }
+
+      // Determine target folder for this immediate upload request
+      const primaryTargetFolderId = targetSubType === "CONTENT_IMAGE" ? contentImageFolderId : attachmentFolderId;
+      const webViewLink = `https://drive.google.com/drive/folders/${postFolderId}`;
+
+      const driveFolders = {
+        categoryFolderId,
+        categoryName,
+        postFolderId,
+        postFolderName: targetFolderName,
+        attachmentFolderId,
+        contentImageFolderId,
+      };
+
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({
+        success: true,
+        folderId: primaryTargetFolderId,
+        targetFolderId: primaryTargetFolderId,
+        categoryFolderId,
+        categoryName,
+        postFolderId,
+        postFolderName: targetFolderName,
+        attachmentFolderId,
+        contentImageFolderId,
+        driveFolders,
+        webViewLink,
+        driveFolderUrl: webViewLink,
+      }));
+      return;
+    }
 
     // Optional legacy fallback for category/userName/taskFolder
     if (category && !customerId) {
@@ -475,16 +646,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       res.end(JSON.stringify({ folderId: targetFolder }));
       return;
     }
-
-    const folderType =
-      body.type ||
-      (body.taskId || (body.serialNumber && !body.managementNo) || req.url?.includes("ensure-task-folder")
-        ? "TASK"
-        : body.managementNo
-        ? "JOB_SEEKER"
-        : (body.companyName || body.company || body.jobId)
-        ? "JOB_COMPANY"
-        : "CUSTOMER");
 
     // Handle JOB_COMPANY (구인회사 DB: NAMU_Uploads -> 구인회사DB -> 회사명)
     if (folderType === "JOB_COMPANY" || folderType === "COMPANY" || folderType === "DIRECT_JOB" || (body.companyName && !customerId)) {

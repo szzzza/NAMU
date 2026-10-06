@@ -48,6 +48,7 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
+import { firestoreReadManager } from '../services/firestoreReadManager';
 import { UserProfile, Task, Customer, Announcement, SNSPost, DashboardSettings } from '../types';
 import { formatCurrency, formatCompactKoreanMoney, formatSettlementMoneyWithFloor, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists, getTaskCustomerDisplayName, isDateInMonth, parseDateToTime } from '../lib/utils';
 import { calculateCanonicalFinanceSummary } from '../services/financeAccountingService';
@@ -105,8 +106,9 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     subscribeTasks
   } = useData();
 
-  // 대시보드 마운트 시 요약 데이터 로드 및 전체 업무 구독 연결
+  // 대시보드 마운트 시 요약 데이터 로드 및 화면 설정
   useEffect(() => {
+    firestoreReadManager.setScreen('Dashboard');
     loadDashboardSummary();
     subscribeTasks();
   }, [loadDashboardSummary, subscribeTasks]);
@@ -167,9 +169,12 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   useEffect(() => {
     const fetchDashboardSettings = async () => {
       try {
-        const docSnap = await getDoc(doc(db, 'admin_settings', 'dashboard'));
-        if (docSnap.exists()) {
-          const data = docSnap.data();
+        const data = await firestoreReadManager.getDocOrFetch<any>(
+          'admin_settings:dashboard',
+          doc(db, 'admin_settings', 'dashboard'),
+          { source: 'Dashboard:settings', ttlMs: 10 * 60 * 1000 }
+        );
+        if (data) {
           setDashboardSettings({
             companyName: data.companyName,
             visaExpiryMonths: data.visaExpiryMonths ?? 3,
@@ -227,38 +232,45 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       where('date', '<=', rangeEnd),
       orderBy('date', 'desc')
     );
-    const unsub = onSnapshot(qTx, (snap) => {
-      const allTransactions = snap.docs.map(docSnap => ({ id: docSnap.id, ...docSnap.data() })) as any[];
-      const curSummary = calculateCanonicalFinanceSummary(allTransactions, { monthStr: selectedMonth });
-      const lastSummary = calculateCanonicalFinanceSummary(allTransactions, { monthStr: lastMonthStr });
 
-      setMonthlyExpense(curSummary.totalExpense);
-      setLastMonthExpense(lastSummary.totalExpense);
-      setStats(prev => ({
-        ...prev,
-        revenue: curSummary.totalIncome,
-        lastMonthRevenue: lastSummary.totalIncome
-      }));
+    const queryKey = `finance_tx:range:${rangeStart}:${rangeEnd}`;
+    const unsub = firestoreReadManager.registerQueryListener(
+      queryKey,
+      qTx,
+      (allTransactions) => {
+        const curSummary = calculateCanonicalFinanceSummary(allTransactions, { monthStr: selectedMonth });
+        const lastSummary = calculateCanonicalFinanceSummary(allTransactions, { monthStr: lastMonthStr });
 
-      // 계좌 / 카드정보(bankAccount)에 직원의 이름이 일치 또는 포함되어 있는 지출 집계
-      let myCurExp = 0;
-      const userName = (profile?.displayName || (profile as any)?.name || '').trim();
-      const normalizedUser = userName.replace(/\s+/g, '').toLowerCase();
+        setMonthlyExpense(curSummary.totalExpense);
+        setLastMonthExpense(lastSummary.totalExpense);
+        setStats(prev => ({
+          ...prev,
+          revenue: curSummary.totalIncome,
+          lastMonthRevenue: lastSummary.totalIncome
+        }));
 
-      allTransactions.forEach(data => {
-        if (!data.isDeleted && data.type === 'expense' && data.date && data.date.startsWith(selectedMonth)) {
-          const amt = Number(data.amount || 0);
-          const bankAcc = (data.bankAccount || '').trim();
-          const normalizedBank = bankAcc.replace(/\s+/g, '').toLowerCase();
-          if (normalizedUser && normalizedBank && (normalizedBank.includes(normalizedUser) || normalizedUser.includes(normalizedBank))) {
-            myCurExp += amt;
+        // 계좌 / 카드정보(bankAccount)에 직원의 이름이 일치 또는 포함되어 있는 지출 집계
+        let myCurExp = 0;
+        const userName = (profile?.displayName || (profile as any)?.name || '').trim();
+        const normalizedUser = userName.replace(/\s+/g, '').toLowerCase();
+
+        allTransactions.forEach((data: any) => {
+          if (!data.isDeleted && data.type === 'expense' && data.date && data.date.startsWith(selectedMonth)) {
+            const amt = Number(data.amount || 0);
+            const bankAcc = (data.bankAccount || '').trim();
+            const normalizedBank = bankAcc.replace(/\s+/g, '').toLowerCase();
+            if (normalizedUser && normalizedBank && (normalizedBank.includes(normalizedUser) || normalizedUser.includes(normalizedBank))) {
+              myCurExp += amt;
+            }
           }
-        }
-      });
-      setMyMonthlyExpense(myCurExp);
-    }, (err) => {
-      console.warn('[Dashboard] financial_transactions subscription error:', err);
-    });
+        });
+        setMyMonthlyExpense(myCurExp);
+      },
+      (err) => {
+        console.warn('[Dashboard] financial_transactions subscription error:', err);
+      },
+      { source: 'Dashboard:financialTransactions', isSessionPersistent: false }
+    );
 
     return () => unsub();
   }, [selectedMonth, profile?.displayName, (profile as any)?.name]);

@@ -98,9 +98,29 @@ export interface GuideComment {
   updatedAt?: string;
 }
 
+export interface GuideDriveFolders {
+  categoryFolderId?: string;
+  categoryName?: string;
+  postFolderId?: string;
+  postFolderName?: string;
+  attachmentFolderId?: string;
+  contentImageFolderId?: string;
+}
+
+export interface GuideAttachment {
+  name: string;
+  data: string;
+  size: number;
+  type: string;
+  driveFileId?: string;
+  driveFolderId?: string;
+  webViewLink?: string;
+}
+
 export interface GuidePost {
   id: string;
-  category: 'visa' | 'permit' | 'corp' | 'land' | 'etc';
+  category: 'visa' | 'permit' | 'corp' | 'land' | 'etc' | string;
+  categoryName?: string;
   title: string;
   content: string;
   createdById: string;
@@ -108,7 +128,9 @@ export interface GuidePost {
   authorPhoto?: string;
   createdAt: string;
   updatedAt?: string;
-  attachments?: { name: string, data: string, size: number, type: string, driveFileId?: string, driveFolderId?: string }[];
+  attachments?: GuideAttachment[];
+  driveFolders?: GuideDriveFolders;
+  driveFolderId?: string;
   dateFolder?: string;
   comments?: GuideComment[];
 }
