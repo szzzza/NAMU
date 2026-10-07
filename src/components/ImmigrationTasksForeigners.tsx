@@ -1868,50 +1868,6 @@ export default function ImmigrationTasksForeigners() {
         message: isEdit ? "구직자 정보가 수정되었습니다." : "새로운 구직자 등록이 완료되었습니다.",
         type: "success"
       });
-
-      // 신규 구직자 등록 시 관리자 설정(admin_settings/job_seeker_template_config)에서 지정된 연동 서식이 있으면 자동작성 모달 즉시 실행
-      if (!isEdit) {
-        try {
-          // 1. 관리자 설정 조회 (forceRefresh=true로 최신 저장값 반영)
-          const templateConfig = await getJobSeekerTemplateConfig(true);
-          if (
-            templateConfig &&
-            templateConfig.enabled &&
-            templateConfig.templateId &&
-            templateConfig.autoOpenOnRegistration !== false
-          ) {
-            const newlyRegisteredSeeker = {
-              ...fullFormData,
-              id: result?.savedSeekerId || '',
-              customerId: result?.customerId || fullFormData.customerId || '',
-              managementNo: result?.managementNo || fullFormData.managementNo || '',
-            };
-
-            // 2. templateId에 해당하는 documentTemplate 조회 (메모리 우선 검색, 없을 시 단일 문서 조회)
-            let targetTemplateDoc = (templates || []).find(
-              (t: any) => t.id === templateConfig.templateId || t.templateKey === templateConfig.templateId
-            );
-
-            if (!targetTemplateDoc) {
-              const docInfo = await findTemplateDocument(templateConfig.templateId);
-              if (docInfo && docInfo.data) {
-                targetTemplateDoc = { ...docInfo.data, id: docInfo.id };
-              }
-            }
-
-            const effectiveKey = targetTemplateDoc?.templateKey || targetTemplateDoc?.id || templateConfig.templateId;
-
-            // 3. 서식 및 구직자 정보를 모달에 전달하여 자동작성 모드로 실행
-            setSelectedPdfSeeker(newlyRegisteredSeeker);
-            setSelectedPdfTemplateKey(effectiveKey);
-            setSelectedPdfTemplateDoc(targetTemplateDoc || null);
-            setPdfAutoFillMode('auto');
-            setIsPdfAutoFillModalOpen(true);
-          }
-        } catch (configErr) {
-          console.warn('[JobSeeker Registration] Auto-open PDF template notice:', configErr);
-        }
-      }
     } catch (error: any) {
       console.error('Error adding/saving job seeker:', error);
       const isQuota = error?.message?.includes('Quota limit exceeded') || error?.message?.includes('Quota exceeded');

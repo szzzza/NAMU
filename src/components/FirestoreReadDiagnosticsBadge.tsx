@@ -1,30 +1,90 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import { 
   firestoreReadManager, 
   ReadDiagnosticsEntry, 
   SCREEN_READ_BUDGETS 
 } from '../services/firestoreReadManager';
-import { Activity, X, Database, ShieldAlert, CheckCircle, RefreshCw, Layers } from 'lucide-react';
+import { 
+  Activity, 
+  X, 
+  Database, 
+  ShieldAlert, 
+  CheckCircle, 
+  RefreshCw, 
+  Layers, 
+  Eye, 
+  EyeOff, 
+  Minimize2, 
+  Maximize2 
+} from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 
 interface FirestoreReadDiagnosticsBadgeProps {
   userEmail?: string | null;
 }
 
+const STORAGE_KEY_SHOWN = 'namu_show_read_diagnostics';
+const STORAGE_KEY_MINIMIZED = 'namu_minimized_read_diagnostics';
+
 export const FirestoreReadDiagnosticsBadge: React.FC<FirestoreReadDiagnosticsBadgeProps> = ({ userEmail }) => {
+  // 1. Only allow the designated admin user (mp.sangyeon@gmail.com)
+  const isAuthorizedUser = userEmail?.toLowerCase() === 'mp.sangyeon@gmail.com';
+
+  const [isShown, setIsShown] = useState<boolean>(() => {
+    const saved = localStorage.getItem(STORAGE_KEY_SHOWN);
+    return saved !== 'false'; // Default to shown for authorized user
+  });
+
+  const [isMinimized, setIsMinimized] = useState<boolean>(() => {
+    return localStorage.getItem(STORAGE_KEY_MINIMIZED) === 'true';
+  });
+
   const [totalReads, setTotalReads] = useState(() => firestoreReadManager.getEstimatedReads());
   const [isOpen, setIsOpen] = useState(false);
   const [logs, setLogs] = useState<ReadDiagnosticsEntry[]>([]);
   const [activeScreen, setActiveScreen] = useState(() => firestoreReadManager.getScreen());
   const [activeListeners, setActiveListeners] = useState<string[]>([]);
+  const [toastMessage, setToastMessage] = useState<string | null>(null);
 
-  // Only show in development or for primary admin
-  const isDevOrAdmin = 
-    process.env.NODE_ENV !== 'production' || 
-    userEmail?.toLowerCase() === 'mp.sangyeon@gmail.com';
+  // Toggle show/hide
+  const toggleVisibility = useCallback(() => {
+    setIsShown((prev) => {
+      const next = !prev;
+      localStorage.setItem(STORAGE_KEY_SHOWN, String(next));
+      setToastMessage(next ? 'Firestore 진단 배지가 표시됩니다.' : 'Firestore 진단 배지가 숨겨졌습니다. (Ctrl+Shift+D로 재표시)');
+      setTimeout(() => setToastMessage(null), 3000);
+      return next;
+    });
+  }, []);
 
+  // Toggle minimize
+  const toggleMinimize = useCallback((e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    setIsMinimized((prev) => {
+      const next = !prev;
+      localStorage.setItem(STORAGE_KEY_MINIMIZED, String(next));
+      return next;
+    });
+  }, []);
+
+  // Global Keyboard Shortcut: Ctrl + Shift + D to toggle visibility
   useEffect(() => {
-    if (!isDevOrAdmin) return;
+    if (!isAuthorizedUser) return;
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && (e.key === 'D' || e.key === 'd')) {
+        e.preventDefault();
+        toggleVisibility();
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [isAuthorizedUser, toggleVisibility]);
+
+  // Subscribe to read diagnostics
+  useEffect(() => {
+    if (!isAuthorizedUser) return;
 
     const unsub = firestoreReadManager.subscribeDiagnostics((count) => {
       setTotalReads(count);
@@ -34,9 +94,9 @@ export const FirestoreReadDiagnosticsBadge: React.FC<FirestoreReadDiagnosticsBad
     });
 
     return () => unsub();
-  }, [isDevOrAdmin]);
+  }, [isAuthorizedUser]);
 
-  if (!isDevOrAdmin) return null;
+  if (!isAuthorizedUser) return null;
 
   const currentBudget = SCREEN_READ_BUDGETS[activeScreen] || SCREEN_READ_BUDGETS.General;
   const currentScreenReads = firestoreReadManager.getScreenReads(activeScreen);
@@ -48,30 +108,93 @@ export const FirestoreReadDiagnosticsBadge: React.FC<FirestoreReadDiagnosticsBad
 
   return (
     <>
-      {/* Floating Mini Diagnostics Badge (Bottom Left) */}
-      <div className="fixed bottom-4 left-4 z-[90] flex items-center gap-2">
-        <button
-          type="button"
-          onClick={() => setIsOpen(true)}
-          className={`px-3 py-1.5 rounded-full text-xs font-mono font-bold shadow-lg border backdrop-blur-md transition-all flex items-center gap-1.5 cursor-pointer ${
-            isOverBudget
-              ? 'bg-rose-900/90 text-rose-100 border-rose-500 animate-pulse'
-              : totalReads > 1000
-              ? 'bg-amber-900/90 text-amber-100 border-amber-500'
-              : 'bg-neutral-900/85 text-emerald-300 border-neutral-700 hover:border-emerald-500'
-          }`}
-          title="클릭하여 Firestore Read Diagnostics 상세 보기"
-        >
-          <Database size={13} className="text-emerald-400" />
-          <span>Estimated Reads:</span>
-          <span className="font-extrabold underline text-white">{totalReads.toLocaleString()}</span>
-          {cacheHitRate > 0 && (
-            <span className="text-[10px] text-emerald-400 bg-emerald-950/80 px-1.5 py-0.2 rounded">
-              Hit {cacheHitRate}%
-            </span>
+      {/* Toast Notice when toggled via shortcut */}
+      <AnimatePresence>
+        {toastMessage && (
+          <motion.div
+            initial={{ opacity: 0, y: 20, scale: 0.9 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: 20, scale: 0.9 }}
+            className="fixed bottom-16 right-5 z-[95] px-4 py-2 bg-neutral-900/95 text-white border border-neutral-700 text-xs rounded-xl shadow-2xl backdrop-blur-md flex items-center gap-2 select-none"
+          >
+            <Database size={14} className="text-emerald-400 shrink-0" />
+            <span>{toastMessage}</span>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Floating Diagnostics Badge (Bottom Right, away from sidebar logout!) */}
+      {isShown && (
+        <div className="fixed bottom-5 right-5 z-[80] flex items-center select-none">
+          {isMinimized ? (
+            /* Minimized Icon View */
+            <button
+              type="button"
+              onClick={() => {
+                setIsMinimized(false);
+                localStorage.setItem(STORAGE_KEY_MINIMIZED, 'false');
+              }}
+              className="group relative w-10 h-10 rounded-full bg-neutral-900/90 hover:bg-neutral-800 text-emerald-400 border border-neutral-700 hover:border-emerald-500 shadow-2xl backdrop-blur-md flex items-center justify-center transition-all cursor-pointer hover:scale-105"
+              title={`Firestore Reads: ${totalReads.toLocaleString()} (클릭하여 펼치기)`}
+            >
+              <Database size={16} className={isOverBudget ? 'text-rose-400 animate-pulse' : 'text-emerald-400'} />
+              <span className="absolute -top-1 -right-1 w-3 h-3 bg-emerald-500 rounded-full border-2 border-neutral-900" />
+              {/* Tooltip on hover */}
+              <span className="absolute right-12 top-1/2 -translate-y-1/2 px-2.5 py-1 bg-neutral-900 text-white text-[11px] rounded-lg border border-neutral-700 shadow-lg whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none font-mono font-bold">
+                Reads: {totalReads.toLocaleString()}
+              </span>
+            </button>
+          ) : (
+            /* Full Pill View */
+            <div
+              className={`flex items-center gap-1.5 pl-3 pr-1.5 py-1.5 rounded-full text-xs font-mono font-bold shadow-2xl border backdrop-blur-md transition-all ${
+                isOverBudget
+                  ? 'bg-rose-950/90 text-rose-100 border-rose-500/80 shadow-rose-950/50'
+                  : totalReads > 1500
+                  ? 'bg-amber-950/90 text-amber-100 border-amber-500/80 shadow-amber-950/50'
+                  : 'bg-neutral-900/90 text-emerald-300 border-neutral-700 hover:border-emerald-500/60 shadow-black/40'
+              }`}
+            >
+              {/* Clickable Area to Open Diagnostics Modal */}
+              <button
+                type="button"
+                onClick={() => setIsOpen(true)}
+                className="flex items-center gap-1.5 hover:opacity-90 transition-opacity cursor-pointer text-left"
+                title="클릭하여 상세 Firestore Read 진단 보기"
+              >
+                <Database size={13} className="text-emerald-400 shrink-0" />
+                <span className="text-[11px] text-neutral-300">Estimated Reads:</span>
+                <span className="font-extrabold underline text-white">{totalReads.toLocaleString()}</span>
+                {cacheHitRate > 0 && (
+                  <span className="text-[10px] text-emerald-400 bg-emerald-950/80 px-1.5 py-0.2 rounded border border-emerald-800/60">
+                    Hit {cacheHitRate}%
+                  </span>
+                )}
+              </button>
+
+              {/* Action Buttons: Minimize & Hide */}
+              <div className="flex items-center gap-0.5 ml-1 pl-1.5 border-l border-neutral-700/80">
+                <button
+                  type="button"
+                  onClick={toggleMinimize}
+                  className="p-1 text-neutral-400 hover:text-white hover:bg-neutral-800 rounded-full transition-colors cursor-pointer"
+                  title="아이콘으로 최소화"
+                >
+                  <Minimize2 size={12} />
+                </button>
+                <button
+                  type="button"
+                  onClick={toggleVisibility}
+                  className="p-1 text-neutral-400 hover:text-rose-300 hover:bg-neutral-800 rounded-full transition-colors cursor-pointer"
+                  title="배지 완전히 숨기기 (단축키 Ctrl+Shift+D로 다시 표시)"
+                >
+                  <EyeOff size={12} />
+                </button>
+              </div>
+            </div>
           )}
-        </button>
-      </div>
+        </div>
+      )}
 
       {/* Detailed Diagnostics Modal */}
       <AnimatePresence>
@@ -92,17 +215,30 @@ export const FirestoreReadDiagnosticsBadge: React.FC<FirestoreReadDiagnosticsBad
                   <div>
                     <h3 className="font-bold text-base flex items-center gap-2">
                       Firestore Read Diagnostics
-                      <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-neutral-100 dark:bg-neutral-800 text-neutral-500 font-normal">
-                        개발환경 전용
+                      <span className="text-[11px] font-mono px-2 py-0.5 rounded-full bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 font-semibold">
+                        관리자 전용
                       </span>
                     </h3>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                      세션 메모리 캐시 및 쿼리 중복 제거 추적기
+                      세션 메모리 캐시 및 쿼리 중복 제거 추적기 (단축키: Ctrl + Shift + D)
                     </p>
                   </div>
                 </div>
 
                 <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={toggleVisibility}
+                    className={`px-2.5 py-1 text-xs rounded-lg border flex items-center gap-1 cursor-pointer transition-colors ${
+                      isShown
+                        ? 'border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-600 dark:text-neutral-300'
+                        : 'border-blue-500 bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400'
+                    }`}
+                    title="화면 우측 하단 배지 표시 여부 설정"
+                  >
+                    {isShown ? <EyeOff size={12} /> : <Eye size={12} />}
+                    <span>{isShown ? '배지 숨김' : '배지 표시'}</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => firestoreReadManager.resetEstimatedReads()}
@@ -115,7 +251,7 @@ export const FirestoreReadDiagnosticsBadge: React.FC<FirestoreReadDiagnosticsBad
                   <button
                     type="button"
                     onClick={() => setIsOpen(false)}
-                    className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200"
+                    className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 cursor-pointer"
                   >
                     <X size={18} />
                   </button>
@@ -234,11 +370,11 @@ export const FirestoreReadDiagnosticsBadge: React.FC<FirestoreReadDiagnosticsBad
 
               {/* Footer */}
               <div className="p-4 border-t border-neutral-100 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-950 flex items-center justify-between text-xs text-neutral-500">
-                <span>※ 표시 수치는 개발 및 최적화용 예상 읽기 수치입니다.</span>
+                <span>※ 표시 수치는 실시간 캐시 및 중복 호출 최적화용 예상 읽기 수치입니다. (단축키: Ctrl+Shift+D)</span>
                 <button
                   type="button"
                   onClick={() => setIsOpen(false)}
-                  className="px-4 py-1.5 bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 rounded-xl font-bold hover:opacity-90"
+                  className="px-4 py-1.5 bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 rounded-xl font-bold hover:opacity-90 cursor-pointer"
                 >
                   닫기
                 </button>
@@ -250,3 +386,4 @@ export const FirestoreReadDiagnosticsBadge: React.FC<FirestoreReadDiagnosticsBad
     </>
   );
 };
+

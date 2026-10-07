@@ -54,7 +54,7 @@ export default function AdminJobSeekerTemplateSetting({
           setConfig(saved);
           if (saved) {
             setSelectedTemplateId(saved.templateId || '');
-            setAutoOpen(typeof saved.autoOpenOnRegistration === 'boolean' ? saved.autoOpenOnRegistration : true);
+            setAutoOpen(typeof saved.autoOpenOnRegistration === 'boolean' ? saved.autoOpenOnRegistration : false);
           }
         }
       } catch (err: any) {

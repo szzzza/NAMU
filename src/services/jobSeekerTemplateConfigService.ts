@@ -47,7 +47,7 @@ export async function getJobSeekerTemplateConfig(forceRefresh = false): Promise<
       templateName: data.templateName || '',
       templateKey: data.templateKey || data.templateId || '',
       enabled: typeof data.enabled === 'boolean' ? data.enabled : true,
-      autoOpenOnRegistration: typeof data.autoOpenOnRegistration === 'boolean' ? data.autoOpenOnRegistration : true,
+      autoOpenOnRegistration: typeof data.autoOpenOnRegistration === 'boolean' ? data.autoOpenOnRegistration : false,
       updatedAt: data.updatedAt || '',
       updatedBy: data.updatedBy || '',
       updatedByName: data.updatedByName || ''
@@ -77,7 +77,7 @@ export async function saveJobSeekerTemplateConfig(
     templateName: config.templateName || '',
     templateKey: config.templateKey || config.templateId || '',
     enabled: typeof config.enabled === 'boolean' ? config.enabled : true,
-    autoOpenOnRegistration: typeof config.autoOpenOnRegistration === 'boolean' ? config.autoOpenOnRegistration : true,
+    autoOpenOnRegistration: typeof config.autoOpenOnRegistration === 'boolean' ? config.autoOpenOnRegistration : false,
     updatedAt: nowIso,
     updatedBy,
     updatedByName
