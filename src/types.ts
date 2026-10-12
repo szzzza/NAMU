@@ -525,6 +525,10 @@ export interface Task {
   assignedStaffId: string;
   assignedStaffName?: string;
   schedules: TaskSchedule[];
+  lastContactAt?: string;
+  nextContactDate?: string;
+  isContactRequired?: boolean;
+  isContactCompleted?: boolean;
   expiryDate?: string;
   description?: string;
   isDeleted?: boolean;

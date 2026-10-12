@@ -47,6 +47,7 @@ import { auth, db } from '../firebase';
 import { doc, getDoc, updateDoc } from 'firebase/firestore';
 import LinkedExpenseAccordion from './LinkedExpenseAccordion';
 import LinkedJobCompanyAccordion from './LinkedJobCompanyAccordion';
+import ContactScheduleSection from './ContactScheduleSection';
 import { TaskSchedule, Customer } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 import {
@@ -3590,6 +3591,21 @@ export default function ForeignJobSeekerFormFields({
         setFormData={setFormData}
         isReadOnly={isReadOnly || isViewMode}
       />
+
+      {/* 연락 관리 및 연락 요망 일정 (주요 일정 위) */}
+      {!isEmbedded && (
+        <div className="pt-2">
+          <ContactScheduleSection
+            lastContactAt={formData.lastContactAt}
+            nextContactDate={formData.nextContactDate}
+            isContactRequired={formData.isContactRequired}
+            onLastContactChange={(val) => setFormData((prev: any) => ({ ...prev, lastContactAt: val }))}
+            onNextContactDateChange={(val) => setFormData((prev: any) => ({ ...prev, nextContactDate: val }))}
+            onContactRequiredChange={(val) => setFormData((prev: any) => ({ ...prev, isContactRequired: val }))}
+            isReadOnly={isReadOnly || isViewMode}
+          />
+        </div>
+      )}
 
       {/* 7. 주요 일정 */}
       {!isEmbedded && (

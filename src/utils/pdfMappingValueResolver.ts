@@ -206,27 +206,28 @@ export function resolvePdfMappingValue(
   if (rawVal === undefined || rawVal === null || rawVal === "") {
     for (const key of [mapping.fieldKey, mapping.id].filter(Boolean) as string[]) {
       if (key.startsWith("custom_")) {
-        const parts = key.split("_");
-        // Check all sub-slices of parts to handle templateKeys with underscores
-        for (let i = 1; i < parts.length - 1; i++) {
-          for (let j = i + 1; j <= parts.length - 1; j++) {
-            const candidateKey = parts.slice(i, j).join("_");
-            if (candidateKey && fieldValues[candidateKey] !== undefined && fieldValues[candidateKey] !== null && fieldValues[candidateKey] !== "") {
-              rawVal = fieldValues[candidateKey];
-              break;
-            }
-            const aliases = BINDING_ALIASES[candidateKey];
-            if (aliases) {
-              for (const alias of aliases) {
-                if (fieldValues[alias] !== undefined && fieldValues[alias] !== null && fieldValues[alias] !== "") {
-                  rawVal = fieldValues[alias];
-                  break;
-                }
+        // If mapping already has an explicit bindingKey, do NOT fall back to arbitrary substring matches!
+        if (mapping.bindingKey && mapping.bindingKey !== key) {
+          continue;
+        }
+
+        // Parse format: custom_${templateKey}_${bindingKey}_${uniqueId}
+        const match = key.match(/^custom_[^_]+_(.+)_[^_]+$/);
+        if (match && match[1]) {
+          const candidateKey = match[1];
+          if (fieldValues[candidateKey] !== undefined && fieldValues[candidateKey] !== null && fieldValues[candidateKey] !== "") {
+            rawVal = fieldValues[candidateKey];
+            break;
+          }
+          const aliases = BINDING_ALIASES[candidateKey];
+          if (aliases) {
+            for (const alias of aliases) {
+              if (fieldValues[alias] !== undefined && fieldValues[alias] !== null && fieldValues[alias] !== "") {
+                rawVal = fieldValues[alias];
+                break;
               }
             }
-            if (rawVal !== undefined && rawVal !== null && rawVal !== "") break;
           }
-          if (rawVal !== undefined && rawVal !== null && rawVal !== "") break;
         }
       }
       if (rawVal !== undefined && rawVal !== null && rawVal !== "") break;

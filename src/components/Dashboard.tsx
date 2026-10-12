@@ -43,7 +43,8 @@ import {
   Eye,
   EyeOff,
   Download,
-  FileText
+  FileText,
+  PhoneCall
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -55,10 +56,13 @@ import { calculateCanonicalFinanceSummary } from '../services/financeAccountingS
 import CalendarView from './CalendarView';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
-import { Megaphone, Plus, X, Save, Trash2, Edit2, Share2, RefreshCw, User } from 'lucide-react';
+import { Megaphone, Plus, X, Save, Trash2, Edit2, Share2, RefreshCw, User, Check } from 'lucide-react';
 import Markdown from 'react-markdown';
+import { parseDateTime } from './ContactScheduleSection';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
+
+const ForeignJobSeekerDetailModal = React.lazy(() => import('./ForeignJobSeekerDetailModal'));
 import {
   getTaskStatuses,
   getFullStatusConfig,
@@ -274,6 +278,10 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
     return () => unsub();
   }, [selectedMonth, profile?.displayName, (profile as any)?.name]);
+
+  const [contactReminders, setContactReminders] = useState<any[]>([]);
+  const [isContactReminderExpanded, setIsContactReminderExpanded] = useState(true);
+  const [selectedSeekerIdForModal, setSelectedSeekerIdForModal] = useState<string | null>(null);
 
   const [isVisaExpanded, setIsVisaExpanded] = useState(false);
   const [isDeadlineExpanded, setIsDeadlineExpanded] = useState(false);
@@ -1103,6 +1111,167 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     })));
   }, [allTasks, dashboardSummaryTasks, tasksIsFull, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays, taskStatuses, jobSeekers, statusConfig]);
 
+  // 5-1. 연락 요망 알림 (예정일 1일 전 / 당일 / 경과)
+  useEffect(() => {
+    const sourceTasks = tasksIsFull ? allTasks : dashboardSummaryTasks;
+    const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const viewableTasks = tasksViewMode === 'all' ? sourceTasks : sourceTasks.filter(t => t.assignedStaffId === profile.uid);
+
+    const now = new Date();
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+
+    const reminders: any[] = [];
+
+    // 1) From Tasks
+    viewableTasks.forEach((t) => {
+      if (t.isDeleted) return;
+      if (t.isContactRequired && t.nextContactDate) {
+        const rawDate = t.nextContactDate.trim();
+        const normDate = rawDate.includes('T') ? rawDate : rawDate.replace(' ', 'T');
+        const targetDate = new Date(normDate);
+        if (isNaN(targetDate.getTime())) return;
+
+        const isPastDateTime = now.getTime() >= targetDate.getTime();
+        // 해당 일시가 지난 경우에 완료된(체크된) 알림카드는 삭제(제외 - 클리어)
+        if (t.isContactCompleted && isPastDateTime) {
+          return;
+        }
+
+        const targetDay = new Date(targetDate);
+        targetDay.setHours(0, 0, 0, 0);
+
+        const diffDays = Math.round((targetDay.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+        // 하루 전에 알려주도록 해줘 => 1일 전(1), 당일(0), 경과(<0)
+        if (diffDays <= 1) {
+          reminders.push({
+            id: t.id,
+            sourceType: 'task',
+            taskId: t.id,
+            customerId: t.customerId,
+            targetName: getTaskCustomerDisplayName(t, customers),
+            contact: t.customerContact || '',
+            typeOrContent: t.taskContent || t.type || '',
+            lastContactAt: t.lastContactAt,
+            nextContactDate: t.nextContactDate,
+            isContactCompleted: Boolean(t.isContactCompleted),
+            isPastDateTime,
+            dDay: diffDays,
+            assignedStaffName: t.assignedStaffName,
+            visaType: t.visaType || t.targetVisaType || '',
+          });
+        }
+      }
+    });
+
+    // 2) From Foreign Job Seekers
+    const sourceSeekers = jobSeekersIsFull ? jobSeekers : (jobSeekers && jobSeekers.length > 0 ? jobSeekers : dashboardSummaryJobSeekers);
+    (sourceSeekers || []).forEach((s: any) => {
+      if (!s || s.isDeleted) return;
+      if (s.isContactRequired && s.nextContactDate) {
+        // 이미 연계된 업무 알림이 존재하는 경우 중복 방지
+        const alreadyInTask = reminders.some(r => r.taskId && (r.taskId === s.taskId || r.id === s.taskId || r.jobSeekerId === s.id));
+        if (alreadyInTask) return;
+
+        const rawDate = s.nextContactDate.trim();
+        const normDate = rawDate.includes('T') ? rawDate : rawDate.replace(' ', 'T');
+        const targetDate = new Date(normDate);
+        if (isNaN(targetDate.getTime())) return;
+
+        const isPastDateTime = now.getTime() >= targetDate.getTime();
+        // 해당 일시가 지난 경우에 완료된(체크된) 알림카드는 삭제(제외 - 클리어)
+        if (s.isContactCompleted && isPastDateTime) {
+          return;
+        }
+
+        const targetDay = new Date(targetDate);
+        targetDay.setHours(0, 0, 0, 0);
+
+        const diffDays = Math.round((targetDay.getTime() - today.getTime()) / (1000 * 60 * 60 * 24));
+        if (diffDays <= 1) {
+          reminders.push({
+            id: s.id,
+            sourceType: 'job_seeker',
+            taskId: s.taskId,
+            jobSeekerId: s.id,
+            customerId: s.customerId,
+            targetName: s.name ? `${s.name}${s.nameKor ? ` (${s.nameKor})` : ''}` : '이름 미입력',
+            contact: s.contact || '',
+            typeOrContent: s.desiredJob1 || s.desiredJobNotes || `구직자 (${s.status || '등록'})`,
+            lastContactAt: s.lastContactAt,
+            nextContactDate: s.nextContactDate,
+            isContactCompleted: Boolean(s.isContactCompleted),
+            isPastDateTime,
+            dDay: diffDays,
+            assignedStaffName: s.consultant,
+            visaType: s.visaType || s.desiredVisaType || '',
+          });
+        }
+      }
+    });
+
+    reminders.sort((a, b) => {
+      if (a.isContactCompleted !== b.isContactCompleted) {
+        return a.isContactCompleted ? 1 : -1;
+      }
+      return a.dDay - b.dDay;
+    });
+    setContactReminders(reminders);
+  }, [allTasks, dashboardSummaryTasks, tasksIsFull, jobSeekers, dashboardSummaryJobSeekers, jobSeekersIsFull, customers, profile]);
+
+  const handleToggleContactComplete = async (item: any) => {
+    const newStatus = !item.isContactCompleted;
+    
+    // 해당 일시가 지났는지 여부 확인
+    const rawDate = item.nextContactDate?.trim();
+    const targetDate = rawDate ? parseDateTime(rawDate) : null;
+    const isPast = targetDate ? new Date().getTime() >= targetDate.getTime() : false;
+
+    // 1) 즉각 UI 반영 (지연 없는 반응성)
+    setContactReminders((prev) => {
+      if (newStatus && isPast) {
+        // 일시가 지난 상태에서 체크 시 알림카드 삭제 (클리어)
+        return prev.filter((r) => !(r.id === item.id && r.sourceType === item.sourceType));
+      }
+      return prev.map((r) => {
+        if (r.id === item.id && r.sourceType === item.sourceType) {
+          return { ...r, isContactCompleted: newStatus };
+        }
+        return r;
+      });
+    });
+
+    // 2) Firestore 영구 저장
+    try {
+      const updates: any = {
+        isContactCompleted: newStatus,
+        updatedAt: new Date().toISOString(),
+      };
+      // 일시가 지난 상태에서 완료 체크한 경우 연락 요망 플래그도 해제 (클리어)
+      if (newStatus && isPast) {
+        updates.isContactRequired = false;
+      }
+
+      if (item.sourceType === 'task') {
+        await updateDoc(doc(db, 'tasks', item.id), updates);
+        if (item.jobSeekerId) {
+          try {
+            await updateDoc(doc(db, 'foreign_job_seekers', item.jobSeekerId), updates);
+          } catch {}
+        }
+      } else {
+        await updateDoc(doc(db, 'foreign_job_seekers', item.id), updates);
+        if (item.taskId) {
+          try {
+            await updateDoc(doc(db, 'tasks', item.taskId), updates);
+          } catch {}
+        }
+      }
+    } catch (err) {
+      console.error('Failed to toggle contact completion:', err);
+    }
+  };
+
   useEffect(() => {
     // Upcoming SNS
     const sevenDaysFromNow = new Date();
@@ -1871,6 +2040,148 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
         </div>
       </div>
 
+      {/* 0. 연락 요망 알림 (Accordion) */}
+      {contactReminders.length > 0 && (
+        <motion.div 
+          initial={{ opacity: 0, y: 20 }}
+          animate={{ opacity: 1, y: 0 }}
+          className="bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200/90 dark:border-amber-800/50 rounded-2xl overflow-hidden mb-6 shadow-xs"
+        >
+          <button 
+            onClick={() => setIsContactReminderExpanded(!isContactReminderExpanded)}
+            className="w-full p-6 flex items-center justify-between text-left hover:bg-amber-100/50 dark:hover:bg-amber-900/30 transition-colors"
+          >
+            <div className="flex items-center gap-2.5 text-amber-700 dark:text-amber-400">
+              <PhoneCall size={20} className="animate-pulse" />
+              <h3 className="font-bold">연락 요망 알림 (예정일 1일 전 / 당일 / 경과) - {contactReminders.length}건</h3>
+            </div>
+            <div className="text-amber-700 dark:text-amber-400">
+              {isContactReminderExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
+            </div>
+          </button>
+          
+          {isContactReminderExpanded && (
+            <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+              {contactReminders.map((item, idx) => {
+                const isOverdue = item.dDay < 0;
+                const isToday = item.dDay === 0;
+                const isCompleted = Boolean(item.isContactCompleted);
+
+                return (
+                  <div 
+                    key={`contact-rem-${item.sourceType}-${item.id}-${idx}`} 
+                    onClick={() => {
+                      if (item.sourceType === 'task' || item.taskId) {
+                        onTaskClick(item.taskId || item.id);
+                      } else {
+                        setSelectedSeekerIdForModal(item.id);
+                      }
+                    }}
+                    className={cn(
+                      "p-4 rounded-xl border shadow-xs flex flex-col justify-between cursor-pointer transition-all group relative",
+                      isCompleted 
+                        ? "bg-neutral-100/70 dark:bg-neutral-800/40 border-neutral-200 dark:border-neutral-700/60 opacity-60 hover:opacity-85"
+                        : isOverdue 
+                        ? "bg-white dark:bg-neutral-900 border-rose-300 dark:border-rose-900/60 hover:border-rose-500 hover:shadow-md" 
+                        : isToday 
+                        ? "bg-white dark:bg-neutral-900 border-amber-300 dark:border-amber-700 hover:border-amber-500 hover:shadow-md"
+                        : "bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-800 hover:border-amber-400 hover:shadow-md"
+                    )}
+                  >
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className={cn(
+                            "text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0",
+                            isCompleted
+                              ? "bg-neutral-200 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300"
+                              : item.sourceType === 'task'
+                              ? "bg-blue-100 text-blue-700 dark:bg-blue-950/60 dark:text-blue-300"
+                              : "bg-emerald-100 text-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-300"
+                          )}>
+                            {item.sourceType === 'task' ? '업무' : '외국인구직자'}
+                          </span>
+                          <p className={cn(
+                            "font-bold text-sm truncate transition-colors",
+                            isCompleted
+                              ? "text-neutral-500 dark:text-neutral-400 line-through decoration-neutral-400"
+                              : "dark:text-white group-hover:text-amber-600 dark:group-hover:text-amber-400"
+                          )}>
+                            {item.targetName}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {isCompleted ? (
+                            <span className="px-2 py-0.5 rounded-full text-[10px] font-bold shadow-2xs bg-neutral-200/80 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300 border border-neutral-300 dark:border-neutral-600">
+                              비활성 (완료)
+                            </span>
+                          ) : (
+                            <span className={cn(
+                              "px-2 py-0.5 rounded-full text-[11px] font-bold font-mono shrink-0 shadow-xs",
+                              isOverdue 
+                                ? "bg-rose-100 text-rose-700 dark:bg-rose-950/80 dark:text-rose-300 border border-rose-300 dark:border-rose-800" 
+                                : isToday 
+                                ? "bg-amber-100 text-amber-800 dark:bg-amber-950/80 dark:text-amber-300 border border-amber-300 dark:border-amber-700" 
+                                : "bg-amber-50 text-amber-700 dark:bg-amber-950/60 dark:text-amber-300 border border-amber-200 dark:border-amber-800"
+                            )}>
+                              {isOverdue 
+                                ? `D+${Math.abs(item.dDay)} (지연)` 
+                                : isToday 
+                                ? 'D-Day (오늘)' 
+                                : 'D-1 (내일)'}
+                            </span>
+                          )}
+
+                          {/* 작은 체크 아이콘 버튼 */}
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleToggleContactComplete(item);
+                            }}
+                            title={isCompleted ? "체크 해제 (활성화)" : "연락 완료 체크 (클리어)"}
+                            className={cn(
+                              "w-5 h-5 rounded-[5px] flex items-center justify-center transition-all cursor-pointer shadow-2xs",
+                              isCompleted
+                                ? "bg-emerald-500 border border-emerald-600 text-white hover:bg-emerald-600"
+                                : "border border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-800 text-neutral-400 hover:border-amber-400 hover:text-amber-600 hover:bg-amber-50 dark:hover:bg-amber-950/40"
+                            )}
+                          >
+                            <Check size={12} strokeWidth={isCompleted ? 3.5 : 2.5} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-neutral-400">
+                        <span className="truncate max-w-[170px]">{item.typeOrContent}</span>
+                        {item.contact && (
+                          <span className="font-mono text-neutral-600 dark:text-neutral-300 shrink-0">{item.contact}</span>
+                        )}
+                      </div>
+                    </div>
+
+                    <div className="mt-3 pt-2.5 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between text-[11px]">
+                      <span className="text-neutral-400 dark:text-neutral-500 truncate">
+                        마지막: {item.lastContactAt || '기록 없음'}
+                      </span>
+                      <span className={cn(
+                        "font-mono shrink-0 ml-2 font-bold",
+                        isCompleted
+                          ? "text-neutral-400 dark:text-neutral-500"
+                          : "text-amber-700 dark:text-amber-400"
+                      )}>
+                        예정: {item.nextContactDate}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </motion.div>
+      )}
+
       {/* Upcoming Deadlines Alerts */}
       {upcomingDeadlines.length > 0 && (
         <motion.div 
@@ -2607,6 +2918,17 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
           type={toast.type}
           onClose={() => setToast(null)}
         />
+      )}
+
+      {selectedSeekerIdForModal && (
+        <React.Suspense fallback={null}>
+          <ForeignJobSeekerDetailModal
+            isOpen={true}
+            seekerId={selectedSeekerIdForModal}
+            onClose={() => setSelectedSeekerIdForModal(null)}
+            initialViewMode={true}
+          />
+        </React.Suspense>
       )}
     </div>
   );

@@ -205,6 +205,20 @@ export function getSharedJobSeekerTaskFields(
     sharedTaskUpdates.customerPhotoUrl = seekerData.photoUrl;
   }
 
+  // Contact schedule fields (연락 관리)
+  if (seekerData.lastContactAt !== undefined) {
+    sharedTaskUpdates.lastContactAt = seekerData.lastContactAt;
+  }
+  if (seekerData.nextContactDate !== undefined) {
+    sharedTaskUpdates.nextContactDate = seekerData.nextContactDate;
+  }
+  if (seekerData.isContactRequired !== undefined) {
+    sharedTaskUpdates.isContactRequired = seekerData.isContactRequired;
+  }
+  if (seekerData.isContactCompleted !== undefined) {
+    sharedTaskUpdates.isContactCompleted = seekerData.isContactCompleted;
+  }
+
   // Fees, contracts, schedules, and taskContent belong strictly to each independent Task.
   // They must NEVER be synced across tasks or overwritten by foreign_job_seekers records.
 
@@ -394,6 +408,20 @@ export function extractCommonFieldsFromTask(
   // Major schedules (주요 일정)
   if (taskData.schedules !== undefined) {
     commonUpdates.schedules = taskData.schedules;
+  }
+
+  // Contact schedule fields (연락 관리)
+  if (taskData.lastContactAt !== undefined) {
+    commonUpdates.lastContactAt = taskData.lastContactAt;
+  }
+  if (taskData.nextContactDate !== undefined) {
+    commonUpdates.nextContactDate = taskData.nextContactDate;
+  }
+  if (taskData.isContactRequired !== undefined) {
+    commonUpdates.isContactRequired = taskData.isContactRequired;
+  }
+  if (taskData.isContactCompleted !== undefined) {
+    commonUpdates.isContactCompleted = taskData.isContactCompleted;
   }
 
   // Keep full jobSearchInfo object synchronized as well

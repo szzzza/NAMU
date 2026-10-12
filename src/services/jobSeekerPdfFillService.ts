@@ -299,13 +299,17 @@ export function buildJobSeekerPdfFieldValues(
   const givenNames = nameInfo.givenNames;
   const cleanEngName = nameInfo.cleanEngName;
   const cleanKorName = nameInfo.cleanKorName;
+  const primaryName = cleanEngName || cleanKorName || formattedName;
 
-  values["name"] = formattedName;
-  values["fullName"] = formattedName;
-  values["customerName"] = formattedName;
-  values["jobSeekerName"] = formattedName;
-  values["applicantName"] = formattedName;
-  values["foreignerName"] = formattedName;
+  values["name"] = primaryName;
+  values["fullName"] = primaryName;
+  values["customerName"] = primaryName;
+  values["jobSeekerName"] = primaryName;
+  values["applicantName"] = primaryName;
+  values["foreignerName"] = primaryName;
+  values["name_combined"] = formattedName;
+  values["customerName_combined"] = formattedName;
+
   values["delegatorName"] = formattedName;
   values["std_delegatorName"] = formattedName;
   values["std_delegatorName_bottom"] = formattedName;
@@ -318,7 +322,6 @@ export function buildJobSeekerPdfFieldValues(
   values["gapName_sign_noRep"] = formattedName;
   values["gapName_sign_withRep"] = formattedName;
   values["signature_name"] = formattedName;
-  values["name_combined"] = formattedName;
 
   values["englishName"] = cleanEngName || cleanKorName;
   values["nameEng"] = cleanEngName || cleanKorName;

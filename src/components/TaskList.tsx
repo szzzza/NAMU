@@ -107,6 +107,7 @@ import AgencyConfirmationModal from "./AgencyConfirmationModal";
 import AgencyReceiptLedgerModal from "./AgencyReceiptLedgerModal";
 import DocumentViewerModal from "./DocumentViewerModal";
 import LinkedExpenseAccordion from "./LinkedExpenseAccordion";
+import ContactScheduleSection from "./ContactScheduleSection";
 import { DocumentOcrButton } from "./document-ocr/DocumentOcrButton";
 import { CustomerSignatureModal } from "./CustomerSignatureModal";
 import { Sparkles } from "lucide-react";
@@ -1245,6 +1246,10 @@ export default function TaskList({
     itemizedFees: [],
     assignedStaffId: profile.uid,
     schedules: [],
+    lastContactAt: "",
+    nextContactDate: "",
+    isContactRequired: false,
+    isContactCompleted: false,
     description: "",
   });
 
@@ -2335,6 +2340,10 @@ export default function TaskList({
         balanceDate: "",
         assignedStaffId: profile.uid,
         schedules: [],
+        lastContactAt: "",
+        nextContactDate: "",
+        isContactRequired: false,
+        isContactCompleted: false,
         description: "",
       });
     }
@@ -10045,6 +10054,17 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   />
 
                   <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
+
+                  {/* 연락 관리 및 연락 요망 일정 (주요 일정 위) */}
+                  <ContactScheduleSection
+                    lastContactAt={formData.lastContactAt}
+                    nextContactDate={formData.nextContactDate}
+                    isContactRequired={formData.isContactRequired}
+                    onLastContactChange={(val) => setFormData((prev) => ({ ...prev, lastContactAt: val }))}
+                    onNextContactDateChange={(val) => setFormData((prev) => ({ ...prev, nextContactDate: val }))}
+                    onContactRequiredChange={(val) => setFormData((prev) => ({ ...prev, isContactRequired: val }))}
+                    isReadOnly={isReadOnly}
+                  />
 
                   {/* Schedules Section */}
                   <div className="space-y-4">

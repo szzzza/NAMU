@@ -229,6 +229,12 @@ interface JobSeeker {
   statusDate?: string;
   updatedAt?: any;
   createdAt: any;
+
+  // 연락 관리
+  lastContactAt?: string;
+  nextContactDate?: string;
+  isContactRequired?: boolean;
+  isContactCompleted?: boolean;
 }
 
 export const JOB_SEEKER_STATUS_OPTIONS = [
@@ -633,6 +639,12 @@ export default function ImmigrationTasksForeigners() {
 
     // 주요 일정
     schedules: [] as TaskSchedule[],
+
+    // 연락 관리
+    lastContactAt: '',
+    nextContactDate: '',
+    isContactRequired: false,
+    isContactCompleted: false,
   };
 
   type PostcodeTarget =
