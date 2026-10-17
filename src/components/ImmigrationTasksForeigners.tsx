@@ -2904,16 +2904,16 @@ export default function ImmigrationTasksForeigners() {
               transition={{ delay: (idx % 15) * 0.05 }}
               onClick={() => {
                 const loadedPrevWorkplaces: PrevWorkplaceItem[] = (seeker.prevWorkplaces && seeker.prevWorkplaces.length > 0)
-                  ? seeker.prevWorkplaces.map((pw, i) => ({
+                  ? seeker.prevWorkplaces.map((pw: any, i) => ({
                       id: pw.id || `prev-${i + 1}`,
                       companyName: pw.companyName || '',
-                      ceo: pw.ceo || '',
-                      job: pw.job || '',
-                      contact: formatPhoneNumber(pw.contact || ''),
-                      period: pw.period || '',
+                      ceo: pw.ceo || pw.representative || '',
+                      job: pw.job || pw.jobRole || '',
+                      contact: formatPhoneNumber(pw.contact || pw.phone || ''),
+                      period: pw.period || (pw.startDate && pw.endDate ? `${pw.startDate} ~ ${pw.endDate}` : '') || '',
                       salary: pw.salary || '',
-                      address: pw.address || '',
-                      detailAddress: pw.detailAddress || '',
+                      address: pw.address || pw.location || '',
+                      detailAddress: pw.detailAddress || pw.detailedAddress || '',
                       reasonForLeaving: pw.reasonForLeaving || ''
                     }))
                   : [{

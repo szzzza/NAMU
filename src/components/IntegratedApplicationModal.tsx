@@ -459,17 +459,16 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
       }
 
       if (formData.surname || formData.givenNames) {
-          fieldValues.fullName = `${formData.surname || ''} ${formData.givenNames || ''}`.trim();
-          
           const surname = formData.surname || '';
           const givenNames = formData.givenNames || '';
           const fullName = `${surname} ${givenNames}`.trim();
-          if (fullName.length > 8) {
-            fieldValues.adminSurname = surname;
-            fieldValues.adminGivenNames = givenNames;
-          } else {
-            fieldValues.adminFullName = fullName;
-          }
+          
+          fieldValues.surname = surname;
+          fieldValues.givenNames = givenNames;
+          fieldValues.fullName = fullName;
+          fieldValues.adminFullName = fullName;
+          fieldValues.adminSurname = surname;
+          fieldValues.adminGivenNames = givenNames;
       }
 
       if (formData.schoolStatus && formData.schoolStatus !== 'none') {

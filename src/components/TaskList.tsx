@@ -9942,7 +9942,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         locale="ko"
                                         disabled={!canEditFee}
                                         className="w-full text-xs p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none dark:text-white"
-                                        placeholderText={isExpense ? "지출일자 선택" : isReceivable ? "납부일자 선택" : "입금일자 선택"}
+                                        placeholderText={isExpense ? "지출일자 선택" : isRefund ? "환불일자 선택" : isReceivable ? "납부일자 선택" : "입금일자 선택"}
                                       />
                                       {item.date && (
                                         <CheckCircle2

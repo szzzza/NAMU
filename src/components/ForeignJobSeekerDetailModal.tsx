@@ -25,6 +25,8 @@ import {
   getSeekerStatusBadgeStyle 
 } from './ImmigrationTasksForeigners';
 import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks } from '../services/jobSeekerTaskSyncService';
+import { syncJobSeekerFeesToIncome } from '../services/incomeSyncService';
+import { syncFromJobSeeker } from '../utils/entitySync';
 import { JobSeekerTypeItem, getFullStatusConfig } from '../services/jobSeekerStatusMappingService';
 
 interface ForeignJobSeekerDetailModalProps {
@@ -170,8 +172,16 @@ export default function ForeignJobSeekerDetailModal({
 
       await updateDoc(doc(db, 'foreign_job_seekers', effectiveId), updates);
 
-      // Cross-sync with related task entities
+      // Cross-sync with related task entities and financial income/expense
       await syncJobSeekerToTasks({
+        ...formData,
+        id: effectiveId
+      });
+      await syncJobSeekerFeesToIncome({
+        ...formData,
+        id: effectiveId
+      });
+      await syncFromJobSeeker({
         ...formData,
         id: effectiveId
       });

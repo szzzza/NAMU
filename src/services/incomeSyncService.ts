@@ -352,8 +352,13 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
       const hasDepositDate = !!(fee.depositDate && fee.depositDate.trim());
       const rawAmount = Number(fee.amount) || 0;
       const feeTypeUpper = (fee.feeType || '').toUpperCase();
-      const isExpense = feeTypeUpper === 'EXPENSE' || (rawAmount < 0 && feeTypeUpper !== 'REFUND');
-      const isRefund = feeTypeUpper === 'REFUND';
+      const isRefund =
+        feeTypeUpper === 'REFUND' ||
+        fee.label?.includes('환불') ||
+        fee.label?.includes('매출조정') ||
+        fee.memo?.includes('환불') ||
+        fee.memo?.includes('매출조정');
+      const isExpense = (feeTypeUpper === 'EXPENSE' || (rawAmount < 0 && !isRefund)) && !isRefund;
       const absAmount = Math.abs(rawAmount);
 
       const matchingTx = existingList.find(tx => {
@@ -364,7 +369,7 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
         if (fee.feeType === 'balance' && (tx.data.sourceFeeId === 'balance' || tx.data.category?.includes('잔금'))) {
           return true;
         }
-        if (isExpense && tx.data.type === 'expense') {
+        if ((isExpense || isRefund) && (tx.data.type === 'expense' || (tx.data as any).type === 'refund')) {
           if (tx.data.sourceFeeId === feeId) return true;
           if (fee.label && (tx.data.category === fee.label || tx.data.memo?.includes(fee.label))) {
             return true;
@@ -373,23 +378,30 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
         return false;
       });
 
+      const isDownPayment = fee.feeType === 'downPayment' || feeId === 'downPayment' || fee.label?.includes('계약금') || fee.label?.includes('착수금');
+      const isBalance = fee.feeType === 'balance' || feeId === 'balance' || fee.label?.includes('잔금');
+
       const defaultCategory =
-        fee.label ||
+        (isDownPayment
+          ? '계약금'
+          : isBalance
+          ? '잔금'
+          : fee.label) ||
         (isExpense
           ? '정산 지출'
           : isRefund
           ? '환불/매출조정'
           : fee.feeType === 'RECEIVABLE'
-          ? '업무 수임료 (미수금 입금)'
-          : fee.feeType === 'downPayment'
-          ? '업무 수임료 (착수금)'
-          : fee.feeType === 'balance'
-          ? '업무 수임료 (잔금)'
-          : '업무 수임료 (분할입금)');
+          ? '미수금'
+          : isDownPayment
+          ? '계약금'
+          : isBalance
+          ? '잔금'
+          : '수임료 (분할입금)');
 
       if (hasDepositDate) {
         const payload: Partial<FinancialTransaction> & Record<string, any> = {
-          type: isExpense ? 'expense' : 'income',
+          type: (isExpense || isRefund) ? 'expense' : 'income',
           category: defaultCategory,
           amount: absAmount,
           date: fee.depositDate!.trim(),
@@ -416,10 +428,11 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
           payload.expenseType = '정산비용';
           delete (payload as any).incomeType;
         } else if (isRefund) {
-          payload.incomeType = '환불/매출조정';
-          delete (payload as any).expenseType;
+          payload.expenseType = '환불/매출조정';
+          delete (payload as any).incomeType;
         } else {
           payload.incomeType = '수임료';
+          delete (payload as any).expenseType;
         }
 
         if (matchingTx) {
@@ -495,16 +508,16 @@ export async function syncTaskFeesToIncome(
 
   const fees: FeeItemPayload[] = [];
 
-  // 1. 착수금 / 계약금 (Down Payment)
+  // 1. 계약금 (Down Payment)
   const downPaymentAmount = Number(task.downPayment) || 0;
   fees.push({
     sourceFeeId: 'downPayment',
     feeType: 'downPayment',
-    label: '업무 수임료 (착수금)',
+    label: '계약금',
     amount: downPaymentAmount,
     depositDate: task.downPaymentDate || '',
     paymentMethod: task.paymentMethod || 'bank_transfer',
-    memo: task.taskContent ? `[착수금] ${task.taskContent}` : '착수금'
+    memo: task.taskContent ? `[계약금] ${task.taskContent}` : '계약금'
   });
 
   // 2. 분할 입금 / 미수금 / 항목별 수임료 (itemizedFees)
@@ -512,8 +525,13 @@ export async function syncTaskFeesToIncome(
     task.itemizedFees.forEach((item: any, idx: number) => {
       const itemFeeId = item.id || `itemized_${idx}`;
       const feeTypeUpper = (item.feeType || '').toUpperCase();
-      const isExpense = feeTypeUpper === 'EXPENSE' || (Number(item.amount) < 0 && feeTypeUpper !== 'REFUND');
-      const isRefund = feeTypeUpper === 'REFUND';
+      const isRefund =
+        feeTypeUpper === 'REFUND' ||
+        item.label?.includes('환불') ||
+        item.label?.includes('매출조정') ||
+        item.memo?.includes('환불') ||
+        item.memo?.includes('매출조정');
+      const isExpense = (feeTypeUpper === 'EXPENSE' || (Number(item.amount) < 0 && !isRefund)) && !isRefund;
       const isReceivable = feeTypeUpper === 'RECEIVABLE';
       const absAmount = Math.abs(Number(item.amount) || 0);
 
@@ -527,8 +545,8 @@ export async function syncTaskFeesToIncome(
           : isRefund
           ? '환불/매출조정'
           : isReceivable
-          ? '업무 미수금'
-          : '업무 수임료 (분할입금)',
+          ? '미수금'
+          : '수임료 (분할입금)',
         amount: absAmount,
         depositDate: item.date || '',
         dueDate: item.dueDate || '',
@@ -544,7 +562,7 @@ export async function syncTaskFeesToIncome(
   fees.push({
     sourceFeeId: 'balance',
     feeType: 'balance',
-    label: '업무 수임료 (잔금)',
+    label: '잔금',
     amount: balanceAmount,
     depositDate: task.balanceDate || '',
     paymentMethod: task.paymentMethod || 'bank_transfer',
@@ -590,16 +608,16 @@ export async function syncJobSeekerFeesToIncome(
 
   const fees: FeeItemPayload[] = [];
 
-  // 1. 착수금 / 계약금 (Down Payment)
+  // 1. 계약금 (Down Payment)
   const downPaymentAmount = Number(seeker.downPayment) || 0;
   fees.push({
     sourceFeeId: 'downPayment',
     feeType: 'downPayment',
-    label: '구직자 수임료 (착수금)',
+    label: '계약금',
     amount: downPaymentAmount,
     depositDate: seeker.downPaymentDate || '',
     paymentMethod: seeker.paymentMethod || 'bank_transfer',
-    memo: seeker.name ? `[구직자 착수금] ${seeker.name}` : '구직자 착수금'
+    memo: seeker.name ? `[계약금] ${seeker.name}` : '계약금'
   });
 
   // 2. 분할 입금 / 미수금 / 항목별 수임료 (itemizedFees)
@@ -607,8 +625,13 @@ export async function syncJobSeekerFeesToIncome(
     seeker.itemizedFees.forEach((item: any, idx: number) => {
       const itemFeeId = item.id || `itemized_${idx}`;
       const feeTypeUpper = (item.feeType || '').toUpperCase();
-      const isExpense = feeTypeUpper === 'EXPENSE' || (Number(item.amount) < 0 && feeTypeUpper !== 'REFUND');
-      const isRefund = feeTypeUpper === 'REFUND';
+      const isRefund =
+        feeTypeUpper === 'REFUND' ||
+        item.label?.includes('환불') ||
+        item.label?.includes('매출조정') ||
+        item.memo?.includes('환불') ||
+        item.memo?.includes('매출조정');
+      const isExpense = (feeTypeUpper === 'EXPENSE' || (Number(item.amount) < 0 && !isRefund)) && !isRefund;
       const isReceivable = feeTypeUpper === 'RECEIVABLE';
       const absAmount = Math.abs(Number(item.amount) || 0);
 
@@ -618,12 +641,12 @@ export async function syncJobSeekerFeesToIncome(
         label: item.label
           ? item.label
           : isExpense
-          ? '구직자 정산 지출'
+          ? '정산 지출'
           : isRefund
-          ? '구직자 환불/매출조정'
+          ? '환불/매출조정'
           : isReceivable
-          ? '구직자 미수금'
-          : '구직자 수임료 (분할입금)',
+          ? '미수금'
+          : '수임료 (분할입금)',
         amount: absAmount,
         depositDate: item.date || '',
         dueDate: item.dueDate || '',
@@ -639,11 +662,11 @@ export async function syncJobSeekerFeesToIncome(
   fees.push({
     sourceFeeId: 'balance',
     feeType: 'balance',
-    label: '구직자 수임료 (잔금)',
+    label: '잔금',
     amount: balanceAmount,
     depositDate: seeker.balanceDate || '',
     paymentMethod: seeker.paymentMethod || 'bank_transfer',
-    memo: seeker.name ? `[구직자 잔금] ${seeker.name}` : '구직자 잔금'
+    memo: seeker.name ? `[잔금] ${seeker.name}` : '잔금'
   });
 
   const context: FeeSyncContext = {

@@ -190,10 +190,22 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
     });
   };
 
-  const updatePrevWorkplaceItem = (id: string, updates: Partial<NonNullable<JobSearchInfo['prevWorkplaces']>[number]>) => {
+  const updatePrevWorkplaceItem = (id: string, updates: Partial<any>) => {
     if (isReadOnly) return;
+    const extendedUpdates: any = { ...updates };
+    if (updates.representative !== undefined) extendedUpdates.ceo = updates.representative;
+    if (updates.ceo !== undefined) extendedUpdates.representative = updates.ceo;
+    if (updates.jobRole !== undefined) extendedUpdates.job = updates.jobRole;
+    if (updates.job !== undefined) extendedUpdates.jobRole = updates.job;
+    if (updates.location !== undefined) extendedUpdates.address = updates.location;
+    if (updates.address !== undefined) extendedUpdates.location = updates.address;
+    if (updates.detailedAddress !== undefined) extendedUpdates.detailAddress = updates.detailedAddress;
+    if (updates.detailAddress !== undefined) extendedUpdates.detailedAddress = updates.detailAddress;
+    if (updates.contact !== undefined) extendedUpdates.phone = updates.contact;
+    if (updates.phone !== undefined) extendedUpdates.contact = updates.phone;
+
     const updatedList = prevWorkplaces.map(p => 
-      p.id === id ? { ...p, ...updates } : p
+      p.id === id ? { ...p, ...extendedUpdates } : p
     );
     const syncedCareers = getSyncedCareers(careers, prev1, updatedList);
     updateInfo({
@@ -860,7 +872,7 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
           </div>
         ) : (
           <div className="space-y-6">
-            {prevWorkplaces.map((pw, index) => (
+            {prevWorkplaces.map((pw: any, index) => (
               <div 
                 key={pw.id ? `${pw.id}-${index}` : `pw-${index}`} 
                 className="p-5 bg-white dark:bg-neutral-900/30 rounded-2xl border border-amber-100/40 dark:border-amber-900/10 space-y-4 relative"
@@ -900,7 +912,7 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
                       disabled={isReadOnly}
                       placeholder="대표자 성명"
                       className={inputClass}
-                      value={pw.representative || ''}
+                      value={pw.representative || pw.ceo || ''}
                       onChange={(e) => updatePrevWorkplaceItem(pw.id, { representative: e.target.value })}
                     />
                   </div>
@@ -912,7 +924,7 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
                       disabled={isReadOnly}
                       placeholder="담당 업무"
                       className={inputClass}
-                      value={pw.jobRole || ''}
+                      value={pw.jobRole || pw.job || ''}
                       onChange={(e) => updatePrevWorkplaceItem(pw.id, { jobRole: e.target.value })}
                     />
                   </div>
@@ -924,7 +936,7 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
                       disabled={isReadOnly}
                       placeholder="010-0000-0000"
                       className={inputClass}
-                      value={pw.contact || ''}
+                      value={pw.contact || pw.phone || ''}
                       onChange={(e) => updatePrevWorkplaceItem(pw.id, { contact: e.target.value })}
                     />
                   </div>
@@ -973,7 +985,7 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
                         disabled={isReadOnly}
                         placeholder="회사 주소 입력"
                         className={inputClass}
-                        value={pw.location || ''}
+                        value={pw.location || pw.address || ''}
                         onChange={(e) => updatePrevWorkplaceItem(pw.id, { location: e.target.value })}
                       />
                       <input
@@ -981,7 +993,7 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
                         disabled={isReadOnly}
                         placeholder="상세주소 입력"
                         className={inputClass}
-                        value={pw.detailedAddress || ''}
+                        value={pw.detailedAddress || pw.detailAddress || ''}
                         onChange={(e) => updatePrevWorkplaceItem(pw.id, { detailedAddress: e.target.value })}
                       />
                     </div>

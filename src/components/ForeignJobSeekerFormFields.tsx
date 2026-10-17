@@ -32,6 +32,7 @@ import {
   Unlink,
   UserSearch,
   PenTool,
+  Save,
 } from 'lucide-react';
 import { CustomerSignatureModal } from './CustomerSignatureModal';
 import DatePicker from 'react-datepicker';
@@ -44,7 +45,9 @@ import { useData } from '../contexts/DataContext';
 import { useDriveSyncState } from '../services/driveAutoSyncService';
 import { checkDriveStatus, getDriveFileStreamUrl } from '../services/googleApiService';
 import { auth, db } from '../firebase';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
+import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
+import { syncJobSeekerFeesToIncome } from '../services/incomeSyncService';
+import { syncFromJobSeeker } from '../utils/entitySync';
 import LinkedExpenseAccordion from './LinkedExpenseAccordion';
 import LinkedJobCompanyAccordion from './LinkedJobCompanyAccordion';
 import ContactScheduleSection from './ContactScheduleSection';
@@ -843,7 +846,14 @@ export default function ForeignJobSeekerFormFields({
     setFormData((prev: any) => {
       const updated = [...(prev.prevWorkplaces || [])];
       if (updated[index]) {
-        updated[index] = { ...updated[index], [field]: formattedValue };
+        const itemUpdates: any = { [field]: formattedValue };
+        if (field === 'ceo') itemUpdates.representative = formattedValue;
+        if (field === 'job') itemUpdates.jobRole = formattedValue;
+        if (field === 'address') itemUpdates.location = formattedValue;
+        if (field === 'detailAddress') itemUpdates.detailedAddress = formattedValue;
+        if (field === 'contact') itemUpdates.phone = formattedValue;
+
+        updated[index] = { ...updated[index], ...itemUpdates };
       }
       return {
         ...prev,
@@ -1930,7 +1940,7 @@ export default function ForeignJobSeekerFormFields({
                   <input
                     type="text"
                     disabled={isViewMode}
-                    value={pw.ceo || ''}
+                    value={pw.ceo || pw.representative || ''}
                     onChange={(e) => handlePrevWorkplaceChange(idx, 'ceo', e.target.value)}
                     className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
                   />
@@ -1940,7 +1950,7 @@ export default function ForeignJobSeekerFormFields({
                   <input
                     type="text"
                     disabled={isViewMode}
-                    value={pw.job || ''}
+                    value={pw.job || pw.jobRole || ''}
                     onChange={(e) => handlePrevWorkplaceChange(idx, 'job', e.target.value)}
                     className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
                   />
@@ -1952,7 +1962,7 @@ export default function ForeignJobSeekerFormFields({
                     disabled={isViewMode}
                     placeholder="010-0000-0000"
                     maxLength={13}
-                    value={pw.contact || ''}
+                    value={pw.contact || pw.phone || ''}
                     onChange={(e) => handlePrevWorkplaceChange(idx, 'contact', e.target.value)}
                     className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
                   />
@@ -1961,7 +1971,7 @@ export default function ForeignJobSeekerFormFields({
                   <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">재직기간</label>
                   <PeriodPickerField
                     id={`field-prev-period-${idx}`}
-                    value={pw.period || ''}
+                    value={pw.period || (pw.startDate && pw.endDate ? `${pw.startDate} ~ ${pw.endDate}` : '') || ''}
                     onChange={(val) => handlePrevWorkplaceChange(idx, 'period', val)}
                     disabled={isViewMode}
                     startPlaceholder="시작일자"
@@ -1984,7 +1994,7 @@ export default function ForeignJobSeekerFormFields({
                     <input
                       type="text"
                       disabled={isViewMode}
-                      value={pw.address || ''}
+                      value={pw.address || pw.location || ''}
                       onChange={(e) => handlePrevWorkplaceChange(idx, 'address', e.target.value)}
                       className="flex-1 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
                     />
@@ -2004,7 +2014,7 @@ export default function ForeignJobSeekerFormFields({
                   <input
                     type="text"
                     disabled={isViewMode}
-                    value={pw.detailAddress || ''}
+                    value={pw.detailAddress || pw.detailedAddress || ''}
                     onChange={(e) => handlePrevWorkplaceChange(idx, 'detailAddress', e.target.value)}
                     className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
                   />

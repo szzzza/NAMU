@@ -191,7 +191,7 @@ export function parseMrzName(nameStr: string): { surname: string; givenNames: st
   const parts = nameStr.split("<<");
   const surname = (parts[0] || "").replace(/</g, " ").trim();
   const givenNames = (parts[1] || "").replace(/</g, " ").trim();
-  const fullName = `${givenNames} ${surname}`.trim();
+  const fullName = `${surname} ${givenNames}`.trim();
   return { surname, givenNames, fullName };
 }
 

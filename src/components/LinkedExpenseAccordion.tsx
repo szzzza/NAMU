@@ -117,14 +117,19 @@ export default function LinkedExpenseAccordion({
         if (data.isDeleted || data.status === 'CANCELLED' || data.status === 'cancelled') {
           return;
         }
-        if (data.type === 'expense') {
-          txMap.set(docSnap.id, data);
-        } else if (
+        const isRefund =
           (data as any).type === 'refund' ||
           (data as any).incomeType === '환불/매출조정' ||
-          data.category?.includes('환불')
-        ) {
+          (data as any).expenseType === '환불/매출조정' ||
+          data.category?.includes('환불') ||
+          data.category?.includes('매출조정') ||
+          data.memo?.includes('환불') ||
+          data.memo?.includes('매출조정');
+
+        if (isRefund) {
           refMap.set(docSnap.id, data);
+        } else if (data.type === 'expense') {
+          txMap.set(docSnap.id, data);
         } else if (data.type === 'income') {
           incMap.set(docSnap.id, data);
         }
@@ -196,6 +201,7 @@ export default function LinkedExpenseAccordion({
       amount: number;
       receiptUrl?: string;
       source: 'firestore' | 'itemized';
+      isRefund?: boolean;
     }> = [];
 
     const existingFeeIds = new Set<string>();
@@ -213,24 +219,48 @@ export default function LinkedExpenseAccordion({
         amount: Math.abs(Number(tx.amount) || 0),
         receiptUrl: tx.receiptUrl,
         source: 'firestore',
+        isRefund: false,
       });
     });
 
-    // Also include any local itemizedFees with feeType === 'EXPENSE' that aren't yet in Firestore
+    // 환불/매출조정 거래도 지출 항목에 함께 포함
+    firestoreRefunds.forEach((tx) => {
+      if (tx.sourceFeeId) {
+        existingFeeIds.add(tx.sourceFeeId);
+      }
+      list.push({
+        id: tx.id,
+        date: tx.date || tx.depositDate || '',
+        category: tx.category || '환불/매출조정',
+        memo: tx.memo || '',
+        paymentMethod: tx.paymentMethod ? PAYMENT_METHODS[tx.paymentMethod] || tx.paymentMethod : '',
+        amount: Math.abs(Number(tx.amount) || 0),
+        receiptUrl: tx.receiptUrl,
+        source: 'firestore',
+        isRefund: true,
+      });
+    });
+
+    // Also include any local itemizedFees with feeType === 'EXPENSE' or 'REFUND' that aren't yet in Firestore
     if (itemizedFees && Array.isArray(itemizedFees)) {
       itemizedFees.forEach((fee, idx) => {
-        if (fee.feeType === 'EXPENSE' && (fee.amount || 0) > 0) {
-          const feeId = fee.id || `fee-expense-${idx}`;
+        const feeTypeUpper = (fee.feeType || '').toUpperCase();
+        const isRefund = feeTypeUpper === 'REFUND' || fee.label?.includes('환불') || fee.label?.includes('매출조정');
+        const isExpense = feeTypeUpper === 'EXPENSE' || (!isRefund && Number(fee.amount) < 0);
+
+        if ((isExpense || isRefund) && (fee.amount || 0) > 0) {
+          const feeId = fee.id || `fee-${isRefund ? 'refund' : 'expense'}-${idx}`;
           if (!existingFeeIds.has(feeId)) {
             list.push({
               id: feeId,
-              date: fee.date || '',
-              category: fee.label || '지출/정산',
+              date: fee.date || (fee as any).depositDate || '',
+              category: fee.label || (isRefund ? '환불/매출조정' : '지출/정산'),
               memo: fee.memo || '',
               paymentMethod: fee.paymentMethod ? PAYMENT_METHODS[fee.paymentMethod] || fee.paymentMethod : '',
               amount: Math.abs(Number(fee.amount) || 0),
               receiptUrl: fee.receiptUrl,
               source: 'itemized',
+              isRefund,
             });
           }
         }
@@ -244,39 +274,21 @@ export default function LinkedExpenseAccordion({
       if (!b.date) return -1;
       return b.date.localeCompare(a.date);
     });
-  }, [firestoreExpenses, itemizedFees]);
+  }, [firestoreExpenses, firestoreRefunds, itemizedFees]);
 
-  // Compute total expense amount
+  // Compute total expense amount (환불/매출조정 포함)
   const totalExpense = useMemo(() => {
     return mergedExpenses.reduce((sum, item) => sum + (item.amount || 0), 0);
   }, [mergedExpenses]);
 
-  // Compute total refund amount (from local itemizedFees with feeType === 'REFUND' and Firestore refunds)
-  const totalRefund = useMemo(() => {
-    let refundSum = 0;
-    const existingFeeIds = new Set<string>();
+  // 환불 및 순수 지출 세부 합계 계산
+  const refundTotal = useMemo(() => {
+    return mergedExpenses.filter((item) => item.isRefund).reduce((sum, item) => sum + (item.amount || 0), 0);
+  }, [mergedExpenses]);
 
-    firestoreRefunds.forEach((tx) => {
-      if (tx.sourceFeeId) {
-        existingFeeIds.add(tx.sourceFeeId);
-      }
-      refundSum += Math.abs(Number(tx.amount) || 0);
-    });
-
-    if (itemizedFees && Array.isArray(itemizedFees)) {
-      itemizedFees.forEach((fee, idx) => {
-        const feeTypeUpper = (fee.feeType || '').toUpperCase();
-        if (feeTypeUpper === 'REFUND' && (fee.amount || 0) > 0) {
-          const feeId = fee.id || `fee-refund-${idx}`;
-          if (!existingFeeIds.has(feeId)) {
-            refundSum += Math.abs(Number(fee.amount) || 0);
-          }
-        }
-      });
-    }
-
-    return refundSum;
-  }, [firestoreRefunds, itemizedFees]);
+  const regularExpenseTotal = useMemo(() => {
+    return mergedExpenses.filter((item) => !item.isRefund).reduce((sum, item) => sum + (item.amount || 0), 0);
+  }, [mergedExpenses]);
 
   // 납부된 수임료 계산 (계약금 납부액 + 잔금 납부액 + 항목별 수임료/미수금 납부액)
   const effectivePaidFee = useMemo(() => {
@@ -304,7 +316,9 @@ export default function LinkedExpenseAccordion({
     if (Array.isArray(feesList)) {
       feesList.forEach((fee: any) => {
         const feeTypeUpper = (fee.feeType || '').toUpperCase();
-        if (feeTypeUpper !== 'EXPENSE' && feeTypeUpper !== 'REFUND') {
+        const isRefund = feeTypeUpper === 'REFUND' || fee.label?.includes('환불') || fee.label?.includes('매출조정');
+        const isExpense = feeTypeUpper === 'EXPENSE';
+        if (!isExpense && !isRefund) {
           const hasDate = !!((fee.date && fee.date.trim()) || (fee.depositDate && fee.depositDate.trim()) || fee.isPaid);
           if (hasDate) {
             itemizedCollectedAmount += Math.abs(Number(fee.amount) || 0);
@@ -335,10 +349,10 @@ export default function LinkedExpenseAccordion({
     firestoreIncomes
   ]);
 
-  // 순수익 = 납부된 수임료 - 총 지출 - 환불/매출조정
+  // 순수익 = 납부된 수임료 - 총 지출 (환불/매출조정 포함)
   const netProfit = useMemo(() => {
-    return effectivePaidFee - totalExpense - totalRefund;
-  }, [effectivePaidFee, totalExpense, totalRefund]);
+    return effectivePaidFee - totalExpense;
+  }, [effectivePaidFee, totalExpense]);
 
   return (
     <div
@@ -381,7 +395,7 @@ export default function LinkedExpenseAccordion({
             </div>
             <div className="h-6 w-px bg-neutral-200 dark:bg-neutral-700" />
             <div className="text-right">
-              <div className="text-[10px] text-neutral-400 font-medium">총 지출</div>
+              <div className="text-[10px] text-neutral-400 font-medium">총 지출 (환불 포함)</div>
               <span className="text-xs sm:text-sm font-extrabold text-rose-600 dark:text-rose-400 tracking-tight">
                 {formatWithCommas(totalExpense)}원
               </span>
@@ -426,7 +440,7 @@ export default function LinkedExpenseAccordion({
                   <div className="flex items-center gap-2 flex-wrap">
                     <span className="font-extrabold text-neutral-900 dark:text-white text-sm">순수익</span>
                     <span className="text-[11px] font-normal text-neutral-500 dark:text-neutral-400">
-                      (납부 수임료 {formatWithCommas(effectivePaidFee)}원 - 지출 0원{totalRefund > 0 ? ` - 환불/매출조정 ${formatWithCommas(totalRefund)}원` : ''})
+                      (납부 수임료 {formatWithCommas(effectivePaidFee)}원 - 총 지출 0원)
                     </span>
                   </div>
                   <span className={cn(
@@ -461,7 +475,12 @@ export default function LinkedExpenseAccordion({
                         {exp.date || '-'}
                       </td>
                       <td className="py-2.5 px-3 font-bold text-neutral-800 dark:text-neutral-200">
-                        <span className="inline-block px-2 py-0.5 rounded bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 text-[11px] font-semibold border border-rose-200/50 dark:border-rose-900/40">
+                        <span className={cn(
+                          "inline-block px-2 py-0.5 rounded text-[11px] font-semibold border",
+                          exp.isRefund
+                            ? "bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 border-amber-200/50 dark:border-amber-900/40"
+                            : "bg-rose-50 text-rose-700 dark:bg-rose-950/40 dark:text-rose-300 border-rose-200/50 dark:border-rose-900/40"
+                        )}>
                           {exp.category}
                         </span>
                       </td>
@@ -495,7 +514,14 @@ export default function LinkedExpenseAccordion({
                 <tfoot className="bg-rose-50/30 dark:bg-rose-950/20 font-bold border-t border-neutral-200 dark:border-neutral-700 text-neutral-800 dark:text-neutral-200">
                   <tr className="border-b border-neutral-200/60 dark:border-neutral-700/60">
                     <td colSpan={4} className="py-2.5 px-3 text-left">
-                      총 지출 합계 ({mergedExpenses.length}건)
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span>총 지출 합계 ({mergedExpenses.length}건)</span>
+                        {refundTotal > 0 && (
+                          <span className="text-[11px] font-normal text-neutral-500 dark:text-neutral-400 font-sans">
+                            (일반지출 {formatWithCommas(regularExpenseTotal)}원 + 환불/매출조정 {formatWithCommas(refundTotal)}원)
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-2.5 px-3 text-right text-rose-600 dark:text-rose-400 font-extrabold text-sm whitespace-nowrap">
                       {formatWithCommas(totalExpense)}원
@@ -507,7 +533,7 @@ export default function LinkedExpenseAccordion({
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-extrabold text-neutral-900 dark:text-white text-sm">순수익</span>
                         <span className="text-[11px] font-normal text-neutral-500 dark:text-neutral-400">
-                          (납부 수임료 {formatWithCommas(effectivePaidFee)}원 - 지출 {formatWithCommas(totalExpense)}원{totalRefund > 0 ? ` - 환불/매출조정 ${formatWithCommas(totalRefund)}원` : ''})
+                          (납부 수임료 {formatWithCommas(effectivePaidFee)}원 - 총 지출 {formatWithCommas(totalExpense)}원)
                         </span>
                       </div>
                     </td>

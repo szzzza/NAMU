@@ -37,10 +37,19 @@ export function calculateCanonicalFinanceSummary(
     }
 
     const amt = Number(tx.amount || 0);
-    if (tx.type === 'income') {
-      totalIncome += amt;
-    } else if (tx.type === 'expense') {
+    const isRefund =
+      (tx as any).type === 'refund' ||
+      (tx as any).incomeType === '환불/매출조정' ||
+      (tx as any).expenseType === '환불/매출조정' ||
+      tx.category?.includes('환불') ||
+      tx.category?.includes('매출조정') ||
+      tx.memo?.includes('환불') ||
+      tx.memo?.includes('매출조정');
+
+    if (isRefund || tx.type === 'expense') {
       totalExpense += amt;
+    } else if (tx.type === 'income') {
+      totalIncome += amt;
     }
   }
 

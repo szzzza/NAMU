@@ -198,12 +198,18 @@ export function buildFinanceExportSummary(
 
   for (const item of items) {
     const amt = Number(item.amount) || 0;
-    if (item.type === 'income') {
-      totalIncome += amt;
-      incomeCount++;
-    } else if (item.type === 'expense') {
+    const isRefund =
+      (item.type as any) === 'refund' ||
+      (item as any).displayTypeLabel === '환불' ||
+      item.itemLabel?.includes('환불') ||
+      item.itemLabel?.includes('매출조정');
+
+    if (item.type === 'expense' || isRefund) {
       totalExpense += amt;
       expenseCount++;
+    } else if (item.type === 'income') {
+      totalIncome += amt;
+      incomeCount++;
     } else if (item.type === 'receivable') {
       totalReceivable += amt;
       receivableCount++;

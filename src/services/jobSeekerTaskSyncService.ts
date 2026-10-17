@@ -138,7 +138,25 @@ export function getSharedJobSeekerTaskFields(
     specialNotes: applyIfValid(seekerData.notes, existingJobSearchInfo.specialNotes) || '',
     careers,
     prevWorkplace1,
-    prevWorkplaces: seekerData.prevWorkplaces || existingJobSearchInfo.prevWorkplaces || [],
+    prevWorkplaces: (seekerData.prevWorkplaces || existingJobSearchInfo.prevWorkplaces || []).map((pw: any, i: number) => ({
+      id: pw.id || `prev-${i + 1}`,
+      companyName: pw.companyName || '',
+      representative: pw.representative || pw.ceo || '',
+      ceo: pw.ceo || pw.representative || '',
+      jobRole: pw.jobRole || pw.job || '',
+      job: pw.job || pw.jobRole || '',
+      contact: pw.contact || pw.phone || '',
+      phone: pw.phone || pw.contact || '',
+      period: pw.period || (pw.startDate && pw.endDate ? `${pw.startDate} ~ ${pw.endDate}` : '') || '',
+      startDate: pw.startDate || '',
+      endDate: pw.endDate || '',
+      salary: pw.salary || '',
+      location: pw.location || pw.address || '',
+      address: pw.address || pw.location || '',
+      detailedAddress: pw.detailedAddress || pw.detailAddress || '',
+      detailAddress: pw.detailAddress || pw.detailedAddress || '',
+      reasonForLeaving: pw.reasonForLeaving || ''
+    })),
     koreanLevel,
     desiredJobConditions,
     accounts: seekerData.accounts || seekerJobSearchInfo.accounts || existingJobSearchInfo.accounts || [],
@@ -347,7 +365,25 @@ export function extractCommonFieldsFromTask(
     }));
   }
   if (taskJobSearchInfo.prevWorkplaces) {
-    commonUpdates.prevWorkplaces = taskJobSearchInfo.prevWorkplaces;
+    commonUpdates.prevWorkplaces = taskJobSearchInfo.prevWorkplaces.map((pw: any, i: number) => ({
+      id: pw.id || `prev-${i + 1}`,
+      companyName: pw.companyName || '',
+      ceo: pw.ceo || pw.representative || '',
+      representative: pw.representative || pw.ceo || '',
+      job: pw.job || pw.jobRole || '',
+      jobRole: pw.jobRole || pw.job || '',
+      contact: pw.contact || pw.phone || '',
+      phone: pw.phone || pw.contact || '',
+      period: pw.period || (pw.startDate && pw.endDate ? `${pw.startDate} ~ ${pw.endDate}` : '') || '',
+      startDate: pw.startDate || '',
+      endDate: pw.endDate || '',
+      salary: pw.salary || '',
+      address: pw.address || pw.location || '',
+      location: pw.location || pw.address || '',
+      detailAddress: pw.detailAddress || pw.detailedAddress || '',
+      detailedAddress: pw.detailedAddress || pw.detailAddress || '',
+      reasonForLeaving: pw.reasonForLeaving || ''
+    }));
   }
 
   // 15. 학력

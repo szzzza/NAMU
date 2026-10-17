@@ -78,7 +78,8 @@ import {
   DEFAULT_INCOME_CATEGORIES,
   DEFAULT_EXPENSE_CATEGORIES,
   getFinanceCategoriesSync,
-  subscribeFinanceCategories
+  subscribeFinanceCategories,
+  normalizeIncomeCategory
 } from '../services/financeCategoryService';
 
 export type { FinanceTab };
@@ -411,7 +412,32 @@ export default function FinanceManagement({
     );
     const unsubTx = onSnapshot(qTx, (snap) => {
       const items = snap.docs
-        .map(doc => ({ id: doc.id, ...doc.data() } as FinancialTransaction))
+        .map(doc => {
+          const d = doc.data() as any;
+          const isRefundTx =
+            d.type === 'refund' ||
+            d.incomeType === '환불/매출조정' ||
+            d.expenseType === '환불/매출조정' ||
+            d.category?.includes('환불') ||
+            d.category?.includes('매출조정') ||
+            d.memo?.includes('환불') ||
+            d.memo?.includes('매출조정');
+          const finalType = isRefundTx ? 'expense' : (d.type || 'income');
+          const finalCategory = isRefundTx ? (d.category || '환불/매출조정') : normalizeIncomeCategory(d.category);
+          return {
+            id: doc.id,
+            ...d,
+            type: finalType,
+            category: finalCategory,
+            memo: d.memo ? String(d.memo)
+              .replace(/\[(업무|구직자)?\s*(착수금|계약금)\]/g, '[계약금]')
+              .replace(/\[(업무|구직자)?\s*잔금\]/g, '[잔금]')
+              .replace(/(업무|구직자)\s*착수금/g, '계약금')
+              .replace(/(업무|구직자)\s*계약금/g, '계약금')
+              .replace(/(업무|구직자)\s*잔금/g, '잔금')
+              : d.memo
+          } as FinancialTransaction;
+        })
         .filter(item => !item.isDeleted);
       setTransactions(items);
       setLoading(false);
@@ -454,14 +480,21 @@ export default function FinanceManagement({
     setIsCustomerSearchFocused(false);
     if (tx) {
       setEditingTransaction(tx);
+      const normalizedCat = normalizeIncomeCategory(tx.category) || (type === 'income' ? incomeCategories[0] : expenseCategories[0]);
       setFormData({
         type: tx.type,
-        category: tx.category || (type === 'income' ? incomeCategories[0] : expenseCategories[0]),
+        category: normalizedCat,
         amount: tx.amount || 0,
         date: tx.date || formatLocalDate(new Date()),
         paymentMethod: tx.paymentMethod || 'bank_transfer',
         bankAccount: tx.bankAccount || '',
-        memo: tx.memo || '',
+        memo: tx.memo ? String(tx.memo)
+          .replace(/\[(업무|구직자)?\s*(착수금|계약금)\]/g, '[계약금]')
+          .replace(/\[(업무|구직자)?\s*잔금\]/g, '[잔금]')
+          .replace(/(업무|구직자)\s*착수금/g, '계약금')
+          .replace(/(업무|구직자)\s*계약금/g, '계약금')
+          .replace(/(업무|구직자)\s*잔금/g, '잔금')
+          : '',
         taskId: tx.taskId || '',
         taskSerialNumber: tx.taskSerialNumber || '',
         taskContent: tx.taskContent || '',
@@ -693,16 +726,36 @@ export default function FinanceManagement({
   // Filtered Transactions
   const filteredTransactions = useMemo(() => {
     return transactions.filter(t => {
+      const isRef =
+        (t as any).type === 'refund' ||
+        (t as any).incomeType === '환불/매출조정' ||
+        (t as any).expenseType === '환불/매출조정' ||
+        t.category?.includes('환불') ||
+        t.category?.includes('매출조정') ||
+        t.memo?.includes('환불') ||
+        t.memo?.includes('매출조정');
+
       // Tab matching
-      if (currentTab === 'income' && t.type !== 'income') return false;
-      if (currentTab === 'expense' && t.type !== 'expense') return false;
+      if (currentTab === 'income') {
+        if (t.type !== 'income' || isRef) return false;
+      }
+      if (currentTab === 'expense') {
+        if (t.type !== 'expense' && !isRef) return false;
+      }
       
       // Date range
-      if (startDate && t.date < startDate) return false;
-      if (endDate && t.date > endDate) return false;
+      const txDate = t.date || (t as any).depositDate || '';
+      if (startDate && txDate < startDate) return false;
+      if (endDate && txDate > endDate) return false;
 
       // Category filter
-      if (selectedCategory !== 'all' && t.category !== selectedCategory) return false;
+      if (selectedCategory !== 'all') {
+        if (selectedCategory === '환불/매출조정') {
+          if (!isRef && t.category !== '환불/매출조정') return false;
+        } else if (t.category !== selectedCategory) {
+          return false;
+        }
+      }
 
       // Payment method
       if (selectedPaymentMethod !== 'all' && t.paymentMethod !== selectedPaymentMethod) return false;
@@ -983,10 +1036,21 @@ export default function FinanceManagement({
 
     transactions.forEach(t => {
       if ((!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)) {
-        if (t.type === 'income') {
-          incomeByCategory[t.category] = (incomeByCategory[t.category] || 0) + t.amount;
-        } else {
-          expenseByCategory[t.category] = (expenseByCategory[t.category] || 0) + t.amount;
+        const isTxRefund =
+          (t as any).type === 'refund' ||
+          (t as any).incomeType === '환불/매출조정' ||
+          (t as any).expenseType === '환불/매출조정' ||
+          t.category?.includes('환불') ||
+          t.category?.includes('매출조정') ||
+          t.memo?.includes('환불') ||
+          t.memo?.includes('매출조정');
+
+        if (isTxRefund || t.type === 'expense') {
+          const cat = t.category || '환불/매출조정';
+          expenseByCategory[cat] = (expenseByCategory[cat] || 0) + (Number(t.amount) || 0);
+        } else if (t.type === 'income') {
+          const cat = normalizeIncomeCategory(t.category) || '수임료';
+          incomeByCategory[cat] = (incomeByCategory[cat] || 0) + (Number(t.amount) || 0);
         }
       }
     });
@@ -1037,9 +1101,18 @@ export default function FinanceManagement({
     let inRangeExpenseTotal = 0;
     let inRangeReceivableTotal = 0;
 
-    // 1. Income Transactions in Range
+    const isTxRefund = (t: any) =>
+      (t as any).type === 'refund' ||
+      (t as any).incomeType === '환불/매출조정' ||
+      (t as any).expenseType === '환불/매출조정' ||
+      t.category?.includes('환불') ||
+      t.category?.includes('매출조정') ||
+      t.memo?.includes('환불') ||
+      t.memo?.includes('매출조정');
+
+    // 1. Income Transactions in Range (환불/매출조정은 지출에 포함되므로 수입에서 제외)
     const incomeTxList = transactions.filter(
-      t => t.type === 'income' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
+      t => t.type === 'income' && !isTxRefund(t) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
     );
     incomeTxList.forEach(t => {
       inRangeIncomeTotal += Number(t.amount || 0);
@@ -1051,7 +1124,7 @@ export default function FinanceManagement({
           displayTypeLabel: '수입',
           badgeStyle: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400 border border-blue-200 dark:border-blue-800/60',
           customerOrTaskName: getDisplayCustomerName(t) || t.taskContent || '-',
-          itemLabel: t.category || '수임료',
+          itemLabel: normalizeIncomeCategory(t.category) || '수임료',
           amount: Number(t.amount) || 0,
           status: t.status === 'completed' ? '완료' : t.status === 'pending' ? '예정' : t.status === 'cancelled' ? '취소' : '완료',
           depositOrPaymentDate: t.depositDate || t.date || '-',
@@ -1062,24 +1135,27 @@ export default function FinanceManagement({
       }
     });
 
-    // 2. Expense Transactions in Range
+    // 2. Expense Transactions in Range (일반 지출 및 환불/매출조정 포함)
     const expenseTxList = transactions.filter(
-      t => t.type === 'expense' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
+      t => (t.type === 'expense' || isTxRefund(t)) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
     );
     expenseTxList.forEach(t => {
       inRangeExpenseTotal += Number(t.amount || 0);
+      const isRef = isTxRefund(t);
       if (unifiedTypes.includes('expense')) {
         list.push({
           id: `exp_${t.id}`,
           type: 'expense',
           date: t.date || '-',
-          displayTypeLabel: '지출',
-          badgeStyle: 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60',
+          displayTypeLabel: isRef ? '환불' : '지출',
+          badgeStyle: isRef
+            ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60'
+            : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60',
           customerOrTaskName: getDisplayCustomerName(t) || t.taskContent || '-',
-          itemLabel: t.category || '지출',
+          itemLabel: t.category || (isRef ? '환불/매출조정' : '지출'),
           amount: Number(t.amount) || 0,
           status: t.status === 'completed' ? '완료' : t.status === 'pending' ? '예정' : t.status === 'cancelled' ? '취소' : '완료',
-          depositOrPaymentDate: t.date || '-',
+          depositOrPaymentDate: t.depositDate || t.date || '-',
           memo: t.memo || (t.bankAccount ? `계좌/카드: ${t.bankAccount}` : '-'),
           sourceType: 'transaction',
           taskId: t.taskId
@@ -1157,11 +1233,20 @@ export default function FinanceManagement({
 
   // Employee Settlement (사원별 정산) Summary Calculation
   const employeeSettlementSummary = useMemo(() => {
+    const isTxRefund = (t: any) =>
+      (t as any).type === 'refund' ||
+      (t as any).incomeType === '환불/매출조정' ||
+      (t as any).expenseType === '환불/매출조정' ||
+      t.category?.includes('환불') ||
+      t.category?.includes('매출조정') ||
+      t.memo?.includes('환불') ||
+      t.memo?.includes('매출조정');
+
     const inRangeExpenseTxList = transactions.filter(
-      t => t.type === 'expense' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
+      t => (t.type === 'expense' || isTxRefund(t)) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
     );
     const inRangeIncomeTotal = transactions
-      .filter(t => t.type === 'income' && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate))
+      .filter(t => t.type === 'income' && !isTxRefund(t) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate))
       .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
     const inRangeExpenseTotal = inRangeExpenseTxList.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
     const currentNetProfit = inRangeIncomeTotal - inRangeExpenseTotal;
@@ -1274,7 +1359,7 @@ export default function FinanceManagement({
       // 1. Add Income Transaction
       await addDoc(collection(db, 'financial_transactions'), {
         type: 'income',
-        category: item.sourceType === 'task' ? '업무 수임료 (미수금)' : '구직자 수임료 (미수금)',
+        category: '수임료 (미수금)',
         amount: item.amount,
         date: today,
         paymentMethod: 'bank_transfer',
@@ -2945,7 +3030,7 @@ export default function FinanceManagement({
                       setFormData(prev => ({
                         ...prev,
                         type: 'income',
-                        category: incomeCategories[0] || '업무 수임료 (착수금)'
+                        category: incomeCategories[0] || '계약금'
                       }));
                     }}
                     className={cn(

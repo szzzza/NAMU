@@ -325,10 +325,13 @@ export function buildJobSeekerPdfFieldValues(
 
   values["englishName"] = cleanEngName || cleanKorName;
   values["nameEng"] = cleanEngName || cleanKorName;
-  values["nameKor"] = cleanKorName;
-  values["koreanName"] = cleanKorName;
+  values["nameKor"] = cleanKorName || cleanEngName;
+  values["koreanName"] = cleanKorName || cleanEngName;
   values["surname"] = surname;
   values["givenNames"] = givenNames;
+  values["adminSurname"] = surname;
+  values["adminGivenNames"] = givenNames;
+  values["adminFullName"] = primaryName;
 
   // 2. Registration Number / Alien Reg No
   const rawReg = (s.registrationNumber || s.alienRegistrationNumber || s.alienRegNo || c.registrationNumber || "").trim();
@@ -668,13 +671,13 @@ export function buildJobSeekerPdfFieldValues(
   // Previous Workplace 2 Details
   const pw2 = Array.isArray(s.prevWorkplaces) && s.prevWorkplaces.length > 0 ? s.prevWorkplaces[0] : null;
   values["prevCompany2_name"] = pw2?.companyName || s.prevWorkplace2Company || "";
-  values["prevCompany2_ceo"] = pw2?.ceo || s.prevWorkplace2Ceo || "";
-  values["prevCompany2_job"] = pw2?.job || s.prevWorkplace2Job || "";
-  values["prevCompany2_phone"] = pw2?.phone || s.prevWorkplace2Contact || "";
-  values["prevCompany2_period"] = pw2?.period || s.prevWorkplace2Period || "";
+  values["prevCompany2_ceo"] = pw2?.ceo || pw2?.representative || s.prevWorkplace2Ceo || "";
+  values["prevCompany2_job"] = pw2?.job || pw2?.jobRole || s.prevWorkplace2Job || "";
+  values["prevCompany2_phone"] = pw2?.contact || pw2?.phone || s.prevWorkplace2Contact || "";
+  values["prevCompany2_period"] = pw2?.period || (pw2?.startDate && pw2?.endDate ? `${pw2.startDate} ~ ${pw2.endDate}` : '') || s.prevWorkplace2Period || "";
   values["prevCompany2_wage"] = pw2?.salary || s.prevWorkplace2Salary || "";
-  values["prevCompany2_location"] = pw2?.address || s.prevWorkplace2Address || "";
-  values["prevCompany2_detailAddress"] = pw2?.detailAddress || s.prevWorkplace2DetailAddress || "";
+  values["prevCompany2_location"] = pw2?.address || pw2?.location || s.prevWorkplace2Address || "";
+  values["prevCompany2_detailAddress"] = pw2?.detailAddress || pw2?.detailedAddress || s.prevWorkplace2DetailAddress || "";
   values["prevCompany2_reason"] = pw2?.reasonForLeaving || s.prevWorkplace2ReasonForLeaving || "";
 
   // Desired Conditions

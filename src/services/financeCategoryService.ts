@@ -1,10 +1,21 @@
 import { doc, getDoc, setDoc, onSnapshot } from 'firebase/firestore';
 import { db } from '../firebase';
 
+export function normalizeIncomeCategory(name: any): string {
+  const s = String(name || '').trim();
+  if (s.includes('착수금') || s.includes('계약금')) return '계약금';
+  if (s.includes('잔금')) return '잔금';
+  if (s === '업무 수임료 (완납)' || s === '구직자 수임료 (완납)') return '수임료 (완납)';
+  if (s === '업무 수임료 (미수금)' || s === '구직자 수임료 (미수금)') return '수임료 (미수금)';
+  if (s === '업무 수임료 (미수금 입금)' || s === '구직자 수임료 (미수금 입금)') return '수임료 (미수금 입금)';
+  if (s === '업무 수임료 (분할입금)' || s === '구직자 수임료 (분할입금)') return '수임료 (분할입금)';
+  return s;
+}
+
 export const DEFAULT_INCOME_CATEGORIES: string[] = [
-  '업무 수임료 (착수금)',
-  '업무 수임료 (잔금)',
-  '업무 수임료 (완납)',
+  '계약금',
+  '잔금',
+  '수임료 (완납)',
   '서류 작성 대행료',
   '출입국 자문료',
   '번역/공증 수수료',
@@ -12,6 +23,7 @@ export const DEFAULT_INCOME_CATEGORIES: string[] = [
 ];
 
 export const DEFAULT_EXPENSE_CATEGORIES: string[] = [
+  '환불/매출조정',
   '정산 지출 (협력사/타사)',
   '수수료 정산 지출',
   '인지대 / 증지대 (출입국)',
@@ -48,9 +60,17 @@ function loadFromStorage(): FinanceCategoriesConfig {
     if (raw) {
       const parsed = JSON.parse(raw);
       if (Array.isArray(parsed.incomeCategories) && Array.isArray(parsed.expenseCategories)) {
+        const expCats = parsed.expenseCategories.filter((c: any) => typeof c === 'string' && c.trim().length > 0);
+        if (!expCats.includes('환불/매출조정')) {
+          expCats.unshift('환불/매출조정');
+        }
         return {
-          incomeCategories: parsed.incomeCategories.filter((c: any) => typeof c === 'string' && c.trim().length > 0),
-          expenseCategories: parsed.expenseCategories.filter((c: any) => typeof c === 'string' && c.trim().length > 0),
+          incomeCategories: Array.from(new Set(
+            parsed.incomeCategories
+              .map((c: any) => normalizeIncomeCategory(c))
+              .filter((c: any) => typeof c === 'string' && c.length > 0)
+          )),
+          expenseCategories: expCats,
           updatedAt: parsed.updatedAt,
           updatedBy: parsed.updatedBy
         };
@@ -92,7 +112,7 @@ export async function getFinanceCategories(): Promise<FinanceCategoriesConfig> {
     if (snap.exists()) {
       const data = snap.data();
       const income = Array.isArray(data.incomeCategories) && data.incomeCategories.length > 0
-        ? data.incomeCategories.map((c: any) => String(c).trim()).filter(Boolean)
+        ? Array.from(new Set(data.incomeCategories.map((c: any) => normalizeIncomeCategory(c)).filter(Boolean)))
         : [...DEFAULT_INCOME_CATEGORIES];
       const expense = Array.isArray(data.expenseCategories) && data.expenseCategories.length > 0
         ? data.expenseCategories.map((c: any) => String(c).trim()).filter(Boolean)
@@ -189,7 +209,7 @@ export function subscribeFinanceCategories(
       if (snap.exists()) {
         const data = snap.data();
         const income = Array.isArray(data.incomeCategories) && data.incomeCategories.length > 0
-          ? data.incomeCategories.map((c: any) => String(c).trim()).filter(Boolean)
+          ? Array.from(new Set(data.incomeCategories.map((c: any) => normalizeIncomeCategory(c)).filter(Boolean)))
           : [...DEFAULT_INCOME_CATEGORIES];
         const expense = Array.isArray(data.expenseCategories) && data.expenseCategories.length > 0
           ? data.expenseCategories.map((c: any) => String(c).trim()).filter(Boolean)
