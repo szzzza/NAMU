@@ -516,20 +516,70 @@ export const saveOrUpdateJobSeeker = async (
   }
 
   // 5. Auto Task Creation Flow!
-  const hasCurrentVisa = !!formData.visaType?.trim();
-  const hasDesiredVisa = !!formData.desiredVisaType?.trim();
+  const normCurrentVisa = normalizeVisaType(formData.visaType || '');
+  const normDesiredVisa = normalizeVisaType(formData.desiredVisaType || '');
+
+  const hasCurrentVisa = !!normCurrentVisa;
+  const hasDesiredVisa = !!normDesiredVisa;
+
+  // Rule:
+  // - If current visa and desired visa are the SAME (or if only current visa exists):
+  //   Main Task: 근무처 추가·변경
+  //   Additional Tasks: []
+  // - If current visa and desired visa are DIFFERENT (or if only desired visa exists):
+  //   Main Task: 체류자격 변경허가
+  //   Additional Tasks: 등록증 재발급, 체류지 변경신고
+
+  const isSameVisa = (hasCurrentVisa && hasDesiredVisa && normCurrentVisa === normDesiredVisa) || (hasCurrentVisa && !hasDesiredVisa);
 
   const createdTasks: { id: string; content: string; serialNumber: string }[] = [];
 
-  if (hasCurrentVisa && hasDesiredVisa) {
-    // 주업무: 체류자격 변경허가 (Change of Status of Residence)
-    // 추가업무: 근무처 추가·변경 (Change or Addition of Workplace)
-    const mainContent = '체류자격 변경허가';
-    const subContent = '근무처 추가·변경';
-    const isDup = await isTaskDuplicate(finalCustomerId, savedSeekerId, '체류자격 변경');
+  if (hasCurrentVisa || hasDesiredVisa) {
+    let mainContent = '';
+    let additionalTasks: any[] = [];
+    let dupCheckKeyword = '';
+    let notifSubText = '';
+
+    if (isSameVisa) {
+      // 현재 체류자격과 희망 체류자격이 같거나 현재 체류자격만 입력된 경우 -> 근무처 추가·변경
+      mainContent = '근무처 추가·변경';
+      additionalTasks = [];
+      dupCheckKeyword = '근무처';
+      notifSubText = `주업무 '${mainContent}'`;
+    } else {
+      // 현재 체류자격과 희망 체류자격이 다르거나 희망 체류자격만 입력된 경우 -> 주업무: 체류자격 변경허가, 부업무: 등록증 재발급, 체류지 변경신고
+      mainContent = '체류자격 변경허가';
+      const nowTs = Date.now();
+      additionalTasks = [
+        {
+          id: `add_1_${nowTs}`,
+          type: '출입국(VISA)',
+          taskContent: '등록증 재발급',
+          targetVisaType: formData.desiredVisaType || '',
+          requirements: [],
+          requiredDocuments: [],
+          checklistProgress: { requirements: [], requiredDocuments: [] },
+          description: '구직 등록 연동 추가 업무 (등록증 재발급)'
+        },
+        {
+          id: `add_2_${nowTs}`,
+          type: '출입국(VISA)',
+          taskContent: '체류지 변경신고',
+          targetVisaType: formData.desiredVisaType || '',
+          requirements: [],
+          requiredDocuments: [],
+          checklistProgress: { requirements: [], requiredDocuments: [] },
+          description: '구직 등록 연동 추가 업무 (체류지 변경신고)'
+        }
+      ];
+      dupCheckKeyword = '체류자격 변경';
+      notifSubText = `주업무 '${mainContent}' (부업무: 등록증 재발급, 체류지 변경신고)`;
+    }
+
+    const isDup = await isTaskDuplicate(finalCustomerId, savedSeekerId, dupCheckKeyword);
 
     if (!isDup) {
-      if (onProgress) onProgress(`신규 업무 자동 등록 중 (${mainContent} / 추가: ${subContent})...`);
+      if (onProgress) onProgress(`신규 업무 자동 등록 중 (${mainContent})...`);
       const createdTaskSerial = await generateSerialNumber('출입국(VISA)');
       
       const todayStr = format(new Date(), 'yyyy-MM-dd');
@@ -537,14 +587,14 @@ export const saveOrUpdateJobSeeker = async (
         `- 구직 등록 연동 신규 등록 (${todayStr})`,
         `- 성명: ${formData.name}`,
         `- 연락처: ${formData.contact || '없음'}`,
-        `- 현재 체류자격: ${formData.visaType}`,
-        `- 희망 체류자격: ${formData.desiredVisaType}`,
+        `- 현재 체류자격: ${formData.visaType || '미입력'}`,
+        `- 희망 체류자격: ${formData.desiredVisaType || '미입력'}`,
         `- 주업무: ${mainContent}`,
-        `- 추가업무: ${subContent}`,
+        additionalTasks.length > 0 ? `- 부업무: ${additionalTasks.map(t => t.taskContent).join(', ')}` : '',
         `- 담당 직원: ${staffName}`
-      ];
+      ].filter(Boolean);
 
-      const sharedFields1 = getSharedJobSeekerTaskFields({
+      const sharedFields = getSharedJobSeekerTaskFields({
         ...dataToSave,
         id: savedSeekerId,
         jobSeekerId: savedSeekerId,
@@ -554,24 +604,11 @@ export const saveOrUpdateJobSeeker = async (
         photoUrl: initialPhotoUrl,
       });
 
-      const additionalTasks = [
-        {
-          id: `add_${Date.now()}`,
-          type: '출입국(VISA)',
-          taskContent: subContent,
-          targetVisaType: formData.desiredVisaType || '',
-          requirements: [],
-          requiredDocuments: [],
-          checklistProgress: {
-            requirements: [],
-            requiredDocuments: []
-          },
-          description: `구직 등록 연동 추가 업무 (${subContent})`
-        }
-      ];
+      const statusConfig = await getFullStatusConfig();
+      const initialTaskStatus = getMatchedTaskStatus(formData.status, statusConfig.mappings, statusConfig.taskStatuses) || 'consultation';
 
       const newTaskData = {
-        ...sharedFields1,
+        ...sharedFields,
         serialNumber: createdTaskSerial,
         customerId: finalCustomerId,
         customerType: 'foreigner' as const,
@@ -584,7 +621,7 @@ export const saveOrUpdateJobSeeker = async (
         type: '출입국(VISA)' as const,
         taskContent: mainContent,
         additionalTasks: additionalTasks,
-        status: 'consultation' as const,
+        status: initialTaskStatus as any,
         contractDate: formData.consultationDate || todayStr,
         receptionDate: formData.consultationDate || todayStr,
         totalFee: formData.totalFee || 0,
@@ -607,7 +644,7 @@ export const saveOrUpdateJobSeeker = async (
       const docRef = await addDoc(collection(db, 'tasks'), removeUndefinedDeep(newTaskData));
       const createdTaskId = docRef.id;
 
-      // Auto create folder for task in Google Drive (only if files have changed)
+      // Auto create folder for task in Google Drive
       let taskDriveFolderId = '';
       let taskDriveFolderWebViewLink = '';
       let taskDriveFolderName = '';
@@ -647,119 +684,7 @@ export const saveOrUpdateJobSeeker = async (
           userId: staffId,
           taskId: createdTaskId,
           title: '신규 업무 자동 등록 (구직 외국인 연동)',
-          message: `[${formData.name}] 외국인 구직 등록에 따라 주업무 '${mainContent}' (추가업무 '${subContent}') 신규 업무가 생성되었습니다.`,
-          type: 'success',
-          isRead: false,
-          createdAt: new Date().toISOString(),
-        });
-      } catch (notifErr) {
-        console.error('Notification creation error:', notifErr);
-      }
-    }
-  } else if (hasCurrentVisa) {
-    // Create only '근무처 변경추가' / '근무처 추가·변경'
-    const content = '근무처 추가·변경';
-    const keyword = '근무처';
-    const isDup = await isTaskDuplicate(finalCustomerId, savedSeekerId, keyword);
-
-    if (!isDup) {
-      if (onProgress) onProgress(`신규 업무 자동 등록 중 (${content})...`);
-      const createdTaskSerial = await generateSerialNumber('출입국(VISA)');
-      
-      const todayStr = format(new Date(), 'yyyy-MM-dd');
-      const descLines = [
-        `- 구직 등록 연동 신규 등록 (${todayStr})`,
-        `- 성명: ${formData.name}`,
-        `- 연락처: ${formData.contact || '없음'}`,
-        `- 현재 체류자격: ${formData.visaType}`,
-        `- 담당 직원: ${staffName}`
-      ];
-
-      const sharedFields2 = getSharedJobSeekerTaskFields({
-        ...dataToSave,
-        id: savedSeekerId,
-        jobSeekerId: savedSeekerId,
-        managementNo: finalManagementNo,
-        customerId: finalCustomerId,
-        passportNumber: formData.passportNumber || '',
-        photoUrl: initialPhotoUrl,
-      });
-
-      const statusConfig = await getFullStatusConfig();
-      const initialTaskStatus = getMatchedTaskStatus(formData.status, statusConfig.mappings, statusConfig.taskStatuses) || 'consultation';
-
-      const newTaskData = {
-        ...sharedFields2,
-        serialNumber: createdTaskSerial,
-        customerId: finalCustomerId,
-        customerType: 'foreigner' as const,
-        isJobSeeker: true,
-        jobSeekerId: savedSeekerId,
-        foreignJobSeekerId: savedSeekerId,
-        managementNo: finalManagementNo,
-
-        type: '출입국(VISA)' as const,
-        taskContent: content,
-        status: initialTaskStatus as any,
-        contractDate: formData.consultationDate || todayStr,
-        receptionDate: formData.consultationDate || todayStr,
-        totalFee: formData.totalFee || 0,
-        downPayment: formData.downPayment || 0,
-        downPaymentDate: formData.downPaymentDate || '',
-        isDownPaymentPaid: !!formData.downPaymentDate,
-        itemizedFees: formData.itemizedFees || [],
-        balance: formData.balance || 0,
-        balanceDate: formData.balanceDate || '',
-        isBalancePaid: !!formData.balanceDate,
-        assignedStaffId: staffId,
-        assignedStaffName: staffName,
-        schedules: formData.schedules || [],
-        description: descLines,
-        createdAt: new Date().toISOString(),
-        updatedAt: new Date().toISOString(),
-        isDeleted: false
-      };
-
-      const docRef = await addDoc(collection(db, 'tasks'), removeUndefinedDeep(newTaskData));
-      const createdTaskId = docRef.id;
-
-      let taskDriveFolderId = '';
-      let taskDriveFolderWebViewLink = '';
-      let taskDriveFolderName = '';
-
-      try {
-        const taskFolderRes = await ensureTaskFolderInDrive({
-          customerId: finalCustomerId,
-          taskId: createdTaskId,
-          serialNumber: createdTaskSerial,
-          taskContent: content,
-          customerName: formData.name,
-        });
-        taskDriveFolderId = taskFolderRes.driveFolderId;
-        taskDriveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
-        taskDriveFolderName = taskFolderRes.driveFolderName;
-
-        await updateDoc(doc(db, "tasks", createdTaskId), {
-          driveFolderId: taskDriveFolderId,
-          driveFolderWebViewLink: taskDriveFolderWebViewLink,
-          driveFolderName: taskDriveFolderName,
-        });
-      } catch (folderErr) {
-        console.error(`Failed to create drive folder for auto-task ${content}:`, folderErr);
-      }
-
-      createdTasks.push({
-        id: createdTaskId,
-        content,
-        serialNumber: createdTaskSerial
-      });
-
-      try {
-        await addDoc(collection(db, "notifications"), {
-          userId: staffId,
-          taskId: createdTaskId,
-          title: '신규 업무 자동 등록 (구직 외국인 연동)',
-          message: `[${formData.name}] 외국인 구직 등록에 따라 '${content}' 신규 업무가 생성되었습니다.`,
+          message: `[${formData.name}] 외국인 구직 등록에 따라 ${notifSubText} 신규 업무가 생성되었습니다.`,
           type: 'success',
           isRead: false,
           createdAt: new Date().toISOString(),

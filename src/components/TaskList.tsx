@@ -3370,7 +3370,7 @@ export default function TaskList({
         );
 
         setToast({
-          message: `구직 외국인이 등록되었으며, '체류자격 변경허가' & '근무처 추가·변경' 연동 업무가 자동 생성되었습니다.`,
+          message: `구직 외국인이 등록되었으며, 연동 업무카드가 성공적으로 자동 생성되었습니다.`,
           type: "success",
         });
 
