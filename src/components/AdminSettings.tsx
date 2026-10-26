@@ -107,6 +107,7 @@ import {
 } from "@dnd-kit/sortable";
 import { CSS } from "@dnd-kit/utilities";
 import { useData } from "../contexts/DataContext";
+import { firestoreReadManager } from "../services/firestoreReadManager";
 import {
   UserProfile,
   UserRole,
@@ -1280,7 +1281,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const {
     users,
     visaTypes,
+    setVisaTypes,
+    reloadVisaTypes,
     nationalities,
+    setNationalities,
+    reloadNationalities,
     visaTaskContents: contextVisaTaskContents,
     taskChecklists,
     templates,
@@ -3166,18 +3171,58 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           ).catch(console.error);
         }
 
+        const updatedVisa: VisaType = {
+          ...selectedVisa,
+          ...visaFormData,
+          id: selectedVisa.id,
+        } as VisaType;
+
+        // 1. 즉시 로컬 state 및 로컬스토리지 캐시 동기화 (화면 즉시 반영)
+        setVisaTypes((prev) => {
+          const next = prev.map((v) => (v.id === selectedVisa.id ? updatedVisa : v));
+          try {
+            localStorage.setItem("cached_visa_types", JSON.stringify(next));
+          } catch (e) {}
+          return next;
+        });
+
+        // 2. Firestore 저장
         await updateDoc(doc(db, "visa_types", selectedVisa.id), visaFormData);
+
+        // 3. 캐시 무효화 및 서버 동기화
+        firestoreReadManager.invalidate("master:visa_types");
+        firestoreReadManager.notifyDocChanged("visa_types", selectedVisa.id, updatedVisa);
+        reloadVisaTypes().catch(console.error);
+
         setToast({
           message: "체류자격 정보가 수정되었습니다.",
           type: "success",
         });
       } else {
-        await addDoc(collection(db, "visa_types"), visaFormData);
+        const docRef = await addDoc(collection(db, "visa_types"), visaFormData);
+        const newVisa: VisaType = {
+          ...visaFormData,
+          id: docRef.id,
+        } as VisaType;
+
+        setVisaTypes((prev) => {
+          const next = [...prev, newVisa];
+          try {
+            localStorage.setItem("cached_visa_types", JSON.stringify(next));
+          } catch (e) {}
+          return next;
+        });
+
+        firestoreReadManager.invalidate("master:visa_types");
+        firestoreReadManager.notifyDocChanged("visa_types", docRef.id, newVisa);
+        reloadVisaTypes().catch(console.error);
+
         setToast({
           message: "신규 체류자격이 등록되었습니다.",
           type: "success",
         });
       }
+      setSelectedVisa(null);
       setIsVisaModalOpen(false);
       setSaveVisaConfirm(false);
     } catch (error) {
@@ -3202,7 +3247,19 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         }
       }
 
+      setVisaTypes((prev) => {
+        const next = prev.filter((v) => v.id !== id);
+        try {
+          localStorage.setItem("cached_visa_types", JSON.stringify(next));
+        } catch (e) {}
+        return next;
+      });
+
       await deleteDoc(doc(db, "visa_types", id));
+      firestoreReadManager.invalidate("master:visa_types");
+      firestoreReadManager.notifyDocChanged("visa_types", id, undefined);
+      reloadVisaTypes().catch(console.error);
+
       setToast({ message: "체류자격이 삭제되었습니다.", type: "success" });
       setDeleteVisaConfirmId(null);
     } catch (error) {
@@ -3271,18 +3328,54 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       };
 
       if (selectedNationality) {
+        const updatedNat: Nationality = {
+          ...selectedNationality,
+          ...saveData,
+        };
+
+        setNationalities((prev) => {
+          const next = prev.map((n) => (n.id === selectedNationality.id ? updatedNat : n));
+          try {
+            localStorage.setItem("cached_nationalities", JSON.stringify(next));
+          } catch (e) {}
+          return next;
+        });
+
         await updateDoc(
           doc(db, "nationalities", selectedNationality.id),
           saveData,
         );
+
+        firestoreReadManager.invalidate("master:nationalities");
+        firestoreReadManager.notifyDocChanged("nationalities", selectedNationality.id, updatedNat);
+        reloadNationalities().catch(console.error);
+
         setToast({ message: "국적 정보가 수정되었습니다.", type: "success" });
       } else {
-        await addDoc(collection(db, "nationalities"), {
+        const docRef = await addDoc(collection(db, "nationalities"), {
           ...saveData,
           createdAt: new Date().toISOString(),
         });
+        const newNat: Nationality = {
+          ...saveData,
+          id: docRef.id,
+        };
+
+        setNationalities((prev) => {
+          const next = [...prev, newNat].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
+          try {
+            localStorage.setItem("cached_nationalities", JSON.stringify(next));
+          } catch (e) {}
+          return next;
+        });
+
+        firestoreReadManager.invalidate("master:nationalities");
+        firestoreReadManager.notifyDocChanged("nationalities", docRef.id, newNat);
+        reloadNationalities().catch(console.error);
+
         setToast({ message: "신규 국적이 등록되었습니다.", type: "success" });
       }
+      setSelectedNationality(null);
       setIsNationalityModalOpen(false);
       setSaveNationalityConfirm(false);
     } catch (error) {
@@ -3296,7 +3389,19 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const handleDeleteNationality = async (id: string) => {
     setIsDeleting(true);
     try {
+      setNationalities((prev) => {
+        const next = prev.filter((n) => n.id !== id);
+        try {
+          localStorage.setItem("cached_nationalities", JSON.stringify(next));
+        } catch (e) {}
+        return next;
+      });
+
       await deleteDoc(doc(db, "nationalities", id));
+      firestoreReadManager.invalidate("master:nationalities");
+      firestoreReadManager.notifyDocChanged("nationalities", id, undefined);
+      reloadNationalities().catch(console.error);
+
       setToast({ message: "국적이 삭제되었습니다.", type: "success" });
       setDeleteNationalityConfirmId(null);
     } catch (error) {
@@ -6080,6 +6185,12 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           }
         }
       }
+
+      if (importTarget === "visaTypes") {
+        firestoreReadManager.invalidate("master:visa_types");
+        reloadVisaTypes().catch(console.error);
+      }
+
       setToast({
         message: "데이터가 성공적으로 임포트되었습니다.",
         type: "success",

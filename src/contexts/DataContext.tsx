@@ -50,6 +50,10 @@ interface DataContextType {
   badgeDescriptions: Record<string, string>;
   loading: boolean;
   quotaExceeded: boolean;
+  reloadVisaTypes: () => Promise<VisaType[]>;
+  setVisaTypes: React.Dispatch<React.SetStateAction<VisaType[]>>;
+  reloadNationalities: () => Promise<Nationality[]>;
+  setNationalities: React.Dispatch<React.SetStateAction<Nationality[]>>;
   reloadTemplates: () => Promise<void>;
   setTemplates: React.Dispatch<React.SetStateAction<any[]>>;
   subscribeTasks: () => () => void;
@@ -63,6 +67,27 @@ interface DataContextType {
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
+
+export const sortVisaTypes = (docs: VisaType[]): VisaType[] => {
+  return [...docs].sort((a, b) => {
+    const codeA = a.code || '';
+    const codeB = b.code || '';
+    const partsA = codeA.match(/([a-zA-Z]+|[0-9]+)/g) || [];
+    const partsB = codeB.match(/([a-zA-Z]+|[0-9]+)/g) || [];
+    for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
+      const pA = partsA[i] || '';
+      const pB = partsB[i] || '';
+      if (pA === pB) continue;
+      const isNumA = /^[0-9]+$/.test(pA);
+      const isNumB = /^[0-9]+$/.test(pB);
+      if (isNumA && isNumB) {
+        return parseInt(pA, 10) - parseInt(pB, 10);
+      }
+      return pA.localeCompare(pB);
+    }
+    return 0;
+  });
+};
 
 export function DataProvider({ children }: { children: ReactNode }) {
   const [users, setUsers] = useState<UserProfile[]>(() => {
@@ -424,6 +449,82 @@ export function DataProvider({ children }: { children: ReactNode }) {
     fetchMasterData();
   }, [currentUser]);
 
+  const reloadVisaTypes = useCallback(async () => {
+    try {
+      firestoreReadManager.invalidate('master:visa_types');
+      try { localStorage.removeItem('cached_visa_types'); } catch (e) {}
+      const docs = await firestoreReadManager.getQueryOrFetch<VisaType>(
+        'master:visa_types',
+        collection(db, 'visa_types'),
+        { source: 'DataContext:reloadVisaTypes' }
+      );
+      const sorted = sortVisaTypes(docs);
+      setVisaTypes(sorted);
+      try { localStorage.setItem('cached_visa_types', JSON.stringify(sorted)); } catch (e) {}
+      return sorted;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'visa_types');
+      return [];
+    }
+  }, []);
+
+  const reloadNationalities = useCallback(async () => {
+    try {
+      firestoreReadManager.invalidate('master:nationalities');
+      try { localStorage.removeItem('cached_nationalities'); } catch (e) {}
+      const docs = await firestoreReadManager.getQueryOrFetch<Nationality>(
+        'master:nationalities',
+        collection(db, 'nationalities'),
+        { source: 'DataContext:reloadNationalities' }
+      );
+      const sorted = [...docs].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
+      setNationalities(sorted);
+      try { localStorage.setItem('cached_nationalities', JSON.stringify(sorted)); } catch (e) {}
+      return sorted;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'nationalities');
+      return [];
+    }
+  }, []);
+
+  // Real-time listener for visa_types changes
+  useEffect(() => {
+    if (!currentUser) return;
+    const unsub = onSnapshot(
+      collection(db, 'visa_types'),
+      (snap) => {
+        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as VisaType[];
+        const sorted = sortVisaTypes(docs);
+        setVisaTypes(sorted);
+        firestoreReadManager.invalidate('master:visa_types');
+        try { localStorage.setItem('cached_visa_types', JSON.stringify(sorted)); } catch (e) {}
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'visa_types');
+      }
+    );
+    return () => unsub();
+  }, [currentUser]);
+
+  // Real-time listener for nationalities changes
+  useEffect(() => {
+    if (!currentUser) return;
+    const unsub = onSnapshot(
+      collection(db, 'nationalities'),
+      (snap) => {
+        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as Nationality[];
+        const sorted = [...docs].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
+        setNationalities(sorted);
+        firestoreReadManager.invalidate('master:nationalities');
+        try { localStorage.setItem('cached_nationalities', JSON.stringify(sorted)); } catch (e) {}
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.LIST, 'nationalities');
+      }
+    );
+    return () => unsub();
+  }, [currentUser]);
+
   const reloadTemplates = useCallback(async () => {
     try {
       const snap = await getDocs(collection(db, 'document_templates'));
@@ -715,6 +816,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
       badgeDescriptions,
       loading,
       quotaExceeded,
+      reloadVisaTypes,
+      setVisaTypes,
+      reloadNationalities,
+      setNationalities,
       reloadTemplates,
       setTemplates,
       subscribeTasks,
