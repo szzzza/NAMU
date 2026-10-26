@@ -4411,7 +4411,7 @@ export default function TaskList({
       feeType: "RECEIVABLE" as const,
     };
     const currentItemized = [...(formData.itemizedFees || []), newItem];
-    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
+    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc, item) => acc + (item.amount || 0), 0);
     const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
 
     setFormData({
@@ -4465,7 +4465,7 @@ export default function TaskList({
       feeType: "INCOME" as const,
     };
     const currentItemized = [...(formData.itemizedFees || []), newItem];
-    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
+    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc, item) => acc + (item.amount || 0), 0);
     const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
 
     setFormData({
@@ -4477,7 +4477,7 @@ export default function TaskList({
 
   const removeItemizedFee = (id: string) => {
     const currentItemized = (formData.itemizedFees || []).filter((item) => item.id !== id);
-    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
+    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc, item) => acc + (item.amount || 0), 0);
     const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
 
     setFormData({
@@ -4510,7 +4510,7 @@ export default function TaskList({
       }
       return item;
     });
-    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
+    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc, item) => acc + (item.amount || 0), 0);
     const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
 
     setFormData({
@@ -9724,7 +9724,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     const val = parseCommas(e.target.value);
                                     if (isNaN(val)) return;
                                     const currentItemized = formData.itemizedFees || [];
-                                    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
+                                    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc, item) => acc + (item.amount || 0), 0);
                                     setFormData({
                                       ...formData,
                                       totalFee: val,
@@ -9773,7 +9773,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     if (isNaN(val)) return;
                                     const cappedVal = (formData.totalFee && formData.totalFee > 0) ? Math.min(val, formData.totalFee) : val;
                                     const currentItemized = formData.itemizedFees || [];
-                                    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc, item) => acc + (item.amount || 0), 0);
+                                    const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc, item) => acc + (item.amount || 0), 0);
                                     setFormData({
                                       ...formData,
                                       downPayment: cappedVal,

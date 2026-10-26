@@ -679,7 +679,7 @@ export default function ImmigrationTasksForeigners() {
         feeType: "INCOME" as const,
       };
       const currentItemized = [...(prev.itemizedFees || []), newItem];
-      const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
+      const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
       return {
         ...prev,
         itemizedFees: currentItemized,
@@ -696,7 +696,7 @@ export default function ImmigrationTasksForeigners() {
       const updatedList = (prev.itemizedFees || []).map((item) =>
         item.id === id ? { ...item, ...updates } : item
       );
-      const totalItemized = updatedList.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce(
+      const totalItemized = updatedList.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce(
         (sum, item) => sum + (item.amount || 0),
         0
       );
@@ -713,7 +713,7 @@ export default function ImmigrationTasksForeigners() {
   const removeItemizedFee = (id: string) => {
     setFormData((prev) => {
       const updatedList = (prev.itemizedFees || []).filter((item) => item.id !== id);
-      const totalItemized = updatedList.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce(
+      const totalItemized = updatedList.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce(
         (sum, item) => sum + (item.amount || 0),
         0
       );

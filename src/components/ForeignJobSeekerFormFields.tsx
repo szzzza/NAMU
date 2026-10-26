@@ -974,7 +974,7 @@ export default function ForeignJobSeekerFormFields({
         feeType: "RECEIVABLE",
       };
       const currentItemized = [...(prev.itemizedFees || []), newItem];
-      const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
+      const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
       return {
         ...prev,
         itemizedFees: currentItemized,
@@ -1027,7 +1027,7 @@ export default function ForeignJobSeekerFormFields({
         feeType: "INCOME",
       };
       const currentItemized = [...(prev.itemizedFees || []), newItem];
-      const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
+      const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
       return {
         ...prev,
         itemizedFees: currentItemized,
@@ -1064,7 +1064,7 @@ export default function ForeignJobSeekerFormFields({
         }
         return item;
       });
-      const sumItemized = updatedList.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce(
+      const sumItemized = updatedList.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce(
         (sum: number, item: any) => sum + (item.amount || 0),
         0
       );
@@ -1081,7 +1081,7 @@ export default function ForeignJobSeekerFormFields({
   const removeItemizedFee = (id: string) => {
     setFormData((prev: any) => {
       const updatedList = (prev.itemizedFees || []).filter((item: any) => item.id !== id);
-      const sumItemized = updatedList.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce(
+      const sumItemized = updatedList.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce(
         (sum: number, item: any) => sum + (item.amount || 0),
         0
       );
@@ -3268,7 +3268,7 @@ export default function ForeignJobSeekerFormFields({
                         const val = parseCommas(e.target.value);
                         if (isNaN(val)) return;
                         const currentItemized = formData.itemizedFees || [];
-                        const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
+                        const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
                         setFormData({
                           ...formData,
                           totalFee: val,
@@ -3317,7 +3317,7 @@ export default function ForeignJobSeekerFormFields({
                         if (isNaN(val)) return;
                         const cappedVal = (formData.totalFee && formData.totalFee > 0) ? Math.min(val, formData.totalFee) : val;
                         const currentItemized = formData.itemizedFees || [];
-                        const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
+                        const sumItemized = currentItemized.filter((item: any) => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
                         setFormData({
                           ...formData,
                           downPayment: cappedVal,
