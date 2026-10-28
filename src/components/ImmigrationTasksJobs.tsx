@@ -3933,7 +3933,7 @@ export default function ImmigrationTasksJobs() {
                         selectedJobDetail.contacts.map((c) => (
                           <div key={c.id} className="flex items-center justify-between p-2.5 bg-neutral-50 dark:bg-neutral-800/50 rounded-xl text-xs">
                             <span className="font-bold text-blue-600 dark:text-blue-400">{c.label}</span>
-                            <a href={c.phone.includes('@') ? `mailto:${c.phone}` : `tel:${c.phone}`} className="font-mono font-bold text-neutral-900 dark:text-white hover:underline">{c.phone}</a>
+                            <a href={/@/.test(c.phone || '') ? `mailto:${c.phone}` : `tel:${c.phone}`} className="font-mono font-bold text-neutral-900 dark:text-white hover:underline">{c.phone}</a>
                           </div>
                         ))
                       ) : (
