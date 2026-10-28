@@ -1,5 +1,7 @@
 {
-  "regions": ["icn1"],
+  "regions": [
+    "icn1"
+  ],
   "functions": {
     "api/**/*.ts": {
       "maxDuration": 60,
@@ -7,6 +9,10 @@
     }
   },
   "rewrites": [
+    {
+      "source": "/api/rake-company-import",
+      "destination": "/api/rake-company-import.ts"
+    },
     {
       "source": "/api/auth/google/callback",
       "destination": "/api/auth/google/callback.ts"

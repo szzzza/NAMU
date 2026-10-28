@@ -69,6 +69,7 @@ export interface UnifiedJobCard {
   url?: string;
   link?: string;
   source: string;
+  rakeImported?: boolean;
   tags?: string[];
   content?: string;
   channel?: 'blog' | 'youtube' | 'instagram';
@@ -814,8 +815,8 @@ export default function ImmigrationTasksJobs() {
       breakEndTime: job.breakEndTime || '13:00',
       salary: formattedSalary,
       bonus: job.bonus || '',
-      meals: job.meals && job.meals.length > 0 ? job.meals : ['점심'],
-      dormitory: (job.dormitory as any) || 'O',
+      meals: job.rakeImported ? (job.meals || []) : (job.meals && job.meals.length > 0 ? job.meals : ['점심']),
+      dormitory: job.rakeImported ? ((job.dormitory as any) || '') : ((job.dormitory as any) || 'O'),
       dormitoryNote: job.dormitoryNote || '',
       status: (job.status as any) || '등록',
       link: job.link || job.url || '',
@@ -1145,7 +1146,7 @@ export default function ImmigrationTasksJobs() {
             visa: data.visa || '',
             bonus: data.bonus || '',
             meals: data.meals || [],
-            dormitory: data.dormitory || 'O',
+            dormitory: data.rakeSource ? (data.dormitory || undefined) : (data.dormitory || 'O'),
             dormitoryNote: data.dormitoryNote || '',
             contacts: data.contacts || (data.contact ? [{ id: '1', label: '연락처', phone: data.contact }] : []),
             contact: data.contact || '',
@@ -1154,6 +1155,7 @@ export default function ImmigrationTasksJobs() {
             url: data.link || data.url || '',
             link: data.link || data.url || '',
             source: 'direct',
+            rakeImported: !!data.rakeSource,
             tags: data.tags || ['직접등록', '구인회사'],
             content: data.description || data.content || '',
             status: (data.status as any) || '등록',
@@ -3931,7 +3933,7 @@ export default function ImmigrationTasksJobs() {
                         selectedJobDetail.contacts.map((c) => (
                           <div key={c.id} className="flex items-center justify-between p-2.5 bg-neutral-50 dark:bg-neutral-800/50 rounded-xl text-xs">
                             <span className="font-bold text-blue-600 dark:text-blue-400">{c.label}</span>
-                            <a href={`tel:${c.phone}`} className="font-mono font-bold text-neutral-900 dark:text-white hover:underline">{c.phone}</a>
+                            <a href={c.phone.includes('@') ? `mailto:${c.phone}` : `tel:${c.phone}`} className="font-mono font-bold text-neutral-900 dark:text-white hover:underline">{c.phone}</a>
                           </div>
                         ))
                       ) : (
