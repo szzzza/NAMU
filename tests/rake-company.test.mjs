@@ -65,3 +65,15 @@ test('fails closed, avoids Firebase reads for unauthorized/ignored events, suppo
   res = response(); await handleWebhook(request(makeEvent()), res, deps); assert.equal(res.body.status, 'already_registered'); assert.equal(db.writes, 1); assert.equal(res.headers['Cache-Control'], 'no-store');
   res = response(); await handleWebhook(request(makeEvent()), res, { secret, getDb: () => { throw new Error('PRIVATE CREDENTIAL ERROR'); } }); assert.equal(res.statusCode, 503); assert.equal(JSON.stringify(res.body).includes('PRIVATE'), false);
 });
+
+test('NAMU editing preserves hourly salary units and unknown working times', async () => {
+  const { editingCompanySalary, registrationSalary, registrationTime } = await import('../src/utils/rakeImportedFields.mjs');
+  assert.equal(editingCompanySalary({ rakeImported: true, salary: '시급 10,320원 이상' }), '시급 10,320원 이상');
+  assert.equal(registrationSalary('시급 10,320원 이상', true), '시급 10,320원 이상');
+  assert.equal(registrationSalary('일급 100,000원', true), '일급 100,000원');
+  assert.equal(registrationSalary('280', false), '280만원');
+  assert.equal(registrationSalary('280만원', false), '280만원');
+  assert.equal(registrationTime('', '09:00', true), '');
+  assert.equal(registrationTime('08:30', '09:00', true), '08:30');
+  assert.equal(registrationTime('', '09:00', false), '09:00');
+});
