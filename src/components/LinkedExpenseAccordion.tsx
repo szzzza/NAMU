@@ -126,9 +126,31 @@ export default function LinkedExpenseAccordion({
           data.memo?.includes('환불') ||
           data.memo?.includes('매출조정');
 
+        const catStr = String(data.category || '').trim();
+        const memoStr = String(data.memo || '').trim();
+        const isExplicitIncome =
+          (data as any).incomeType === '수임료' ||
+          catStr.includes('수임료') ||
+          catStr.includes('계약금') ||
+          catStr.includes('착수금') ||
+          catStr.includes('잔금') ||
+          catStr.includes('미수금');
+
+        const isExpense =
+          data.type === 'expense' ||
+          (data as any).expenseType === '정산비용' ||
+          (!isExplicitIncome && (
+            catStr.includes('지출') ||
+            catStr.includes('정산') ||
+            catStr.includes('글로벌링크') ||
+            memoStr.includes('지출') ||
+            memoStr.includes('정산') ||
+            memoStr.includes('글로벌링크')
+          ));
+
         if (isRefund) {
           refMap.set(docSnap.id, data);
-        } else if (data.type === 'expense') {
+        } else if (isExpense) {
           txMap.set(docSnap.id, data);
         } else if (data.type === 'income') {
           incMap.set(docSnap.id, data);

@@ -51,6 +51,19 @@ export interface FeeSyncResult {
   totalProcessed: number;
 }
 
+export function normalizeDateStr(d?: string): string {
+  if (!d) return '';
+  const clean = String(d).trim().replace(/\.\s*/g, '-').replace(/\//g, '-').replace(/^-+|-+$/g, '');
+  const parts = clean.split('-');
+  if (parts.length === 3) {
+    const y = parts[0].padStart(4, '20');
+    const m = parts[1].padStart(2, '0');
+    const day = parts[2].padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+  return clean;
+}
+
 /**
  * Normalizes paymentMethod to valid FinancialTransaction union values
  */
@@ -358,7 +371,25 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
         fee.label?.includes('매출조정') ||
         fee.memo?.includes('환불') ||
         fee.memo?.includes('매출조정');
-      const isExpense = (feeTypeUpper === 'EXPENSE' || (rawAmount < 0 && !isRefund)) && !isRefund;
+      
+      const lbl = (fee.label || '').trim();
+      const mm = (fee.memo || '').trim();
+      const isExplicitIncomeLabel = lbl.includes('수임료') || lbl.includes('계약금') || lbl.includes('착수금') || lbl.includes('잔금') || lbl.includes('미수금');
+      
+      const isExpense =
+        !isRefund &&
+        !isExplicitIncomeLabel &&
+        (
+          feeTypeUpper === 'EXPENSE' ||
+          feeTypeUpper === '지출' ||
+          feeTypeUpper === '정산' ||
+          lbl.includes('지출') ||
+          lbl.includes('정산') ||
+          lbl.includes('글로벌링크') ||
+          mm.includes('지출') ||
+          mm.includes('정산') ||
+          (rawAmount < 0)
+        );
       const absAmount = Math.abs(rawAmount);
 
       const matchingTx = existingList.find(tx => {
@@ -400,12 +431,13 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
           : '수임료 (분할입금)');
 
       if (hasDepositDate) {
+        const normDate = normalizeDateStr(fee.depositDate);
         const payload: Partial<FinancialTransaction> & Record<string, any> = {
           type: (isExpense || isRefund) ? 'expense' : 'income',
           category: defaultCategory,
           amount: absAmount,
-          date: fee.depositDate!.trim(),
-          depositDate: fee.depositDate!.trim(),
+          date: normDate,
+          depositDate: normDate,
           paymentMethod: normalizePaymentMethod(fee.paymentMethod),
           memo: fee.memo || (isExpense ? `[정산 지출] ${defaultCategory}` : isRefund ? `[환불] ${defaultCategory}` : ''),
           customerId: context.customerId || matchingTx?.data.customerId || '',
@@ -531,7 +563,24 @@ export async function syncTaskFeesToIncome(
         item.label?.includes('매출조정') ||
         item.memo?.includes('환불') ||
         item.memo?.includes('매출조정');
-      const isExpense = (feeTypeUpper === 'EXPENSE' || (Number(item.amount) < 0 && !isRefund)) && !isRefund;
+      const lbl = (item.label || '').trim();
+      const mm = (item.memo || '').trim();
+      const isExplicitIncomeLabel = lbl.includes('수임료') || lbl.includes('계약금') || lbl.includes('착수금') || lbl.includes('잔금') || lbl.includes('미수금');
+
+      const isExpense =
+        !isRefund &&
+        !isExplicitIncomeLabel &&
+        (
+          feeTypeUpper === 'EXPENSE' ||
+          feeTypeUpper === '지출' ||
+          feeTypeUpper === '정산' ||
+          lbl.includes('지출') ||
+          lbl.includes('정산') ||
+          lbl.includes('글로벌링크') ||
+          mm.includes('지출') ||
+          mm.includes('정산') ||
+          (Number(item.amount) < 0)
+        );
       const isReceivable = feeTypeUpper === 'RECEIVABLE';
       const absAmount = Math.abs(Number(item.amount) || 0);
 
@@ -631,7 +680,25 @@ export async function syncJobSeekerFeesToIncome(
         item.label?.includes('매출조정') ||
         item.memo?.includes('환불') ||
         item.memo?.includes('매출조정');
-      const isExpense = (feeTypeUpper === 'EXPENSE' || (Number(item.amount) < 0 && !isRefund)) && !isRefund;
+
+      const lbl = (item.label || '').trim();
+      const mm = (item.memo || '').trim();
+      const isExplicitIncomeLabel = lbl.includes('수임료') || lbl.includes('계약금') || lbl.includes('착수금') || lbl.includes('잔금') || lbl.includes('미수금');
+
+      const isExpense =
+        !isRefund &&
+        !isExplicitIncomeLabel &&
+        (
+          feeTypeUpper === 'EXPENSE' ||
+          feeTypeUpper === '지출' ||
+          feeTypeUpper === '정산' ||
+          lbl.includes('지출') ||
+          lbl.includes('정산') ||
+          lbl.includes('글로벌링크') ||
+          mm.includes('지출') ||
+          mm.includes('정산') ||
+          (Number(item.amount) < 0)
+        );
       const isReceivable = feeTypeUpper === 'RECEIVABLE';
       const absAmount = Math.abs(Number(item.amount) || 0);
 

@@ -134,7 +134,15 @@ export function buildEmployeeSettlementSummary({
 
     // Match in-range expenses for this specific user
     const userExpenses = (expenseTransactions || []).filter(
-      (tx) => (!tx.type || tx.type === 'expense') && isExpenseMatchedToUser(tx, user)
+      (tx) =>
+        (!tx.type || tx.type === 'expense') &&
+        !(tx as any).isDeleted &&
+        (tx as any).status !== 'CANCELLED' &&
+        (tx as any).status !== 'cancelled' &&
+        (tx as any).status !== '취소' &&
+        (tx as any).status !== 'CANCEL' &&
+        (tx as any).isActive !== false &&
+        isExpenseMatchedToUser(tx, user)
     );
 
     const personalExpenseAmount = userExpenses.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
@@ -197,6 +205,16 @@ export function buildFinanceExportSummary(
   let receivableCount = 0;
 
   for (const item of items) {
+    if (
+      (item as any).isDeleted ||
+      (item as any).status === 'CANCELLED' ||
+      (item as any).status === 'cancelled' ||
+      (item as any).status === '취소' ||
+      (item as any).status === 'CANCEL' ||
+      (item as any).isActive === false
+    ) {
+      continue;
+    }
     const amt = Number(item.amount) || 0;
     const isRefund =
       (item.type as any) === 'refund' ||

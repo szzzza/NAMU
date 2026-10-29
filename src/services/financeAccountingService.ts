@@ -26,6 +26,16 @@ export function calculateCanonicalFinanceSummary(
 
   for (const tx of transactions) {
     if (tx.isDeleted) continue;
+    const status = (tx.status as string) || '';
+    if (
+      status === 'CANCELLED' ||
+      status === 'cancelled' ||
+      status === '취소' ||
+      status === 'CANCEL' ||
+      (tx as any).isActive === false
+    ) {
+      continue;
+    }
     const date = (tx.date || '').trim();
     if (!date) continue;
 
@@ -36,7 +46,7 @@ export function calculateCanonicalFinanceSummary(
       if (endDate && date > endDate) continue;
     }
 
-    const amt = Number(tx.amount || 0);
+    const amt = Math.abs(Number(tx.amount || 0));
     const isRefund =
       (tx as any).type === 'refund' ||
       (tx as any).incomeType === '환불/매출조정' ||

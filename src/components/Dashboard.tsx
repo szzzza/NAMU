@@ -44,7 +44,11 @@ import {
   EyeOff,
   Download,
   FileText,
-  PhoneCall
+  PhoneCall,
+  ExternalLink,
+  Receipt,
+  Wallet,
+  DollarSign
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { db, handleFirestoreError, OperationType } from '../firebase';
@@ -212,10 +216,14 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
 
   // New states for month filter and collapsible sections
   const [selectedMonth, setSelectedMonth] = useState<string>(new Date().toISOString().slice(0, 7)); // YYYY-MM
+  const [dbTransactions, setDbTransactions] = useState<any[]>([]);
   const [monthlyExpense, setMonthlyExpense] = useState(0);
   const [lastMonthExpense, setLastMonthExpense] = useState(0);
   const [myMonthlyExpense, setMyMonthlyExpense] = useState(0);
+  const [isSettlementDetailModalOpen, setIsSettlementDetailModalOpen] = useState(false);
+  const [settlementModalTab, setSettlementModalTab] = useState<'myExpenses' | 'allExpenses' | 'allIncome'>('myExpenses');
 
+  // Firestore query listener for financial_transactions
   useEffect(() => {
     const [yearStr, monthStr] = selectedMonth.split('-');
     const year = parseInt(yearStr, 10);
@@ -242,33 +250,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
       queryKey,
       qTx,
       (allTransactions) => {
-        const curSummary = calculateCanonicalFinanceSummary(allTransactions, { monthStr: selectedMonth });
-        const lastSummary = calculateCanonicalFinanceSummary(allTransactions, { monthStr: lastMonthStr });
-
-        setMonthlyExpense(curSummary.totalExpense);
-        setLastMonthExpense(lastSummary.totalExpense);
-        setStats(prev => ({
-          ...prev,
-          revenue: curSummary.totalIncome,
-          lastMonthRevenue: lastSummary.totalIncome
-        }));
-
-        // 계좌 / 카드정보(bankAccount)에 직원의 이름이 일치 또는 포함되어 있는 지출 집계
-        let myCurExp = 0;
-        const userName = (profile?.displayName || (profile as any)?.name || '').trim();
-        const normalizedUser = userName.replace(/\s+/g, '').toLowerCase();
-
-        allTransactions.forEach((data: any) => {
-          if (!data.isDeleted && data.type === 'expense' && data.date && data.date.startsWith(selectedMonth)) {
-            const amt = Number(data.amount || 0);
-            const bankAcc = (data.bankAccount || '').trim();
-            const normalizedBank = bankAcc.replace(/\s+/g, '').toLowerCase();
-            if (normalizedUser && normalizedBank && (normalizedBank.includes(normalizedUser) || normalizedUser.includes(normalizedBank))) {
-              myCurExp += amt;
-            }
-          }
-        });
-        setMyMonthlyExpense(myCurExp);
+        setDbTransactions(allTransactions || []);
       },
       (err) => {
         console.warn('[Dashboard] financial_transactions subscription error:', err);
@@ -277,7 +259,306 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     );
 
     return () => unsub();
-  }, [selectedMonth, profile?.displayName, (profile as any)?.name]);
+  }, [selectedMonth]);
+
+  // Combine dbTransactions with Tasks & JobSeekers itemizedFees
+  const combinedFinanceTransactions = useMemo(() => {
+    const result: any[] = [];
+    const existingSourceFeeIds = new Set<string>();
+    const existingFeeSignatures = new Set<string>();
+
+    // 1. Process dbTransactions
+    dbTransactions.forEach(tx => {
+      const status = (tx.status as string) || '';
+      if (
+        tx.isDeleted ||
+        status === 'CANCELLED' ||
+        status === 'cancelled' ||
+        status === '취소' ||
+        status === 'CANCEL' ||
+        tx.isActive === false
+      ) {
+        return;
+      }
+
+      const dateStr = tx.date ? String(tx.date).trim().replace(/\./g, '-') : '';
+      const normTx = { ...tx, date: dateStr };
+      result.push(normTx);
+
+      if (tx.sourceFeeId) {
+        existingSourceFeeIds.add(tx.sourceFeeId);
+      }
+      const custName = tx.customerName || tx.customerNameKor || '';
+      if (custName && dateStr && tx.amount) {
+        const sig = `${custName.trim()}_${dateStr}_${tx.amount}_${(tx.category || '').trim()}`;
+        existingFeeSignatures.add(sig);
+      }
+    });
+
+    const normalizeDateStr = (dStr?: string): string => {
+      if (!dStr) return '';
+      return String(dStr).trim().replace(/\./g, '-');
+    };
+
+    // 2. Tasks itemized fees
+    if (Array.isArray(allTasks)) {
+      allTasks.forEach(t => {
+        if (t.isDeleted) return;
+        if (Array.isArray(t.itemizedFees)) {
+          t.itemizedFees.forEach((it: any, idx: number) => {
+            const feeId = it.id || `task_${t.id}_item_${idx}`;
+            if (existingSourceFeeIds.has(feeId)) return;
+
+            const dateStr = normalizeDateStr(it.date || it.depositDate || it.dueDate || t.contractDate || t.receptionDate);
+            if (!dateStr) return;
+
+            const labelStr = String(it.label || '').trim();
+            const labelUpper = labelStr.toUpperCase();
+            const typeUpper = String(it.feeType || '').toUpperCase();
+
+            const isExp =
+              it.isExpense === true ||
+              typeUpper === 'EXPENSE' ||
+              labelUpper.includes('지출') ||
+              labelUpper.includes('정산') ||
+              labelUpper.includes('글로벌링크');
+
+            const isRef =
+              it.isRefund === true ||
+              labelUpper.includes('환불') ||
+              labelUpper.includes('매출조정');
+
+            const isRec =
+              typeUpper === 'RECEIVABLE' ||
+              it.isReceivable === true ||
+              labelUpper.includes('미수금');
+
+            if (isRec) return;
+
+            const custName = (t.customerNameKor && t.customerNameKor.trim()) ? t.customerNameKor.trim() : (t.customerName || '');
+            const amt = Number(it.amount) || 0;
+            const category = isRef ? '환불/매출조정' : (isExp ? (it.label || '정산 지출') : (it.label || '수임료'));
+            const sig = `${custName}_${dateStr}_${amt}_${category}`;
+
+            if (existingFeeSignatures.has(sig)) return;
+
+            existingSourceFeeIds.add(feeId);
+            if (it.id) existingSourceFeeIds.add(it.id);
+            existingFeeSignatures.add(sig);
+
+            result.push({
+              id: `virtual_task_${t.id}_${feeId}`,
+              type: (isExp || isRef) ? 'expense' : 'income',
+              category,
+              amount: amt,
+              date: dateStr,
+              paymentMethod: 'bank_transfer',
+              memo: `[${t.serialNumber || '업무'}] ${it.label || ''} ${it.memo || ''}`.trim(),
+              status: 'completed',
+              taskId: t.id,
+              jobSeekerId: t.jobSeekerId || null,
+              taskSerialNumber: t.serialNumber || '',
+              taskContent: t.taskContent || '',
+              customerId: t.customerId || '',
+              customerName: custName,
+              customerNameKor: t.customerNameKor || '',
+              bankAccount: (it.bankAccount || it.payer || '').trim(),
+              assignedStaffName: t.assignedStaffName || '',
+              sourceFeeId: feeId
+            });
+          });
+        }
+      });
+    }
+
+    // 3. JobSeekers itemized fees
+    if (Array.isArray(jobSeekers)) {
+      jobSeekers.forEach(s => {
+        if (s.isDeleted) return;
+        if (Array.isArray(s.itemizedFees)) {
+          s.itemizedFees.forEach((it: any, idx: number) => {
+            const feeId = it.id || `seeker_${s.id}_item_${idx}`;
+            if (existingSourceFeeIds.has(feeId)) return;
+
+            const dateStr = normalizeDateStr(it.date || it.depositDate || it.dueDate || s.registrationDate);
+            if (!dateStr) return;
+
+            const labelStr = String(it.label || '').trim();
+            const labelUpper = labelStr.toUpperCase();
+            const typeUpper = String(it.feeType || '').toUpperCase();
+
+            const isExp =
+              it.isExpense === true ||
+              typeUpper === 'EXPENSE' ||
+              labelUpper.includes('지출') ||
+              labelUpper.includes('정산') ||
+              labelUpper.includes('글로벌링크');
+
+            const isRef =
+              it.isRefund === true ||
+              labelUpper.includes('환불') ||
+              labelUpper.includes('매출조정');
+
+            const isRec =
+              typeUpper === 'RECEIVABLE' ||
+              it.isReceivable === true ||
+              labelUpper.includes('미수금');
+
+            if (isRec) return;
+
+            const seekerName = (s.nameKor && s.nameKor.trim()) ? s.nameKor.trim() : (s.name || s.customerName || '');
+            const amt = Number(it.amount) || 0;
+            const category = isRef ? '환불/매출조정' : (isExp ? (it.label || '정산 지출') : (it.label || '수임료'));
+            const sig = `${seekerName}_${dateStr}_${amt}_${category}`;
+
+            if (existingFeeSignatures.has(sig)) return;
+
+            existingSourceFeeIds.add(feeId);
+            if (it.id) existingSourceFeeIds.add(it.id);
+            existingFeeSignatures.add(sig);
+
+            result.push({
+              id: `virtual_seeker_${s.id}_${feeId}`,
+              type: (isExp || isRef) ? 'expense' : 'income',
+              category,
+              amount: amt,
+              date: dateStr,
+              paymentMethod: 'bank_transfer',
+              memo: `[구직자 ${s.serialNumber || ''}] ${it.label || ''} ${it.memo || ''}`.trim(),
+              status: 'completed',
+              jobSeekerId: s.id,
+              taskId: s.taskId || null,
+              customerId: s.customerId || '',
+              customerName: seekerName,
+              customerNameKor: s.nameKor || '',
+              bankAccount: (it.bankAccount || it.payer || '').trim(),
+              assignedStaffName: s.assignedStaffName || s.assignedStaff || '',
+              sourceFeeId: feeId
+            });
+          });
+        }
+      });
+    }
+
+    return result;
+  }, [dbTransactions, allTasks, jobSeekers]);
+
+  // Recalculate monthly financial stats whenever combinedFinanceTransactions or selectedMonth changes
+  useEffect(() => {
+    const [yearStr, monthStr] = selectedMonth.split('-');
+    const year = parseInt(yearStr, 10);
+    const month = parseInt(monthStr, 10);
+    let lastMonthVal = month - 1;
+    let lastYearVal = year;
+    if (lastMonthVal === 0) {
+      lastMonthVal = 12;
+      lastYearVal -= 1;
+    }
+    const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+
+    const curSummary = calculateCanonicalFinanceSummary(combinedFinanceTransactions, { monthStr: selectedMonth });
+    const lastSummary = calculateCanonicalFinanceSummary(combinedFinanceTransactions, { monthStr: lastMonthStr });
+
+    setMonthlyExpense(curSummary.totalExpense);
+    setLastMonthExpense(lastSummary.totalExpense);
+    setStats(prev => ({
+      ...prev,
+      revenue: curSummary.totalIncome,
+      lastMonthRevenue: lastSummary.totalIncome
+    }));
+
+    // Account / Card info (bankAccount) matching employee
+    let myCurExp = 0;
+    const userName = (profile?.displayName || (profile as any)?.name || '').trim();
+    const normalizedUser = userName.replace(/\s+/g, '').toLowerCase();
+
+    combinedFinanceTransactions.forEach((data: any) => {
+      const isExp = data.type === 'expense' || data.type === 'refund' || data.incomeType === '환불/매출조정' || data.category?.includes('환불');
+      if (
+        !data.isDeleted &&
+        data.status !== 'CANCELLED' &&
+        data.status !== 'cancelled' &&
+        data.status !== '취소' &&
+        data.status !== 'CANCEL' &&
+        data.isActive !== false &&
+        isExp &&
+        data.date &&
+        data.date.startsWith(selectedMonth)
+      ) {
+        const amt = Number(data.amount || 0);
+        const bankAcc = (data.bankAccount || '').trim();
+        const normalizedBank = bankAcc.replace(/\s+/g, '').toLowerCase();
+        if (normalizedUser && normalizedBank && (normalizedBank.includes(normalizedUser) || normalizedUser.includes(normalizedBank))) {
+          myCurExp += amt;
+        }
+      }
+    });
+    setMyMonthlyExpense(myCurExp);
+  }, [combinedFinanceTransactions, selectedMonth, profile?.displayName, (profile as any)?.name]);
+
+  // Derived detail lists for settlement modal
+  const curUserName = (profile?.displayName || (profile as any)?.name || '').trim();
+  const curNormalizedUser = curUserName.replace(/\s+/g, '').toLowerCase();
+
+  // 1. My Expense Settlement Items (본인 귀속 지출정산 내역)
+  const myExpenseItems = useMemo(() => {
+    return combinedFinanceTransactions.filter((data: any) => {
+      const isExp = data.type === 'expense' || data.type === 'refund' || data.incomeType === '환불/매출조정' || data.category?.includes('환불');
+      if (
+        !data.isDeleted &&
+        data.status !== 'CANCELLED' &&
+        data.status !== 'cancelled' &&
+        data.status !== '취소' &&
+        data.status !== 'CANCEL' &&
+        data.isActive !== false &&
+        isExp &&
+        data.date &&
+        data.date.startsWith(selectedMonth)
+      ) {
+        const bankAcc = (data.bankAccount || '').trim();
+        const normalizedBank = bankAcc.replace(/\s+/g, '').toLowerCase();
+        return !!(curNormalizedUser && normalizedBank && (normalizedBank.includes(curNormalizedUser) || curNormalizedUser.includes(normalizedBank)));
+      }
+      return false;
+    });
+  }, [combinedFinanceTransactions, selectedMonth, curNormalizedUser]);
+
+  // 2. All Monthly Expenses (당월 전체 지출 내역)
+  const curMonthExpenseItems = useMemo(() => {
+    return combinedFinanceTransactions.filter((data: any) => {
+      const isExp = data.type === 'expense' || data.type === 'refund' || data.incomeType === '환불/매출조정' || data.category?.includes('환불');
+      return (
+        !data.isDeleted &&
+        data.status !== 'CANCELLED' &&
+        data.status !== 'cancelled' &&
+        data.status !== '취소' &&
+        data.status !== 'CANCEL' &&
+        data.isActive !== false &&
+        isExp &&
+        data.date &&
+        data.date.startsWith(selectedMonth)
+      );
+    });
+  }, [combinedFinanceTransactions, selectedMonth]);
+
+  // 3. All Monthly Income (당월 전체 수입 내역)
+  const curMonthIncomeItems = useMemo(() => {
+    return combinedFinanceTransactions.filter((data: any) => {
+      const isRef = data.type === 'refund' || data.incomeType === '환불/매출조정' || data.category?.includes('환불');
+      return (
+        !data.isDeleted &&
+        data.status !== 'CANCELLED' &&
+        data.status !== 'cancelled' &&
+        data.status !== '취소' &&
+        data.status !== 'CANCEL' &&
+        data.isActive !== false &&
+        data.type === 'income' &&
+        !isRef &&
+        data.date &&
+        data.date.startsWith(selectedMonth)
+      );
+    });
+  }, [combinedFinanceTransactions, selectedMonth]);
 
   const [contactReminders, setContactReminders] = useState<any[]>([]);
   const [isContactReminderExpanded, setIsContactReminderExpanded] = useState(true);
@@ -1561,38 +1842,48 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
               <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
                 <div className="flex items-start justify-between gap-2 mb-3.5">
                   <div className="relative group/icon shrink-0">
-                    <div className={cn("p-2.5 sm:p-3 rounded-xl", card.bg)}>
+                    <button
+                      type="button"
+                      onClick={() => setIsSettlementDetailModalOpen(true)}
+                      className={cn(
+                        "p-2.5 sm:p-3 rounded-xl transition-all cursor-pointer hover:scale-105 active:scale-95 shadow-xs focus:outline-none focus:ring-2 focus:ring-purple-400 group-hover/icon:ring-2 group-hover/icon:ring-purple-300",
+                        card.bg
+                      )}
+                      title="순수익 및 지출정산액 상세내역 보기 (클릭)"
+                    >
                       <card.icon className={card.color} size={22} />
-                    </div>
+                    </button>
 
-                    {/* 배분율 계산 금액 및 지출정산 툴팁 (배분율 설정 시 호버 표시) */}
-                    {hasDistribution && (
-                      <div className="absolute top-full left-0 mt-2 hidden group-hover/icon:flex flex-col items-start z-50 pointer-events-none whitespace-nowrap animate-in fade-in zoom-in-95 duration-150">
-                        <div className="w-2.5 h-2.5 bg-neutral-900/95 dark:bg-neutral-800/95 rotate-45 ml-3.5 -mb-1.5 border-l border-t border-neutral-700/80 dark:border-neutral-600/80 z-10"></div>
-                        <div className="bg-neutral-900/95 dark:bg-neutral-800/95 text-white p-3 rounded-xl shadow-xl border border-neutral-700/80 dark:border-neutral-600/80 text-xs font-medium space-y-2 min-w-[250px]">
-                          <div className="flex items-center justify-between gap-2 text-purple-300 dark:text-purple-300 font-bold border-b border-neutral-700/80 dark:border-neutral-600/80 pb-1.5">
-                            <div className="flex items-center gap-1.5">
-                              <TrendingUp size={13} className="text-purple-400" />
-                              <span>당월 순이익 배분 ({distRate}%)</span>
-                            </div>
-                          </div>
-                          <div className="space-y-1.5 pt-0.5 text-xs">
-                            <div className="flex items-center justify-between gap-3 text-neutral-300">
-                              <span className="text-neutral-400">순이익:</span>
-                              <span className="font-bold text-emerald-400">{formatSettlementMoneyWithFloor(distAmount)}</span>
-                            </div>
-                            <div className="flex items-center justify-between gap-3 text-neutral-300">
-                              <span className="text-neutral-400">지출정산액:</span>
-                              <span className="font-bold text-sky-400">{formatSettlementMoneyWithFloor(myMonthlyExpense)}</span>
-                            </div>
-                            <div className="flex items-center justify-between gap-3 text-neutral-100 border-t border-neutral-700/60 pt-1.5 mt-1">
-                              <span className="font-bold text-white">총 정산액:</span>
-                              <span className="font-bold text-amber-300">{formatSettlementMoneyWithFloor(totalSettlement)}</span>
-                            </div>
+                    {/* 배분율 계산 금액 및 지출정산 툴팁 (호버 표시 & 클릭 안내) */}
+                    <div className="absolute top-full left-0 mt-2 hidden group-hover/icon:flex flex-col items-start z-50 pointer-events-none whitespace-nowrap animate-in fade-in zoom-in-95 duration-150">
+                      <div className="w-2.5 h-2.5 bg-neutral-900/95 dark:bg-neutral-800/95 rotate-45 ml-3.5 -mb-1.5 border-l border-t border-neutral-700/80 dark:border-neutral-600/80 z-10"></div>
+                      <div className="bg-neutral-900/95 dark:bg-neutral-800/95 text-white p-3 rounded-xl shadow-xl border border-neutral-700/80 dark:border-neutral-600/80 text-xs font-medium space-y-2 min-w-[260px]">
+                        <div className="flex items-center justify-between gap-2 text-purple-300 dark:text-purple-300 font-bold border-b border-neutral-700/80 dark:border-neutral-600/80 pb-1.5">
+                          <div className="flex items-center gap-1.5">
+                            <TrendingUp size={13} className="text-purple-400" />
+                            <span>당월 순이익 배분 ({distRate || 0}%)</span>
                           </div>
                         </div>
+                        <div className="space-y-1.5 pt-0.5 text-xs">
+                          <div className="flex items-center justify-between gap-3 text-neutral-300">
+                            <span className="text-neutral-400">순이익:</span>
+                            <span className="font-bold text-emerald-400">{formatSettlementMoneyWithFloor(distAmount)}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-3 text-neutral-300">
+                            <span className="text-neutral-400">지출정산액:</span>
+                            <span className="font-bold text-sky-400">{formatSettlementMoneyWithFloor(myMonthlyExpense)}</span>
+                          </div>
+                          <div className="flex items-center justify-between gap-3 text-neutral-100 border-t border-neutral-700/60 pt-1.5 mt-1">
+                            <span className="font-bold text-white">총 정산액:</span>
+                            <span className="font-bold text-amber-300">{formatSettlementMoneyWithFloor(totalSettlement)}</span>
+                          </div>
+                        </div>
+                        <div className="pt-1.5 border-t border-neutral-700/60 text-[10px] text-purple-300 text-center font-normal flex items-center justify-center gap-1">
+                          <span>아이콘 클릭 시 상세 내역 확인</span>
+                          <ExternalLink size={10} />
+                        </div>
                       </div>
-                    )}
+                    </div>
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
                     {renderTrendBadge(stats.revenue, stats.lastMonthRevenue)}
@@ -2930,6 +3221,345 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
           />
         </React.Suspense>
       )}
+
+      {/* 순이익 및 지출정산 내역 상세 모달 */}
+      <AnimatePresence>
+        {isSettlementDetailModalOpen && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-black/60 backdrop-blur-xs">
+            <motion.div
+              initial={{ opacity: 0, scale: 0.95, y: 15 }}
+              animate={{ opacity: 1, scale: 1, y: 0 }}
+              exit={{ opacity: 0, scale: 0.95, y: 15 }}
+              className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-2xl w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden"
+            >
+              {/* Header */}
+              <div className="p-5 sm:p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between bg-neutral-50/60 dark:bg-neutral-800/40">
+                <div className="flex items-center gap-3">
+                  <div className="p-2.5 bg-purple-100 dark:bg-purple-900/40 text-purple-600 dark:text-purple-400 rounded-2xl shadow-xs">
+                    <TrendingUp size={22} />
+                  </div>
+                  <div>
+                    <div className="flex items-center gap-2">
+                      <h3 className="text-lg font-bold text-neutral-900 dark:text-white">
+                        순이익 및 지출정산 상세내역
+                      </h3>
+                      <span className="px-2.5 py-0.5 rounded-full text-xs font-bold bg-purple-100 text-purple-700 dark:bg-purple-900/50 dark:text-purple-300 font-mono">
+                        {selectedMonth}
+                      </span>
+                    </div>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
+                      정산 대상자: <span className="font-semibold text-neutral-800 dark:text-neutral-200">{curUserName || '본인'}</span>
+                      {profile?.distributionRate ? ` (순이익 배분율: ${profile.distributionRate}%)` : ''}
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsSettlementDetailModalOpen(false)}
+                  className="p-2 rounded-xl text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              {/* Body */}
+              <div className="p-5 sm:p-6 overflow-y-auto space-y-5 flex-1">
+                {/* 4 Summary Stat Cards */}
+                <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+                  {/* Card 1: 당월 총 매출 */}
+                  <div className="p-3.5 rounded-2xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50">
+                    <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 block">당월 총 매출 (수입)</span>
+                    <span className="text-base sm:text-lg font-extrabold text-blue-700 dark:text-blue-300 font-mono mt-0.5 block">
+                      {formatCurrency(stats.revenue)}
+                    </span>
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 block">
+                      총 {curMonthIncomeItems.length}건 수입 거래
+                    </span>
+                  </div>
+
+                  {/* Card 2: 당월 총 지출 */}
+                  <div className="p-3.5 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-100 dark:border-rose-900/50">
+                    <span className="text-xs font-semibold text-rose-600 dark:text-rose-400 block">당월 총 지출 (전체)</span>
+                    <span className="text-base sm:text-lg font-extrabold text-rose-700 dark:text-rose-300 font-mono mt-0.5 block">
+                      {formatCurrency(monthlyExpense)}
+                    </span>
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 block">
+                      총 {curMonthExpenseItems.length}건 지출 항목
+                    </span>
+                  </div>
+
+                  {/* Card 3: 당월 순이익 */}
+                  <div className="p-3.5 rounded-2xl bg-emerald-50/70 dark:bg-emerald-950/30 border border-emerald-100 dark:border-emerald-900/50">
+                    <span className="text-xs font-semibold text-emerald-600 dark:text-emerald-400 block">당월 순이익 (매출 - 지출)</span>
+                    <span className={cn(
+                      "text-base sm:text-lg font-extrabold font-mono mt-0.5 block",
+                      (stats.revenue - monthlyExpense) >= 0 ? "text-emerald-700 dark:text-emerald-300" : "text-rose-700 dark:text-rose-300"
+                    )}>
+                      {formatCurrency(stats.revenue - monthlyExpense)}
+                    </span>
+                    <span className="text-[11px] text-neutral-500 dark:text-neutral-400 mt-1 block">
+                      순이익률: {stats.revenue > 0 ? (((stats.revenue - monthlyExpense) / stats.revenue) * 100).toFixed(1) : 0}%
+                    </span>
+                  </div>
+
+                  {/* Card 4: 최종 총 정산액 */}
+                  <div className="p-3.5 rounded-2xl bg-amber-50/70 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900/50">
+                    <div className="flex items-center justify-between">
+                      <span className="text-xs font-bold text-amber-700 dark:text-amber-300">최종 총 정산액</span>
+                      <span className="text-[10px] px-1.5 py-0.5 rounded-md bg-amber-200/60 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 font-bold">
+                        지급 예정
+                      </span>
+                    </div>
+                    <span className="text-base sm:text-lg font-extrabold text-amber-800 dark:text-amber-300 font-mono mt-0.5 block">
+                      {formatSettlementMoneyWithFloor(
+                        (profile?.distributionRate ? (stats.revenue - monthlyExpense) * (profile.distributionRate / 100) : 0) + myMonthlyExpense
+                      )}
+                    </span>
+                    <div className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1 leading-tight">
+                      배분: {formatSettlementMoneyWithFloor(profile?.distributionRate ? (stats.revenue - monthlyExpense) * (profile.distributionRate / 100) : 0)}
+                      <br />+ 지출정산: {formatSettlementMoneyWithFloor(myMonthlyExpense)}
+                    </div>
+                  </div>
+                </div>
+
+                {/* Tab Controls */}
+                <div className="flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 dark:border-neutral-800 pb-3">
+                  <div className="inline-flex items-center p-1 bg-neutral-100 dark:bg-neutral-800 rounded-2xl gap-1 text-xs">
+                    {/* Tab 1: 지출정산액 내역 (본인 귀속) */}
+                    <button
+                      type="button"
+                      onClick={() => setSettlementModalTab('myExpenses')}
+                      className={cn(
+                        "px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5",
+                        settlementModalTab === 'myExpenses'
+                          ? "bg-sky-600 text-white shadow-xs"
+                          : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
+                      )}
+                    >
+                      <Receipt size={14} />
+                      <span>지출정산액 내역 (본인 귀속)</span>
+                      <span className={cn(
+                        "text-[10px] px-1.5 py-0.2 rounded-full",
+                        settlementModalTab === 'myExpenses' ? "bg-white/20 text-white" : "bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300"
+                      )}>
+                        {myExpenseItems.length}건
+                      </span>
+                    </button>
+
+                    {/* Tab 2: 당월 전체 지출 내역 */}
+                    <button
+                      type="button"
+                      onClick={() => setSettlementModalTab('allExpenses')}
+                      className={cn(
+                        "px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5",
+                        settlementModalTab === 'allExpenses'
+                          ? "bg-rose-600 text-white shadow-xs"
+                          : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
+                      )}
+                    >
+                      <span>당월 전체 지출</span>
+                      <span className={cn(
+                        "text-[10px] px-1.5 py-0.2 rounded-full",
+                        settlementModalTab === 'allExpenses' ? "bg-white/20 text-white" : "bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300"
+                      )}>
+                        {curMonthExpenseItems.length}건
+                      </span>
+                    </button>
+
+                    {/* Tab 3: 당월 전체 수입 내역 */}
+                    <button
+                      type="button"
+                      onClick={() => setSettlementModalTab('allIncome')}
+                      className={cn(
+                        "px-3 py-1.5 rounded-xl font-bold transition-all cursor-pointer flex items-center gap-1.5",
+                        settlementModalTab === 'allIncome'
+                          ? "bg-blue-600 text-white shadow-xs"
+                          : "text-neutral-600 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
+                      )}
+                    >
+                      <span>당월 전체 수입</span>
+                      <span className={cn(
+                        "text-[10px] px-1.5 py-0.2 rounded-full",
+                        settlementModalTab === 'allIncome' ? "bg-white/20 text-white" : "bg-neutral-200 dark:bg-neutral-700 text-neutral-700 dark:text-neutral-300"
+                      )}>
+                        {curMonthIncomeItems.length}건
+                      </span>
+                    </button>
+                  </div>
+
+                  <div className="text-xs font-semibold text-neutral-500 dark:text-neutral-400">
+                    {settlementModalTab === 'myExpenses' && (
+                      <span>본인 정산 합계: <strong className="text-sky-600 dark:text-sky-400 font-mono text-sm">{formatCurrency(myMonthlyExpense)}</strong></span>
+                    )}
+                    {settlementModalTab === 'allExpenses' && (
+                      <span>전체 지출 합계: <strong className="text-rose-600 dark:text-rose-400 font-mono text-sm">{formatCurrency(monthlyExpense)}</strong></span>
+                    )}
+                    {settlementModalTab === 'allIncome' && (
+                      <span>전체 수입 합계: <strong className="text-blue-600 dark:text-blue-400 font-mono text-sm">{formatCurrency(stats.revenue)}</strong></span>
+                    )}
+                  </div>
+                </div>
+
+                {/* Table Breakdown */}
+                <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden shadow-xs">
+                  <div className="overflow-x-auto max-h-[360px]">
+                    <table className="w-full text-left border-collapse text-xs">
+                      <thead className="sticky top-0 bg-neutral-50 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 border-b border-neutral-200 dark:border-neutral-700">
+                        <tr>
+                          <th className="py-2.5 px-3 font-semibold">일자</th>
+                          <th className="py-2.5 px-3 font-semibold">구분 / 항목</th>
+                          <th className="py-2.5 px-3 font-semibold">고객명 / 업무</th>
+                          <th className="py-2.5 px-3 font-semibold text-right">금액</th>
+                          <th className="py-2.5 px-3 font-semibold">계좌 / 담당</th>
+                          <th className="py-2.5 px-3 font-semibold">메모 / 비고</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                        {settlementModalTab === 'myExpenses' && myExpenseItems.map((item: any, idx: number) => (
+                          <tr key={`my-exp-${item.id || idx}`} className="hover:bg-sky-50/50 dark:hover:bg-sky-950/20 transition-colors">
+                            <td className="py-2.5 px-3 font-mono font-medium text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
+                              {item.date || '-'}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className="px-2 py-0.5 rounded-md font-bold text-[11px] bg-sky-100 text-sky-800 dark:bg-sky-900/40 dark:text-sky-300">
+                                {item.category || '정산 지출'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-medium text-neutral-900 dark:text-white">
+                              <div>{item.customerName || '-'}</div>
+                              {item.taskContent && (
+                                <div className="text-[11px] text-neutral-400 truncate max-w-[180px]">{item.taskContent}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                              -{formatCurrency(item.amount)}
+                            </td>
+                            <td className="py-2.5 px-3 text-neutral-600 dark:text-neutral-400 whitespace-nowrap">
+                              <span className="px-1.5 py-0.5 bg-neutral-100 dark:bg-neutral-800 rounded text-[11px] font-medium">
+                                {item.bankAccount || '-'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 text-neutral-500 dark:text-neutral-400 max-w-[200px] truncate">
+                              {item.memo || '-'}
+                            </td>
+                          </tr>
+                        ))}
+
+                        {settlementModalTab === 'myExpenses' && myExpenseItems.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="py-12 text-center text-neutral-400">
+                              본인 명의 또는 본인 담당으로 등록된 당월 지출정산 내역이 없습니다.
+                            </td>
+                          </tr>
+                        )}
+
+                        {settlementModalTab === 'allExpenses' && curMonthExpenseItems.map((item: any, idx: number) => (
+                          <tr key={`all-exp-${item.id || idx}`} className="hover:bg-neutral-50 dark:hover:bg-neutral-800/50 transition-colors">
+                            <td className="py-2.5 px-3 font-mono font-medium text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
+                              {item.date || '-'}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className="px-2 py-0.5 rounded-md font-bold text-[11px] bg-rose-50 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300">
+                                {item.category || '지출'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-medium text-neutral-900 dark:text-white">
+                              <div>{item.customerName || '-'}</div>
+                              {item.taskContent && (
+                                <div className="text-[11px] text-neutral-400 truncate max-w-[180px]">{item.taskContent}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-rose-600 dark:text-rose-400 whitespace-nowrap">
+                              -{formatCurrency(item.amount)}
+                            </td>
+                            <td className="py-2.5 px-3 text-neutral-600 dark:text-neutral-400 whitespace-nowrap">
+                              {item.bankAccount || '-'}
+                            </td>
+                            <td className="py-2.5 px-3 text-neutral-500 dark:text-neutral-400 max-w-[200px] truncate">
+                              {item.memo || '-'}
+                            </td>
+                          </tr>
+                        ))}
+
+                        {settlementModalTab === 'allExpenses' && curMonthExpenseItems.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="py-12 text-center text-neutral-400">
+                              당월 전체 지출 내역이 없습니다.
+                            </td>
+                          </tr>
+                        )}
+
+                        {settlementModalTab === 'allIncome' && curMonthIncomeItems.map((item: any, idx: number) => (
+                          <tr key={`all-inc-${item.id || idx}`} className="hover:bg-neutral-50 dark:hover:bg-neutral-800/50 transition-colors">
+                            <td className="py-2.5 px-3 font-mono font-medium text-neutral-700 dark:text-neutral-300 whitespace-nowrap">
+                              {item.date || '-'}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span className="px-2 py-0.5 rounded-md font-bold text-[11px] bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300">
+                                {item.category || '수임료'}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-3 font-medium text-neutral-900 dark:text-white">
+                              <div>{item.customerName || '-'}</div>
+                              {item.taskContent && (
+                                <div className="text-[11px] text-neutral-400 truncate max-w-[180px]">{item.taskContent}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-right font-mono font-bold text-blue-600 dark:text-blue-400 whitespace-nowrap">
+                              +{formatCurrency(item.amount)}
+                            </td>
+                            <td className="py-2.5 px-3 text-neutral-600 dark:text-neutral-400 whitespace-nowrap">
+                              {item.bankAccount || (item.paymentMethod === 'bank_transfer' ? '계좌이체' : item.paymentMethod === 'card' ? '카드' : item.paymentMethod || '-')}
+                            </td>
+                            <td className="py-2.5 px-3 text-neutral-500 dark:text-neutral-400 max-w-[200px] truncate">
+                              {item.memo || '-'}
+                            </td>
+                          </tr>
+                        ))}
+
+                        {settlementModalTab === 'allIncome' && curMonthIncomeItems.length === 0 && (
+                          <tr>
+                            <td colSpan={6} className="py-12 text-center text-neutral-400">
+                              당월 전체 수입 내역이 없습니다.
+                            </td>
+                          </tr>
+                        )}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              </div>
+
+              {/* Footer */}
+              <div className="p-4 sm:p-5 border-t border-neutral-100 dark:border-neutral-800 flex flex-col sm:flex-row items-center justify-between gap-3 bg-neutral-50/50 dark:bg-neutral-800/50 text-xs">
+                <div className="text-neutral-500 dark:text-neutral-400">
+                  💡 지출정산액은 본인 명의 계좌/카드 결제 건 및 본인 담당 업무에서 지출된 환급 대상 비용의 합계입니다.
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setIsSettlementDetailModalOpen(false);
+                      setActiveNav('finance');
+                    }}
+                    className="px-3.5 py-2 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 font-bold rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <span>재무관리 상세 바로가기</span>
+                    <ExternalLink size={13} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setIsSettlementDetailModalOpen(false)}
+                    className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white font-bold rounded-xl shadow-xs transition-colors cursor-pointer"
+                  >
+                    닫기
+                  </button>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
     </div>
   );
 }

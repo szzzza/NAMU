@@ -44,7 +44,8 @@ import {
   collection, 
   onSnapshot, 
   addDoc, 
-  updateDoc, 
+  updateDoc,
+  setDoc,
   doc, 
   deleteDoc, 
   query, 
@@ -422,8 +423,35 @@ export default function FinanceManagement({
             d.category?.includes('매출조정') ||
             d.memo?.includes('환불') ||
             d.memo?.includes('매출조정');
-          const finalType = isRefundTx ? 'expense' : (d.type || 'income');
-          const finalCategory = isRefundTx ? (d.category || '환불/매출조정') : normalizeIncomeCategory(d.category);
+
+          const catStr = String(d.category || '').trim();
+          const memoStr = String(d.memo || '').trim();
+          const isExplicitIncome =
+            d.incomeType === '수임료' ||
+            catStr.includes('수임료') ||
+            catStr.includes('계약금') ||
+            catStr.includes('착수금') ||
+            catStr.includes('잔금') ||
+            catStr.includes('미수금');
+
+          const isExpenseTx =
+            d.type === 'expense' ||
+            d.expenseType === '정산비용' ||
+            (!isExplicitIncome && (
+              catStr.includes('지출') ||
+              catStr.includes('정산') ||
+              catStr.includes('글로벌링크') ||
+              memoStr.includes('지출') ||
+              memoStr.includes('정산') ||
+              memoStr.includes('글로벌링크')
+            ));
+
+          const finalType = isRefundTx ? 'expense' : (isExpenseTx ? 'expense' : (d.type || 'income'));
+          const finalCategory = isRefundTx
+            ? (d.category || '환불/매출조정')
+            : isExpenseTx
+            ? (d.category || '정산 지출')
+            : normalizeIncomeCategory(d.category);
           return {
             id: doc.id,
             ...d,
@@ -592,7 +620,16 @@ export default function FinanceManagement({
       };
 
       if (editingTransaction) {
-        await updateDoc(doc(db, 'financial_transactions', editingTransaction.id), payload);
+        if (editingTransaction.id.startsWith('virtual_')) {
+          payload.sourceFeeId = (editingTransaction as any).sourceFeeId || editingTransaction.id;
+          payload.createdById = profile.uid;
+          payload.createdByName = profile.displayName || '관리자';
+          payload.createdAt = new Date().toISOString();
+          payload.isDeleted = false;
+          await setDoc(doc(db, 'financial_transactions', editingTransaction.id), payload, { merge: true });
+        } else {
+          await updateDoc(doc(db, 'financial_transactions', editingTransaction.id), payload);
+        }
       } else {
         payload.createdById = profile.uid;
         payload.createdByName = profile.displayName || '관리자';
@@ -612,10 +649,79 @@ export default function FinanceManagement({
   const handleDelete = async () => {
     if (!deleteTargetId) return;
     try {
-      await updateDoc(doc(db, 'financial_transactions', deleteTargetId), {
-        isDeleted: true,
-        updatedAt: new Date().toISOString()
-      });
+      if (deleteTargetId.startsWith('virtual_')) {
+        const targetTx = allCombinedTransactions.find(t => t.id === deleteTargetId);
+        const sourceFeeId = (targetTx as any)?.sourceFeeId;
+        const targetAmount = targetTx?.amount;
+        const targetLabel = targetTx?.category;
+        const targetCustomer = targetTx?.customerName;
+
+        // 1. Mark transaction as deleted in financial_transactions collection using setDoc
+        await setDoc(doc(db, 'financial_transactions', deleteTargetId), {
+          type: targetTx?.type || 'expense',
+          category: targetTx?.category || '지출',
+          amount: targetTx?.amount || 0,
+          date: targetTx?.date || formatLocalDate(new Date()),
+          sourceFeeId: sourceFeeId || deleteTargetId,
+          taskId: targetTx?.taskId || null,
+          jobSeekerId: (targetTx as any)?.jobSeekerId || null,
+          isDeleted: true,
+          status: 'CANCELLED',
+          updatedAt: new Date().toISOString(),
+          createdById: profile.uid,
+          createdByName: profile.displayName || '관리자',
+          createdAt: new Date().toISOString()
+        }, { merge: true });
+
+        // Helper to check if a fee item matches
+        const isMatchingFee = (f: any) => {
+          if (sourceFeeId && f.id === sourceFeeId) return true;
+          if (targetAmount && Number(f.amount) === targetAmount && (f.label === targetLabel || (targetLabel?.includes(f.label || '')))) return true;
+          return false;
+        };
+
+        // 2. Remove matching fee item from Tasks
+        const matchingTasks = tasks.filter(t => 
+          (targetTx?.taskId && t.id === targetTx.taskId) || 
+          (targetCustomer && (t.customerName === targetCustomer || t.customerNameKor === targetCustomer))
+        );
+        for (const taskObj of matchingTasks) {
+          if (Array.isArray(taskObj.itemizedFees)) {
+            const hasFee = taskObj.itemizedFees.some(isMatchingFee);
+            if (hasFee) {
+              const updatedFees = taskObj.itemizedFees.filter(f => !isMatchingFee(f));
+              await updateDoc(doc(db, 'tasks', taskObj.id), {
+                itemizedFees: updatedFees,
+                updatedAt: new Date().toISOString()
+              });
+            }
+          }
+        }
+
+        // 3. Remove matching fee item from JobSeekers
+        const matchingSeekers = jobSeekers.filter(s => 
+          ((targetTx as any)?.jobSeekerId && s.id === (targetTx as any).jobSeekerId) || 
+          (targetCustomer && (s.name === targetCustomer || s.nameKor === targetCustomer || s.customerName === targetCustomer))
+        );
+        for (const seekerObj of matchingSeekers) {
+          if (Array.isArray(seekerObj.itemizedFees)) {
+            const hasFee = seekerObj.itemizedFees.some(isMatchingFee);
+            if (hasFee) {
+              const updatedFees = seekerObj.itemizedFees.filter(f => !isMatchingFee(f));
+              await updateDoc(doc(db, 'jobSeekers', seekerObj.id), {
+                itemizedFees: updatedFees,
+                updatedAt: new Date().toISOString()
+              });
+            }
+          }
+        }
+      } else {
+        await updateDoc(doc(db, 'financial_transactions', deleteTargetId), {
+          isDeleted: true,
+          status: 'CANCELLED',
+          updatedAt: new Date().toISOString()
+        });
+      }
       setIsDeleteConfirmOpen(false);
       setDeleteTargetId(null);
     } catch (err) {
@@ -723,9 +829,187 @@ export default function FinanceManagement({
     }));
   };
 
-  // Filtered Transactions
+  // Combine Firestore transactions with un-synced itemized fees from Tasks and Job Seekers
+  const allCombinedTransactions = useMemo(() => {
+    const result: FinancialTransaction[] = [...transactions];
+    const existingSourceFeeIds = new Set<string>();
+    const existingFeeSignatures = new Set<string>(); // customerName + date + amount + category
+
+    transactions.forEach(tx => {
+      const sId = (tx as any).sourceFeeId;
+      if (sId) {
+        existingSourceFeeIds.add(sId);
+      }
+      if (tx.customerName && tx.date && tx.amount) {
+        const sig = `${tx.customerName.trim()}_${tx.date}_${tx.amount}_${(tx.category || '').trim()}`;
+        existingFeeSignatures.add(sig);
+      }
+    });
+
+    const normalizeDateStr = (dStr?: string): string => {
+      if (!dStr) return '';
+      return String(dStr).trim().replace(/\./g, '-');
+    };
+
+    // 1. Tasks itemized fees
+    tasks.forEach(t => {
+      if (Array.isArray(t.itemizedFees)) {
+        t.itemizedFees.forEach((it: any, idx: number) => {
+          const feeId = it.id || `task_${t.id}_item_${idx}`;
+          if (existingSourceFeeIds.has(feeId)) return;
+
+          const dateStr = normalizeDateStr(it.date || it.depositDate || it.dueDate || t.contractDate || t.receptionDate);
+          if (!dateStr) return;
+
+          const labelStr = String(it.label || '').trim();
+          const labelUpper = labelStr.toUpperCase();
+          const typeUpper = String(it.feeType || '').toUpperCase();
+
+          const isExp =
+            it.isExpense === true ||
+            typeUpper === 'EXPENSE' ||
+            labelUpper.includes('지출') ||
+            labelUpper.includes('정산') ||
+            labelUpper.includes('글로벌링크');
+
+          const isRef =
+            it.isRefund === true ||
+            labelUpper.includes('환불') ||
+            labelUpper.includes('매출조정');
+
+          const isRec =
+            typeUpper === 'RECEIVABLE' ||
+            it.isReceivable === true ||
+            labelUpper.includes('미수금');
+
+          if (isRec) return; // Handled separately in Receivables tab
+
+          const custName = (t.customerNameKor && t.customerNameKor.trim()) ? t.customerNameKor.trim() : (t.customerName || '');
+          const amt = Number(it.amount) || 0;
+          const category = isRef ? '환불/매출조정' : (isExp ? (it.label || '정산 지출') : normalizeIncomeCategory(it.label));
+          const sig = `${custName}_${dateStr}_${amt}_${category}`;
+
+          if (existingFeeSignatures.has(sig)) return;
+
+          existingSourceFeeIds.add(feeId);
+          if (it.id) existingSourceFeeIds.add(it.id);
+          existingFeeSignatures.add(sig);
+
+          const virtualTx: FinancialTransaction = {
+            id: `virtual_task_${t.id}_${feeId}`,
+            type: (isExp || isRef) ? 'expense' : 'income',
+            category,
+            amount: amt,
+            date: dateStr,
+            paymentMethod: 'bank_transfer',
+            memo: `[${t.serialNumber || '업무'}] ${it.label || ''} ${it.memo || ''}`.trim(),
+            status: 'completed',
+            taskId: t.id,
+            jobSeekerId: t.jobSeekerId || null,
+            taskSerialNumber: t.serialNumber || '',
+            taskContent: t.taskContent || '',
+            customerId: t.customerId || '',
+            customerName: custName,
+            customerNameKor: t.customerNameKor || '',
+            sourceFeeId: feeId,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            createdById: profile.uid,
+            createdByName: profile.displayName || '시스템'
+          } as any;
+
+          result.push(virtualTx);
+        });
+      }
+    });
+
+    // 2. Job Seekers itemized fees
+    jobSeekers.forEach(s => {
+      if (Array.isArray(s.itemizedFees)) {
+        s.itemizedFees.forEach((it: any, idx: number) => {
+          const feeId = it.id || `seeker_${s.id}_item_${idx}`;
+          if (existingSourceFeeIds.has(feeId)) return;
+
+          const dateStr = normalizeDateStr(it.date || it.depositDate || it.dueDate || s.registrationDate);
+          if (!dateStr) return;
+
+          const labelStr = String(it.label || '').trim();
+          const labelUpper = labelStr.toUpperCase();
+          const typeUpper = String(it.feeType || '').toUpperCase();
+
+          const isExp =
+            it.isExpense === true ||
+            typeUpper === 'EXPENSE' ||
+            labelUpper.includes('지출') ||
+            labelUpper.includes('정산') ||
+            labelUpper.includes('글로벌링크');
+
+          const isRef =
+            it.isRefund === true ||
+            labelUpper.includes('환불') ||
+            labelUpper.includes('매출조정');
+
+          const isRec =
+            typeUpper === 'RECEIVABLE' ||
+            it.isReceivable === true ||
+            labelUpper.includes('미수금');
+
+          if (isRec) return;
+
+          const seekerName = (s.nameKor && s.nameKor.trim()) ? s.nameKor.trim() : (s.name || s.customerName || '');
+          const amt = Number(it.amount) || 0;
+          const category = isRef ? '환불/매출조정' : (isExp ? (it.label || '정산 지출') : normalizeIncomeCategory(it.label));
+          const sig = `${seekerName}_${dateStr}_${amt}_${category}`;
+
+          if (existingFeeSignatures.has(sig)) return;
+
+          existingSourceFeeIds.add(feeId);
+          if (it.id) existingSourceFeeIds.add(it.id);
+          existingFeeSignatures.add(sig);
+
+          const virtualTx: FinancialTransaction = {
+            id: `virtual_seeker_${s.id}_${feeId}`,
+            type: (isExp || isRef) ? 'expense' : 'income',
+            category,
+            amount: amt,
+            date: dateStr,
+            paymentMethod: 'bank_transfer',
+            memo: `[구직자 ${s.serialNumber || ''}] ${it.label || ''} ${it.memo || ''}`.trim(),
+            status: 'completed',
+            jobSeekerId: s.id,
+            taskId: s.taskId || null,
+            customerId: s.customerId || '',
+            customerName: seekerName,
+            customerNameKor: s.nameKor || '',
+            sourceFeeId: feeId,
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+            createdById: profile.uid,
+            createdByName: profile.displayName || '시스템'
+          } as any;
+
+          result.push(virtualTx);
+        });
+      }
+    });
+
+    return result;
+  }, [transactions, tasks, jobSeekers, profile]);
+
   const filteredTransactions = useMemo(() => {
-    return transactions.filter(t => {
+    return allCombinedTransactions.filter(t => {
+      const status = (t.status as string) || '';
+      if (
+        t.isDeleted ||
+        status === 'CANCELLED' ||
+        status === 'cancelled' ||
+        status === '취소' ||
+        status === 'CANCEL' ||
+        (t as any).isActive === false
+      ) {
+        return false;
+      }
+
       const isRef =
         (t as any).type === 'refund' ||
         (t as any).incomeType === '환불/매출조정' ||
@@ -776,7 +1060,7 @@ export default function FinanceManagement({
 
       return true;
     });
-  }, [transactions, currentTab, startDate, endDate, selectedCategory, selectedPaymentMethod, searchTerm]);
+  }, [allCombinedTransactions, currentTab, startDate, endDate, selectedCategory, selectedPaymentMethod, searchTerm]);
 
   // Sorted Filtered Transactions (Income / Expense)
   const sortedFilteredTransactions = useMemo(() => {
@@ -973,7 +1257,7 @@ export default function FinanceManagement({
   // Settlement (정산현황) Calculation
   const settlementStats = useMemo(() => {
     // Canonical summary for selected date range
-    const canonicalSummary = calculateCanonicalFinanceSummary(transactions, { startDate, endDate });
+    const canonicalSummary = calculateCanonicalFinanceSummary(allCombinedTransactions, { startDate, endDate });
     const inRangeIncome = canonicalSummary.totalIncome;
     const inRangeExpense = canonicalSummary.totalExpense;
     const netProfit = canonicalSummary.netProfit;
@@ -1020,7 +1304,7 @@ export default function FinanceManagement({
       const mm = String(d.getMonth() + 1).padStart(2, '0');
       const monthPrefix = `${yyyy}-${mm}`;
       
-      const mSummary = calculateCanonicalFinanceSummary(transactions, { monthStr: monthPrefix });
+      const mSummary = calculateCanonicalFinanceSummary(allCombinedTransactions, { monthStr: monthPrefix });
 
       monthlyData.push({
         month: `${yyyy}.${mm}`,
@@ -1034,7 +1318,18 @@ export default function FinanceManagement({
     const incomeByCategory: Record<string, number> = {};
     const expenseByCategory: Record<string, number> = {};
 
-    transactions.forEach(t => {
+    allCombinedTransactions.forEach(t => {
+      const status = (t.status as string) || '';
+      if (
+        t.isDeleted ||
+        status === 'CANCELLED' ||
+        status === 'cancelled' ||
+        status === '취소' ||
+        status === 'CANCEL' ||
+        (t as any).isActive === false
+      ) {
+        return;
+      }
       if ((!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)) {
         const isTxRefund =
           (t as any).type === 'refund' ||
@@ -1065,7 +1360,7 @@ export default function FinanceManagement({
       incomeByCategory,
       expenseByCategory
     };
-  }, [transactions, tasks, jobSeekers, startDate, endDate]);
+  }, [allCombinedTransactions, tasks, jobSeekers, startDate, endDate]);
 
   // Toggle individual type in unified filter
   const toggleUnifiedType = (type: 'income' | 'expense' | 'receivable') => {
@@ -1110,9 +1405,17 @@ export default function FinanceManagement({
       t.memo?.includes('환불') ||
       t.memo?.includes('매출조정');
 
+    const isTxCancelled = (t: any) =>
+      t.isDeleted ||
+      t.status === 'CANCELLED' ||
+      t.status === 'cancelled' ||
+      t.status === '취소' ||
+      t.status === 'CANCEL' ||
+      t.isActive === false;
+
     // 1. Income Transactions in Range (환불/매출조정은 지출에 포함되므로 수입에서 제외)
-    const incomeTxList = transactions.filter(
-      t => t.type === 'income' && !isTxRefund(t) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
+    const incomeTxList = allCombinedTransactions.filter(
+      t => !isTxCancelled(t) && t.type === 'income' && !isTxRefund(t) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
     );
     incomeTxList.forEach(t => {
       inRangeIncomeTotal += Number(t.amount || 0);
@@ -1136,8 +1439,8 @@ export default function FinanceManagement({
     });
 
     // 2. Expense Transactions in Range (일반 지출 및 환불/매출조정 포함)
-    const expenseTxList = transactions.filter(
-      t => (t.type === 'expense' || isTxRefund(t)) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
+    const expenseTxList = allCombinedTransactions.filter(
+      t => !isTxCancelled(t) && (t.type === 'expense' || isTxRefund(t)) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
     );
     expenseTxList.forEach(t => {
       inRangeExpenseTotal += Number(t.amount || 0);
@@ -1229,7 +1532,7 @@ export default function FinanceManagement({
         receivableCount: receivableList.length,
       }
     };
-  }, [transactions, receivablesData, unifiedTypes, startDate, endDate, unifiedSortDirection, unifiedSearchTerm]);
+  }, [allCombinedTransactions, receivablesData, unifiedTypes, startDate, endDate, unifiedSortDirection, unifiedSearchTerm]);
 
   // Employee Settlement (사원별 정산) Summary Calculation
   const employeeSettlementSummary = useMemo(() => {

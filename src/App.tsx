@@ -84,23 +84,58 @@ import ImmigrationFloatingSubmenu from './components/ImmigrationFloatingSubmenu'
 import { FirestoreReadDiagnosticsBadge } from './components/FirestoreReadDiagnosticsBadge';
 import { playNamuNotificationSound, playNamuMessageSound } from './utils/sound';
 
-const CustomerList = React.lazy(() => import('./components/CustomerList'));
-const TaskList = React.lazy(() => import('./components/TaskList'));
-const SNSCalendar = React.lazy(() => import('./components/SNSCalendar'));
-const AdminSettings = React.lazy(() => import('./components/AdminSettings'));
-const ProfileSettings = React.lazy(() => import('./components/ProfileSettings'));
-const ConsultationLogList = React.lazy(() => import('./components/ConsultationLogList'));
-const TaskProcessingLogList = React.lazy(() => import('./components/TaskProcessingLogList'));
-const Messenger = React.lazy(() => import('./components/Messenger'));
-const TaskGuide = React.lazy(() => import('./components/TaskGuide'));
-const ImmigrationTaskGuide = React.lazy(() => import('./components/ImmigrationTaskGuide'));
-const PointsCalculator = React.lazy(() => import('./components/PointsCalculator'));
-const ImmigrationTasksJobs = React.lazy(() => import('./components/ImmigrationTasksJobs'));
-const ImmigrationTasksForeigners = React.lazy(() => import('./components/ImmigrationTasksForeigners'));
-const TaskTransferList = React.lazy(() => import('./components/TaskTransferList'));
-const ConfirmModal = React.lazy(() => import('./components/ConfirmModal'));
-const NotificationSettings = React.lazy(() => import('./components/NotificationSettings'));
-const FinanceManagement = React.lazy(() => import('./components/FinanceManagement'));
+const lazyWithRetry = <T extends React.ComponentType<any>>(
+  factory: () => Promise<{ default: T }>
+) =>
+  React.lazy(async () => {
+    try {
+      return await factory();
+    } catch (err: any) {
+      const msg = err?.message || String(err || '');
+      const isDynamicFetchError =
+        msg.includes('Failed to fetch dynamically imported module') ||
+        msg.includes('error loading dynamically imported module') ||
+        msg.includes('Importing a module script failed') ||
+        err?.name === 'ChunkLoadError';
+
+      if (isDynamicFetchError) {
+        console.warn('[lazyWithRetry] Retrying dynamic import...', msg);
+        try {
+          await new Promise((resolve) => setTimeout(resolve, 500));
+          return await factory();
+        } catch (retryErr) {
+          const key = 'last_dynamic_chunk_reload';
+          const lastReload = sessionStorage.getItem(key);
+          const now = Date.now();
+          if (!lastReload || now - parseInt(lastReload, 10) > 8000) {
+            sessionStorage.setItem(key, String(now));
+            window.location.reload();
+            return new Promise(() => {}) as any;
+          }
+          throw retryErr;
+        }
+      }
+      throw err;
+    }
+  });
+
+const CustomerList = lazyWithRetry(() => import('./components/CustomerList'));
+const TaskList = lazyWithRetry(() => import('./components/TaskList'));
+const SNSCalendar = lazyWithRetry(() => import('./components/SNSCalendar'));
+const AdminSettings = lazyWithRetry(() => import('./components/AdminSettings'));
+const ProfileSettings = lazyWithRetry(() => import('./components/ProfileSettings'));
+const ConsultationLogList = lazyWithRetry(() => import('./components/ConsultationLogList'));
+const TaskProcessingLogList = lazyWithRetry(() => import('./components/TaskProcessingLogList'));
+const Messenger = lazyWithRetry(() => import('./components/Messenger'));
+const TaskGuide = lazyWithRetry(() => import('./components/TaskGuide'));
+const ImmigrationTaskGuide = lazyWithRetry(() => import('./components/ImmigrationTaskGuide'));
+const PointsCalculator = lazyWithRetry(() => import('./components/PointsCalculator'));
+const ImmigrationTasksJobs = lazyWithRetry(() => import('./components/ImmigrationTasksJobs'));
+const ImmigrationTasksForeigners = lazyWithRetry(() => import('./components/ImmigrationTasksForeigners'));
+const TaskTransferList = lazyWithRetry(() => import('./components/TaskTransferList'));
+const ConfirmModal = lazyWithRetry(() => import('./components/ConfirmModal'));
+const NotificationSettings = lazyWithRetry(() => import('./components/NotificationSettings'));
+const FinanceManagement = lazyWithRetry(() => import('./components/FinanceManagement'));
 
 type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'messenger' | 'settings' | 'admin-settings' | 'admin-settings-ocr' | 'notification-settings';
 
@@ -220,6 +255,14 @@ export default function App() {
     }, 6000);
     return () => clearTimeout(timer);
   }, [loading, user, profile]);
+
+  useEffect(() => {
+    const idleTimer = setTimeout(() => {
+      import('./components/FinanceManagement').catch(() => {});
+      import('./components/TaskList').catch(() => {});
+    }, 1200);
+    return () => clearTimeout(idleTimer);
+  }, []);
 
   useEffect(() => {
     let unsubProfileDoc: (() => void) | null = null;

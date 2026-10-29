@@ -51,12 +51,14 @@ export class ErrorBoundary extends React.Component<Props, State> {
       msg.includes("reading 'useEffect'") ||
       msg.includes("reading 'useContext'") ||
       msg.includes('Invalid hook call') ||
-      msg.includes('Failed to fetch dynamically imported module')
+      msg.includes('Failed to fetch dynamically imported module') ||
+      msg.includes('error loading dynamically imported module') ||
+      msg.includes('Importing a module script failed')
     ) {
       const key = 'last_stale_chunk_reload';
       const lastReload = sessionStorage.getItem(key);
       const now = Date.now();
-      if (!lastReload || now - parseInt(lastReload, 10) > 8000) {
+      if (!lastReload || now - parseInt(lastReload, 10) > 4000) {
         sessionStorage.setItem(key, String(now));
         window.location.reload();
       }

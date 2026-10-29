@@ -34,6 +34,7 @@ export default defineConfig(({mode}) => {
         'react-daum-postcode',
         'pdf-lib',
         '@pdf-lib/fontkit',
+        'xlsx',
       ],
     },
     server: {
