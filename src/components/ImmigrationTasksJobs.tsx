@@ -53,6 +53,7 @@ import { useData } from '../contexts/DataContext';
 import { ensureCompanyFolder, uploadFileToDrive, trashDriveFile, getDriveFileStreamUrl } from '../services/googleApiService';
 import DocumentViewerModal from './DocumentViewerModal';
 import ForeignJobSeekerDetailModal from './ForeignJobSeekerDetailModal';
+import { editingCompanySalary, registrationSalary, registrationTime } from '../utils/rakeImportedFields.mjs';
 
 export interface UnifiedJobCard {
   id: string;
@@ -69,6 +70,7 @@ export interface UnifiedJobCard {
   url?: string;
   link?: string;
   source: string;
+  rakeImported?: boolean;
   tags?: string[];
   content?: string;
   channel?: 'blog' | 'youtube' | 'instagram';
@@ -793,8 +795,7 @@ export default function ImmigrationTasksJobs() {
   };
 
   const handleStartEditDirectJob = (job: UnifiedJobCard) => {
-    const rawSalary = (job.salary || '').replace(/[^0-9]/g, '');
-    const formattedSalary = rawSalary ? Number(rawSalary).toLocaleString('ko-KR') : '';
+    const formattedSalary = editingCompanySalary(job);
 
     setEditingJobId(job.id);
     setNewJobForm({
@@ -808,14 +809,14 @@ export default function ImmigrationTasksJobs() {
       contacts: job.contacts && job.contacts.length > 0 ? job.contacts : (job.contact ? [{ id: '1', label: '채용담당자', phone: job.contact }] : []),
       occupation: job.occupation || '전기·전자·정보통신',
       jobDuty: job.jobDuty || '',
-      workStartTime: job.workStartTime || '09:00',
-      workEndTime: job.workEndTime || '18:00',
-      breakStartTime: job.breakStartTime || '12:00',
-      breakEndTime: job.breakEndTime || '13:00',
+      workStartTime: registrationTime(job.workStartTime, '09:00', job.rakeImported),
+      workEndTime: registrationTime(job.workEndTime, '18:00', job.rakeImported),
+      breakStartTime: registrationTime(job.breakStartTime, '12:00', job.rakeImported),
+      breakEndTime: registrationTime(job.breakEndTime, '13:00', job.rakeImported),
       salary: formattedSalary,
       bonus: job.bonus || '',
-      meals: job.meals && job.meals.length > 0 ? job.meals : ['점심'],
-      dormitory: (job.dormitory as any) || 'O',
+      meals: job.rakeImported ? (job.meals || []) : (job.meals && job.meals.length > 0 ? job.meals : ['점심']),
+      dormitory: job.rakeImported ? ((job.dormitory as any) || '') : ((job.dormitory as any) || 'O'),
       dormitoryNote: job.dormitoryNote || '',
       status: (job.status as any) || '등록',
       link: job.link || job.url || '',
@@ -1145,7 +1146,7 @@ export default function ImmigrationTasksJobs() {
             visa: data.visa || '',
             bonus: data.bonus || '',
             meals: data.meals || [],
-            dormitory: data.dormitory || 'O',
+            dormitory: data.rakeSource ? (data.dormitory || undefined) : (data.dormitory || 'O'),
             dormitoryNote: data.dormitoryNote || '',
             contacts: data.contacts || (data.contact ? [{ id: '1', label: '연락처', phone: data.contact }] : []),
             contact: data.contact || '',
@@ -1154,6 +1155,7 @@ export default function ImmigrationTasksJobs() {
             url: data.link || data.url || '',
             link: data.link || data.url || '',
             source: 'direct',
+            rakeImported: !!data.rakeSource,
             tags: data.tags || ['직접등록', '구인회사'],
             content: data.description || data.content || '',
             status: (data.status as any) || '등록',
@@ -1410,6 +1412,8 @@ export default function ImmigrationTasksJobs() {
     setShowAddressModal(false);
   };
 
+  const isEditingRakeJob = Boolean(editingJobId && directJobs.some(job => job.id === editingJobId && job.rakeImported));
+
   // Handle Create Direct Job
   const handleCreateDirectJob = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1447,7 +1451,7 @@ export default function ImmigrationTasksJobs() {
         .join(', ');
 
       const rawSalary = newJobForm.salary.trim();
-      const formattedSalary = rawSalary ? (rawSalary.includes('만원') ? rawSalary : `${rawSalary}만원`) : '';
+      const formattedSalary = registrationSalary(rawSalary, isEditingRakeJob);
 
       const docData = {
         company: newJobForm.company.trim(),
@@ -3181,19 +3185,19 @@ export default function ImmigrationTasksJobs() {
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                   <div>
                     <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300 mb-1">
-                      급여
+                      급여{isEditingRakeJob ? ' (원문)' : ''}
                     </label>
                     <div className="relative flex items-center">
                       <input
                         type="text"
                         value={newJobForm.salary}
-                        onChange={(e) => setNewJobForm({ ...newJobForm, salary: formatSalary(e.target.value) })}
-                        placeholder="예: 280"
+                        onChange={(e) => setNewJobForm({ ...newJobForm, salary: isEditingRakeJob ? e.target.value : formatSalary(e.target.value) })}
+                        placeholder={isEditingRakeJob ? "예: 시급 10,320원 이상" : "예: 280"}
                         className="w-full px-3.5 py-2.5 pr-14 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm font-medium dark:text-white focus:ring-2 focus:ring-blue-500/50 focus:outline-none"
                       />
-                      <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none select-none">
+                      {!isEditingRakeJob && <div className="absolute inset-y-0 right-0 pr-3.5 flex items-center pointer-events-none select-none">
                         <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400">만원</span>
-                      </div>
+                      </div>}
                     </div>
                   </div>
 
@@ -3931,7 +3935,7 @@ export default function ImmigrationTasksJobs() {
                         selectedJobDetail.contacts.map((c) => (
                           <div key={c.id} className="flex items-center justify-between p-2.5 bg-neutral-50 dark:bg-neutral-800/50 rounded-xl text-xs">
                             <span className="font-bold text-blue-600 dark:text-blue-400">{c.label}</span>
-                            <a href={`tel:${c.phone}`} className="font-mono font-bold text-neutral-900 dark:text-white hover:underline">{c.phone}</a>
+                            <a href={/@/.test(c.phone || '') ? `mailto:${c.phone}` : `tel:${c.phone}`} className="font-mono font-bold text-neutral-900 dark:text-white hover:underline">{c.phone}</a>
                           </div>
                         ))
                       ) : (
