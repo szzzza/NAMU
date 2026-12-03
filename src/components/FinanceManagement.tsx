@@ -1545,21 +1545,26 @@ export default function FinanceManagement({
       t.memo?.includes('환불') ||
       t.memo?.includes('매출조정');
 
-    const inRangeExpenseTxList = transactions.filter(
-      t => (t.type === 'expense' || isTxRefund(t)) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
+    const isTxCancelled = (t: any) =>
+      t.isDeleted ||
+      t.status === 'CANCELLED' ||
+      t.status === 'cancelled' ||
+      t.status === '취소' ||
+      t.status === 'CANCEL' ||
+      t.isActive === false;
+
+    const inRangeExpenseTxList = allCombinedTransactions.filter(
+      t => !isTxCancelled(t) && (t.type === 'expense' || isTxRefund(t)) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
     );
-    const inRangeIncomeTotal = transactions
-      .filter(t => t.type === 'income' && !isTxRefund(t) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate))
-      .reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-    const inRangeExpenseTotal = inRangeExpenseTxList.reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
-    const currentNetProfit = inRangeIncomeTotal - inRangeExpenseTotal;
+
+    const canonicalSummary = calculateCanonicalFinanceSummary(allCombinedTransactions, { startDate, endDate });
 
     return buildEmployeeSettlementSummary({
       users: contextUsers,
-      netProfit: currentNetProfit,
+      netProfit: canonicalSummary.netProfit,
       expenseTransactions: inRangeExpenseTxList
     });
-  }, [contextUsers, transactions, startDate, endDate]);
+  }, [contextUsers, allCombinedTransactions, startDate, endDate]);
 
   // Export to PDF for Settlement tab
   const handleDownloadSettlementPdf = async () => {
