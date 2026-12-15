@@ -73,7 +73,8 @@ import {
   SNSChannel, 
   SNSPostStatus,
   Notification,
-  Message
+  Message,
+  ImmigrationTaskDraft
 } from './types';
 
 // Components
@@ -241,6 +242,7 @@ export default function App() {
 
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [taskToOpen, setTaskToOpen] = useState<string | null>(null);
+  const [pendingTaskDraft, setPendingTaskDraft] = useState<ImmigrationTaskDraft | null>(null);
   const [logTaskIdToOpen, setLogTaskIdToOpen] = useState<string | null>(null);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
   const [isLoggingIn, setIsLoggingIn] = useState(false);
@@ -1348,6 +1350,7 @@ export default function App() {
                   profile={profile!} 
                   theme={theme} 
                   onTaskClick={(taskId) => {
+                    setPendingTaskDraft(null);
                     setTaskToOpen(taskId);
                     setActiveNav('task-list');
                   }} 
@@ -1365,6 +1368,7 @@ export default function App() {
                   initialSelectedCustomerId={selectedCustomerId || undefined}
                   onCustomerOpened={() => setSelectedCustomerId(null)}
                   onNavigateToTask={(taskId) => {
+                    setPendingTaskDraft(null);
                     setTaskToOpen(taskId);
                     setActiveNav('task-list');
                   }}
@@ -1376,6 +1380,8 @@ export default function App() {
                   profile={profile!} 
                   taskToOpen={taskToOpen} 
                   onTaskOpened={() => setTaskToOpen(null)}
+                  taskDraft={pendingTaskDraft}
+                  onTaskDraftConsumed={() => setPendingTaskDraft(null)}
                   onNavigateToLogs={(taskId) => {
                     setLogTaskIdToOpen(taskId);
                     setActiveNav('task-processing-log');
@@ -1393,13 +1399,21 @@ export default function App() {
                 <TaskTransferList 
                   profile={profile!} 
                   onTaskClick={(taskId) => {
+                    setPendingTaskDraft(null);
                     setTaskToOpen(taskId);
                     setActiveNav('task-list');
                   }}
                 />
               )}
               {(activeNav === 'immigration-tasks' || activeNav === 'immigration-tasks-requirements') && (
-                <ImmigrationTaskGuide profile={profile!} />
+                <ImmigrationTaskGuide 
+                  profile={profile!} 
+                  onRegisterTask={(draft) => {
+                    setTaskToOpen(null);
+                    setPendingTaskDraft(draft);
+                    setActiveNav('task-list');
+                  }}
+                />
               )}
               {activeNav === 'immigration-tasks-points-calculator' && (
                 <PointsCalculator profile={profile!} />
@@ -1430,6 +1444,7 @@ export default function App() {
                     setActiveNav(navMap[tab]);
                   }}
                   onNavigateToTask={(taskId) => {
+                    setPendingTaskDraft(null);
                     setTaskToOpen(taskId);
                     setActiveNav('task-list');
                   }}

@@ -57,6 +57,19 @@ export interface TaskChecklist {
   updatedAt?: string;
 }
 
+export interface ImmigrationTaskDraft {
+  draftId: string;
+  type: '출입국(VISA)';
+  visaType: string;
+  targetVisaType: string;
+  taskContent: string;
+  sourceChecklistId: string;
+  requirements: ChecklistItem[];
+  requiredDocuments: ChecklistItem[];
+  selectedRequirementIds: string[];
+  createdAt: string;
+}
+
 export type UserRole = 'admin' | 'manager' | 'employee';
 
 export interface DashboardSettings {

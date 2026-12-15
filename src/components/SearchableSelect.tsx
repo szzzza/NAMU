@@ -1,13 +1,11 @@
-import React, { useState, useRef, useEffect } from 'react';
-import { Search, ChevronDown } from 'lucide-react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
+import { ChevronDown } from 'lucide-react';
 import { stripMarkdown } from '../lib/utils';
-
-interface Option {
-  value: string;
-  label: string;
-  description?: string;
-  id?: string;
-}
+import {
+  SearchableOption as Option,
+  filterAndSortSearchableOptions,
+  resolveEnterSelection,
+} from '../utils/searchableSelectUtils';
 
 interface SearchableSelectProps {
   options: Option[];
@@ -18,6 +16,7 @@ interface SearchableSelectProps {
   disabled?: boolean;
   className?: string;
   inputClassName?: string;
+  prioritizeMatches?: boolean;
 }
 
 export default function SearchableSelect({
@@ -29,12 +28,14 @@ export default function SearchableSelect({
   disabled = false,
   className = '',
   inputClassName = 'p-3 pr-10 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 shadow-sm disabled:opacity-70',
+  prioritizeMatches = false,
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
   const [highlightedIndex, setHighlightedIndex] = useState(-1);
   const wrapperRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
+  const isComposingRef = useRef(false);
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -74,12 +75,9 @@ export default function SearchableSelect({
     }
   }, [searchTerm, isOpen]);
 
-  const normalizedSearch = searchTerm.toLowerCase().replace(/[\s-]/g, '');
-
-  const filteredOptions = options.filter(opt => 
-    opt.label.toLowerCase().replace(/[\s-]/g, '').includes(normalizedSearch) || 
-    opt.value.toLowerCase().replace(/[\s-]/g, '').includes(normalizedSearch) ||
-    (opt.description && opt.description.toLowerCase().replace(/[\s-]/g, '').includes(normalizedSearch))
+  const filteredOptions = useMemo(
+    () => filterAndSortSearchableOptions(options, searchTerm, prioritizeMatches),
+    [options, searchTerm, prioritizeMatches],
   );
 
   useEffect(() => {
@@ -92,27 +90,29 @@ export default function SearchableSelect({
   }, [highlightedIndex, isOpen]);
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    if (isComposingRef.current || e.nativeEvent.isComposing || e.keyCode === 229) {
+      return;
+    }
+
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!isOpen) {
         setIsOpen(true);
-      } else {
+      } else if (filteredOptions.length > 0) {
         setHighlightedIndex(prev => (prev < filteredOptions.length - 1 ? prev + 1 : prev));
       }
     } else if (e.key === 'ArrowUp') {
       e.preventDefault();
-      if (isOpen) {
+      if (isOpen && filteredOptions.length > 0) {
         setHighlightedIndex(prev => (prev > 0 ? prev - 1 : prev));
       }
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (isOpen) {
-        if (highlightedIndex >= 0 && highlightedIndex < filteredOptions.length) {
-          onChange(filteredOptions[highlightedIndex].value, filteredOptions[highlightedIndex]);
-          setSearchTerm(filteredOptions[highlightedIndex].label);
-        } else if (filteredOptions.length > 0) {
-          onChange(filteredOptions[0].value, filteredOptions[0]);
-          setSearchTerm(filteredOptions[0].label);
+        const selectedOption = resolveEnterSelection(filteredOptions, highlightedIndex);
+        if (selectedOption) {
+          onChange(selectedOption.value, selectedOption);
+          setSearchTerm(selectedOption.label);
         }
         setIsOpen(false);
       } else {
@@ -136,6 +136,12 @@ export default function SearchableSelect({
             setSearchTerm(e.target.value);
             onChange(e.target.value); // Allow custom input
             setIsOpen(true);
+          }}
+          onCompositionStart={() => {
+            isComposingRef.current = true;
+          }}
+          onCompositionEnd={() => {
+            isComposingRef.current = false;
           }}
           onKeyDown={handleKeyDown}
           onFocus={() => {

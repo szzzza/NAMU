@@ -125,7 +125,16 @@ import {
   CustomerDocument,
   OcrNationalityCandidate,
   OcrNationalitySelectionState,
+  ImmigrationTaskDraft,
 } from "../types";
+import {
+  calculateActiveGroupIds,
+  checkVisibility,
+  findChecklistWithFallback as findChecklistWithFallbackUtil,
+  normalizeChecklistItems,
+  cloneChecklistItems,
+  resolveChecklistVisaCode,
+} from "../utils/checklistUtils";
 import { syncFromTask } from "../utils/entitySync";
 import { 
   syncTaskToJobSeeker, 
@@ -164,6 +173,8 @@ interface TaskListProps {
   profile: UserProfile;
   taskToOpen?: string | null;
   onTaskOpened?: () => void;
+  taskDraft?: ImmigrationTaskDraft | null;
+  onTaskDraftConsumed?: () => void;
   onNavigateToLogs?: (taskId: string) => void;
 }
 
@@ -257,112 +268,7 @@ const SCHEDULE_TYPES = {
   receipt: "서류수령",
 } as const;
 
-const normalizeChecklistItems = (items: any[]): ChecklistItem[] => {
-  if (!items) return [];
-  return items.map((item, idx) => {
-    if (typeof item === "string") {
-      return {
-        id: `legacy_${idx}_${Date.now()}`,
-        text: item,
-        isMandatory: true,
-      };
-    }
-    return item;
-  });
-};
-
-export const checkVisibility = (
-  requiredIfGroupId: string | undefined,
-  activeGroupIds: string[],
-): boolean => {
-  if (!requiredIfGroupId) return true;
-
-  const orConditions = requiredIfGroupId
-    .split("@")
-    .map((s) => s.trim())
-    .filter(Boolean);
-  if (orConditions.length === 0) return true;
-
-  return orConditions.some((condition) => {
-    const andConditions = condition
-      .split("&")
-      .map((s) => s.trim())
-      .filter(Boolean);
-    return (
-      andConditions.length > 0 &&
-      andConditions.every((id) => {
-        if (id.startsWith("-")) {
-          return !activeGroupIds.includes(id.substring(1).trim());
-        }
-        return activeGroupIds.includes(id);
-      })
-    );
-  });
-};
-
-export const calculateActiveGroupIds = (
-  requirements: ChecklistItem[],
-  checkedReqIds: string[],
-): string[] => {
-  let activeGroupIds = new Set<string>();
-  let changed = true;
-  let iterations = 0;
-  const maxIterations = requirements.length + 5;
-
-  while (changed && iterations < maxIterations) {
-    changed = false;
-    iterations++;
-    const nextActiveGroupIds = new Set<string>();
-
-    for (const req of requirements) {
-      if (checkedReqIds.includes(req.id)) {
-        if (
-          checkVisibility(req.requiredIfGroupId, Array.from(activeGroupIds))
-        ) {
-          if (req.text?.trim()) {
-            nextActiveGroupIds.add(req.text.trim());
-          }
-          if (req.groupId && !req.groupId.startsWith("+")) {
-            nextActiveGroupIds.add(req.groupId);
-          }
-        }
-      }
-    }
-
-    const plusGroups = new Set<string>(
-      requirements
-        .map((r) => r.groupId)
-        .filter((g) => g && g.startsWith("+")) as string[],
-    );
-
-    for (const pg of plusGroups) {
-      const itemsInGroup = requirements.filter(
-        (r) =>
-          r.groupId === pg &&
-          checkVisibility(r.requiredIfGroupId, Array.from(activeGroupIds)),
-      );
-      if (
-        itemsInGroup.length > 0 &&
-        itemsInGroup.every((r) => checkedReqIds.includes(r.id))
-      ) {
-        nextActiveGroupIds.add(pg);
-      }
-    }
-
-    if (nextActiveGroupIds.size !== activeGroupIds.size) {
-      changed = true;
-    } else {
-      for (const id of nextActiveGroupIds) {
-        if (!activeGroupIds.has(id)) {
-          changed = true;
-          break;
-        }
-      }
-    }
-    activeGroupIds = nextActiveGroupIds;
-  }
-  return Array.from(activeGroupIds);
-};
+export { calculateActiveGroupIds, checkVisibility };
 
 const calculateProgress = (
   items: ChecklistItem[],
@@ -412,10 +318,12 @@ export default function TaskList({
   profile,
   taskToOpen,
   onTaskOpened,
+  taskDraft,
+  onTaskDraftConsumed,
   onNavigateToLogs,
 }: TaskListProps) {
   const canEditTask = (task: Task | null) => {
-    if (profile.role === "admin") return true;
+    if (profile.role === "admin" || profile.role === "manager") return true;
     if (!task) return true;
     return (
       task.assignedStaffId === profile.uid ||
@@ -1055,34 +963,7 @@ export default function TaskList({
   const findChecklistWithFallback = (
     content: string,
     visaCode: string | undefined,
-  ) => {
-    if (!content) return null;
-
-    if (!visaCode) {
-      return taskChecklists.find(
-        (c) => c.taskContent === content && !c.visaCode,
-      );
-    }
-
-    // 1. Try exact match (e.g., A-2-2)
-    const exactMatch = taskChecklists.find(
-      (c) => c.taskContent === content && c.visaCode === visaCode,
-    );
-    if (exactMatch) return exactMatch;
-
-    // 2. Try one level up fallback (e.g., A-2-2 -> A-2)
-    const lastHyphenIndex = visaCode.lastIndexOf("-");
-    if (lastHyphenIndex !== -1) {
-      const parentCode = visaCode.substring(0, lastHyphenIndex);
-      const parentMatch = taskChecklists.find(
-        (c) => c.taskContent === content && c.visaCode === parentCode,
-      );
-      if (parentMatch) return parentMatch;
-    }
-
-    // If no exact match and no one-level-up match, return null (do not load)
-    return null;
-  };
+  ) => findChecklistWithFallbackUtil(taskChecklists, content, visaCode);
 
   const getAutoFeeForState = (
     mainTaskContent: string | undefined,
@@ -1092,7 +973,11 @@ export default function TaskList({
   ) => {
     let total = 0;
 
-    const mainVisaCode = (mainTaskContent?.includes("체류자격 부여") || mainTaskContent?.includes("체류자격 변경") || mainTaskContent?.includes("체류자격 외 활동")) ? mainTargetVisaType : mainVisaType;
+    const mainVisaCode = resolveChecklistVisaCode(
+      mainTaskContent,
+      mainVisaType,
+      mainTargetVisaType,
+    );
     const mainChecklist = findChecklistWithFallback(mainTaskContent || "", mainVisaCode);
     if (mainChecklist?.defaultFee !== undefined) {
       total += mainChecklist.defaultFee;
@@ -1100,7 +985,11 @@ export default function TaskList({
 
     if (additionalTasks && additionalTasks.length > 0) {
       additionalTasks.forEach(subTask => {
-        const subVisaCode = (subTask.taskContent?.includes("체류자격 부여") || subTask.taskContent?.includes("체류자격 변경") || subTask.taskContent?.includes("체류자격 외 활동")) ? subTask.targetVisaType : mainVisaType;
+        const subVisaCode = resolveChecklistVisaCode(
+          subTask.taskContent,
+          mainVisaType,
+          subTask.targetVisaType,
+        );
         const subChecklist = findChecklistWithFallback(subTask.taskContent || "", subVisaCode);
         if (subChecklist?.defaultFee !== undefined) {
           total += subChecklist.defaultFee;
@@ -1189,6 +1078,8 @@ export default function TaskList({
     return `${dateStr}${typeChar}${seqStr}`;
   };
 
+  const consumedDraftIdRef = useRef<string | null>(null);
+
   // Handle taskToOpen from props
   useEffect(() => {
     if (taskToOpen && tasks.length > 0) {
@@ -1199,6 +1090,15 @@ export default function TaskList({
       }
     }
   }, [taskToOpen, tasks]);
+
+  // Handle one-time ImmigrationTaskDraft handoff for New Task Registration only
+  useEffect(() => {
+    if (!taskDraft) return;
+    if (consumedDraftIdRef.current === taskDraft.draftId) return;
+    consumedDraftIdRef.current = taskDraft.draftId;
+    handleOpenModal(undefined, false, taskDraft);
+    if (onTaskDraftConsumed) onTaskDraftConsumed();
+  }, [taskDraft]);
 
   // Form State
   const [formData, setFormData] = useState<Partial<Task>>({
@@ -1849,16 +1749,16 @@ export default function TaskList({
           foreignJobSeekerId: seekerData.id,
           managementNo: seekerData.managementNo || prev.managementNo,
           isJobSeeker: true,
-          // When creating a new task, explicitly ensure fees and task fields remain fresh!
+          // When creating a new task, preserve any auto-calculated task fees while keeping payment flags fresh
           ...(!selectedTask ? {
-            totalFee: 0,
-            downPayment: 0,
-            downPaymentDate: "",
-            isDownPaymentPaid: false,
-            balance: 0,
-            balanceDate: "",
-            isBalancePaid: false,
-            itemizedFees: [],
+            totalFee: prev.totalFee || 0,
+            downPayment: prev.downPayment || 0,
+            downPaymentDate: prev.downPaymentDate || "",
+            isDownPaymentPaid: prev.isDownPaymentPaid || false,
+            balance: (prev.totalFee || 0) - (prev.downPayment || 0),
+            balanceDate: prev.balanceDate || "",
+            isBalancePaid: prev.isBalancePaid || false,
+            itemizedFees: prev.itemizedFees || [],
             taskContent: prev.taskContent || "",
             schedules: prev.schedules || [],
             status: prev.status || "consultation"
@@ -1903,16 +1803,16 @@ export default function TaskList({
       schoolName: candidate.schoolName || prev.schoolName,
       residenceProvider: candidate.residenceProvider || prev.residenceProvider,
       identityGuarantor: candidate.identityGuarantor || prev.identityGuarantor,
-      // For a new task registration, always keep fresh fee and task states
+      // For a new task registration, preserve any pre-populated auto-fee and task fields
       ...(!selectedTask ? {
-        totalFee: 0,
-        downPayment: 0,
-        downPaymentDate: "",
-        isDownPaymentPaid: false,
-        balance: 0,
-        balanceDate: "",
-        isBalancePaid: false,
-        itemizedFees: [],
+        totalFee: prev.totalFee || 0,
+        downPayment: prev.downPayment || 0,
+        downPaymentDate: prev.downPaymentDate || "",
+        isDownPaymentPaid: prev.isDownPaymentPaid || false,
+        balance: (prev.totalFee || 0) - (prev.downPayment || 0),
+        balanceDate: prev.balanceDate || "",
+        isBalancePaid: prev.isBalancePaid || false,
+        itemizedFees: prev.itemizedFees || [],
         taskContent: prev.taskContent || "",
         schedules: prev.schedules || [],
         status: prev.status || "consultation"
@@ -2226,7 +2126,11 @@ export default function TaskList({
     document.body.removeChild(link);
   };
 
-  const handleOpenModal = async (task?: Task, readOnly: boolean = false) => {
+  const handleOpenModal = async (
+    task?: Task,
+    readOnly: boolean = false,
+    draft?: ImmigrationTaskDraft | null,
+  ) => {
     setPendingFiles([]);
     setIsReadOnly(readOnly);
     setIsFeeEditing(false);
@@ -2296,56 +2200,136 @@ export default function TaskList({
       setPassportFile(null);
       setChecklistFile(null);
       setAlienRegistrationCardFile(null);
-      const defaultType = "출입국(VISA)";
+      const defaultType = draft?.type || "출입국(VISA)";
       const serialNumber = await generateSerialNumber(defaultType, true);
-      setFormData({
-        serialNumber,
-        customerName: "",
-        customerContact: "",
-        customerEmail: "",
-        customerBirthDate: "",
-        customerGender: "male",
-        customerAddress: "",
-        customerType: "domestic",
-        registrationNumber: "",
-        passportNumber: "",
-        passportIssueDate: "",
-        passportExpiryDate: "",
-        visaType: "",
-        targetVisaType: "",
-        stayStartDate: "",
-        stayEndDate: "",
-        bankName: "",
-        accountNumber: "",
-        nationality: "",
-        job: "",
-        annualIncome: "",
-        isJobSeeker: false,
-        schoolStatus: "none",
-        schoolType: "accredited",
-        workplace: "",
-        schoolName: "",
-        type: defaultType,
-        taskContent: "",
-        status: "consultation",
-        contractDate: format(new Date(), "yyyy-MM-dd"),
-        receptionDate: format(new Date(), "yyyy-MM-dd"),
-        submissionDeadline: "",
-        totalFee: 0,
-        downPayment: 0,
-        balance: 0,
-        isDownPaymentPaid: false,
-        downPaymentDate: "",
-        isBalancePaid: false,
-        balanceDate: "",
-        assignedStaffId: profile.uid,
-        schedules: [],
-        lastContactAt: "",
-        nextContactDate: "",
-        isContactRequired: false,
-        isContactCompleted: false,
-        description: "",
-      });
+
+      if (draft) {
+        const draftRequirements = cloneChecklistItems(draft.requirements);
+        const draftDocuments = cloneChecklistItems(draft.requiredDocuments);
+        const validReqIds = new Set(draftRequirements.map((r) => r.id));
+        const selectedReqIds = Array.from(
+          new Set(
+            (draft.selectedRequirementIds || []).filter((id) =>
+              validReqIds.has(id),
+            ),
+          ),
+        );
+        const autoFee = getAutoFeeForState(
+          draft.taskContent,
+          draft.visaType,
+          draft.targetVisaType,
+          [],
+        );
+
+        setFormData({
+          serialNumber,
+          customerName: "",
+          customerContact: "",
+          customerEmail: "",
+          customerBirthDate: "",
+          customerGender: "male",
+          customerAddress: "",
+          customerType: "foreigner",
+          registrationNumber: "",
+          passportNumber: "",
+          passportIssueDate: "",
+          passportExpiryDate: "",
+          visaType: draft.visaType || "",
+          targetVisaType: draft.targetVisaType || "",
+          stayStartDate: "",
+          stayEndDate: "",
+          bankName: "",
+          accountNumber: "",
+          nationality: "",
+          job: "",
+          annualIncome: "",
+          isJobSeeker: false,
+          schoolStatus: "none",
+          schoolType: "accredited",
+          workplace: "",
+          schoolName: "",
+          type: defaultType,
+          taskContent: draft.taskContent || "",
+          requirements: draftRequirements,
+          requiredDocuments: draftDocuments,
+          checklistProgress: {
+            requirements: selectedReqIds,
+            requiredDocuments: [],
+          },
+          status: "consultation",
+          contractDate: format(new Date(), "yyyy-MM-dd"),
+          receptionDate: format(new Date(), "yyyy-MM-dd"),
+          submissionDeadline: "",
+          totalFee: autoFee,
+          downPayment: 0,
+          balance: autoFee,
+          isDownPaymentPaid: false,
+          downPaymentDate: "",
+          isBalancePaid: false,
+          balanceDate: "",
+          assignedStaffId: profile.uid,
+          schedules: [],
+          lastContactAt: "",
+          nextContactDate: "",
+          isContactRequired: false,
+          isContactCompleted: false,
+          description: "",
+        });
+        setToast({
+          message:
+            "출입국 업무 조회에서 선택한 내용을 신규 업무등록 창에 반영했습니다.",
+          type: "info",
+        });
+      } else {
+        setFormData({
+          serialNumber,
+          customerName: "",
+          customerContact: "",
+          customerEmail: "",
+          customerBirthDate: "",
+          customerGender: "male",
+          customerAddress: "",
+          customerType: "domestic",
+          registrationNumber: "",
+          passportNumber: "",
+          passportIssueDate: "",
+          passportExpiryDate: "",
+          visaType: "",
+          targetVisaType: "",
+          stayStartDate: "",
+          stayEndDate: "",
+          bankName: "",
+          accountNumber: "",
+          nationality: "",
+          job: "",
+          annualIncome: "",
+          isJobSeeker: false,
+          schoolStatus: "none",
+          schoolType: "accredited",
+          workplace: "",
+          schoolName: "",
+          type: defaultType,
+          taskContent: "",
+          status: "consultation",
+          contractDate: format(new Date(), "yyyy-MM-dd"),
+          receptionDate: format(new Date(), "yyyy-MM-dd"),
+          submissionDeadline: "",
+          totalFee: 0,
+          downPayment: 0,
+          balance: 0,
+          isDownPaymentPaid: false,
+          downPaymentDate: "",
+          isBalancePaid: false,
+          balanceDate: "",
+          assignedStaffId: profile.uid,
+          schedules: [],
+          lastContactAt: "",
+          nextContactDate: "",
+          isContactRequired: false,
+          isContactCompleted: false,
+          description: "",
+        });
+      }
     }
     setIsModalOpen(true);
   };
@@ -7925,6 +7909,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               체류자격 (VISA)
                             </label>
                             <SearchableSelect
+                              prioritizeMatches
                               options={visaTypes.map((v) => ({
                                 value: v.code,
                                 label: v.name,
@@ -8518,6 +8503,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 희망 체류자격
                               </label>
                               <SearchableSelect
+                                prioritizeMatches
                                 options={visaTypes.map((v) => ({
                                   value: v.code,
                                   label: v.name,
@@ -8706,7 +8692,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             formData.isDeleted || false,
                             findChecklistWithFallback(
                               formData.taskContent || "",
-                              formData.visaType || "",
+                              resolveChecklistVisaCode(
+                                formData.taskContent,
+                                formData.visaType,
+                                formData.targetVisaType,
+                              ),
                             ),
                           )}
                         </motion.div>
@@ -8930,6 +8920,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       희망 체류자격
                                     </label>
                                     <SearchableSelect
+                                      prioritizeMatches
                                       disabled={
                                         formData.isDeleted || isReadOnly
                                       }
@@ -9133,7 +9124,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 formData.isDeleted || false,
                                 findChecklistWithFallback(
                                   subTask.taskContent || "",
-                                  formData.visaType || "",
+                                  resolveChecklistVisaCode(
+                                    subTask.taskContent,
+                                    formData.visaType,
+                                    subTask.targetVisaType,
+                                  ),
                                 ),
                               )}
 
@@ -9612,14 +9607,15 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                   {/* Payment Info Section */}
                   {(() => {
-                    const canEditFee = !formData.isDeleted && (!isReadOnly || isFeeEditing) && profile.role === "admin";
+                    const isFeeManager = profile.role === "admin" || profile.role === "manager";
+                    const canEditFee = !formData.isDeleted && (!isReadOnly || isFeeEditing) && isFeeManager;
                     return (
                       <div className="space-y-4">
                         <div className="flex items-center justify-between">
                           <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
                             <Coins size={16} /> 수임료 정보
                           </h4>
-                          {!formData.isDeleted && profile.role === "admin" && (
+                          {!formData.isDeleted && isFeeManager && (
                             <div className="flex items-center gap-2">
                               {isReadOnly ? (
                                 !isFeeEditing ? (
