@@ -135,10 +135,17 @@ import {
   cloneChecklistItems,
   resolveChecklistVisaCode,
   isTargetVisaTaskContent,
-  evaluateVisaChecklistTransition,
+  evaluateVisaChangePlan,
   hasDraftCustomerVisaMismatch,
-  type VisaChecklistTransitionResult,
+  type VisaChangePlan,
 } from "../utils/checklistUtils";
+import {
+  canEditTaskForProfile,
+  canDeleteTaskForProfile,
+  canUseTaskDocumentsForProfile,
+  canManageTaskFeeForProfile,
+  getEffectiveTasksViewMode,
+} from "../utils/taskPermissionUtils";
 import { syncFromTask } from "../utils/entitySync";
 import { 
   syncTaskToJobSeeker, 
@@ -326,14 +333,11 @@ export default function TaskList({
   onTaskDraftConsumed,
   onNavigateToLogs,
 }: TaskListProps) {
-  const canEditTask = (task: Task | null) => {
-    if (profile.role === "admin") return true;
-    if (!task) return true;
-    return (
-      task.assignedStaffId === profile.uid ||
-      task.assignedStaffName === profile.displayName
-    );
-  };
+  const canEditTask = (task: Task | null) => canEditTaskForProfile(profile, task);
+  const canDeleteTask = (task: Task | null) =>
+    canDeleteTaskForProfile(profile, task);
+  const canUseTaskDocuments = (task: Task | null) =>
+    canUseTaskDocumentsForProfile(profile, task);
 
   const {
     users: staff,
@@ -483,12 +487,8 @@ export default function TaskList({
   const isDraftOriginRef = useRef(false);
   const resolvedVisaMismatchKeyRef = useRef<string | null>(null);
   const [pendingVisaChange, setPendingVisaChange] = useState<{
-    scope: "current" | "target" | "subTaskTarget";
-    subTaskIndex?: number;
     scopeLabel: string;
-    prevVisa: string;
-    nextVisa: string;
-    transition: VisaChecklistTransitionResult;
+    plan: VisaChangePlan;
     prevTotalFee: number;
     nextTotalFee: number;
     feeDelta: number;
@@ -501,7 +501,7 @@ export default function TaskList({
     customerVisaType: string;
     targetVisaType: string;
     taskContent: string;
-    transition: VisaChecklistTransitionResult;
+    plan: VisaChangePlan;
     prevTotalFee: number;
     nextTotalFee: number;
     feeDelta: number;
@@ -1064,15 +1064,41 @@ export default function TaskList({
     return matched ? matched.name : code;
   };
 
-  const applyCommittedVisaChange = (params: {
-    scope: "current" | "target" | "subTaskTarget";
-    nextVisa: string;
-    subTaskIndex?: number;
-    transition: VisaChecklistTransitionResult;
-  }) => {
-    const { scope, nextVisa, subTaskIndex, transition } = params;
+  const applyCommittedVisaChangePlan = (plan: VisaChangePlan) => {
+    if (plan.isBlocked) return;
+
     setFormData((prev) => {
-      if (scope === "current") {
+      if (plan.scope === "current") {
+        const nextVisa = plan.nextVisa;
+        const mainEval = plan.mainEvaluation;
+        const nextAdd = prev.additionalTasks
+          ? prev.additionalTasks.map((subTask, idx) => {
+              const subEval = plan.subEvaluations.find(
+                (item) => item.subTaskIndex === idx,
+              );
+              if (
+                !subEval ||
+                subEval.transition.isSameChecklist ||
+                !subEval.transition.nextChecklist
+              ) {
+                return subTask;
+              }
+              return {
+                ...subTask,
+                requirements: cloneChecklistItems(
+                  subEval.transition.nextChecklist.requirements,
+                ),
+                requiredDocuments: cloneChecklistItems(
+                  subEval.transition.nextChecklist.requiredDocuments,
+                ),
+                checklistProgress: {
+                  requirements: [],
+                  requiredDocuments: [],
+                },
+              };
+            })
+          : prev.additionalTasks;
+
         const feeUpdate = calculateFeeUpdate(
           prev.taskContent,
           prev.visaType,
@@ -1081,37 +1107,42 @@ export default function TaskList({
           prev.taskContent,
           nextVisa,
           prev.targetVisaType,
-          prev.additionalTasks,
+          nextAdd,
           prev.totalFee,
           prev.downPayment,
         );
 
-        if (transition.isSameChecklist) {
-          return {
-            ...prev,
-            visaType: nextVisa,
-            ...feeUpdate,
-          };
-        }
+        const shouldUpdateMainChecklist = Boolean(
+          mainEval &&
+            mainEval.transition.checklistChanged &&
+            mainEval.transition.nextChecklist,
+        );
 
         return {
           ...prev,
           visaType: nextVisa,
-          requirements: transition.nextChecklist
-            ? cloneChecklistItems(transition.nextChecklist.requirements)
-            : [],
-          requiredDocuments: transition.nextChecklist
-            ? cloneChecklistItems(transition.nextChecklist.requiredDocuments)
-            : [],
-          checklistProgress: {
-            requirements: [],
-            requiredDocuments: [],
-          },
+          ...(shouldUpdateMainChecklist && mainEval?.transition.nextChecklist
+            ? {
+                requirements: cloneChecklistItems(
+                  mainEval.transition.nextChecklist.requirements,
+                ),
+                requiredDocuments: cloneChecklistItems(
+                  mainEval.transition.nextChecklist.requiredDocuments,
+                ),
+                checklistProgress: {
+                  requirements: [],
+                  requiredDocuments: [],
+                },
+              }
+            : {}),
+          ...(nextAdd !== undefined ? { additionalTasks: nextAdd } : {}),
           ...feeUpdate,
         };
       }
 
-      if (scope === "target") {
+      if (plan.scope === "target") {
+        const nextVisa = plan.nextVisa;
+        const mainEval = plan.mainEvaluation;
         const feeUpdate = calculateFeeUpdate(
           prev.taskContent,
           prev.visaType,
@@ -1125,56 +1156,68 @@ export default function TaskList({
           prev.downPayment,
         );
 
-        if (transition.isSameChecklist) {
-          return {
-            ...prev,
-            targetVisaType: nextVisa,
-            ...feeUpdate,
-          };
-        }
+        const shouldUpdateMainChecklist = Boolean(
+          mainEval &&
+            mainEval.transition.checklistChanged &&
+            mainEval.transition.nextChecklist,
+        );
 
         return {
           ...prev,
           targetVisaType: nextVisa,
-          requirements: transition.nextChecklist
-            ? cloneChecklistItems(transition.nextChecklist.requirements)
-            : [],
-          requiredDocuments: transition.nextChecklist
-            ? cloneChecklistItems(transition.nextChecklist.requiredDocuments)
-            : [],
-          checklistProgress: {
-            requirements: [],
-            requiredDocuments: [],
-          },
+          ...(shouldUpdateMainChecklist && mainEval?.transition.nextChecklist
+            ? {
+                requirements: cloneChecklistItems(
+                  mainEval.transition.nextChecklist.requirements,
+                ),
+                requiredDocuments: cloneChecklistItems(
+                  mainEval.transition.nextChecklist.requiredDocuments,
+                ),
+                checklistProgress: {
+                  requirements: [],
+                  requiredDocuments: [],
+                },
+              }
+            : {}),
           ...feeUpdate,
         };
       }
 
-      const idx = subTaskIndex ?? -1;
+      const idx = plan.subTaskIndex ?? -1;
       const existingAdd = prev.additionalTasks || [];
       if (idx < 0 || idx >= existingAdd.length) return prev;
 
+      const subEval = plan.subEvaluations.find(
+        (item) => item.subTaskIndex === idx,
+      );
+      const shouldUpdateSubChecklist = Boolean(
+        subEval &&
+          subEval.transition.checklistChanged &&
+          subEval.transition.nextChecklist,
+      );
+
       const newAdd = [...existingAdd];
       const currentSub = newAdd[idx];
-      newAdd[idx] = transition.isSameChecklist
-        ? {
-            ...currentSub,
-            targetVisaType: nextVisa,
-          }
-        : {
-            ...currentSub,
-            targetVisaType: nextVisa,
-            requirements: transition.nextChecklist
-              ? cloneChecklistItems(transition.nextChecklist.requirements)
-              : [],
-            requiredDocuments: transition.nextChecklist
-              ? cloneChecklistItems(transition.nextChecklist.requiredDocuments)
-              : [],
-            checklistProgress: {
-              requirements: [],
-              requiredDocuments: [],
-            },
-          };
+      newAdd[idx] =
+        shouldUpdateSubChecklist && subEval?.transition.nextChecklist
+          ? {
+              ...currentSub,
+              targetVisaType: plan.nextVisa,
+              requirements: cloneChecklistItems(
+                subEval.transition.nextChecklist.requirements,
+              ),
+              requiredDocuments: cloneChecklistItems(
+                subEval.transition.nextChecklist.requiredDocuments,
+              ),
+              checklistProgress: {
+                requirements: [],
+                requiredDocuments: [],
+              },
+            }
+          : {
+              ...currentSub,
+              targetVisaType: plan.nextVisa,
+            };
 
       const feeUpdate = calculateFeeUpdate(
         prev.taskContent,
@@ -1203,138 +1246,52 @@ export default function TaskList({
     subTaskIndex?: number,
   ) => {
     const nextVisa = (rawVal || "").trim();
+    const prevVisa =
+      scope === "current"
+        ? (formData.visaType || "").trim()
+        : scope === "target"
+          ? (formData.targetVisaType || "").trim()
+          : (formData.additionalTasks?.[subTaskIndex ?? -1]?.targetVisaType || "").trim();
 
-    if (scope === "current") {
-      const prevVisa = (formData.visaType || "").trim();
-      if (nextVisa === prevVisa) return;
-
-      const transition = evaluateVisaChecklistTransition({
-        taskChecklists,
-        taskContent: formData.taskContent,
-        prevVisaType: prevVisa,
-        prevTargetVisaType: formData.targetVisaType,
-        nextVisaType: nextVisa,
-        nextTargetVisaType: formData.targetVisaType,
-        currentRequirements: formData.requirements,
-        currentRequiredDocuments: formData.requiredDocuments,
-        currentProgress: formData.checklistProgress,
-        isExistingTask: Boolean(selectedTask),
-      });
-
-      const feeUpdate = calculateFeeUpdate(
-        formData.taskContent,
-        prevVisa,
-        formData.targetVisaType,
-        formData.additionalTasks,
-        formData.taskContent,
-        nextVisa,
-        formData.targetVisaType,
-        formData.additionalTasks,
-        formData.totalFee,
-        formData.downPayment,
-      );
-      const prevTotalFee = formData.totalFee || 0;
-      const nextTotalFee =
-        feeUpdate.totalFee !== undefined ? feeUpdate.totalFee : prevTotalFee;
-
-      if (transition.needsConfirmation) {
-        setPendingVisaChange({
-          scope,
-          scopeLabel: "현재 체류자격",
-          prevVisa,
-          nextVisa,
-          transition,
-          prevTotalFee,
-          nextTotalFee,
-          feeDelta: nextTotalFee - prevTotalFee,
-        });
-        return;
-      }
-
-      applyCommittedVisaChange({ scope, nextVisa, transition });
-      return;
-    }
-
-    if (scope === "target") {
-      const prevVisa = (formData.targetVisaType || "").trim();
-      if (nextVisa === prevVisa) return;
-
-      const transition = evaluateVisaChecklistTransition({
-        taskChecklists,
-        taskContent: formData.taskContent,
-        prevVisaType: formData.visaType,
-        prevTargetVisaType: prevVisa,
-        nextVisaType: formData.visaType,
-        nextTargetVisaType: nextVisa,
-        currentRequirements: formData.requirements,
-        currentRequiredDocuments: formData.requiredDocuments,
-        currentProgress: formData.checklistProgress,
-        isExistingTask: Boolean(selectedTask),
-      });
-
-      const feeUpdate = calculateFeeUpdate(
-        formData.taskContent,
-        formData.visaType,
-        prevVisa,
-        formData.additionalTasks,
-        formData.taskContent,
-        formData.visaType,
-        nextVisa,
-        formData.additionalTasks,
-        formData.totalFee,
-        formData.downPayment,
-      );
-      const prevTotalFee = formData.totalFee || 0;
-      const nextTotalFee =
-        feeUpdate.totalFee !== undefined ? feeUpdate.totalFee : prevTotalFee;
-
-      if (transition.needsConfirmation) {
-        setPendingVisaChange({
-          scope,
-          scopeLabel: "희망 체류자격",
-          prevVisa,
-          nextVisa,
-          transition,
-          prevTotalFee,
-          nextTotalFee,
-          feeDelta: nextTotalFee - prevTotalFee,
-        });
-        return;
-      }
-
-      applyCommittedVisaChange({ scope, nextVisa, transition });
-      return;
-    }
-
-    const idx = subTaskIndex ?? -1;
-    const subTask = formData.additionalTasks?.[idx];
-    if (!subTask) return;
-    const prevVisa = (subTask.targetVisaType || "").trim();
     if (nextVisa === prevVisa) return;
+    if (
+      scope === "subTaskTarget" &&
+      (subTaskIndex === undefined || !formData.additionalTasks?.[subTaskIndex])
+    ) {
+      return;
+    }
 
-    const transition = evaluateVisaChecklistTransition({
+    const plan = evaluateVisaChangePlan({
+      scope,
+      subTaskIndex,
       taskChecklists,
-      taskContent: subTask.taskContent,
+      mainTaskType: formData.type,
+      mainTaskContent: formData.taskContent,
       prevVisaType: formData.visaType,
-      prevTargetVisaType: prevVisa,
-      nextVisaType: formData.visaType,
-      nextTargetVisaType: nextVisa,
-      currentRequirements: subTask.requirements,
-      currentRequiredDocuments: subTask.requiredDocuments,
-      currentProgress: subTask.checklistProgress,
+      prevTargetVisaType: formData.targetVisaType,
+      nextVisa,
+      mainRequirements: formData.requirements,
+      mainRequiredDocuments: formData.requiredDocuments,
+      mainProgress: formData.checklistProgress,
+      additionalTasks: formData.additionalTasks,
       isExistingTask: Boolean(selectedTask),
     });
 
-    const previewAdd = [...(formData.additionalTasks || [])];
-    previewAdd[idx] = { ...subTask, targetVisaType: nextVisa };
+    const previewAdd =
+      scope === "subTaskTarget" && subTaskIndex !== undefined
+        ? (formData.additionalTasks || []).map((st, i) =>
+            i === subTaskIndex ? { ...st, targetVisaType: nextVisa } : st,
+          )
+        : formData.additionalTasks;
+
     const feeUpdate = calculateFeeUpdate(
       formData.taskContent,
       formData.visaType,
       formData.targetVisaType,
       formData.additionalTasks,
       formData.taskContent,
-      formData.visaType,
-      formData.targetVisaType,
+      scope === "current" ? nextVisa : formData.visaType,
+      scope === "target" ? nextVisa : formData.targetVisaType,
       previewAdd,
       formData.totalFee,
       formData.downPayment,
@@ -1343,14 +1300,17 @@ export default function TaskList({
     const nextTotalFee =
       feeUpdate.totalFee !== undefined ? feeUpdate.totalFee : prevTotalFee;
 
-    if (transition.needsConfirmation) {
+    const scopeLabel =
+      scope === "current"
+        ? "현재 체류자격"
+        : scope === "target"
+          ? "희망 체류자격"
+          : `추가 업무 #${(subTaskIndex ?? 0) + 1} 희망 체류자격`;
+
+    if (plan.isBlocked || plan.needsConfirmation) {
       setPendingVisaChange({
-        scope,
-        subTaskIndex: idx,
-        scopeLabel: `추가 업무 #${idx + 1} 희망 체류자격`,
-        prevVisa,
-        nextVisa,
-        transition,
+        scopeLabel,
+        plan,
         prevTotalFee,
         nextTotalFee,
         feeDelta: nextTotalFee - prevTotalFee,
@@ -1358,12 +1318,7 @@ export default function TaskList({
       return;
     }
 
-    applyCommittedVisaChange({
-      scope,
-      nextVisa,
-      subTaskIndex: idx,
-      transition,
-    });
+    applyCommittedVisaChangePlan(plan);
   };
 
   const openCustomerVisaMismatchDialog = (params: {
@@ -1391,16 +1346,18 @@ export default function TaskList({
       return;
     }
 
-    const transition = evaluateVisaChecklistTransition({
+    const plan = evaluateVisaChangePlan({
+      scope: "current",
       taskChecklists,
-      taskContent: params.currentForm.taskContent,
+      mainTaskType: params.currentForm.type,
+      mainTaskContent: params.currentForm.taskContent,
       prevVisaType: draftVisa,
       prevTargetVisaType: params.currentForm.targetVisaType,
-      nextVisaType: customerVisa,
-      nextTargetVisaType: params.currentForm.targetVisaType,
-      currentRequirements: params.currentForm.requirements,
-      currentRequiredDocuments: params.currentForm.requiredDocuments,
-      currentProgress: params.currentForm.checklistProgress,
+      nextVisa: customerVisa,
+      mainRequirements: params.currentForm.requirements,
+      mainRequiredDocuments: params.currentForm.requiredDocuments,
+      mainProgress: params.currentForm.checklistProgress,
+      additionalTasks: params.currentForm.additionalTasks,
       isExistingTask: false,
     });
 
@@ -1432,7 +1389,7 @@ export default function TaskList({
         customerVisaType: customerVisa,
         targetVisaType: params.currentForm.targetVisaType || "",
         taskContent: params.currentForm.taskContent || "",
-        transition,
+        plan,
         prevTotalFee,
         nextTotalFee,
         feeDelta: nextTotalFee - prevTotalFee,
@@ -1453,18 +1410,22 @@ export default function TaskList({
 
   const handleApplyCustomerVisaFromMismatch = () => {
     if (!visaMismatchDialog) return;
+    if (visaMismatchDialog.plan.isBlocked) {
+      setToast({
+        message: `선택한 고객 체류자격(${visaMismatchDialog.customerVisaType})에 등록된 체크리스트가 없어 적용할 수 없습니다. 기존 조회 체류자격이 보호됩니다.`,
+        type: "error",
+      });
+      return;
+    }
     resolvedVisaMismatchKeyRef.current = visaMismatchDialog.mismatchKey;
-    const { customerVisaType, transition } = visaMismatchDialog;
-    applyCommittedVisaChange({
-      scope: "current",
-      nextVisa: customerVisaType,
-      transition,
-    });
+    const { customerVisaType, plan } = visaMismatchDialog;
+    applyCommittedVisaChangePlan(plan);
     setVisaMismatchDialog(null);
     setToast({
-      message: transition.isSameChecklist
-        ? `고객정보의 체류자격(${customerVisaType})을 적용했습니다. 기존 체크리스트와 선택 상태가 유지됩니다.`
-        : `고객정보의 체류자격(${customerVisaType})을 적용하여 체크리스트와 수임료를 재평가했습니다.`,
+      message:
+        plan.affectedItems.length === 0
+          ? `고객정보의 체류자격(${customerVisaType})을 적용했습니다. 기존 체크리스트와 선택 상태가 유지됩니다.`
+          : `고객정보의 체류자격(${customerVisaType})을 적용하여 체크리스트와 수임료를 재평가했습니다.`,
       type: "info",
     });
   };
@@ -4811,6 +4772,11 @@ export default function TaskList({
     if (isDeleting) return;
     const taskToDelete = tasks.find((t) => t.id === id);
     if (!taskToDelete) return;
+    if (!canDeleteTask(taskToDelete)) {
+      setToast({ message: "해당 업무를 삭제할 권한이 없습니다.", type: "error" });
+      setDeleteConfirmId(null);
+      return;
+    }
 
     setIsDeleting(true);
     try {
@@ -5185,10 +5151,8 @@ export default function TaskList({
   };
 
   const filteredTasks = tasks.filter((t) => {
-    // Check permission
-    const viewMode =
-      profile.permissions?.tasksViewMode ||
-      (profile.role === "admin" ? "all" : "own");
+    // Check permission (admin & manager view all tasks within Task Management only)
+    const viewMode = getEffectiveTasksViewMode(profile);
     if (viewMode === "own" && t.assignedStaffId !== profile.uid) {
       return false;
     }
@@ -6883,16 +6847,18 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   >
                     <RotateCcw size={14} />
                   </button>
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setDeleteConfirmId(task.id);
-                    }}
-                    className="p-1.5 hover:bg-rose-500/20 rounded-full transition-colors text-rose-600"
-                    title="영구 삭제하기"
-                  >
-                    <Trash2 size={14} />
-                  </button>
+                  {canDeleteTask(task) && (
+                    <button
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setDeleteConfirmId(task.id);
+                      }}
+                      className="p-1.5 hover:bg-rose-500/20 rounded-full transition-colors text-rose-600"
+                      title="영구 삭제하기"
+                    >
+                      <Trash2 size={14} />
+                    </button>
+                  )}
                 </div>
               </div>
             )}
@@ -7129,21 +7095,21 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
               {/* Actions */}
               <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
-                {canEditTask(task) && (
-                  <>
-                    <button
-                      onClick={() => handleOpenModal(task)}
-                      className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 dark:text-neutral-400"
-                    >
-                      <Edit2 size={18} />
-                    </button>
-                    <button
-                      onClick={() => setDeleteConfirmId(task.id)}
-                      className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-red-500 dark:text-red-400"
-                    >
-                      <Trash2 size={18} />
-                    </button>
-                  </>
+                {canEditTask(task) && !task.isDeleted && (
+                  <button
+                    onClick={() => handleOpenModal(task)}
+                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 dark:text-neutral-400"
+                  >
+                    <Edit2 size={18} />
+                  </button>
+                )}
+                {canDeleteTask(task) && (
+                  <button
+                    onClick={() => setDeleteConfirmId(task.id)}
+                    className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-red-500 dark:text-red-400"
+                  >
+                    <Trash2 size={18} />
+                  </button>
                 )}
               </div>
             </div>
@@ -7203,7 +7169,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         수정하기
                       </button>
                     )}
-                  {selectedTask && canEditTask(selectedTask) && (
+                  {selectedTask && canUseTaskDocuments(selectedTask) && (
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
@@ -10022,7 +9988,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                   {/* Payment Info Section */}
                   {(() => {
-                    const isFeeManager = profile.role === "admin" || profile.role === "manager";
+                    const isFeeManager = canManageTaskFeeForProfile(profile);
                     const canEditFee = !formData.isDeleted && (!isReadOnly || isFeeEditing) && isFeeManager;
                     return (
                       <div className="space-y-4">
@@ -10667,17 +10633,19 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       >
                         복구
                       </button>
-                      <button
-                        type="button"
-                        onClick={() => setDeleteConfirmId(selectedTask.id)}
-                        disabled={isSaving}
-                        className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        영구 삭제
-                      </button>
+                      {canDeleteTask(selectedTask) && (
+                        <button
+                          type="button"
+                          onClick={() => setDeleteConfirmId(selectedTask.id)}
+                          disabled={isSaving}
+                          className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          영구 삭제
+                        </button>
+                      )}
                     </>
                   )}
-                  {selectedTask && !formData.isDeleted && !isReadOnly && (
+                  {selectedTask && !formData.isDeleted && !isReadOnly && canDeleteTask(selectedTask) && (
                     <button
                       type="button"
                       onClick={() => setDeleteConfirmId(selectedTask.id)}
@@ -11621,15 +11589,24 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         />
       )}
 
-      {/* Visa Change Impact Confirmation Modal */}
+      {/* Visa Change Impact / Unregistered Checklist Protection Modal */}
       {pendingVisaChange && (
         <div className="fixed inset-0 z-[130] flex items-center justify-center p-4 bg-black/55 backdrop-blur-xs">
-          <div className="bg-white dark:bg-neutral-900 w-full max-w-md rounded-2xl shadow-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+          <div className="bg-white dark:bg-neutral-900 w-full max-w-lg rounded-2xl shadow-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
             <div className="px-5 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
               <div className="flex items-center gap-2">
-                <AlertCircle className="w-5 h-5 text-amber-500 shrink-0" />
+                <AlertCircle
+                  className={cn(
+                    "w-5 h-5 shrink-0",
+                    pendingVisaChange.plan.isBlocked
+                      ? "text-rose-500"
+                      : "text-amber-500",
+                  )}
+                />
                 <h4 className="text-base font-bold text-neutral-900 dark:text-white">
-                  체류자격 변경 및 체크리스트 영향 확인
+                  {pendingVisaChange.plan.isBlocked
+                    ? "체류자격 변경 불가 (미등록 체크리스트)"
+                    : "체류자격 변경 및 체크리스트 영향 확인"}
                 </h4>
               </div>
               <button
@@ -11641,41 +11618,96 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               </button>
             </div>
             <div className="p-5 space-y-4 text-sm text-neutral-700 dark:text-neutral-300">
-              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200/70 dark:border-amber-800/50 space-y-1">
-                <div className="text-xs font-semibold text-amber-700 dark:text-amber-400">
+              <div
+                className={cn(
+                  "p-3 rounded-xl border space-y-1",
+                  pendingVisaChange.plan.isBlocked
+                    ? "bg-rose-50 dark:bg-rose-900/20 border-rose-200/70 dark:border-rose-800/50"
+                    : "bg-amber-50 dark:bg-amber-900/20 border-amber-200/70 dark:border-amber-800/50",
+                )}
+              >
+                <div
+                  className={cn(
+                    "text-xs font-semibold",
+                    pendingVisaChange.plan.isBlocked
+                      ? "text-rose-700 dark:text-rose-400"
+                      : "text-amber-700 dark:text-amber-400",
+                  )}
+                >
                   {pendingVisaChange.scopeLabel}
                 </div>
                 <div className="font-bold text-neutral-900 dark:text-white">
-                  {getVisaDisplayLabel(pendingVisaChange.prevVisa)} →{" "}
-                  {getVisaDisplayLabel(pendingVisaChange.nextVisa)}
+                  {getVisaDisplayLabel(pendingVisaChange.plan.prevVisa)} →{" "}
+                  {getVisaDisplayLabel(pendingVisaChange.plan.nextVisa)}
                 </div>
               </div>
 
-              <div className="space-y-2 text-xs leading-relaxed">
-                <p>
-                  {pendingVisaChange.transition.nextChecklist
-                    ? `변경 후 체크리스트(요건 ${pendingVisaChange.transition.nextChecklist.requirements?.length || 0}개 · 제출서류 ${pendingVisaChange.transition.nextChecklist.requiredDocuments?.length || 0}개)가 적용됩니다.`
-                    : "변경하려는 체류자격에 일치하는 등록 체크리스트가 없어 요건 및 제출서류가 비워집니다."}
-                </p>
-                {(pendingVisaChange.transition.checkedReqCount > 0 ||
-                  pendingVisaChange.transition.checkedDocCount > 0) && (
+              {pendingVisaChange.plan.isBlocked ? (
+                <div className="space-y-2.5 text-xs leading-relaxed">
                   <p className="font-semibold text-rose-600 dark:text-rose-400">
-                    현재 체크된 요건 {pendingVisaChange.transition.checkedReqCount}건,
-                    제출서류 {pendingVisaChange.transition.checkedDocCount}건의 진행 상태가
-                    초기화됩니다.
+                    선택한 체류자격에 적용할 체크리스트가 등록되어 있지 않아 기존
+                    요건·제출서류·진행률 보호를 위해 변경을 중단했습니다.
                   </p>
-                )}
-                {pendingVisaChange.feeDelta !== 0 && (
-                  <p className="text-blue-700 dark:text-blue-400 font-semibold">
-                    수임료 자동 계산 변동:{" "}
-                    {formatCurrency(pendingVisaChange.prevTotalFee)} →{" "}
-                    {formatCurrency(pendingVisaChange.nextTotalFee)}
+                  <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 border border-neutral-200/70 dark:border-neutral-700/70 space-y-1">
+                    <div className="font-bold text-neutral-800 dark:text-neutral-200">
+                      체크리스트 미등록 업무
+                    </div>
+                    <ul className="list-disc pl-4 space-y-0.5 text-neutral-600 dark:text-neutral-300">
+                      {pendingVisaChange.plan.blockedItems.map((item) => (
+                        <li key={item.key}>{item.label}</li>
+                      ))}
+                    </ul>
+                  </div>
+                  <p className="text-neutral-500 dark:text-neutral-400">
+                    기존 체류자격, 요건, 제출서류, 진행 상태, 수임료 및 첨부파일은 모두
+                    그대로 유지됩니다.
                   </p>
-                )}
-                <p className="text-neutral-500 dark:text-neutral-400">
-                  기존 첨부파일, 파일 이력 및 서식 연결 정보는 삭제되지 않고 그대로 유지됩니다.
-                </p>
-              </div>
+                </div>
+              ) : (
+                <div className="space-y-2.5 text-xs leading-relaxed">
+                  <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 border border-neutral-200/70 dark:border-neutral-700/70 space-y-1.5">
+                    <div className="font-bold text-neutral-800 dark:text-neutral-200">
+                      체크리스트 재평가 대상 업무 ({pendingVisaChange.plan.affectedItems.length}건)
+                    </div>
+                    <ul className="space-y-1 text-neutral-600 dark:text-neutral-300">
+                      {pendingVisaChange.plan.affectedItems.map((item) => (
+                        <li key={item.key} className="flex flex-col">
+                          <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                            • {item.label}
+                          </span>
+                          <span className="pl-3 text-[11px] text-neutral-500 dark:text-neutral-400">
+                            {item.transition.nextChecklist
+                              ? `새 체크리스트 적용 (요건 ${item.transition.nextChecklist.requirements?.length || 0}개 · 제출서류 ${item.transition.nextChecklist.requiredDocuments?.length || 0}개)`
+                              : "등록 체크리스트 없음"}
+                            {(item.transition.checkedReqCount > 0 ||
+                              item.transition.checkedDocCount > 0) &&
+                              ` · 기존 체크 초기화 (요건 ${item.transition.checkedReqCount}건, 서류 ${item.transition.checkedDocCount}건)`}
+                          </span>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+
+                  {(pendingVisaChange.plan.totalCheckedReqCount > 0 ||
+                    pendingVisaChange.plan.totalCheckedDocCount > 0) && (
+                    <p className="font-semibold text-rose-600 dark:text-rose-400">
+                      총 체크된 요건 {pendingVisaChange.plan.totalCheckedReqCount}건,
+                      제출서류 {pendingVisaChange.plan.totalCheckedDocCount}건의 진행 상태가
+                      초기화됩니다. (동일 체크리스트가 유지되는 업무의 체크 상태는 보존됩니다.)
+                    </p>
+                  )}
+                  {pendingVisaChange.feeDelta !== 0 && (
+                    <p className="text-blue-700 dark:text-blue-400 font-semibold">
+                      수임료 자동 계산 변동:{" "}
+                      {formatCurrency(pendingVisaChange.prevTotalFee)} →{" "}
+                      {formatCurrency(pendingVisaChange.nextTotalFee)}
+                    </p>
+                  )}
+                  <p className="text-neutral-500 dark:text-neutral-400">
+                    기존 첨부파일, 파일 이력 및 서식 연결 정보는 삭제되지 않고 그대로 유지됩니다.
+                  </p>
+                </div>
+              )}
             </div>
             <div className="px-5 py-3.5 bg-neutral-50 dark:bg-neutral-800/60 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-end gap-2">
               <button
@@ -11683,24 +11715,23 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                 onClick={() => setPendingVisaChange(null)}
                 className="px-4 py-2 rounded-xl text-xs font-bold text-neutral-600 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
               >
-                취소 (기존 유지)
+                {pendingVisaChange.plan.isBlocked
+                  ? "확인 (기존 유지)"
+                  : "취소 (기존 유지)"}
               </button>
-              <button
-                type="button"
-                onClick={() => {
-                  const target = pendingVisaChange;
-                  setPendingVisaChange(null);
-                  applyCommittedVisaChange({
-                    scope: target.scope,
-                    nextVisa: target.nextVisa,
-                    subTaskIndex: target.subTaskIndex,
-                    transition: target.transition,
-                  });
-                }}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors cursor-pointer"
-              >
-                체류자격 변경 적용
-              </button>
+              {!pendingVisaChange.plan.isBlocked && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const targetPlan = pendingVisaChange.plan;
+                    setPendingVisaChange(null);
+                    applyCommittedVisaChangePlan(targetPlan);
+                  }}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors cursor-pointer"
+                >
+                  체류자격 변경 적용
+                </button>
+              )}
             </div>
           </div>
         </div>
@@ -11766,36 +11797,65 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                 )}
 
               <div className="space-y-1.5 text-xs leading-relaxed">
-                {visaMismatchDialog.transition.isSameChecklist ? (
+                {visaMismatchDialog.plan.isBlocked ? (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-900/20 border border-rose-200/70 dark:border-rose-800/50 space-y-1 text-rose-700 dark:text-rose-300">
+                    <div className="font-bold">
+                      고객정보 체류자격({visaMismatchDialog.customerVisaType})에 등록된
+                      체크리스트가 없습니다.
+                    </div>
+                    <p>
+                      미등록 체크리스트로 인해 기존 조회 초안의 요건·제출서류·선택 상태가
+                      사라지지 않도록 고객 체류자격 적용이 제한됩니다. (대상:{" "}
+                      {visaMismatchDialog.plan.blockedItems
+                        .map((i) => i.label)
+                        .join(", ")}
+                      )
+                    </p>
+                  </div>
+                ) : visaMismatchDialog.plan.affectedItems.length === 0 ? (
                   <p className="text-emerald-700 dark:text-emerald-400">
                     고객정보의 체류자격을 적용해도 동일 체크리스트 기준이 적용되어 기존 선택
-                    요건({visaMismatchDialog.transition.checkedReqCount}건)이 그대로 유지됩니다.
+                    요건(
+                    {visaMismatchDialog.plan.mainEvaluation?.transition
+                      .checkedReqCount || 0}
+                    건)이 그대로 유지됩니다.
                   </p>
                 ) : (
                   <>
-                    <p>
-                      고객정보의 체류자격을 적용하면{" "}
-                      {visaMismatchDialog.transition.nextChecklist
-                        ? `새 체크리스트(요건 ${visaMismatchDialog.transition.nextChecklist.requirements?.length || 0}개 · 제출서류 ${visaMismatchDialog.transition.nextChecklist.requiredDocuments?.length || 0}개)로 재평가됩니다.`
-                        : "일치하는 체크리스트가 없어 요건 및 제출서류가 비워집니다."}
-                    </p>
-                    {(visaMismatchDialog.transition.checkedReqCount > 0 ||
-                      visaMismatchDialog.transition.checkedDocCount > 0) && (
+                    <div className="p-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 border border-neutral-200/70 dark:border-neutral-700/70 space-y-1">
+                      <div className="font-bold text-neutral-800 dark:text-neutral-200">
+                        고객 체류자격 적용 시 재평가 대상 (
+                        {visaMismatchDialog.plan.affectedItems.length}건)
+                      </div>
+                      <ul className="space-y-0.5 text-neutral-600 dark:text-neutral-300">
+                        {visaMismatchDialog.plan.affectedItems.map((item) => (
+                          <li key={item.key}>
+                            • {item.label}:{" "}
+                            {item.transition.nextChecklist
+                              ? `요건 ${item.transition.nextChecklist.requirements?.length || 0}개 · 제출서류 ${item.transition.nextChecklist.requiredDocuments?.length || 0}개 적용`
+                              : "등록 체크리스트 없음"}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                    {(visaMismatchDialog.plan.totalCheckedReqCount > 0 ||
+                      visaMismatchDialog.plan.totalCheckedDocCount > 0) && (
                       <p className="font-semibold text-rose-600 dark:text-rose-400">
                         기존 조회에서 선택한 요건{" "}
-                        {visaMismatchDialog.transition.checkedReqCount}건의 체크 상태는
+                        {visaMismatchDialog.plan.totalCheckedReqCount}건의 체크 상태는
                         초기화됩니다.
                       </p>
                     )}
                   </>
                 )}
-                {visaMismatchDialog.feeDelta !== 0 && (
-                  <p className="text-blue-700 dark:text-blue-400 font-semibold">
-                    고객정보 체류자격 적용 시 예상 수임료:{" "}
-                    {formatCurrency(visaMismatchDialog.prevTotalFee)} →{" "}
-                    {formatCurrency(visaMismatchDialog.nextTotalFee)}
-                  </p>
-                )}
+                {!visaMismatchDialog.plan.isBlocked &&
+                  visaMismatchDialog.feeDelta !== 0 && (
+                    <p className="text-blue-700 dark:text-blue-400 font-semibold">
+                      고객정보 체류자격 적용 시 예상 수임료:{" "}
+                      {formatCurrency(visaMismatchDialog.prevTotalFee)} →{" "}
+                      {formatCurrency(visaMismatchDialog.nextTotalFee)}
+                    </p>
+                  )}
                 <p className="text-neutral-500 dark:text-neutral-400">
                   이 선택은 현재 신규 업무등록 화면에만 반영되며, 기존 고객 원본 데이터는
                   수정되지 않습니다.
@@ -11810,13 +11870,15 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               >
                 조회 체류자격 유지 ({visaMismatchDialog.draftVisaType})
               </button>
-              <button
-                type="button"
-                onClick={handleApplyCustomerVisaFromMismatch}
-                className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors cursor-pointer"
-              >
-                고객 체류자격 적용 ({visaMismatchDialog.customerVisaType})
-              </button>
+              {!visaMismatchDialog.plan.isBlocked && (
+                <button
+                  type="button"
+                  onClick={handleApplyCustomerVisaFromMismatch}
+                  className="px-4 py-2 rounded-xl text-xs font-bold text-white bg-amber-600 hover:bg-amber-700 transition-colors cursor-pointer"
+                >
+                  고객 체류자격 적용 ({visaMismatchDialog.customerVisaType})
+                </button>
+              )}
             </div>
           </div>
         </div>

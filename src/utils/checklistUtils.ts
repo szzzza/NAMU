@@ -381,3 +381,242 @@ export const hasDraftCustomerVisaMismatch = (params: {
   return !areVisaCodesEquivalent(current, incoming);
 };
 
+export interface AdditionalTaskChecklistLike {
+  type?: string;
+  taskContent?: string;
+  targetVisaType?: string;
+  requirements?: ChecklistItem[];
+  requiredDocuments?: ChecklistItem[];
+  checklistProgress?: {
+    requirements?: string[];
+    requiredDocuments?: string[];
+  };
+}
+
+export interface TaskChecklistEvaluationItem {
+  key: "main" | `sub:${number}`;
+  label: string;
+  taskContent: string;
+  subTaskIndex?: number;
+  transition: VisaChecklistTransitionResult;
+  isBlockedUnregistered: boolean;
+}
+
+export interface VisaChangePlanInput {
+  scope: "current" | "target" | "subTaskTarget";
+  subTaskIndex?: number;
+  taskChecklists: TaskChecklist[];
+  mainTaskType?: string;
+  mainTaskContent: string | undefined;
+  prevVisaType: string | undefined;
+  prevTargetVisaType: string | undefined;
+  nextVisa: string;
+  mainRequirements?: ChecklistItem[];
+  mainRequiredDocuments?: ChecklistItem[];
+  mainProgress?: {
+    requirements?: string[];
+    requiredDocuments?: string[];
+  };
+  additionalTasks?: AdditionalTaskChecklistLike[];
+  isExistingTask: boolean;
+}
+
+export interface VisaChangePlan {
+  scope: "current" | "target" | "subTaskTarget";
+  subTaskIndex?: number;
+  prevVisa: string;
+  nextVisa: string;
+  mainEvaluation: TaskChecklistEvaluationItem | null;
+  subEvaluations: TaskChecklistEvaluationItem[];
+  affectedItems: TaskChecklistEvaluationItem[];
+  blockedItems: TaskChecklistEvaluationItem[];
+  isBlocked: boolean;
+  totalCheckedReqCount: number;
+  totalCheckedDocCount: number;
+  needsConfirmation: boolean;
+}
+
+const isImmigrationTaskType = (type: string | undefined): boolean => {
+  return !type || type === "출입국(VISA)";
+};
+
+/**
+ * Evaluates a visa change across the main task and all applicable additional tasks
+ * as a single atomic plan, detecting unregistered checklist data-loss risks.
+ */
+export const evaluateVisaChangePlan = (
+  input: VisaChangePlanInput,
+): VisaChangePlan => {
+  const nextVisa = (input.nextVisa || "").trim();
+  const additionalTasks = input.additionalTasks || [];
+
+  let prevVisa = "";
+  let mainEvaluation: TaskChecklistEvaluationItem | null = null;
+  const subEvaluations: TaskChecklistEvaluationItem[] = [];
+
+  if (input.scope === "current") {
+    prevVisa = (input.prevVisaType || "").trim();
+
+    if (isImmigrationTaskType(input.mainTaskType)) {
+      const mainTransition = evaluateVisaChecklistTransition({
+        taskChecklists: input.taskChecklists,
+        taskContent: input.mainTaskContent,
+        prevVisaType: prevVisa,
+        prevTargetVisaType: input.prevTargetVisaType,
+        nextVisaType: nextVisa,
+        nextTargetVisaType: input.prevTargetVisaType,
+        currentRequirements: input.mainRequirements,
+        currentRequiredDocuments: input.mainRequiredDocuments,
+        currentProgress: input.mainProgress,
+        isExistingTask: input.isExistingTask,
+      });
+
+      mainEvaluation = {
+        key: "main",
+        label: input.mainTaskContent
+          ? `주 업무 (${input.mainTaskContent})`
+          : "주 업무",
+        taskContent: input.mainTaskContent || "",
+        transition: mainTransition,
+        isBlockedUnregistered:
+          mainTransition.checklistChanged &&
+          !mainTransition.nextChecklist &&
+          mainTransition.hasExistingChecklistData,
+      };
+    }
+
+    additionalTasks.forEach((subTask, idx) => {
+      if (!isImmigrationTaskType(subTask.type)) return;
+      const subTransition = evaluateVisaChecklistTransition({
+        taskChecklists: input.taskChecklists,
+        taskContent: subTask.taskContent,
+        prevVisaType: prevVisa,
+        prevTargetVisaType: subTask.targetVisaType,
+        nextVisaType: nextVisa,
+        nextTargetVisaType: subTask.targetVisaType,
+        currentRequirements: subTask.requirements,
+        currentRequiredDocuments: subTask.requiredDocuments,
+        currentProgress: subTask.checklistProgress,
+        isExistingTask: input.isExistingTask,
+      });
+
+      subEvaluations.push({
+        key: `sub:${idx}`,
+        label: subTask.taskContent
+          ? `추가 업무 #${idx + 1} (${subTask.taskContent})`
+          : `추가 업무 #${idx + 1}`,
+        taskContent: subTask.taskContent || "",
+        subTaskIndex: idx,
+        transition: subTransition,
+        isBlockedUnregistered:
+          subTransition.checklistChanged &&
+          !subTransition.nextChecklist &&
+          subTransition.hasExistingChecklistData,
+      });
+    });
+  } else if (input.scope === "target") {
+    prevVisa = (input.prevTargetVisaType || "").trim();
+
+    if (isImmigrationTaskType(input.mainTaskType)) {
+      const mainTransition = evaluateVisaChecklistTransition({
+        taskChecklists: input.taskChecklists,
+        taskContent: input.mainTaskContent,
+        prevVisaType: input.prevVisaType,
+        prevTargetVisaType: prevVisa,
+        nextVisaType: input.prevVisaType,
+        nextTargetVisaType: nextVisa,
+        currentRequirements: input.mainRequirements,
+        currentRequiredDocuments: input.mainRequiredDocuments,
+        currentProgress: input.mainProgress,
+        isExistingTask: input.isExistingTask,
+      });
+
+      mainEvaluation = {
+        key: "main",
+        label: input.mainTaskContent
+          ? `주 업무 (${input.mainTaskContent})`
+          : "주 업무",
+        taskContent: input.mainTaskContent || "",
+        transition: mainTransition,
+        isBlockedUnregistered:
+          mainTransition.checklistChanged &&
+          !mainTransition.nextChecklist &&
+          mainTransition.hasExistingChecklistData,
+      };
+    }
+  } else {
+    const idx = input.subTaskIndex ?? -1;
+    const subTask = additionalTasks[idx];
+    prevVisa = (subTask?.targetVisaType || "").trim();
+
+    if (subTask && isImmigrationTaskType(subTask.type)) {
+      const subTransition = evaluateVisaChecklistTransition({
+        taskChecklists: input.taskChecklists,
+        taskContent: subTask.taskContent,
+        prevVisaType: input.prevVisaType,
+        prevTargetVisaType: prevVisa,
+        nextVisaType: input.prevVisaType,
+        nextTargetVisaType: nextVisa,
+        currentRequirements: subTask.requirements,
+        currentRequiredDocuments: subTask.requiredDocuments,
+        currentProgress: subTask.checklistProgress,
+        isExistingTask: input.isExistingTask,
+      });
+
+      subEvaluations.push({
+        key: `sub:${idx}`,
+        label: subTask.taskContent
+          ? `추가 업무 #${idx + 1} (${subTask.taskContent})`
+          : `추가 업무 #${idx + 1}`,
+        taskContent: subTask.taskContent || "",
+        subTaskIndex: idx,
+        transition: subTransition,
+        isBlockedUnregistered:
+          subTransition.checklistChanged &&
+          !subTransition.nextChecklist &&
+          subTransition.hasExistingChecklistData,
+      });
+    }
+  }
+
+  const allEvaluations = [
+    ...(mainEvaluation ? [mainEvaluation] : []),
+    ...subEvaluations,
+  ];
+  const affectedItems = allEvaluations.filter(
+    (item) => item.transition.checklistChanged,
+  );
+  const blockedItems = allEvaluations.filter(
+    (item) => item.isBlockedUnregistered,
+  );
+  const isBlocked = blockedItems.length > 0;
+
+  const totalCheckedReqCount = affectedItems.reduce(
+    (sum, item) => sum + item.transition.checkedReqCount,
+    0,
+  );
+  const totalCheckedDocCount = affectedItems.reduce(
+    (sum, item) => sum + item.transition.checkedDocCount,
+    0,
+  );
+  const needsConfirmation =
+    !isBlocked &&
+    affectedItems.some((item) => item.transition.needsConfirmation);
+
+  return {
+    scope: input.scope,
+    subTaskIndex: input.subTaskIndex,
+    prevVisa,
+    nextVisa,
+    mainEvaluation,
+    subEvaluations,
+    affectedItems,
+    blockedItems,
+    isBlocked,
+    totalCheckedReqCount,
+    totalCheckedDocCount,
+    needsConfirmation,
+  };
+};
+
+
