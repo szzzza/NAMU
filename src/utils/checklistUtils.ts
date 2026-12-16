@@ -249,3 +249,135 @@ export const buildImmigrationTaskDraft = (params: {
     createdAt: new Date().toISOString(),
   };
 };
+
+/**
+ * Compares two visa codes ignoring case, whitespace, and hyphens.
+ */
+export const areVisaCodesEquivalent = (
+  a: string | undefined | null,
+  b: string | undefined | null,
+): boolean => {
+  const norm = (v: string | undefined | null) =>
+    String(v ?? "")
+      .trim()
+      .toLowerCase()
+      .replace(/[\s-]+/g, "");
+  return norm(a) === norm(b);
+};
+
+export interface VisaChecklistTransitionInput {
+  taskChecklists: TaskChecklist[];
+  taskContent: string | undefined;
+  prevVisaType: string | undefined;
+  prevTargetVisaType: string | undefined;
+  nextVisaType: string | undefined;
+  nextTargetVisaType: string | undefined;
+  currentRequirements?: ChecklistItem[];
+  currentRequiredDocuments?: ChecklistItem[];
+  currentProgress?: {
+    requirements?: string[];
+    requiredDocuments?: string[];
+  };
+  isExistingTask: boolean;
+}
+
+export interface VisaChecklistTransitionResult {
+  prevEffectiveVisa: string | undefined;
+  nextEffectiveVisa: string | undefined;
+  prevChecklist: TaskChecklist | null;
+  nextChecklist: TaskChecklist | null;
+  isTargetVisaTask: boolean;
+  isSameChecklist: boolean;
+  checklistChanged: boolean;
+  checkedReqCount: number;
+  checkedDocCount: number;
+  hasExistingChecklistData: boolean;
+  needsConfirmation: boolean;
+}
+
+/**
+ * Evaluates whether changing current or target visa actually alters the applicable
+ * checklist and whether existing checklist/progress requires user confirmation.
+ */
+export const evaluateVisaChecklistTransition = (
+  input: VisaChecklistTransitionInput,
+): VisaChecklistTransitionResult => {
+  const isTargetVisaTask = isTargetVisaTaskContent(input.taskContent);
+  const prevEffectiveVisa = resolveChecklistVisaCode(
+    input.taskContent,
+    input.prevVisaType,
+    input.prevTargetVisaType,
+  );
+  const nextEffectiveVisa = resolveChecklistVisaCode(
+    input.taskContent,
+    input.nextVisaType,
+    input.nextTargetVisaType,
+  );
+
+  const prevChecklist = findChecklistWithFallback(
+    input.taskChecklists,
+    input.taskContent || "",
+    prevEffectiveVisa,
+  );
+  const nextChecklist = findChecklistWithFallback(
+    input.taskChecklists,
+    input.taskContent || "",
+    nextEffectiveVisa,
+  );
+
+  const isEffectiveVisaUnchanged = areVisaCodesEquivalent(
+    prevEffectiveVisa,
+    nextEffectiveVisa,
+  );
+  const isSameChecklist =
+    isEffectiveVisaUnchanged ||
+    Boolean(
+      prevChecklist?.id &&
+        nextChecklist?.id &&
+        prevChecklist.id === nextChecklist.id,
+    );
+  const checklistChanged = !isSameChecklist;
+
+  const checkedReqCount = input.currentProgress?.requirements?.length || 0;
+  const checkedDocCount = input.currentProgress?.requiredDocuments?.length || 0;
+  const hasExistingChecklistData =
+    (input.currentRequirements?.length || 0) > 0 ||
+    (input.currentRequiredDocuments?.length || 0) > 0 ||
+    checkedReqCount > 0 ||
+    checkedDocCount > 0;
+
+  const needsConfirmation =
+    checklistChanged && (input.isExistingTask || hasExistingChecklistData);
+
+  return {
+    prevEffectiveVisa,
+    nextEffectiveVisa,
+    prevChecklist,
+    nextChecklist,
+    isTargetVisaTask,
+    isSameChecklist,
+    checklistChanged,
+    checkedReqCount,
+    checkedDocCount,
+    hasExistingChecklistData,
+    needsConfirmation,
+  };
+};
+
+/**
+ * Returns true if a draft-origin new task already has a selected current visaType
+ * and an incoming customer/job-seeker record has a different non-empty visaType.
+ */
+export const hasDraftCustomerVisaMismatch = (params: {
+  isDraftOrigin: boolean;
+  isExistingTask: boolean;
+  currentVisaType: string | undefined;
+  incomingVisaType: string | undefined;
+}): boolean => {
+  if (!params.isDraftOrigin || params.isExistingTask) return false;
+  const current = (params.currentVisaType || "").trim();
+  const incoming = (params.incomingVisaType || "").trim();
+  if (!current || !incoming) return false;
+  return !areVisaCodesEquivalent(current, incoming);
+};
+

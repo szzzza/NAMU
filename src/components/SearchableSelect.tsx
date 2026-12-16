@@ -4,7 +4,7 @@ import { stripMarkdown } from '../lib/utils';
 import {
   SearchableOption as Option,
   filterAndSortSearchableOptions,
-  resolveEnterSelection,
+  resolveEnterAction,
 } from '../utils/searchableSelectUtils';
 
 interface SearchableSelectProps {
@@ -17,6 +17,7 @@ interface SearchableSelectProps {
   className?: string;
   inputClassName?: string;
   prioritizeMatches?: boolean;
+  commitOnSelect?: boolean;
 }
 
 export default function SearchableSelect({
@@ -29,6 +30,7 @@ export default function SearchableSelect({
   className = '',
   inputClassName = 'p-3 pr-10 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 shadow-sm disabled:opacity-70',
   prioritizeMatches = false,
+  commitOnSelect = false,
 }: SearchableSelectProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [searchTerm, setSearchTerm] = useState('');
@@ -36,6 +38,49 @@ export default function SearchableSelect({
   const wrapperRef = useRef<HTMLDivElement>(null);
   const listRef = useRef<HTMLUListElement>(null);
   const isComposingRef = useRef(false);
+
+  // Helper to determine if a string is a raw document ID or random hash
+  const isDocId = (val: unknown): boolean => {
+    return typeof val === 'string' && /^[a-zA-Z0-9_-]{16,}$/.test(val.trim());
+  };
+
+  const getCommittedDisplayLabel = (val: string) => {
+    const selectedOption = options.find(opt => opt.value === val);
+    if (selectedOption) return selectedOption.label;
+    if (!val) return '';
+    return isDocId(val) ? '' : val;
+  };
+
+  const cancelSearch = () => {
+    setIsOpen(false);
+    setHighlightedIndex(-1);
+    setSearchTerm(getCommittedDisplayLabel(value));
+  };
+
+  const commitOptionSelection = (option: Option) => {
+    setIsOpen(false);
+    setHighlightedIndex(-1);
+    setSearchTerm(option.label);
+    if (commitOnSelect && option.value === value) {
+      return;
+    }
+    onChange(option.value, option);
+  };
+
+  const commitCustomValue = (rawValue: string) => {
+    const trimmed = rawValue.trim();
+    setIsOpen(false);
+    setHighlightedIndex(-1);
+    if (!trimmed) {
+      setSearchTerm(getCommittedDisplayLabel(value));
+      return;
+    }
+    setSearchTerm(trimmed);
+    if (commitOnSelect && trimmed === value) {
+      return;
+    }
+    onChange(trimmed);
+  };
 
   useEffect(() => {
     const handleClickOutside = (event: MouseEvent) => {
@@ -47,23 +92,10 @@ export default function SearchableSelect({
     return () => document.removeEventListener('mousedown', handleClickOutside);
   }, []);
 
-  // Helper to determine if a string is a raw document ID or random hash
-  const isDocId = (val: unknown): boolean => {
-    return typeof val === 'string' && /^[a-zA-Z0-9_-]{16,}$/.test(val.trim());
-  };
-
   // Sync search term with value when closed
   useEffect(() => {
     if (!isOpen) {
-      const selectedOption = options.find(opt => opt.value === value);
-      if (selectedOption) {
-        setSearchTerm(selectedOption.label);
-      } else if (!value) {
-        setSearchTerm('');
-      } else {
-        // If not found in options and value looks like a document ID / hash, don't display raw hash to user
-        setSearchTerm(isDocId(value) ? '' : value);
-      }
+      setSearchTerm(getCommittedDisplayLabel(value));
     } else {
       setHighlightedIndex(-1);
     }
@@ -97,6 +129,7 @@ export default function SearchableSelect({
     if (e.key === 'ArrowDown') {
       e.preventDefault();
       if (!isOpen) {
+        setSearchTerm('');
         setIsOpen(true);
       } else if (filteredOptions.length > 0) {
         setHighlightedIndex(prev => (prev < filteredOptions.length - 1 ? prev + 1 : prev));
@@ -109,19 +142,30 @@ export default function SearchableSelect({
     } else if (e.key === 'Enter') {
       e.preventDefault();
       if (isOpen) {
-        const selectedOption = resolveEnterSelection(filteredOptions, highlightedIndex);
-        if (selectedOption) {
-          onChange(selectedOption.value, selectedOption);
-          setSearchTerm(selectedOption.label);
+        const action = resolveEnterAction(
+          filteredOptions,
+          highlightedIndex,
+          searchTerm,
+          commitOnSelect,
+        );
+        if (action.type === 'select') {
+          commitOptionSelection(action.option);
+        } else if (action.type === 'custom') {
+          commitCustomValue(action.value);
+        } else {
+          cancelSearch();
         }
-        setIsOpen(false);
       } else {
         if (onEnter) onEnter();
       }
     } else if (e.key === 'Escape') {
-      setIsOpen(false);
+      e.preventDefault();
+      cancelSearch();
     }
   };
+
+  const committedDisplayValue = getCommittedDisplayLabel(value);
+  const trimmedSearch = searchTerm.trim();
 
   return (
     <div className={`relative ${className}`} ref={wrapperRef}>
@@ -130,11 +174,13 @@ export default function SearchableSelect({
           type="text"
           className={`w-full outline-none transition-all dark:text-white truncate ${inputClassName}`}
           placeholder={placeholder}
-          title={isOpen ? searchTerm : (options.find(opt => opt.value === value)?.label || (isDocId(value) ? '' : value))}
-          value={isOpen ? searchTerm : (options.find(opt => opt.value === value)?.label || (isDocId(value) ? '' : value))}
+          title={isOpen ? searchTerm : committedDisplayValue}
+          value={isOpen ? searchTerm : committedDisplayValue}
           onChange={(e) => {
             setSearchTerm(e.target.value);
-            onChange(e.target.value); // Allow custom input
+            if (!commitOnSelect) {
+              onChange(e.target.value); // Allow immediate custom input for default mode
+            }
             setIsOpen(true);
           }}
           onCompositionStart={() => {
@@ -148,7 +194,7 @@ export default function SearchableSelect({
             if (!isOpen) setSearchTerm('');
             setIsOpen(true);
           }}
-          onBlur={() => setIsOpen(false)}
+          onBlur={() => cancelSearch()}
           onClick={() => {
             if (!isOpen) setSearchTerm('');
             setIsOpen(true);
@@ -159,8 +205,12 @@ export default function SearchableSelect({
           className="absolute right-3 top-1/2 -translate-y-1/2 cursor-pointer text-neutral-400"
           onClick={() => {
             if (!disabled) {
-              if (!isOpen) setSearchTerm('');
-              setIsOpen(!isOpen);
+              if (!isOpen) {
+                setSearchTerm('');
+                setIsOpen(true);
+              } else {
+                cancelSearch();
+              }
             }
           }}
         >
@@ -185,11 +235,7 @@ export default function SearchableSelect({
                   } ${
                     value === option.value ? 'text-amber-600 dark:text-amber-400 font-medium' : 'text-neutral-700 dark:text-neutral-300'
                   }`}
-                  onClick={() => {
-                    onChange(option.value, option);
-                    setSearchTerm(option.label);
-                    setIsOpen(false);
-                  }}
+                  onClick={() => commitOptionSelection(option)}
                   onMouseEnter={() => setHighlightedIndex(idx)}
                 >
                   <div className="flex flex-col" title={option.label}>
@@ -204,8 +250,17 @@ export default function SearchableSelect({
               ))}
             </ul>
           ) : (
-            <div className="px-4 py-3 text-sm text-neutral-500 dark:text-neutral-400 text-center">
-              검색결과가 없습니다.
+            <div className="px-4 py-3 text-sm text-neutral-500 dark:text-neutral-400 text-center space-y-2">
+              <div>검색결과가 없습니다.</div>
+              {commitOnSelect && trimmedSearch && (
+                <button
+                  type="button"
+                  onClick={() => commitCustomValue(trimmedSearch)}
+                  className="w-full px-3 py-1.5 text-xs font-semibold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-900/30 hover:bg-amber-100 dark:hover:bg-amber-900/50 rounded-lg transition-colors cursor-pointer"
+                >
+                  &ldquo;{trimmedSearch}&rdquo; 직접 입력으로 적용 (Enter)
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -213,3 +268,4 @@ export default function SearchableSelect({
     </div>
   );
 }
+

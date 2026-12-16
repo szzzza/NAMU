@@ -1188,9 +1188,13 @@ export default function ImmigrationTaskGuide({
                 description: v.description,
               }))}
               value={visaType}
-              onChange={setVisaType}
+              onChange={(val) => {
+                if (val === visaType) return;
+                setVisaType(val);
+              }}
               placeholder="체류자격 검색 또는 입력"
               prioritizeMatches
+              commitOnSelect
             />
             {selectedVisaObj && (
               <div className="mt-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800/50">
@@ -1295,9 +1299,13 @@ export default function ImmigrationTaskGuide({
                     description: v.description,
                   }))}
                   value={targetVisaType}
-                  onChange={setTargetVisaType}
+                  onChange={(val) => {
+                    if (val === targetVisaType) return;
+                    setTargetVisaType(val);
+                  }}
                   placeholder="체류자격 검색 또는 입력"
                   prioritizeMatches
+                  commitOnSelect
                 />
               </div>
               {targetVisaObj && (

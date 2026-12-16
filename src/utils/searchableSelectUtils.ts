@@ -105,3 +105,34 @@ export const resolveEnterSelection = <T extends SearchableOption>(
   }
   return null;
 };
+
+export type SearchableEnterAction<T extends SearchableOption> =
+  | { type: "select"; option: T }
+  | { type: "custom"; value: string }
+  | { type: "none" };
+
+/**
+ * Resolves the Enter key action when the dropdown is open.
+ * - Selects highlighted or top-ranked option if available
+ * - When commitOnSelect is true and no option matches, commits trimmed custom text if non-empty
+ * - Never selects an unrelated option when filteredOptions is empty
+ */
+export const resolveEnterAction = <T extends SearchableOption>(
+  filteredOptions: readonly T[],
+  highlightedIndex: number,
+  searchTerm: string,
+  commitOnSelect: boolean,
+): SearchableEnterAction<T> => {
+  const selected = resolveEnterSelection(filteredOptions, highlightedIndex);
+  if (selected) {
+    return { type: "select", option: selected };
+  }
+  if (commitOnSelect) {
+    const trimmed = searchTerm.trim();
+    if (trimmed) {
+      return { type: "custom", value: trimmed };
+    }
+  }
+  return { type: "none" };
+};
+
