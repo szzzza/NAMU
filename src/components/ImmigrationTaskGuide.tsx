@@ -18,16 +18,14 @@ import {
   buildHierarchy,
   formatVisaInfoModal,
   formatVisaCardContent,
-  escapeMarkdownLists,
 } from "../lib/utils";
-import Markdown from "react-markdown";
-import remarkBreaks from "remark-breaks";
-import remarkGfm from "remark-gfm";
+import DetailDescriptionRenderer from "./DetailDescriptionRenderer";
 import { getDriveFileStreamUrl } from "../services/googleApiService";
 import {
   calculateActiveGroupIds,
   checkVisibility,
   findChecklistWithFallback as findChecklistWithFallbackUtil,
+  resolveChecklistWithMeta,
   isTargetVisaTaskContent,
   resolveChecklistVisaCode,
   getRequirementPath,
@@ -75,7 +73,8 @@ export default function ImmigrationTaskGuide({
   const findChecklistWithFallback = (
     content: string,
     visaCode: string | undefined,
-  ) => findChecklistWithFallbackUtil(taskChecklists, content, visaCode);
+  ) =>
+    findChecklistWithFallbackUtil(taskChecklists, content, visaCode, visaTypes);
 
   const isVisaChange = isTargetVisaTaskContent(taskContent);
   const activeVisaCode = resolveChecklistVisaCode(
@@ -83,10 +82,17 @@ export default function ImmigrationTaskGuide({
     visaType,
     targetVisaType,
   );
-  const matchedChecklist = useMemo(
-    () => findChecklistWithFallback(taskContent, activeVisaCode),
-    [taskChecklists, taskContent, activeVisaCode],
+  const matchedResolution = useMemo(
+    () =>
+      resolveChecklistWithMeta(
+        taskChecklists,
+        taskContent,
+        activeVisaCode,
+        visaTypes,
+      ),
+    [taskChecklists, taskContent, activeVisaCode, visaTypes],
   );
+  const matchedChecklist = matchedResolution.checklist;
   const matchedChecklistId = matchedChecklist?.id || "";
 
   const selectedVisaObj = visaTypes.find((v) => v.code === visaType);
@@ -112,12 +118,7 @@ export default function ImmigrationTaskGuide({
     );
   }, [rawDocs, activeGroupIds]);
 
-  const isFallbackMatch = Boolean(
-    matchedChecklist &&
-      activeVisaCode &&
-      matchedChecklist.visaCode &&
-      matchedChecklist.visaCode !== activeVisaCode,
-  );
+  const isFallbackMatch = matchedResolution.isFallback;
 
   const toggleRequirement = (reqId: string, groupId?: string) => {
     if (groupId) {
@@ -1229,27 +1230,12 @@ export default function ImmigrationTaskGuide({
                   )}
                 </div>
                 {formatVisaCardContent(selectedVisaObj) && (
-                  <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
-                    <Markdown
-                      remarkPlugins={[
-                        [remarkGfm, { singleTilde: false }],
-                        remarkBreaks,
-                      ]}
-                      components={{
-                        a: ({ node, ...props }) => (
-                          <a
-                            {...props}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
-                          />
-                        ),
-                      }}
-                    >
-                      {escapeMarkdownLists(
-                        formatVisaCardContent(selectedVisaObj),
-                      )}
-                    </Markdown>
+                  <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50">
+                    <DetailDescriptionRenderer
+                      content={formatVisaCardContent(selectedVisaObj)}
+                      compact
+                      className="text-amber-700 dark:text-amber-400 prose-strong:text-current"
+                    />
                   </div>
                 )}
               </div>
@@ -1341,27 +1327,12 @@ export default function ImmigrationTaskGuide({
                     )}
                   </div>
                   {formatVisaCardContent(targetVisaObj) && (
-                    <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
-                      <Markdown
-                        remarkPlugins={[
-                          [remarkGfm, { singleTilde: false }],
-                          remarkBreaks,
-                        ]}
-                        components={{
-                          a: ({ node, ...props }) => (
-                            <a
-                              {...props}
-                              target="_blank"
-                              rel="noopener noreferrer"
-                              className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
-                            />
-                          ),
-                        }}
-                      >
-                        {escapeMarkdownLists(
-                          formatVisaCardContent(targetVisaObj),
-                        )}
-                      </Markdown>
+                    <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50">
+                      <DetailDescriptionRenderer
+                        content={formatVisaCardContent(targetVisaObj)}
+                        compact
+                        className="text-amber-700 dark:text-amber-400 prose-strong:text-current"
+                      />
                     </div>
                   )}
                 </div>
@@ -1374,26 +1345,61 @@ export default function ImmigrationTaskGuide({
       {/* Checklist Content */}
       <div className="space-y-4">
         {!matchedChecklist ? (
-          <div className="bg-white dark:bg-neutral-800 rounded-2xl p-12 shadow-sm border border-neutral-200 dark:border-neutral-700 flex flex-col items-center justify-center text-center">
-            <div className="w-16 h-16 bg-neutral-100 dark:bg-neutral-900 rounded-full flex items-center justify-center mb-4">
-              <Info className="w-8 h-8 text-neutral-400" />
+          matchedResolution.status === "fallback_blocked" ? (
+            <div className="bg-amber-50/70 dark:bg-amber-950/20 rounded-2xl p-10 shadow-sm border border-amber-200 dark:border-amber-800/50 flex flex-col items-center justify-center text-center">
+              <div className="w-14 h-14 bg-amber-100 dark:bg-amber-900/40 rounded-full flex items-center justify-center mb-4">
+                <Info className="w-7 h-7 text-amber-600 dark:text-amber-400" />
+              </div>
+              <h3 className="text-base font-bold text-amber-900 dark:text-amber-200 mb-2">
+                상위 체크리스트 적용 제외 업무입니다
+              </h3>
+              <p className="text-sm text-amber-800/90 dark:text-amber-300/90 max-w-xl leading-relaxed [word-break:keep-all]">
+                선택하신 체류자격(
+                <span className="font-bold">
+                  {matchedResolution.requestedVisaCode}
+                </span>
+                )은 <span className="font-bold">{taskContent}</span> 업무에 대해
+                상위 체류자격 체크리스트를 자동 적용하지 않도록 설정되어 있습니다.
+                개별 체크리스트 등록 여부 또는 신청 가능 여부를 확인해 주세요.
+              </p>
             </div>
-            <h3 className="text-lg font-bold text-neutral-900 dark:text-white mb-2">
-              선택된 체크리스트가 없습니다
-            </h3>
-            <p className="text-neutral-500 dark:text-neutral-400">
-              상단에서 체류자격과 업무 내용을 선택하시면 해당 업무의 요건과
-              제출서류를 확인할 수 있습니다.
-            </p>
-          </div>
+          ) : (
+            <div className="bg-white dark:bg-neutral-800 rounded-2xl p-12 shadow-sm border border-neutral-200 dark:border-neutral-700 flex flex-col items-center justify-center text-center">
+              <div className="w-16 h-16 bg-neutral-100 dark:bg-neutral-900 rounded-full flex items-center justify-center mb-4">
+                <Info className="w-8 h-8 text-neutral-400" />
+              </div>
+              <h3 className="text-lg font-bold text-neutral-900 dark:text-white mb-2">
+                {taskContent && activeVisaCode
+                  ? "등록된 체크리스트가 없습니다"
+                  : "선택된 체크리스트가 없습니다"}
+              </h3>
+              <p className="text-neutral-500 dark:text-neutral-400 [word-break:keep-all]">
+                {taskContent && activeVisaCode
+                  ? `선택하신 체류자격(${activeVisaCode})의 '${taskContent}' 업무에 등록된 요건 및 제출서류가 없습니다.`
+                  : "상단에서 체류자격과 업무 내용을 선택하시면 해당 업무의 요건과 제출서류를 확인할 수 있습니다."}
+              </p>
+            </div>
+          )
         ) : (
           <>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400">
                 {isFallbackMatch && (
-                  <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-amber-50 text-amber-700 border border-amber-200/70 dark:bg-amber-900/30 dark:text-amber-300 dark:border-amber-800/60">
-                    상위 자격 기준 ({matchedChecklist.visaCode})
-                  </span>
+                  <div className="inline-flex flex-wrap items-center gap-1.5 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-amber-50 text-amber-800 border border-amber-200/80 dark:bg-amber-900/30 dark:text-amber-200 dark:border-amber-800/60">
+                    <span>
+                      선택 체류자격:{" "}
+                      <strong className="font-bold">
+                        {matchedResolution.requestedVisaCode}
+                      </strong>
+                    </span>
+                    <span className="text-amber-400 dark:text-amber-600">|</span>
+                    <span>
+                      적용 기준:{" "}
+                      <strong className="font-bold">
+                        {matchedResolution.appliedVisaCode} 공통 체크리스트
+                      </strong>
+                    </span>
+                  </div>
                 )}
                 {checkedReqIds.length > 0 && (
                   <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
@@ -1426,47 +1432,21 @@ export default function ImmigrationTaskGuide({
               exit={{ opacity: 0, scale: 0.95 }}
               className="bg-white dark:bg-neutral-900 w-full max-w-2xl rounded-2xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
             >
-              <div className="p-4 sm:p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
-                <h3 className="text-lg font-bold text-neutral-900 dark:text-white">
+              <div className="p-4 sm:p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-3">
+                <h3 className="text-lg font-bold text-neutral-900 dark:text-white [word-break:keep-all]">
                   {selectedDescriptionModal.title}
                 </h3>
                 <button
                   onClick={() => setSelectedDescriptionModal(null)}
-                  className="p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors"
+                  className="p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors shrink-0"
                 >
                   <X size={20} />
                 </button>
               </div>
               <div className="p-4 sm:p-6 overflow-y-auto custom-scrollbar">
-                <div className="prose dark:prose-invert max-w-none prose-sm sm:prose-base prose-img:rounded-xl prose-img:border prose-img:border-neutral-200 dark:prose-img:border-neutral-800">
-                  <Markdown
-                    remarkPlugins={[
-                      [remarkGfm, { singleTilde: false }],
-                      remarkBreaks,
-                    ]}
-                    components={{
-                      img: ({ node, ...props }) =>
-                        props.src ? (
-                          <img
-                            {...props}
-                            src={props.src}
-                            referrerPolicy="no-referrer"
-                            className="cursor-pointer hover:opacity-90 transition-opacity"
-                          />
-                        ) : null,
-                      a: ({ node, ...props }) => (
-                        <a
-                          {...props}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white"
-                        />
-                      ),
-                    }}
-                  >
-                    {escapeMarkdownLists(selectedDescriptionModal.content)}
-                  </Markdown>
-                </div>
+                <DetailDescriptionRenderer
+                  content={selectedDescriptionModal.content}
+                />
               </div>
             </motion.div>
           </div>

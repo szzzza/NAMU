@@ -36,6 +36,67 @@ html, body {
   margin-bottom: 0 !important;
 }
 
+/* Detail & Visa Description Readability (Korean word wrapping + structured sections) */
+.namu-description-content {
+  word-break: keep-all;
+  overflow-wrap: break-word;
+  word-wrap: break-word;
+  line-height: 1.72;
+}
+
+.namu-description-content p {
+  margin-top: 0 !important;
+  margin-bottom: 0.75rem !important;
+}
+
+.namu-description-content.namu-description-compact p {
+  margin-bottom: 0.45rem !important;
+  line-height: 1.6;
+}
+
+.namu-description-content p:last-child {
+  margin-bottom: 0 !important;
+}
+
+.namu-description-content ul,
+.namu-description-content ol {
+  margin-top: 0.35rem !important;
+  margin-bottom: 0.75rem !important;
+  padding-left: 1.25rem !important;
+}
+
+.namu-description-content.namu-description-compact ul,
+.namu-description-content.namu-description-compact ol {
+  margin-top: 0.25rem !important;
+  margin-bottom: 0.45rem !important;
+}
+
+.namu-description-content ul:last-child,
+.namu-description-content ol:last-child {
+  margin-bottom: 0 !important;
+}
+
+.namu-description-content li {
+  margin-top: 0.2rem !important;
+  margin-bottom: 0.2rem !important;
+  word-break: keep-all;
+  overflow-wrap: break-word;
+}
+
+.namu-description-content li p {
+  margin-bottom: 0.35rem !important;
+}
+
+.namu-description-content a {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.namu-description-content code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
 /* Custom Scrollbar */
 .custom-scrollbar::-webkit-scrollbar {
   width: 4px;

@@ -32,6 +32,7 @@ interface RequirementsExcelImportModalProps {
   existingChecklists: TaskChecklist[];
   existingTemplates: any[];
   onSuccess: (message: string) => void;
+  onRefreshAfterImport?: () => Promise<void>;
 }
 
 export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModalProps> = ({
@@ -40,6 +41,7 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
   existingChecklists,
   existingTemplates,
   onSuccess,
+  onRefreshAfterImport,
 }) => {
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
   const [fileHeaders, setFileHeaders] = useState<string[]>([]);
@@ -49,8 +51,11 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
   const [validationResult, setValidationResult] = useState<ImportPreviewResult | null>(null);
   const [importMode, setImportMode] = useState<'merge' | 'addOnly' | 'replace'>('merge');
   const [replaceConfirmed, setReplaceConfirmed] = useState(false);
+  const [mergeLossConfirmed, setMergeLossConfirmed] = useState(false);
   const [isExecuting, setIsExecuting] = useState(false);
   const [executionResult, setExecutionResult] = useState<ImportExecutionResult | null>(null);
+  const [refreshState, setRefreshState] = useState<'idle' | 'loading' | 'success' | 'failed'>('idle');
+  const [refreshErrorMessage, setRefreshErrorMessage] = useState<string>('');
 
   if (!isOpen) return null;
 
@@ -79,6 +84,9 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
 
     setSelectedFile(file);
     setReplaceConfirmed(false);
+    setMergeLossConfirmed(false);
+    setRefreshState('idle');
+    setRefreshErrorMessage('');
 
     try {
       // 1. 헤더 추출
@@ -111,15 +119,47 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
     await runValidation(selectedFile, reset);
   };
 
+  const hasMergeItemLossRisk = Boolean(
+    validationResult &&
+      importMode === 'merge' &&
+      (validationResult.summary.totalRemovedReqCount > 0 ||
+        validationResult.summary.totalRemovedDocCount > 0 ||
+        validationResult.summary.totalUnlinkedFormCount > 0)
+  );
+
+  const runPostSaveRefresh = async (successMessage: string) => {
+    if (!onRefreshAfterImport) {
+      setRefreshState('success');
+      onSuccess(successMessage);
+      return;
+    }
+    setRefreshState('loading');
+    setRefreshErrorMessage('');
+    try {
+      await onRefreshAfterImport();
+      setRefreshState('success');
+      onSuccess(successMessage);
+    } catch (err) {
+      setRefreshState('failed');
+      setRefreshErrorMessage(
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  };
+
   const handleExecuteImport = async () => {
     if (!validationResult || !validationResult.isValid) return;
 
     if (importMode === 'replace' && !replaceConfirmed) {
-      alert('전체 교체 모드를 실행하려면 경고 사항 확인에 동의해주셔야 합니다.');
+      return;
+    }
+    if (hasMergeItemLossRisk && !mergeLossConfirmed) {
       return;
     }
 
     setIsExecuting(true);
+    setRefreshState('idle');
+    setRefreshErrorMessage('');
     try {
       const res = await executeRequirementsImport(
         validationResult,
@@ -128,10 +168,21 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
       );
       setExecutionResult(res);
       if (res.success) {
-        onSuccess(res.message);
+        await runPostSaveRefresh(res.message);
       }
     } catch (err) {
       console.error('Import execution error:', err);
+      setExecutionResult({
+        success: false,
+        totalReadItems: validationResult.reconstructedChecklists.length,
+        newAddedCount: 0,
+        updatedCount: 0,
+        unchangedCount: 0,
+        skippedCount: 0,
+        errorCount: 1,
+        needsMappingCount: validationResult.summary.needsMappingCount,
+        message: `Firestore 저장 실패: ${err instanceof Error ? err.message : String(err)}`,
+      });
     } finally {
       setIsExecuting(false);
     }
@@ -145,6 +196,9 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
     setValidationResult(null);
     setExecutionResult(null);
     setReplaceConfirmed(false);
+    setMergeLossConfirmed(false);
+    setRefreshState('idle');
+    setRefreshErrorMessage('');
     onClose();
   };
 
@@ -395,9 +449,9 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
               )}
 
               {/* Preview Stats Grid */}
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+              <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
                 <div className="bg-neutral-100 dark:bg-neutral-800 p-3.5 rounded-xl text-center">
-                  <div className="text-xs text-neutral-500 dark:text-neutral-400 font-medium">총 항목 수</div>
+                  <div className="text-xs text-neutral-500 dark:text-neutral-400 font-medium">총 체크리스트</div>
                   <div className="text-xl font-extrabold text-neutral-800 dark:text-neutral-100 mt-1">
                     {validationResult.summary.totalItems}건
                   </div>
@@ -412,6 +466,12 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
                   <div className="text-xs text-sky-600 dark:text-sky-400 font-medium">업데이트</div>
                   <div className="text-xl font-extrabold text-sky-700 dark:text-sky-300 mt-1">
                     {validationResult.summary.updateCount}건
+                  </div>
+                </div>
+                <div className="bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200/70 dark:border-neutral-700 p-3.5 rounded-xl text-center">
+                  <div className="text-xs text-neutral-500 dark:text-neutral-400 font-medium">변경 없음</div>
+                  <div className="text-xl font-extrabold text-neutral-700 dark:text-neutral-300 mt-1">
+                    {validationResult.summary.unchangedCount}건
                   </div>
                 </div>
                 <div className="bg-amber-50 dark:bg-amber-900/20 p-3.5 rounded-xl text-center">
@@ -443,8 +503,8 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
                       </span>
                       {importMode === 'merge' && <Check size={16} className="text-emerald-600" />}
                     </div>
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                      동일 ID는 업데이트, 신규 항목은 추가, 기존 데이터는 안전하게 보존합니다.
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 [word-break:keep-all]">
+                      변경된 동일 ID는 갱신, 신규 항목은 추가, 변경 없는 항목은 저장을 생략하고 엑셀에 없는 기존 체크리스트는 유지합니다.
                     </p>
                   </button>
 
@@ -463,7 +523,7 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
                       </span>
                       {importMode === 'addOnly' && <Check size={16} className="text-emerald-600" />}
                     </div>
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 [word-break:keep-all]">
                       기존 등록 데이터를 절대 수정하지 않고, 새로운 ID 항목만 추가합니다.
                     </p>
                   </button>
@@ -483,11 +543,61 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
                       </span>
                       {importMode === 'replace' && <ShieldAlert size={16} className="text-red-600" />}
                     </div>
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 [word-break:keep-all]">
                       현재 등록된 요건/제출서류를 모두 삭제하고 엑셀 데이터로 전체 교체합니다.
                     </p>
                   </button>
                 </div>
+
+                {/* Merge Mode Array-Replacement Explanation & Item-Loss Warning */}
+                {importMode === 'merge' && validationResult.summary.updateCount > 0 && (
+                  <div className="bg-sky-50/70 dark:bg-sky-950/20 border border-sky-200 dark:border-sky-800/50 rounded-xl p-3.5 flex items-start gap-2.5 text-xs text-sky-900 dark:text-sky-200">
+                    <Info size={16} className="text-sky-600 dark:text-sky-400 shrink-0 mt-0.5" />
+                    <p className="[word-break:keep-all] leading-relaxed">
+                      안전 병합에서 <strong>업데이트</strong> 대상 체크리스트는 해당 문서의 요건(requirements) 및 제출서류(requiredDocuments) 배열이 엑셀 내용으로 갱신됩니다. 엑셀에 포함되지 않은 다른 체크리스트 문서는 그대로 유지되며, 변경 사항이 없는 체크리스트({validationResult.summary.unchangedCount}건)는 저장을 생략합니다.
+                    </p>
+                  </div>
+                )}
+
+                {hasMergeItemLossRisk && (
+                  <div className="bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800/60 rounded-xl p-4 flex items-start gap-3">
+                    <AlertTriangle size={20} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="text-xs text-amber-900 dark:text-amber-200 space-y-2">
+                      <div className="font-bold text-sm">
+                        주의: 기존 요건·서류 항목 제거 또는 서식 연결 해제 감지
+                      </div>
+                      <p className="[word-break:keep-all] leading-relaxed">
+                        업데이트되는 체크리스트 중 기존 대비{' '}
+                        {validationResult.summary.totalRemovedReqCount > 0 && (
+                          <strong>요건 {validationResult.summary.totalRemovedReqCount}개 제거</strong>
+                        )}
+                        {validationResult.summary.totalRemovedReqCount > 0 &&
+                          (validationResult.summary.totalRemovedDocCount > 0 ||
+                            validationResult.summary.totalUnlinkedFormCount > 0) &&
+                          ', '}
+                        {validationResult.summary.totalRemovedDocCount > 0 && (
+                          <strong>제출서류 {validationResult.summary.totalRemovedDocCount}개 제거</strong>
+                        )}
+                        {validationResult.summary.totalRemovedDocCount > 0 &&
+                          validationResult.summary.totalUnlinkedFormCount > 0 &&
+                          ', '}
+                        {validationResult.summary.totalUnlinkedFormCount > 0 && (
+                          <strong>기존 서식 연결 {validationResult.summary.totalUnlinkedFormCount}건 해제</strong>
+                        )}
+                        가 포함되어 있습니다. 의도한 변경인지 아래 미리보기에서 확인해 주세요.
+                      </p>
+                      <label className="flex items-center gap-2 cursor-pointer font-bold pt-1 text-amber-800 dark:text-amber-300">
+                        <input
+                          type="checkbox"
+                          checked={mergeLossConfirmed}
+                          onChange={(e) => setMergeLossConfirmed(e.target.checked)}
+                          className="rounded text-amber-600 focus:ring-amber-500 w-4 h-4"
+                        />
+                        위 항목 제거 및 서식 연결 변경 내용을 확인하였으며 안전 병합 실행에 동의합니다.
+                      </label>
+                    </div>
+                  </div>
+                )}
 
                 {/* Replace Warning Banner */}
                 {importMode === 'replace' && (
@@ -519,9 +629,9 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
                 </div>
                 <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl divide-y divide-neutral-100 dark:divide-neutral-800 max-h-56 overflow-y-auto">
                   {validationResult.previewItems.map((item, idx) => (
-                    <div key={idx} className="p-3 flex items-center justify-between text-xs hover:bg-neutral-50 dark:hover:bg-neutral-800/40">
-                      <div className="space-y-0.5">
-                        <div className="flex items-center gap-2 font-bold text-neutral-800 dark:text-neutral-200">
+                    <div key={idx} className="p-3 flex items-center justify-between gap-3 text-xs hover:bg-neutral-50 dark:hover:bg-neutral-800/40">
+                      <div className="space-y-0.5 min-w-0">
+                        <div className="flex flex-wrap items-center gap-2 font-bold text-neutral-800 dark:text-neutral-200">
                           <span className="px-1.5 py-0.5 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 rounded text-[10px]">
                             {item.category}
                           </span>
@@ -532,13 +642,28 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
                             </span>
                           )}
                         </div>
-                        <div className="text-neutral-400 text-[11px] flex gap-3">
+                        <div className="text-neutral-400 text-[11px] flex flex-wrap gap-3">
                           <span>요건 {item.requirementsCount}개</span>
                           <span>제출서류 {item.documentsCount}개</span>
                           <span>ID: {item.sourceDocumentId}</span>
+                          {item.removedReqCount > 0 && (
+                            <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                              요건 -{item.removedReqCount}
+                            </span>
+                          )}
+                          {item.removedDocCount > 0 && (
+                            <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                              서류 -{item.removedDocCount}
+                            </span>
+                          )}
+                          {item.unlinkedFormCount > 0 && (
+                            <span className="text-rose-600 dark:text-rose-400 font-semibold">
+                              서식연결 해제 {item.unlinkedFormCount}건
+                            </span>
+                          )}
                         </div>
                       </div>
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 shrink-0">
                         {item.status === 'NEW' && (
                           <span className="px-2 py-0.5 bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 font-bold rounded-full text-[10px]">
                             신규
@@ -551,7 +676,7 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
                         )}
                         {item.status === 'UNCHANGED' && (
                           <span className="px-2 py-0.5 bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400 font-bold rounded-full text-[10px]">
-                            동일함
+                            변경 없음 (생략)
                           </span>
                         )}
                       </div>
@@ -565,15 +690,65 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
           {/* Execution Result Screen */}
           {executionResult && (
             <div className="space-y-6 py-4">
-              <div className="p-6 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl text-center space-y-3">
-                <CheckCircle2 size={48} className="text-emerald-600 dark:text-emerald-400 mx-auto" />
-                <h3 className="text-xl font-bold text-emerald-900 dark:text-emerald-200">
-                  Excel 데이터 가져오기 완료!
-                </h3>
-                <p className="text-sm text-emerald-700 dark:text-emerald-300">
-                  {executionResult.message}
-                </p>
-              </div>
+              {executionResult.success ? (
+                <div className="p-6 bg-emerald-50 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 rounded-2xl text-center space-y-3">
+                  <CheckCircle2 size={48} className="text-emerald-600 dark:text-emerald-400 mx-auto" />
+                  <h3 className="text-xl font-bold text-emerald-900 dark:text-emerald-200">
+                    Excel 데이터 저장 완료
+                  </h3>
+                  <p className="text-sm text-emerald-700 dark:text-emerald-300">
+                    {executionResult.message}
+                  </p>
+                  {refreshState === 'loading' && (
+                    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-lg bg-white/80 dark:bg-neutral-900/70 text-xs font-semibold text-emerald-700 dark:text-emerald-300">
+                      <RefreshCw size={13} className="animate-spin" />
+                      <span>최신 체크리스트 데이터를 화면에 반영하는 중...</span>
+                    </div>
+                  )}
+                  {refreshState === 'success' && (
+                    <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-100/80 dark:bg-emerald-900/40 text-xs font-semibold text-emerald-800 dark:text-emerald-200">
+                      <Check size={13} />
+                      <span>화면 데이터가 즉시 최신화되었습니다. (재로그인 불필요)</span>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="p-6 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-800 rounded-2xl text-center space-y-3">
+                  <AlertTriangle size={48} className="text-red-600 dark:text-red-400 mx-auto" />
+                  <h3 className="text-xl font-bold text-red-900 dark:text-red-200">
+                    Firestore 저장 실패
+                  </h3>
+                  <p className="text-sm text-red-700 dark:text-red-300 [word-break:keep-all]">
+                    {executionResult.message}
+                  </p>
+                </div>
+              )}
+
+              {/* Save Succeeded but Refresh Failed Banner */}
+              {executionResult.success && refreshState === 'failed' && (
+                <div className="p-4 rounded-xl bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div className="flex items-start gap-2.5 text-xs text-amber-900 dark:text-amber-200">
+                    <AlertTriangle size={18} className="text-amber-600 dark:text-amber-400 shrink-0 mt-0.5" />
+                    <div className="space-y-1">
+                      <div className="font-bold">
+                        Firestore 저장은 완료되었으나 화면 데이터 새로고침에 실패했습니다.
+                      </div>
+                      <p className="opacity-90 [word-break:keep-all]">
+                        데이터를 중복 저장하지 않고 최신 목록만 다시 불러올 수 있습니다.
+                        {refreshErrorMessage ? ` (오류: ${refreshErrorMessage})` : ''}
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => runPostSaveRefresh(executionResult.message)}
+                    className="px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-bold shrink-0 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  >
+                    <RefreshCw size={13} />
+                    <span>새로고침만 다시 시도</span>
+                  </button>
+                </div>
+              )}
 
               {/* Execution Summary Table */}
               <div className="bg-neutral-50 dark:bg-neutral-800/40 rounded-xl p-4 border border-neutral-200 dark:border-neutral-700 space-y-3">
@@ -600,9 +775,9 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
                     </span>
                   </div>
                   <div className="p-3 bg-white dark:bg-neutral-900 rounded-lg border border-neutral-200 dark:border-neutral-800">
-                    <span className="text-xs text-neutral-400 block">건너뜀</span>
-                    <span className="font-bold text-neutral-600">
-                      {executionResult.skippedCount}건
+                    <span className="text-xs text-neutral-400 block">변경 없음 (생략) / 건너뜀</span>
+                    <span className="font-bold text-neutral-600 dark:text-neutral-300">
+                      {executionResult.unchangedCount}건 / {executionResult.skippedCount}건
                     </span>
                   </div>
                   <div className="p-3 bg-white dark:bg-neutral-900 rounded-lg border border-neutral-200 dark:border-neutral-800">
@@ -639,7 +814,8 @@ export const RequirementsExcelImportModal: React.FC<RequirementsExcelImportModal
                 !validationResult ||
                 !validationResult.isValid ||
                 isExecuting ||
-                (importMode === 'replace' && !replaceConfirmed)
+                (importMode === 'replace' && !replaceConfirmed) ||
+                (hasMergeItemLossRisk && !mergeLossConfirmed)
               }
               className="px-6 py-2.5 bg-emerald-600 text-white font-bold text-sm rounded-xl hover:bg-emerald-700 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-md shadow-emerald-200 dark:shadow-none flex items-center gap-2"
             >

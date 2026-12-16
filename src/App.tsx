@@ -84,6 +84,17 @@ import Toast from './components/Toast';
 import ImmigrationFloatingSubmenu from './components/ImmigrationFloatingSubmenu';
 import { FirestoreReadDiagnosticsBadge } from './components/FirestoreReadDiagnosticsBadge';
 import { playNamuNotificationSound, playNamuMessageSound } from './utils/sound';
+import {
+  RolePermissionsMap,
+  canAccessMenu,
+  canAccessNavItem,
+  getAllowedFinanceTabs,
+  getFirstAccessibleNav,
+  hasAnyFinanceAccess,
+  resolveAuthorizedNavTarget,
+  FINANCE_NAV_ID_TO_TAB,
+  FINANCE_TAB_TO_NAV_ID,
+} from './utils/menuPermissionUtils';
 
 const lazyWithRetry = <T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T }>
@@ -167,6 +178,8 @@ export default function App() {
 
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [rolePermissionsMap, setRolePermissionsMap] = useState<RolePermissionsMap>({});
+  const hasInitializedNavRef = useRef(false);
   const [companyName, setCompanyName] = useState(() => {
     try {
       return localStorage.getItem('cached_company_name') || 'NAMU';
@@ -260,11 +273,95 @@ export default function App() {
 
   useEffect(() => {
     const idleTimer = setTimeout(() => {
-      import('./components/FinanceManagement').catch(() => {});
       import('./components/TaskList').catch(() => {});
     }, 1200);
     return () => clearTimeout(idleTimer);
   }, []);
+
+  // Subscribe live to global rolePermissions settings so role-level changes reflect immediately
+  useEffect(() => {
+    if (!user) {
+      setRolePermissionsMap({});
+      return;
+    }
+
+    const unsubRolePerms = onSnapshot(
+      doc(db, 'settings', 'rolePermissions'),
+      (snap) => {
+        if (snap.exists()) {
+          setRolePermissionsMap((snap.data() || {}) as RolePermissionsMap);
+        } else {
+          setRolePermissionsMap({});
+        }
+      },
+      (err) => {
+        handleFirestoreError(err, OperationType.GET, 'settings/rolePermissions');
+      }
+    );
+
+    return () => unsubRolePerms();
+  }, [user]);
+
+  // Guarded navigation handler blocking unauthorized routes and bypass links
+  const handleNavigate = (targetNav: string, options?: { silent?: boolean }) => {
+    if (!profile) {
+      setActiveNav(targetNav as NavItem);
+      return true;
+    }
+
+    const resolvedTarget = resolveAuthorizedNavTarget(profile, targetNav, rolePermissionsMap);
+    if (!resolvedTarget) {
+      if (!options?.silent) {
+        setToast({ message: '해당 메뉴에 대한 접근 권한이 없습니다.', type: 'error' });
+      }
+      return false;
+    }
+
+    setActiveNav(resolvedTarget as NavItem);
+    return true;
+  };
+
+  // Automatically redirect if active screen becomes unauthorized (e.g., live permission revocation)
+  useEffect(() => {
+    if (!user || !profile) {
+      hasInitializedNavRef.current = false;
+      return;
+    }
+
+    if (activeNav === 'finance') {
+      const allowedFinanceTabs = getAllowedFinanceTabs(profile, rolePermissionsMap);
+      if (allowedFinanceTabs.length > 0) {
+        setActiveNav(FINANCE_TAB_TO_NAV_ID[allowedFinanceTabs[0]] as NavItem);
+        hasInitializedNavRef.current = true;
+        return;
+      }
+    }
+
+    if (!canAccessNavItem(profile, activeNav, rolePermissionsMap)) {
+      let fallbackNav: string | null = null;
+      if (activeNav === 'finance' || activeNav.startsWith('finance-')) {
+        const allowedFinanceTabs = getAllowedFinanceTabs(profile, rolePermissionsMap);
+        if (allowedFinanceTabs.length > 0) {
+          fallbackNav = FINANCE_TAB_TO_NAV_ID[allowedFinanceTabs[0]];
+        }
+      }
+      if (!fallbackNav) {
+        fallbackNav = getFirstAccessibleNav(profile, rolePermissionsMap);
+      }
+
+      if (fallbackNav !== activeNav) {
+        setActiveNav(fallbackNav as NavItem);
+        if (hasInitializedNavRef.current) {
+          setToast({
+            message: '메뉴 접근 권한이 변경되어 접근 가능한 화면으로 이동했습니다.',
+            type: 'info',
+          });
+        }
+      }
+    }
+
+    hasInitializedNavRef.current = true;
+  }, [user, profile, activeNav, rolePermissionsMap]);
 
   useEffect(() => {
     let unsubProfileDoc: (() => void) | null = null;
@@ -454,10 +551,13 @@ export default function App() {
         import('./components/ImmigrationTaskGuide');
         import('./components/ConsultationLogList');
         import('./components/TaskProcessingLogList');
+        if (hasAnyFinanceAccess(profile, rolePermissionsMap)) {
+          import('./components/FinanceManagement').catch(() => {});
+        }
       }, 800);
       return () => clearTimeout(prefetchTimer);
     }
-  }, [user, profile]);
+  }, [user, profile, rolePermissionsMap]);
 
   const handleUpdateProfile = (updatedFields: Partial<UserProfile>) => {
     setProfile(prev => {
@@ -807,34 +907,9 @@ export default function App() {
     );
   }
 
-  const defaultMenus = {
-    'dashboard': true,
-    'tasks': true,
-    'task-list': true,
-    'task-processing-log': true,
-    'task-transfer': true,
-    'immigration-tasks': true,
-    'task-guide': true,
-    'customers': true,
-    'customer-list': true,
-    'consultation-log': true,
-    'promotion': true,
-    'sns': true,
-    'finance': true,
-    'finance-income': true,
-    'finance-expense': true,
-    'finance-receivable': true,
-    'finance-settlement': true,
-    'settings': true,
-    'adminSettings': profile?.role === 'admin',
-    'notification-settings': true,
-  };
-
-  const menuPermissions = profile?.permissions?.menus || {};
-
-  const hasMenu = (key: keyof typeof defaultMenus) => {
-    return menuPermissions[key] ?? defaultMenus[key] ?? false;
-  };
+  const hasMenu = (key: string) => canAccessMenu(profile, key, rolePermissionsMap);
+  const allowedFinanceTabs = getAllowedFinanceTabs(profile, rolePermissionsMap);
+  const canViewActiveNav = canAccessNavItem(profile, activeNav, rolePermissionsMap);
 
   const navItems = [
     ...(hasMenu('dashboard') ? [{ id: 'dashboard', label: companyName, icon: LayoutDashboard }] : []),
@@ -983,8 +1058,12 @@ export default function App() {
                       onClick={() => {
                         toggleOpen();
                         if (!isSidebarOpen) setIsSidebarOpen(true);
-                        if (!isOpen && !isActive && item.subItems) {
-                          setActiveNav(item.subItems[0].id as NavItem);
+                        if (!isOpen && !isActive && item.subItems && item.subItems.length > 0) {
+                          const firstSubId =
+                            item.subItems[0].id === 'immigration-tasks'
+                              ? 'immigration-tasks-requirements'
+                              : item.subItems[0].id;
+                          handleNavigate(firstSubId);
                         }
                       }}
                       title={item.label}
@@ -1029,7 +1108,7 @@ export default function App() {
                                     } else if ('subItems' in sub && sub.subItems) {
                                       if (sub.id === 'task-guide') setIsTaskGuideOpen(!isTaskGuideOpen);
                                     } else {
-                                      setActiveNav(sub.id as NavItem);
+                                      handleNavigate(sub.id);
                                     }
                                   }}
                                   className={cn(
@@ -1068,7 +1147,7 @@ export default function App() {
               return (
                 <button
                   key={item.id}
-                  onClick={() => setActiveNav(item.id as NavItem)}
+                  onClick={() => handleNavigate(item.id)}
                   title={item.label}
                   className={cn(
                     "transition-all group cursor-pointer flex items-center justify-center rounded-xl shrink-0",
@@ -1215,8 +1294,9 @@ export default function App() {
                                 onClick={() => {
                                   markAsRead(n.id);
                                   if (n.taskId) {
-                                    setTaskToOpen(n.taskId);
-                                    setActiveNav('task-list');
+                                    if (handleNavigate('task-list')) {
+                                      setTaskToOpen(n.taskId);
+                                    }
                                     setIsNotificationsOpen(false);
                                   }
                                 }}
@@ -1345,37 +1425,53 @@ export default function App() {
               transition={{ duration: 0.2 }}
             >
               <Suspense fallback={<div className="p-8 flex items-center justify-center min-h-[300px]"><div className="w-8 h-8 border-4 border-emerald-500 border-t-transparent rounded-full animate-spin"></div></div>}>
-                {activeNav === 'dashboard' && (
+                {!canViewActiveNav ? (
+                  <div className="p-12 text-center bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm space-y-3">
+                    <Shield size={36} className="mx-auto text-neutral-400" />
+                    <p className="text-base font-bold text-neutral-800 dark:text-neutral-200">
+                      해당 메뉴에 대한 접근 권한이 없습니다.
+                    </p>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                      관리자 설정에서 메뉴 권한이 변경되었거나 접근이 제한된 화면입니다.
+                    </p>
+                  </div>
+                ) : (
+                  <>
+                {activeNav === 'dashboard' && canAccessNavItem(profile, 'dashboard', rolePermissionsMap) && (
                 <Dashboard 
                   profile={profile!} 
-                  theme={theme} 
+                  theme={theme}
+                  rolePermissionsMap={rolePermissionsMap}
                   onTaskClick={(taskId) => {
-                    setPendingTaskDraft(null);
-                    setTaskToOpen(taskId);
-                    setActiveNav('task-list');
+                    if (handleNavigate('task-list')) {
+                      setPendingTaskDraft(null);
+                      setTaskToOpen(taskId);
+                    }
                   }} 
                   onCustomerClick={(customerId) => {
-                    setSelectedCustomerId(customerId);
-                    setActiveNav('customer-list');
+                    if (handleNavigate('customer-list')) {
+                      setSelectedCustomerId(customerId);
+                    }
                   }}
-                  onViewAllTasks={() => setActiveNav('task-list')}
-                  setActiveNav={(nav) => setActiveNav(nav as any)}
+                  onViewAllTasks={() => handleNavigate('task-list')}
+                  setActiveNav={(nav) => handleNavigate(nav)}
                 />
               )}
-              {(activeNav === 'customers' || activeNav === 'customer-list') && (
+              {(activeNav === 'customers' || activeNav === 'customer-list') && canAccessNavItem(profile, 'customer-list', rolePermissionsMap) && (
                 <CustomerList 
                   profile={profile!} 
                   initialSelectedCustomerId={selectedCustomerId || undefined}
                   onCustomerOpened={() => setSelectedCustomerId(null)}
                   onNavigateToTask={(taskId) => {
-                    setPendingTaskDraft(null);
-                    setTaskToOpen(taskId);
-                    setActiveNav('task-list');
+                    if (handleNavigate('task-list')) {
+                      setPendingTaskDraft(null);
+                      setTaskToOpen(taskId);
+                    }
                   }}
                 />
               )}
-              {activeNav === 'consultation-log' && <ConsultationLogList profile={profile!} />}
-              {(activeNav === 'tasks' || activeNav === 'task-list') && (
+              {activeNav === 'consultation-log' && canAccessNavItem(profile, 'consultation-log', rolePermissionsMap) && <ConsultationLogList profile={profile!} />}
+              {(activeNav === 'tasks' || activeNav === 'task-list') && canAccessNavItem(profile, 'task-list', rolePermissionsMap) && (
                 <TaskList 
                   profile={profile!} 
                   taskToOpen={taskToOpen} 
@@ -1383,79 +1479,90 @@ export default function App() {
                   taskDraft={pendingTaskDraft}
                   onTaskDraftConsumed={() => setPendingTaskDraft(null)}
                   onNavigateToLogs={(taskId) => {
-                    setLogTaskIdToOpen(taskId);
-                    setActiveNav('task-processing-log');
+                    if (handleNavigate('task-processing-log')) {
+                      setLogTaskIdToOpen(taskId);
+                    }
                   }}
                 />
               )}
-              {activeNav === 'task-processing-log' && (
+              {activeNav === 'task-processing-log' && canAccessNavItem(profile, 'task-processing-log', rolePermissionsMap) && (
                 <TaskProcessingLogList 
                   profile={profile!} 
                   initialTaskId={logTaskIdToOpen}
                   onLogCreated={() => setLogTaskIdToOpen(null)}
                 />
               )}
-              {activeNav === 'task-transfer' && (
+              {activeNav === 'task-transfer' && canAccessNavItem(profile, 'task-transfer', rolePermissionsMap) && (
                 <TaskTransferList 
                   profile={profile!} 
                   onTaskClick={(taskId) => {
-                    setPendingTaskDraft(null);
-                    setTaskToOpen(taskId);
-                    setActiveNav('task-list');
+                    if (handleNavigate('task-list')) {
+                      setPendingTaskDraft(null);
+                      setTaskToOpen(taskId);
+                    }
                   }}
                 />
               )}
-              {(activeNav === 'immigration-tasks' || activeNav === 'immigration-tasks-requirements') && (
+              {(activeNav === 'immigration-tasks' || activeNav === 'immigration-tasks-requirements') && canAccessNavItem(profile, 'immigration-tasks-requirements', rolePermissionsMap) && (
                 <ImmigrationTaskGuide 
                   profile={profile!} 
                   onRegisterTask={(draft) => {
-                    setTaskToOpen(null);
-                    setPendingTaskDraft(draft);
-                    setActiveNav('task-list');
+                    if (handleNavigate('task-list')) {
+                      setTaskToOpen(null);
+                      setPendingTaskDraft(draft);
+                    }
                   }}
                 />
               )}
-              {activeNav === 'immigration-tasks-points-calculator' && (
+              {activeNav === 'immigration-tasks-points-calculator' && canAccessNavItem(profile, 'immigration-tasks-points-calculator', rolePermissionsMap) && (
                 <PointsCalculator profile={profile!} />
               )}
-              {activeNav === 'immigration-tasks-jobs' && (
+              {activeNav === 'immigration-tasks-jobs' && canAccessNavItem(profile, 'immigration-tasks-jobs', rolePermissionsMap) && (
                 <ImmigrationTasksJobs />
               )}
-              {activeNav === 'immigration-tasks-foreigners' && (
+              {activeNav === 'immigration-tasks-foreigners' && canAccessNavItem(profile, 'immigration-tasks-foreigners', rolePermissionsMap) && (
                 <ImmigrationTasksForeigners />
               )}
-              {activeNav === 'task-guide' && <TaskGuide profile={profile!} />}
-              {activeNav === 'sns' && <SNSCalendar profile={profile!} />}
-              {(activeNav === 'finance' || activeNav === 'finance-income' || activeNav === 'finance-expense' || activeNav === 'finance-receivable' || activeNav === 'finance-settlement') && (
+              {activeNav === 'task-guide' && canAccessNavItem(profile, 'task-guide', rolePermissionsMap) && <TaskGuide profile={profile!} />}
+              {activeNav === 'sns' && canAccessNavItem(profile, 'sns', rolePermissionsMap) && <SNSCalendar profile={profile!} />}
+              {(activeNav === 'finance' || activeNav === 'finance-income' || activeNav === 'finance-expense' || activeNav === 'finance-receivable' || activeNav === 'finance-settlement') && allowedFinanceTabs.length > 0 && canAccessNavItem(profile, activeNav, rolePermissionsMap) && (
                 <FinanceManagement 
-                  profile={profile!} 
+                  profile={profile!}
+                  rolePermissionsMap={rolePermissionsMap}
                   activeSubTab={
-                    activeNav === 'finance-expense' ? 'expense' :
-                    activeNav === 'finance-receivable' ? 'receivables' :
-                    activeNav === 'finance-settlement' ? 'settlement' : 'income'
+                    (() => {
+                      const requestedTab = FINANCE_NAV_ID_TO_TAB[activeNav];
+                      if (requestedTab && allowedFinanceTabs.includes(requestedTab)) {
+                        return requestedTab;
+                      }
+                      return allowedFinanceTabs[0];
+                    })()
                   }
                   onNavigateSubTab={(tab) => {
-                    const navMap: Record<FinanceTab, NavItem> = {
-                      income: 'finance-income',
-                      expense: 'finance-expense',
-                      receivables: 'finance-receivable',
-                      settlement: 'finance-settlement'
-                    };
-                    setActiveNav(navMap[tab]);
+                    handleNavigate(FINANCE_TAB_TO_NAV_ID[tab]);
                   }}
                   onNavigateToTask={(taskId) => {
-                    setPendingTaskDraft(null);
-                    setTaskToOpen(taskId);
-                    setActiveNav('task-list');
+                    if (handleNavigate('task-list')) {
+                      setPendingTaskDraft(null);
+                      setTaskToOpen(taskId);
+                    }
                   }}
                 />
               )}
-              {activeNav === 'admin-settings' && profile && (profile.role === 'admin' ? <AdminSettings profile={profile} /> : <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>)}
-              {activeNav === 'admin-settings-ocr' && profile && (profile.role === 'admin' ? <AdminSettings profile={profile} initialTab="ocr" /> : <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>)}
-              {activeNav === 'notification-settings' && profile && (
+              {activeNav === 'admin-settings' && profile && (canAccessNavItem(profile, 'admin-settings', rolePermissionsMap) ? <AdminSettings profile={profile} /> : <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>)}
+              {activeNav === 'admin-settings-ocr' && profile && (canAccessNavItem(profile, 'admin-settings-ocr', rolePermissionsMap) ? <AdminSettings profile={profile} initialTab="ocr" /> : <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>)}
+              {activeNav === 'notification-settings' && profile && canAccessNavItem(profile, 'notification-settings', rolePermissionsMap) && (
                 <NotificationSettings profile={profile} />
               )}
-              {activeNav === 'settings' && (profile?.role === 'admin' ? <AdminSettings profile={profile} /> : <NotificationSettings profile={profile!} />)}
+              {activeNav === 'settings' && (
+                canAccessNavItem(profile, 'admin-settings', rolePermissionsMap)
+                  ? <AdminSettings profile={profile!} />
+                  : canAccessNavItem(profile, 'notification-settings', rolePermissionsMap)
+                    ? <NotificationSettings profile={profile!} />
+                    : null
+              )}
+                  </>
+                )}
               </Suspense>
             </motion.div>
           </AnimatePresence>
@@ -1490,12 +1597,12 @@ export default function App() {
 
       {/* Floating Submenu for Immigration Tasks */}
       <ImmigrationFloatingSubmenu
-        isOpen={isImmigrationTasksOpen}
+        isOpen={isImmigrationTasksOpen && hasMenu('immigration-tasks')}
         onClose={() => setIsImmigrationTasksOpen(false)}
         triggerElement={immigrationTriggerEl}
         activeNav={activeNav}
         onSelectNav={(navId) => {
-          setActiveNav(navId as NavItem);
+          handleNavigate(navId);
           setIsImmigrationTasksOpen(false);
         }}
       />

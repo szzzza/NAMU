@@ -82,6 +82,10 @@ import {
   subscribeFinanceCategories,
   normalizeIncomeCategory
 } from '../services/financeCategoryService';
+import {
+  RolePermissionsMap,
+  getAllowedFinanceTabs,
+} from '../utils/menuPermissionUtils';
 
 export type { FinanceTab };
 
@@ -94,6 +98,7 @@ const formatLocalDate = (d: Date): string => {
 
 interface FinanceManagementProps {
   profile: UserProfile;
+  rolePermissionsMap?: RolePermissionsMap;
   activeSubTab?: FinanceTab;
   onNavigateSubTab?: (tab: FinanceTab) => void;
   onNavigateToTask?: (taskId: string) => void;
@@ -101,6 +106,7 @@ interface FinanceManagementProps {
 
 export default function FinanceManagement({
   profile,
+  rolePermissionsMap,
   activeSubTab = 'income',
   onNavigateSubTab,
   onNavigateToTask
@@ -118,8 +124,20 @@ export default function FinanceManagement({
     subscribeJobSeekers
   } = useData();
 
+  const allowedTabs = useMemo(
+    () => getAllowedFinanceTabs(profile, rolePermissionsMap),
+    [profile, rolePermissionsMap]
+  );
+  const hasFinanceAccess = allowedTabs.length > 0;
+  const canAccessIncome = allowedTabs.includes('income');
+  const canAccessExpense = allowedTabs.includes('expense');
+  const canAccessReceivables = allowedTabs.includes('receivables');
+  const canAccessSettlement = allowedTabs.includes('settlement');
+
   // State
-  const [currentTab, setCurrentTab] = useState<FinanceTab>(activeSubTab);
+  const [currentTab, setCurrentTab] = useState<FinanceTab>(() =>
+    allowedTabs.includes(activeSubTab) ? activeSubTab : (allowedTabs[0] || activeSubTab)
+  );
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
   const [loading, setLoading] = useState(true);
 
@@ -186,32 +204,35 @@ export default function FinanceManagement({
 
   // 재무관리는 정확한 전체 업무 및 고객 데이터가 필요함
   useEffect(() => {
+    if (!hasFinanceAccess) return;
     if (!tasksIsFull) {
       const unsubscribe = subscribeTasks();
       return () => {
         unsubscribe();
       };
     }
-  }, [tasksIsFull, subscribeTasks]);
+  }, [hasFinanceAccess, tasksIsFull, subscribeTasks]);
 
   useEffect(() => {
+    if (!hasFinanceAccess) return;
     if (!customersIsFull) {
       const unsubscribe = subscribeCustomers();
       return () => {
         unsubscribe();
       };
     }
-  }, [customersIsFull, subscribeCustomers]);
+  }, [hasFinanceAccess, customersIsFull, subscribeCustomers]);
 
   // 미수금 탭 진입 시 구직자 미수금 계산을 위해 구직자 데이터 필요 시 구독
   useEffect(() => {
+    if (!hasFinanceAccess || !canAccessReceivables) return;
     if (currentTab === 'receivables' && !jobSeekersIsFull) {
       const unsubscribe = subscribeJobSeekers();
       return () => {
         unsubscribe();
       };
     }
-  }, [currentTab, jobSeekersIsFull, subscribeJobSeekers]);
+  }, [hasFinanceAccess, canAccessReceivables, currentTab, jobSeekersIsFull, subscribeJobSeekers]);
 
   // Derived tasks, customers, jobSeekers from DataContext
   const tasks = useMemo(() => contextTasks.filter(t => !t.isDeleted), [contextTasks]);
@@ -387,14 +408,28 @@ export default function FinanceManagement({
     });
   }, [tasks, selectedCustomer]);
 
-  // Keep parent subTab in sync
+  // Keep parent subTab in sync and strictly enforce allowed sub-tabs
   useEffect(() => {
-    if (activeSubTab && activeSubTab !== currentTab) {
-      setCurrentTab(activeSubTab);
+    if (!hasFinanceAccess) return;
+
+    if (activeSubTab && allowedTabs.includes(activeSubTab)) {
+      if (activeSubTab !== currentTab) {
+        setCurrentTab(activeSubTab);
+      }
+      return;
     }
-  }, [activeSubTab]);
+
+    if (!allowedTabs.includes(currentTab) && allowedTabs.length > 0) {
+      const fallbackTab = allowedTabs[0];
+      setCurrentTab(fallbackTab);
+      if (onNavigateSubTab) {
+        onNavigateSubTab(fallbackTab);
+      }
+    }
+  }, [activeSubTab, allowedTabs, currentTab, hasFinanceAccess, onNavigateSubTab]);
 
   const handleTabChange = (tab: FinanceTab) => {
+    if (!allowedTabs.includes(tab)) return;
     setCurrentTab(tab);
     if (onNavigateSubTab) {
       onNavigateSubTab(tab);
@@ -403,6 +438,11 @@ export default function FinanceManagement({
 
   // Firestore Subscriptions (현재 조회기간 startDate ~ endDate 범위로 제한된 트랜잭션 구독)
   useEffect(() => {
+    if (!hasFinanceAccess) {
+      setTransactions([]);
+      setLoading(false);
+      return;
+    }
     if (!startDate || !endDate) return;
 
     const qTx = query(
@@ -478,7 +518,7 @@ export default function FinanceManagement({
     return () => {
       unsubTx();
     };
-  }, [startDate, endDate]);
+  }, [hasFinanceAccess, startDate, endDate]);
 
   // Quick Date Range Filter Presets (Uses full local month start to month end)
   const setDatePreset = (preset: 'thisMonth' | 'lastMonth' | 'thisQuarter' | 'thisYear' | 'all') => {
@@ -504,6 +544,9 @@ export default function FinanceManagement({
 
   // Open modal for Create/Edit
   const handleOpenModal = (type: 'income' | 'expense', tx?: FinancialTransaction) => {
+    if ((type === 'income' && !canAccessIncome) || (type === 'expense' && !canAccessExpense)) {
+      return;
+    }
     setModalType(type);
     setIsCustomerSearchFocused(false);
     if (tx) {
@@ -1763,6 +1806,20 @@ export default function FinanceManagement({
     }
   };
 
+  if (!hasFinanceAccess) {
+    return (
+      <div className="p-12 text-center bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm space-y-3">
+        <AlertCircle size={36} className="mx-auto text-neutral-400" />
+        <p className="text-base font-bold text-neutral-800 dark:text-neutral-200">
+          재무관리 메뉴에 대한 접근 권한이 없습니다.
+        </p>
+        <p className="text-xs text-neutral-500 dark:text-neutral-400">
+          권한이 필요한 경우 관리자에게 문의하세요.
+        </p>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {/* Top Header Card */}
@@ -1784,6 +1841,7 @@ export default function FinanceManagement({
 
           <div className="flex items-center gap-2 self-end sm:self-auto">
             {/* 1. 수입 등록 */}
+            {canAccessIncome && (
             <div className="relative group">
               <button
                 type="button"
@@ -1798,8 +1856,10 @@ export default function FinanceManagement({
                 수입 등록
               </div>
             </div>
+            )}
 
             {/* 2. 지출 등록 */}
+            {canAccessExpense && (
             <div className="relative group">
               <button
                 type="button"
@@ -1814,6 +1874,7 @@ export default function FinanceManagement({
                 지출 등록
               </div>
             </div>
+            )}
 
             {/* 3. 다운로드 버튼 (정산현황: PDF/Excel 드롭다운, 기타: 엑셀 다운로드) */}
             <div className="relative group" ref={exportMenuRef}>
@@ -2090,7 +2151,7 @@ export default function FinanceManagement({
       </div>
 
       {/* Tab 1: 수입관리 (Income) */}
-      {currentTab === 'income' && (
+      {currentTab === 'income' && canAccessIncome && (
         <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden">
           <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
             <div>
@@ -2249,7 +2310,7 @@ export default function FinanceManagement({
       )}
 
       {/* Tab 2: 지출관리 (Expense) */}
-      {currentTab === 'expense' && (
+      {currentTab === 'expense' && canAccessExpense && (
         <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden">
           <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
             <div>
@@ -2408,7 +2469,7 @@ export default function FinanceManagement({
       )}
 
       {/* Tab 3: 미수금관리 (Receivables) */}
-      {currentTab === 'receivables' && (
+      {currentTab === 'receivables' && canAccessReceivables && (
         <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden">
           <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
             <div>
@@ -2575,7 +2636,7 @@ export default function FinanceManagement({
       )}
 
       {/* Tab 4: 정산현황 (Settlement) */}
-      {currentTab === 'settlement' && (
+      {currentTab === 'settlement' && canAccessSettlement && (
         <div className="space-y-6">
           {/* Monthly Trend Card (Table & Chart) */}
           <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden p-6">

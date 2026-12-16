@@ -79,10 +79,12 @@ import {
   normalizeTaskStatus,
   DEFAULT_TASK_STATUSES,
 } from '../services/jobSeekerStatusMappingService';
+import { RolePermissionsMap, hasAnyFinanceAccess } from '../utils/menuPermissionUtils';
 
 interface DashboardProps {
   profile: UserProfile;
   theme: 'light' | 'dark';
+  rolePermissionsMap?: RolePermissionsMap;
   onTaskClick: (taskId: string) => void;
   onCustomerClick: (customerId: string) => void;
   onViewAllTasks: () => void;
@@ -96,7 +98,7 @@ interface CachedServerAggregateStats {
 }
 let cachedServerAggregateStats: CachedServerAggregateStats | null = null;
 
-export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick, onViewAllTasks, setActiveNav }: DashboardProps) {
+export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskClick, onCustomerClick, onViewAllTasks, setActiveNav }: DashboardProps) {
   const { 
     users, 
     tasks: allTasks, 
@@ -223,8 +225,25 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
   const [isSettlementDetailModalOpen, setIsSettlementDetailModalOpen] = useState(false);
   const [settlementModalTab, setSettlementModalTab] = useState<'myExpenses' | 'allExpenses' | 'allIncome'>('myExpenses');
 
-  // Firestore query listener for financial_transactions
+  const canViewRevenueCard = useMemo(() => {
+    if (profile.permissions?.dashboardCards && typeof profile.permissions.dashboardCards.revenue === 'boolean') {
+      return profile.permissions.dashboardCards.revenue;
+    }
+    return profile.role === 'admin';
+  }, [profile]);
+
+  const canAccessFinanceMenu = useMemo(
+    () => hasAnyFinanceAccess(profile, rolePermissionsMap),
+    [profile, rolePermissionsMap]
+  );
+
+  // Firestore query listener for financial_transactions (only when revenue card is enabled)
   useEffect(() => {
+    if (!canViewRevenueCard) {
+      setDbTransactions([]);
+      return;
+    }
+
     const [yearStr, monthStr] = selectedMonth.split('-');
     const year = parseInt(yearStr, 10);
     const month = parseInt(monthStr, 10);
@@ -259,7 +278,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
     );
 
     return () => unsub();
-  }, [selectedMonth]);
+  }, [selectedMonth, canViewRevenueCard]);
 
   // Combine dbTransactions with Tasks & JobSeekers itemizedFees
   const combinedFinanceTransactions = useMemo(() => {
@@ -3536,6 +3555,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                   💡 지출정산액은 본인 명의 계좌/카드 결제 건 및 본인 담당 업무에서 지출된 환급 대상 비용의 합계입니다.
                 </div>
                 <div className="flex items-center gap-2">
+                  {canAccessFinanceMenu && (
                   <button
                     type="button"
                     onClick={() => {
@@ -3547,6 +3567,7 @@ export default function Dashboard({ profile, theme, onTaskClick, onCustomerClick
                     <span>재무관리 상세 바로가기</span>
                     <ExternalLink size={13} />
                   </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setIsSettlementDetailModalOpen(false)}

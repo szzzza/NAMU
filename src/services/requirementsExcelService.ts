@@ -208,6 +208,9 @@ export interface ImportPreviewItem {
   documentsCount: number;
   status: 'NEW' | 'UPDATE' | 'UNCHANGED' | 'CONFLICT';
   formNeedsMappingCount: number;
+  removedReqCount: number;
+  removedDocCount: number;
+  unlinkedFormCount: number;
   checklistObject: TaskChecklist;
 }
 
@@ -224,6 +227,9 @@ export interface ImportPreviewResult {
     conflictCount: number;
     errorCount: number;
     needsMappingCount: number;
+    totalRemovedReqCount: number;
+    totalRemovedDocCount: number;
+    totalUnlinkedFormCount: number;
   };
   previewItems: ImportPreviewItem[];
   reconstructedChecklists: TaskChecklist[];
@@ -687,6 +693,9 @@ export const parseAndValidateRequirementsExcel = async (
         conflictCount: 0,
         errorCount: 1,
         needsMappingCount: 0,
+        totalRemovedReqCount: 0,
+        totalRemovedDocCount: 0,
+        totalUnlinkedFormCount: 0,
       },
       previewItems: [],
       reconstructedChecklists: [],
@@ -716,6 +725,9 @@ export const parseAndValidateRequirementsExcel = async (
         conflictCount: 0,
         errorCount: 1,
         needsMappingCount: 0,
+        totalRemovedReqCount: 0,
+        totalRemovedDocCount: 0,
+        totalUnlinkedFormCount: 0,
       },
       previewItems: [],
       reconstructedChecklists: [],
@@ -770,6 +782,9 @@ export const parseAndValidateRequirementsExcel = async (
         conflictCount: 0,
         errorCount: issues.length,
         needsMappingCount: 0,
+        totalRemovedReqCount: 0,
+        totalRemovedDocCount: 0,
+        totalUnlinkedFormCount: 0,
       },
       previewItems: [],
       reconstructedChecklists: [],
@@ -887,6 +902,7 @@ export const parseAndValidateRequirementsExcel = async (
     defaultFee?: number;
     createdAt: string;
     updatedAt: string;
+    needsMappingCount: number;
     requirements: Array<{ item: ChecklistItem; sortOrder: number; depth: number }>;
     requiredDocuments: Array<{ item: ChecklistItem; sortOrder: number; depth: number }>;
   }>();
@@ -925,6 +941,7 @@ export const parseAndValidateRequirementsExcel = async (
         defaultFee,
         createdAt,
         updatedAt,
+        needsMappingCount: 0,
         requirements: [],
         requiredDocuments: [],
       });
@@ -968,6 +985,7 @@ export const parseAndValidateRequirementsExcel = async (
         // Priority 4: NEEDS_MAPPING
         formMappingStatus = 'NEEDS_MAPPING';
         needsMappingCountTotal++;
+        entry.needsMappingCount += 1;
         issues.push({
           type: 'warning',
           step: 'Step 10: 서식 연동 확인',
@@ -1008,6 +1026,21 @@ export const parseAndValidateRequirementsExcel = async (
     }
   });
 
+  const canonicalizeChecklistItem = (item: ChecklistItem) => ({
+    id: item.id || '',
+    text: item.text || '',
+    description: item.description || '',
+    isMandatory: Boolean(item.isMandatory),
+    groupId: item.groupId || '',
+    requiredIfGroupId: item.requiredIfGroupId || '',
+    templateId: item.templateId || '',
+    isHeader: Boolean(item.isHeader),
+    isWrittenDoc: Boolean(item.isWrittenDoc),
+    isAttachedDoc: Boolean(item.isAttachedDoc),
+    _group: item._group || '',
+    _isCommonInGroup: Boolean(item._isCommonInGroup),
+  });
+
   // Existing checklist ID map for status comparison
   const existingChecklistMap = new Map<string, TaskChecklist>();
   existingChecklists.forEach((c) => existingChecklistMap.set(c.id, c));
@@ -1019,11 +1052,16 @@ export const parseAndValidateRequirementsExcel = async (
   let updateCount = 0;
   let unchangedCount = 0;
   let conflictCount = 0;
+  let totalRemovedReqCount = 0;
+  let totalRemovedDocCount = 0;
+  let totalUnlinkedFormCount = 0;
 
   checklistMap.forEach((data, docId) => {
     // Sort requirements and requiredDocuments by sortOrder
     data.requirements.sort((a, b) => a.sortOrder - b.sortOrder);
     data.requiredDocuments.sort((a, b) => a.sortOrder - b.sortOrder);
+
+    const existingObj = existingChecklistMap.get(docId);
 
     const checklistObj: TaskChecklist = {
       id: docId,
@@ -1034,31 +1072,35 @@ export const parseAndValidateRequirementsExcel = async (
       defaultFee: data.defaultFee,
       requirements: data.requirements.map((r) => r.item),
       requiredDocuments: data.requiredDocuments.map((d) => d.item),
-      createdAt: data.createdAt,
+      createdAt: existingObj?.createdAt || data.createdAt,
       updatedAt: new Date().toISOString(),
     };
 
     reconstructedChecklists.push(checklistObj);
 
-    const existingObj = existingChecklistMap.get(docId);
     let status: 'NEW' | 'UPDATE' | 'UNCHANGED' | 'CONFLICT' = 'NEW';
-    let needsMappingCount = 0;
-
-    [...checklistObj.requirements, ...checklistObj.requiredDocuments].forEach((item) => {
-      if (item.templateId === undefined && (item as any).templateIdRaw) {
-        needsMappingCount++;
-      }
-    });
+    const needsMappingCount = data.needsMappingCount;
+    let removedReqCount = 0;
+    let removedDocCount = 0;
+    let unlinkedFormCount = 0;
 
     if (!existingObj) {
       status = 'NEW';
       newCount++;
     } else {
+      const existingReqs = (existingObj.requirements || []).map(canonicalizeChecklistItem);
+      const nextReqs = (checklistObj.requirements || []).map(canonicalizeChecklistItem);
+      const existingDocs = (existingObj.requiredDocuments || []).map(canonicalizeChecklistItem);
+      const nextDocs = (checklistObj.requiredDocuments || []).map(canonicalizeChecklistItem);
+
       const isIdentical =
-        JSON.stringify(existingObj.requirements || []) === JSON.stringify(checklistObj.requirements || []) &&
-        JSON.stringify(existingObj.requiredDocuments || []) === JSON.stringify(checklistObj.requiredDocuments || []) &&
-        existingObj.taskContent === checklistObj.taskContent &&
-        existingObj.category === checklistObj.category;
+        JSON.stringify(existingReqs) === JSON.stringify(nextReqs) &&
+        JSON.stringify(existingDocs) === JSON.stringify(nextDocs) &&
+        (existingObj.taskContent || '') === (checklistObj.taskContent || '') &&
+        (existingObj.category || '') === (checklistObj.category || '') &&
+        (existingObj.visaCode || '') === (checklistObj.visaCode || '') &&
+        (existingObj.maxExtensionPeriod || '') === (checklistObj.maxExtensionPeriod || '') &&
+        Number(existingObj.defaultFee || 0) === Number(checklistObj.defaultFee || 0);
 
       if (isIdentical) {
         status = 'UNCHANGED';
@@ -1066,6 +1108,35 @@ export const parseAndValidateRequirementsExcel = async (
       } else {
         status = 'UPDATE';
         updateCount++;
+
+        const nextReqMap = new Map<string, ChecklistItem>();
+        checklistObj.requirements.forEach((r) => nextReqMap.set(r.id, r));
+        const nextDocMap = new Map<string, ChecklistItem>();
+        checklistObj.requiredDocuments.forEach((d) => nextDocMap.set(d.id, d));
+
+        (existingObj.requirements || []).forEach((oldReq) => {
+          const matched = nextReqMap.get(oldReq.id);
+          if (!matched) {
+            removedReqCount++;
+            if (oldReq.templateId) unlinkedFormCount++;
+          } else if (oldReq.templateId && !matched.templateId) {
+            unlinkedFormCount++;
+          }
+        });
+
+        (existingObj.requiredDocuments || []).forEach((oldDoc) => {
+          const matched = nextDocMap.get(oldDoc.id);
+          if (!matched) {
+            removedDocCount++;
+            if (oldDoc.templateId) unlinkedFormCount++;
+          } else if (oldDoc.templateId && !matched.templateId) {
+            unlinkedFormCount++;
+          }
+        });
+
+        totalRemovedReqCount += removedReqCount;
+        totalRemovedDocCount += removedDocCount;
+        totalUnlinkedFormCount += unlinkedFormCount;
       }
     }
 
@@ -1078,6 +1149,9 @@ export const parseAndValidateRequirementsExcel = async (
       documentsCount: checklistObj.requiredDocuments.length,
       status,
       formNeedsMappingCount: needsMappingCount,
+      removedReqCount,
+      removedDocCount,
+      unlinkedFormCount,
       checklistObject: checklistObj,
     });
   });
@@ -1099,6 +1173,9 @@ export const parseAndValidateRequirementsExcel = async (
       conflictCount,
       errorCount: issues.filter((i) => i.type === 'error').length,
       needsMappingCount: needsMappingCountTotal,
+      totalRemovedReqCount,
+      totalRemovedDocCount,
+      totalUnlinkedFormCount,
     },
     previewItems,
     reconstructedChecklists,
@@ -1116,6 +1193,11 @@ export const executeRequirementsImport = async (
   try {
     const existingMap = new Map<string, TaskChecklist>();
     existingChecklists.forEach((c) => existingMap.set(c.id, c));
+
+    const previewStatusMap = new Map<string, ImportPreviewItem['status']>();
+    previewResult.previewItems.forEach((p) => {
+      previewStatusMap.set(p.sourceDocumentId, p.status);
+    });
 
     let toWrite: TaskChecklist[] = [];
     let toDeleteIds: string[] = [];
@@ -1141,11 +1223,13 @@ export const executeRequirementsImport = async (
         }
       });
     } else {
-      // Safe Merge Mode [Default]: update existing, add new, keep target-only
+      // Safe Merge Mode [Default]: update changed existing, skip UNCHANGED, add new, keep target-only
       previewResult.reconstructedChecklists.forEach((chk) => {
         if (!existingMap.has(chk.id)) {
           toWrite.push(chk);
           newAddedCount++;
+        } else if (previewStatusMap.get(chk.id) === 'UNCHANGED') {
+          unchangedCount++;
         } else {
           toWrite.push(chk);
           updatedCount++;

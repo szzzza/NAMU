@@ -89,6 +89,15 @@ import MarkdownInput from "./MarkdownInput";
 import { ko } from "date-fns/locale";
 import { db, auth, handleFirestoreError, OperationType } from "../firebase";
 import {
+  MENU_PERMISSION_TREE,
+  RolePermissionSettings,
+  getDefaultRolePermissionsMap,
+  getDefaultRolePermissionSettings,
+  normalizeRolePermissionSettings,
+  normalizeMenuPermissionsForSave,
+  mergeUserPermissionsForRoleUpdate,
+} from "../utils/menuPermissionUtils";
+import {
   DndContext,
   closestCenter,
   KeyboardSensor,
@@ -127,8 +136,25 @@ import { DEFAULT_POINTS_CALCULATORS } from "../data/defaultPointsCalculators";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
+import DetailDescriptionRenderer from "./DetailDescriptionRenderer";
 import { exportRequirementsToExcel } from "../services/requirementsExcelService";
 import { RequirementsExcelImportModal } from "./RequirementsExcelImportModal";
+import {
+  detectBlockedChecklistConflicts,
+  normalizeVisaCode,
+  normalizeVisaCodeKey,
+  parseBlockedTaskContents,
+  validateVisaParentRelation,
+} from "../utils/visaHierarchyUtils";
+import {
+  VISA_EXCEL_COLUMN_DEFS,
+  VisaColumnMapping,
+  VisaImportMode,
+  VisaImportPreviewResult,
+  buildVisaImportPreview,
+  formatVisaTypesForExcelExport,
+  getAutoVisaColumnMapping,
+} from "../utils/visaImportUtils";
 import {
   cn,
   parseDate,
@@ -1288,6 +1314,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     reloadNationalities,
     visaTaskContents: contextVisaTaskContents,
     taskChecklists,
+    reloadTaskChecklists,
     templates,
     reloadTemplates,
     setTemplates,
@@ -1373,142 +1400,37 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [selectedRoleSetting, setSelectedRoleSetting] = useState<
     "admin" | "manager" | "employee"
   >("employee");
-  const [rolePermissions, setRolePermissions] = useState<Record<string, any>>({
-    admin: {
-      tasksViewMode: "all",
-      customersViewMode: "all",
-      calendarViewMode: "all",
-      menus: {
-        dashboard: true,
-        tasks: true,
-        "task-list": true,
-        "task-processing-log": true,
-        "task-transfer": true,
-        "task-guide": true,
-        customers: true,
-        "customer-list": true,
-        "consultation-log": true,
-        promotion: true,
-        sns: true,
-        settings: true,
-        adminSettings: true,
-        "notification-settings": true,
-      },
-      dashboardCards: {
-        totalCustomers: true,
-        monthlyCustomers: false,
-        activeTasks: true,
-        completedTasks: true,
-        revenue: true,
-        expectedSalary: false,
-      },
-    },
-    manager: {
-      tasksViewMode: "all",
-      customersViewMode: "all",
-      calendarViewMode: "all",
-      menus: {
-        dashboard: true,
-        tasks: true,
-        "task-list": true,
-        "task-processing-log": true,
-        "task-transfer": true,
-        "task-guide": true,
-        customers: true,
-        "customer-list": true,
-        "consultation-log": true,
-        promotion: true,
-        sns: true,
-        settings: true,
-        adminSettings: false,
-        "notification-settings": true,
-      },
-      dashboardCards: {
-        totalCustomers: true,
-        monthlyCustomers: true,
-        activeTasks: true,
-        completedTasks: true,
-        revenue: false,
-        expectedSalary: false,
-      },
-    },
-    employee: {
-      tasksViewMode: "own",
-      customersViewMode: "own",
-      calendarViewMode: "own",
-      menus: {
-        dashboard: true,
-        tasks: true,
-        "task-list": true,
-        "task-processing-log": true,
-        "task-transfer": true,
-        "task-guide": true,
-        customers: true,
-        "customer-list": true,
-        "consultation-log": true,
-        promotion: true,
-        sns: true,
-        settings: true,
-        adminSettings: false,
-        "notification-settings": true,
-      },
-      dashboardCards: {
-        totalCustomers: true,
-        monthlyCustomers: true,
-        activeTasks: true,
-        completedTasks: true,
-        revenue: false,
-        expectedSalary: false,
-      },
-    },
-  });
-  const [roleSettingsFormData, setRoleSettingsFormData] = useState({
-    tasksViewMode: "own",
-    customersViewMode: "own",
-    calendarViewMode: "own",
-    menus: {
-      dashboard: true,
-      tasks: true,
-      "task-list": true,
-      "task-processing-log": true,
-      "task-transfer": true,
-      "task-guide": true,
-      customers: true,
-      "customer-list": true,
-      "consultation-log": true,
-      promotion: true,
-      sns: true,
-      settings: true,
-      adminSettings: false,
-      "notification-settings": true,
-    } as Record<string, boolean>,
-    dashboardCards: {
-      totalCustomers: true,
-      monthlyCustomers: true,
-      activeTasks: true,
-      completedTasks: true,
-      revenue: false,
-      expectedSalary: false,
-    } as Record<string, boolean>,
-  });
+  const [rolePermissions, setRolePermissions] = useState<
+    Record<UserRole, RolePermissionSettings>
+  >(() => getDefaultRolePermissionsMap());
+  const [roleSettingsFormData, setRoleSettingsFormData] =
+    useState<RolePermissionSettings>(() =>
+      getDefaultRolePermissionSettings("employee"),
+    );
 
   useEffect(() => {
     const fetchRolePermissions = async () => {
       try {
         const docSnap = await getDoc(doc(db, "settings", "rolePermissions"));
-        if (docSnap.exists()) {
-          const data = docSnap.data();
-          setRolePermissions(data);
-          if (data[selectedRoleSetting]) {
-            setRoleSettingsFormData(data[selectedRoleSetting]);
-          }
-        }
+        const rawData = docSnap.exists() ? (docSnap.data() || {}) : {};
+        const normalizedMap: Record<UserRole, RolePermissionSettings> = {
+          admin: normalizeRolePermissionSettings("admin", rawData.admin),
+          manager: normalizeRolePermissionSettings("manager", rawData.manager),
+          employee: normalizeRolePermissionSettings("employee", rawData.employee),
+        };
+        setRolePermissions(normalizedMap);
+        setRoleSettingsFormData(normalizedMap[selectedRoleSetting]);
       } catch (e) {
-        // ignore
+        setRoleSettingsFormData((prev) =>
+          normalizeRolePermissionSettings(
+            selectedRoleSetting,
+            rolePermissions[selectedRoleSetting] || prev,
+          ),
+        );
       }
     };
     fetchRolePermissions();
-  }, [selectedRoleSetting]);
+  }, [selectedRoleSetting, isRoleSettingsModalOpen]);
   const [activeTab, setActiveTab] = useState<
     "users" | "messenger" | "visa" | "templates" | "dashboard" | "backup" | "ocr"
   >(initialTab || "users");
@@ -1535,7 +1457,13 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     applicablePersons: "",
     description: "",
     stayType: "long",
+    parentCode: "",
+    checklistFallbackBlockedTaskContents: [],
   });
+  const [visaParentExplicitlyEdited, setVisaParentExplicitlyEdited] =
+    useState(false);
+  const [visaModalConflictConfirmed, setVisaModalConflictConfirmed] =
+    useState(false);
 
   const [gniSetting, setGniSetting] = useState<Partial<GniSetting>>({
     amount: 0,
@@ -1594,6 +1522,27 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [importMode, setImportMode] = useState<"append" | "overwrite">(
     "append",
   );
+  const [visaImportMode, setVisaImportMode] =
+    useState<VisaImportMode>("safe_merge");
+  const [visaImportPreview, setVisaImportPreview] =
+    useState<VisaImportPreviewResult | null>(null);
+  const [visaPreviewFilter, setVisaPreviewFilter] = useState<
+    "all" | "new" | "update" | "unchanged" | "issues" | "warnings"
+  >("all");
+  const [visaImportConflictConfirmed, setVisaImportConflictConfirmed] =
+    useState(false);
+  const [visaImportResult, setVisaImportResult] = useState<{
+    mode: VisaImportMode;
+    newSaved: number;
+    updatedSaved: number;
+    unchangedSkipped: number;
+    keptExistingCount: number;
+    failedRows: { rowNumber: number; code: string; error: string }[];
+  } | null>(null);
+  const [visaRefreshState, setVisaRefreshState] = useState<
+    "idle" | "loading" | "success" | "failed"
+  >("idle");
+  const [visaRefreshError, setVisaRefreshError] = useState("");
   const [isImporting, setIsImporting] = useState(false);
   const [importProgress, setImportProgress] = useState(0);
   const [importStep, setImportStep] = useState<"map" | "preview" | "result">("map");
@@ -2979,6 +2928,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   };
 
   const handleOpenVisaModal = (visa?: VisaType) => {
+    setVisaParentExplicitlyEdited(false);
+    setVisaModalConflictConfirmed(false);
     if (visa) {
       setSelectedVisa(visa);
       setVisaFormData({
@@ -2990,6 +2941,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         applicablePersons: visa.applicablePersons || "",
         description: visa.description,
         stayType: visa.stayType || "long",
+        parentCode: visa.parentCode || "",
+        checklistFallbackBlockedTaskContents:
+          parseBlockedTaskContents(visa.checklistFallbackBlockedTaskContents),
       });
     } else {
       setSelectedVisa(null);
@@ -3002,10 +2956,72 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         applicablePersons: "",
         description: "",
         stayType: "long",
+        parentCode: "",
+        checklistFallbackBlockedTaskContents: [],
       });
     }
     setIsVisaModalOpen(true);
   };
+
+  const availableTaskContentsForVisaModal = useMemo(() => {
+    const set = new Set<string>();
+    visaTaskContents.forEach((v) => {
+      if (v.content?.trim()) set.add(v.content.trim());
+    });
+    taskChecklists.forEach((c) => {
+      if (c.taskContent?.trim()) set.add(c.taskContent.trim());
+    });
+    return Array.from(set).sort((a, b) => a.localeCompare(b, "ko"));
+  }, [visaTaskContents, taskChecklists]);
+
+  const visaModalValidation = useMemo(() => {
+    const code = normalizeVisaCode(visaFormData.code);
+    const codeKey = normalizeVisaCodeKey(code);
+    const parentCode = normalizeVisaCode(visaFormData.parentCode);
+    const blocked = parseBlockedTaskContents(
+      visaFormData.checklistFallbackBlockedTaskContents,
+    );
+
+    const duplicateVisa = codeKey
+      ? visaTypes.find(
+          (v) =>
+            v.id !== selectedVisa?.id && normalizeVisaCodeKey(v.code) === codeKey,
+        )
+      : undefined;
+
+    const parentCheck = validateVisaParentRelation({
+      code,
+      parentCode,
+      visaTypes,
+      editingVisaId: selectedVisa?.id,
+    });
+
+    const conflicts = code
+      ? detectBlockedChecklistConflicts({
+          visaCode: code,
+          blockedTaskContents: blocked,
+          taskChecklists,
+        })
+      : [];
+
+    const blockingError = duplicateVisa
+      ? `동일한 신약호('${duplicateVisa.code}')가 이미 등록되어 있습니다.`
+      : !parentCheck.valid
+        ? parentCheck.message || "잘못된 상위 체류자격 설정입니다."
+        : null;
+
+    return {
+      blockingError,
+      conflicts,
+    };
+  }, [
+    visaFormData.code,
+    visaFormData.parentCode,
+    visaFormData.checklistFallbackBlockedTaskContents,
+    visaTypes,
+    selectedVisa,
+    taskChecklists,
+  ]);
 
   const handleOpenNationalityModal = (nationality?: Nationality) => {
     if (nationality) {
@@ -3145,9 +3161,63 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
   const handleSaveVisa = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+
+    const normalizedCode = normalizeVisaCode(visaFormData.code);
+    if (!normalizedCode) {
+      setToast({ message: "신약호를 입력해주세요.", type: "error" });
+      return;
+    }
+
+    if (visaModalValidation.blockingError) {
+      setToast({
+        message: visaModalValidation.blockingError,
+        type: "error",
+      });
+      return;
+    }
+
+    if (
+      visaModalValidation.conflicts.length > 0 &&
+      !visaModalConflictConfirmed
+    ) {
+      setToast({
+        message:
+          "상위 체크리스트 적용 제외 업무와 개별 체크리스트 충돌 경고를 확인하고 체크해주세요.",
+        type: "error",
+      });
+      return;
+    }
+
     if (!saveVisaConfirm) {
       setSaveVisaConfirm(true);
       return;
+    }
+
+    const normalizedParentCode = normalizeVisaCode(visaFormData.parentCode);
+    const normalizedBlockedTasks = parseBlockedTaskContents(
+      visaFormData.checklistFallbackBlockedTaskContents,
+    );
+    const nowIso = new Date().toISOString();
+
+    const payload: Partial<VisaType> = {
+      code: normalizedCode,
+      category: String(visaFormData.category || "").trim(),
+      name: String(visaFormData.name || "").trim(),
+      stayPeriod: String(visaFormData.stayPeriod || "").trim(),
+      activityScope: visaFormData.activityScope || "",
+      applicablePersons: visaFormData.applicablePersons || "",
+      description: visaFormData.description || "",
+      stayType: visaFormData.stayType || "long",
+      checklistFallbackBlockedTaskContents: normalizedBlockedTasks,
+      updatedAt: nowIso,
+    };
+
+    if (
+      normalizedParentCode ||
+      visaParentExplicitlyEdited ||
+      selectedVisa?.parentCode !== undefined
+    ) {
+      payload.parentCode = normalizedParentCode;
     }
 
     setIsSaving(true);
@@ -3157,7 +3227,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           selectedVisa.description || "",
         );
         const newImageIds = extractDriveImageIds(
-          visaFormData.description || "",
+          payload.description || "",
         );
         const deletedImageIds = oldImageIds.filter(
           (id) => !newImageIds.includes(id),
@@ -3173,13 +3243,15 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
         const updatedVisa: VisaType = {
           ...selectedVisa,
-          ...visaFormData,
+          ...payload,
           id: selectedVisa.id,
         } as VisaType;
 
         // 1. 즉시 로컬 state 및 로컬스토리지 캐시 동기화 (화면 즉시 반영)
         setVisaTypes((prev) => {
-          const next = prev.map((v) => (v.id === selectedVisa.id ? updatedVisa : v));
+          const next = prev.map((v) =>
+            v.id === selectedVisa.id ? updatedVisa : v,
+          );
           try {
             localStorage.setItem("cached_visa_types", JSON.stringify(next));
           } catch (e) {}
@@ -3187,11 +3259,15 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         });
 
         // 2. Firestore 저장
-        await updateDoc(doc(db, "visa_types", selectedVisa.id), visaFormData);
+        await updateDoc(doc(db, "visa_types", selectedVisa.id), payload);
 
         // 3. 캐시 무효화 및 서버 동기화
         firestoreReadManager.invalidate("master:visa_types");
-        firestoreReadManager.notifyDocChanged("visa_types", selectedVisa.id, updatedVisa);
+        firestoreReadManager.notifyDocChanged(
+          "visa_types",
+          selectedVisa.id,
+          updatedVisa,
+        );
         reloadVisaTypes().catch(console.error);
 
         setToast({
@@ -3199,9 +3275,13 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           type: "success",
         });
       } else {
-        const docRef = await addDoc(collection(db, "visa_types"), visaFormData);
+        const createPayload = {
+          ...payload,
+          createdAt: nowIso,
+        };
+        const docRef = await addDoc(collection(db, "visa_types"), createPayload);
         const newVisa: VisaType = {
-          ...visaFormData,
+          ...createPayload,
           id: docRef.id,
         } as VisaType;
 
@@ -4323,9 +4403,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           doc(db, "task_checklists", selectedChecklist.id),
           cleanData,
         );
+        reloadTaskChecklists().catch(console.error);
         setToast({ message: "체크리스트가 수정되었습니다.", type: "success" });
       } else {
         await addDoc(collection(db, "task_checklists"), cleanData);
+        reloadTaskChecklists().catch(console.error);
         setToast({
           message: "신규 체크리스트가 등록되었습니다.",
           type: "success",
@@ -4364,6 +4446,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       }
 
       await deleteDoc(doc(db, "task_checklists", id));
+      reloadTaskChecklists().catch(console.error);
       setToast({ message: "체크리스트가 삭제되었습니다.", type: "success" });
       setDeleteChecklistConfirmId(null);
     } catch (error) {
@@ -4381,6 +4464,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         deleteDoc(doc(db, "task_checklists", checklist.id)),
       );
       await Promise.allSettled(deletePromises);
+      reloadTaskChecklists().catch(console.error);
       setToast({
         message: "모든 체크리스트가 삭제되었습니다.",
         type: "success",
@@ -4532,6 +4616,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
   const handleOpenModal = (user?: UserProfile) => {
     if (user) {
+      const userRole: UserRole = user.role || "employee";
+      const roleDefaults = normalizeRolePermissionSettings(
+        userRole,
+        rolePermissions[userRole],
+      );
       setSelectedUser(user);
       setFormData({
         ...user,
@@ -4539,20 +4628,32 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         accountNumber: user.accountNumber || "",
         permissions: {
           ...user.permissions,
-          tasksViewMode: user.permissions?.tasksViewMode || "all",
-          customersViewMode: user.permissions?.customersViewMode || "all",
-          calendarViewMode: user.permissions?.calendarViewMode || "all",
-          menus:
-            user.permissions?.menus ||
-            rolePermissions[user.role || "employee"]?.menus ||
-            {},
-          dashboardCards:
-            user.permissions?.dashboardCards ||
-            rolePermissions[user.role || "employee"]?.dashboardCards ||
-            {},
+          tasksViewMode:
+            user.permissions?.tasksViewMode || roleDefaults.tasksViewMode || "all",
+          customersViewMode:
+            user.permissions?.customersViewMode ||
+            roleDefaults.customersViewMode ||
+            "all",
+          calendarViewMode:
+            user.permissions?.calendarViewMode ||
+            roleDefaults.calendarViewMode ||
+            "all",
+          menus: normalizeMenuPermissionsForSave(
+            user.permissions?.menus,
+            userRole,
+            roleDefaults.menus,
+          ),
+          dashboardCards: {
+            ...(roleDefaults.dashboardCards || {}),
+            ...(user.permissions?.dashboardCards || {}),
+          },
         },
       });
     } else {
+      const employeeDefaults = normalizeRolePermissionSettings(
+        "employee",
+        rolePermissions["employee"],
+      );
       setSelectedUser(null);
       setFormData({
         role: "employee",
@@ -4568,13 +4669,14 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           customers: "read",
           tasks: "read",
           sns: "read",
-          tasksViewMode: rolePermissions["employee"]?.tasksViewMode || "own",
-          customersViewMode:
-            rolePermissions["employee"]?.customersViewMode || "own",
-          calendarViewMode:
-            rolePermissions["employee"]?.calendarViewMode || "own",
-          menus: rolePermissions["employee"]?.menus || {},
-          dashboardCards: rolePermissions["employee"]?.dashboardCards || {},
+          tasksViewMode: employeeDefaults.tasksViewMode || "own",
+          customersViewMode: employeeDefaults.customersViewMode || "own",
+          calendarViewMode: employeeDefaults.calendarViewMode || "own",
+          menus: normalizeMenuPermissionsForSave(
+            employeeDefaults.menus,
+            "employee",
+          ),
+          dashboardCards: { ...(employeeDefaults.dashboardCards || {}) },
         },
       });
     }
@@ -4597,13 +4699,35 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
   const handleSaveRoleSettings = async () => {
     try {
+      const existingRoleData = rolePermissions[selectedRoleSetting] || {};
+      const normalizedMenus = normalizeMenuPermissionsForSave(
+        roleSettingsFormData.menus,
+        selectedRoleSetting,
+        existingRoleData.menus,
+      );
+      const normalizedRolePayload: RolePermissionSettings = {
+        ...existingRoleData,
+        ...roleSettingsFormData,
+        menus: normalizedMenus,
+        dashboardCards: {
+          ...(existingRoleData.dashboardCards || {}),
+          ...(roleSettingsFormData.dashboardCards || {}),
+        },
+      };
+
       await setDoc(
         doc(db, "settings", "rolePermissions"),
         {
-          [selectedRoleSetting]: roleSettingsFormData,
+          [selectedRoleSetting]: normalizedRolePayload,
         },
         { merge: true },
       );
+
+      setRolePermissions((prev) => ({
+        ...prev,
+        [selectedRoleSetting]: normalizedRolePayload,
+      }));
+      setRoleSettingsFormData(normalizedRolePayload);
 
       const usersQuery = query(
         collection(db, "users"),
@@ -4611,16 +4735,35 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       );
       const usersSnap = await getDocs(usersQuery);
 
-      const updatePromises = usersSnap.docs.map((userDoc) => {
-        const userData = userDoc.data();
-        return updateDoc(userDoc.ref, {
-          permissions: {
-            ...userData.permissions,
-            ...roleSettingsFormData,
-          },
+      const updateResults = await Promise.allSettled(
+        usersSnap.docs.map((userDoc) => {
+          const userData = userDoc.data();
+          const mergedPermissions = mergeUserPermissionsForRoleUpdate(
+            userData.permissions,
+            normalizedRolePayload,
+            selectedRoleSetting,
+          );
+          return updateDoc(userDoc.ref, {
+            permissions: mergedPermissions,
+          });
+        }),
+      );
+
+      const failedUpdates = updateResults.filter(
+        (result): result is PromiseRejectedResult => result.status === "rejected",
+      );
+
+      if (failedUpdates.length > 0) {
+        failedUpdates.forEach((failed) => {
+          handleFirestoreError(failed.reason, OperationType.UPDATE, "users");
         });
-      });
-      await Promise.all(updatePromises);
+        const succeededCount = usersSnap.docs.length - failedUpdates.length;
+        setToast({
+          message: `역할 설정은 저장되었으나, 사용자 권한 동기화 중 일부 실패했습니다. (성공 ${succeededCount}건 / 실패 ${failedUpdates.length}건)`,
+          type: "error",
+        });
+        return;
+      }
 
       setToast({ message: "권한 설정이 저장되었습니다.", type: "success" });
       setIsRoleSettingsModalOpen(false);
@@ -4852,13 +4995,16 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
         // Set default mappings based on target
         if (target === "visaTypes") {
+          const headers = Object.keys(json[0] as object);
+          setVisaImportMode("safe_merge");
+          setVisaImportPreview(null);
+          setVisaPreviewFilter("all");
+          setVisaImportConflictConfirmed(false);
+          setVisaImportResult(null);
+          setVisaRefreshState("idle");
+          setVisaRefreshError("");
           setColumnMapping({
-            code: "신약호",
-            category: "분류",
-            name: "체류자격명",
-            stayPeriod: "1회에 부여할 수 있는 체류기간 상한",
-            description: "설명",
-            stayType: "유형",
+            ...getAutoVisaColumnMapping(headers),
           });
         } else if (target === "visaTaskContents") {
           setColumnMapping({
@@ -4937,14 +5083,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     let filename = "";
 
     if (target === "visaTypes") {
-      data = visaTypes.map((v) => ({
-        신약호: v.code,
-        분류: v.category,
-        유형: v.stayType === "short" ? "단기" : "장기",
-        체류자격명: v.name,
-        "1회에 부여할 수 있는 체류기간 상한": v.stayPeriod,
-        설명: v.description,
-      }));
+      data = formatVisaTypesForExcelExport(visaTypes);
       filename = `체류자격_설정_${format(new Date(), "yyyyMMdd")}.xlsx`;
     } else if (target === "nationalities") {
       data = nationalities.map((n) => ({
@@ -5822,12 +5961,200 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     setImportStep("preview");
   };
 
+  const handleGoToVisaPreview = (overrideMode?: VisaImportMode) => {
+    if (!columnMapping.code) {
+      setToast({ message: "신약호 열을 선택해주세요.", type: "error" });
+      return;
+    }
+    const modeToUse = overrideMode || visaImportMode;
+    const mapping: VisaColumnMapping = {
+      code: columnMapping.code || "",
+      category: columnMapping.category || "",
+      stayType: columnMapping.stayType || "",
+      name: columnMapping.name || "",
+      stayPeriod: columnMapping.stayPeriod || "",
+      description: columnMapping.description || "",
+      parentCode: columnMapping.parentCode || "",
+      checklistFallbackBlockedTaskContents:
+        columnMapping.checklistFallbackBlockedTaskContents || "",
+      activityScope: columnMapping.activityScope || "",
+      applicablePersons: columnMapping.applicablePersons || "",
+    };
+    const preview = buildVisaImportPreview({
+      rawRows: importData,
+      columnMapping: mapping,
+      mode: modeToUse,
+      existingVisaTypes: visaTypes,
+      taskChecklists,
+    });
+    setVisaImportPreview(preview);
+    setVisaPreviewFilter("all");
+    setVisaImportConflictConfirmed(false);
+    setImportStep("preview");
+  };
+
+  const handleRetryVisaRefresh = async () => {
+    setVisaRefreshState("loading");
+    setVisaRefreshError("");
+    try {
+      firestoreReadManager.invalidate("master:visa_types");
+      await reloadVisaTypes({ throwOnError: true });
+      setVisaRefreshState("success");
+      setToast({
+        message: "체류자격 목록이 최신 데이터로 새로고침되었습니다.",
+        type: "success",
+      });
+    } catch (refreshErr: any) {
+      console.error("체류자격 새로고침 재시도 오류:", refreshErr);
+      setVisaRefreshState("failed");
+      setVisaRefreshError(
+        refreshErr?.message ||
+          "목록 새로고침에 실패했습니다. 네트워크 상태를 확인 후 다시 시도해주세요.",
+      );
+      setToast({
+        message: "목록 새로고침에 실패했습니다.",
+        type: "error",
+      });
+    }
+  };
+
   const handleProcessImport = async () => {
     if (isImporting || !importTarget) return;
 
     // Validate mapping based on target
-    if (importTarget === "visaTypes" && !columnMapping.code) {
-      setToast({ message: "신약호 열을 선택해주세요.", type: "error" });
+    if (importTarget === "visaTypes") {
+      if (!columnMapping.code) {
+        setToast({ message: "신약호 열을 선택해주세요.", type: "error" });
+        return;
+      }
+      if (!visaImportPreview) {
+        handleGoToVisaPreview();
+        return;
+      }
+      if (visaImportPreview.hasBlockingIssues) {
+        setToast({
+          message:
+            "중복 신약호 또는 잘못된 상위 체류자격 설정이 있어 저장할 수 없습니다. 엑셀 데이터를 먼저 수정해주세요.",
+          type: "error",
+        });
+        return;
+      }
+      if (visaImportPreview.hasWarnings && !visaImportConflictConfirmed) {
+        setToast({
+          message: "주의 사항을 확인한 후 체크박스를 선택해주세요.",
+          type: "error",
+        });
+        return;
+      }
+
+      setIsImporting(true);
+      setImportProgress(0);
+      setVisaRefreshState("idle");
+      setVisaRefreshError("");
+
+      let newSaved = 0;
+      let updatedSaved = 0;
+      let unchangedSkipped = 0;
+      const failedRows: { rowNumber: number; code: string; error: string }[] = [];
+
+      try {
+        const rowsToProcess = visaImportPreview.rows;
+        const total = Math.max(rowsToProcess.length, 1);
+        const nowIso = new Date().toISOString();
+
+        for (let i = 0; i < rowsToProcess.length; i++) {
+          const row = rowsToProcess[i];
+          setImportProgress(Math.min(100, Math.round(((i + 1) / total) * 100)));
+          if (i % 5 === 0) {
+            await new Promise((r) => setTimeout(r, 0));
+          }
+
+          if (row.status === "unchanged") {
+            unchangedSkipped++;
+            continue;
+          }
+
+          if (row.status === "update" && row.existingDocId && row.writePayload) {
+            try {
+              await setDoc(
+                doc(db, "visa_types", row.existingDocId),
+                {
+                  ...row.writePayload,
+                  updatedAt: nowIso,
+                },
+                { merge: true },
+              );
+              updatedSaved++;
+            } catch (err: any) {
+              failedRows.push({
+                rowNumber: row.rowNumber,
+                code: row.code,
+                error: err?.message || String(err),
+              });
+            }
+          } else if (row.status === "new" && row.writePayload) {
+            try {
+              await addDoc(collection(db, "visa_types"), {
+                ...row.writePayload,
+                createdAt: nowIso,
+                updatedAt: nowIso,
+              });
+              newSaved++;
+            } catch (err: any) {
+              failedRows.push({
+                rowNumber: row.rowNumber,
+                code: row.code,
+                error: err?.message || String(err),
+              });
+            }
+          }
+        }
+
+        setVisaImportResult({
+          mode: visaImportPreview.mode,
+          newSaved,
+          updatedSaved,
+          unchangedSkipped,
+          keptExistingCount: visaImportPreview.summary.keptExistingCount,
+          failedRows,
+        });
+        setImportStep("result");
+
+        // Separate refresh step from Firestore save so refresh failure never triggers re-save
+        setVisaRefreshState("loading");
+        try {
+          firestoreReadManager.invalidate("master:visa_types");
+          await reloadVisaTypes({ throwOnError: true });
+          setVisaRefreshState("success");
+          setToast({
+            message:
+              failedRows.length > 0
+                ? `체류자격 저장 완료 (신규 ${newSaved}건, 수정 ${updatedSaved}건, 실패 ${failedRows.length}건)`
+                : `체류자격 안전 반영 완료 (신규 ${newSaved}건, 수정 ${updatedSaved}건, 변경없음 ${unchangedSkipped}건)`,
+            type: failedRows.length > 0 ? "info" : "success",
+          });
+        } catch (refreshErr: any) {
+          console.error("체류자격 저장 후 목록 새로고침 실패:", refreshErr);
+          setVisaRefreshState("failed");
+          setVisaRefreshError(
+            refreshErr?.message ||
+              "저장은 완료되었으나 화면 목록 새로고침에 실패했습니다.",
+          );
+          setToast({
+            message:
+              "Firestore 저장은 완료되었으나 화면 새로고침에 실패했습니다. 새로고침만 다시 시도해주세요.",
+            type: "info",
+          });
+        }
+      } catch (error) {
+        console.error("Error importing visa types:", error);
+        setToast({
+          message: "체류자격 가져오기 중 오류가 발생했습니다.",
+          type: "error",
+        });
+      } finally {
+        setIsImporting(false);
+      }
       return;
     }
     if (importTarget === "visaTaskContents" && !columnMapping.content) {
@@ -5982,11 +6309,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     setIsImporting(true);
     try {
       const collectionName =
-        importTarget === "visaTypes"
-          ? "visa_types"
-          : importTarget === "visaTaskContents"
-            ? "visa_task_contents"
-            : "task_checklists";
+        importTarget === "visaTaskContents"
+          ? "visa_task_contents"
+          : "task_checklists";
 
       if (importMode === "overwrite") {
         const q = query(collection(db, collectionName));
@@ -6014,34 +6339,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         setImportProgress(Math.min(100, calculatedProgress));
         await new Promise(r => setTimeout(r, 5));
 
-        if (importTarget === "visaTypes") {
-          const rawStayType = String(row[columnMapping.stayType] || "")
-            .trim()
-            .toLowerCase();
-          let stayType: "long" | "short" = "long";
-
-          if (rawStayType.includes("단기") || rawStayType.includes("short")) {
-            stayType = "short";
-          } else if (
-            rawStayType.includes("장기") ||
-            rawStayType.includes("long")
-          ) {
-            stayType = "long";
-          }
-
-          const visaData = {
-            code: String(row[columnMapping.code] || "").trim(),
-            category: String(row[columnMapping.category] || "").trim(),
-            name: String(row[columnMapping.name] || "").trim(),
-            stayPeriod: String(row[columnMapping.stayPeriod] || "").trim(),
-            description: String(row[columnMapping.description] || "").trim(),
-            stayType: stayType,
-            createdAt: new Date().toISOString(),
-          };
-          if (visaData.code) {
-            await addDoc(collection(db, "visa_types"), visaData);
-          }
-        } else if (importTarget === "visaTaskContents") {
+        if (importTarget === "visaTaskContents") {
           const content = String(row[columnMapping.content] || "").trim();
           if (content) {
             await addDoc(collection(db, "visa_task_contents"), {
@@ -6186,9 +6484,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         }
       }
 
-      if (importTarget === "visaTypes") {
-        firestoreReadManager.invalidate("master:visa_types");
-        reloadVisaTypes().catch(console.error);
+      if (importTarget === "taskChecklists") {
+        reloadTaskChecklists().catch(console.error);
       }
 
       setToast({
@@ -7179,9 +7476,31 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                         className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 transition-colors group"
                                       >
                                         <td className="py-5 px-4 whitespace-nowrap text-center">
-                                          <span className="font-bold text-sm dark:text-white">
-                                            {visa.code}
-                                          </span>
+                                          <div className="flex flex-col items-center gap-1">
+                                            <span className="font-bold text-sm dark:text-white">
+                                              {visa.code}
+                                            </span>
+                                            {(visa.parentCode ||
+                                              (visa.checklistFallbackBlockedTaskContents &&
+                                                visa.checklistFallbackBlockedTaskContents.length > 0)) && (
+                                              <div className="flex flex-wrap items-center justify-center gap-1">
+                                                {visa.parentCode && (
+                                                  <span className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-indigo-50 text-indigo-600 dark:bg-indigo-900/30 dark:text-indigo-400">
+                                                    상위: {visa.parentCode}
+                                                  </span>
+                                                )}
+                                                {visa.checklistFallbackBlockedTaskContents &&
+                                                  visa.checklistFallbackBlockedTaskContents.length > 0 && (
+                                                    <span
+                                                      className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                                                      title={`상위 체크리스트 적용 제외 업무: ${visa.checklistFallbackBlockedTaskContents.join(", ")}`}
+                                                    >
+                                                      제외 {visa.checklistFallbackBlockedTaskContents.length}
+                                                    </span>
+                                                  )}
+                                              </div>
+                                            )}
+                                          </div>
                                         </td>
                                         <td className="py-5 px-4 text-sm text-neutral-500 dark:text-neutral-400 whitespace-nowrap text-center">
                                           {visa.category}
@@ -8938,16 +9257,21 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                         <button
                           key={`role-btn-${role}-${rIdx}`}
                           type="button"
-                          onClick={() =>
+                          onClick={() => {
+                            const targetRoleSettings = normalizeRolePermissionSettings(
+                              role,
+                              rolePermissions[role],
+                            );
                             setFormData({
                               ...formData,
                               role,
-                              permissions: {
-                                ...formData.permissions,
-                                ...rolePermissions[role],
-                              },
-                            })
-                          }
+                              permissions: mergeUserPermissionsForRoleUpdate(
+                                formData.permissions,
+                                targetRoleSettings,
+                                role,
+                              ),
+                            });
+                          }}
                           className={cn(
                             "flex-1 py-3 rounded-xl border-2 font-bold transition-all text-xs",
                             formData.role === role
@@ -9116,68 +9440,30 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                     메뉴 접근 권한
                   </label>
                   <div className="flex flex-col gap-2 mt-2 max-h-[250px] overflow-y-auto p-2 bg-neutral-50 dark:bg-neutral-800 rounded-xl">
-                    {[
-                      { id: "dashboard", label: "대시보드" },
-                      {
-                        id: "tasks",
-                        label: "업무관리",
-                        subItems: [
-                          { id: "task-list", label: "업무목록" },
-                          { id: "task-processing-log", label: "업무처리부" },
-                          { id: "task-transfer", label: "업무이관" },
-                          { id: "task-guide", label: "업무톡톡" },
-                        ],
-                      },
-                      {
-                        id: "customers",
-                        label: "고객관리",
-                        subItems: [
-                          { id: "customer-list", label: "고객목록" },
-                          { id: "consultation-log", label: "상담일지" },
-                        ],
-                      },
-                      {
-                        id: "promotion",
-                        label: "홍보관리",
-                        subItems: [{ id: "sns", label: "SNS 콘텐츠" }],
-                      },
-                      {
-                        id: "finance",
-                        label: "재무관리",
-                        subItems: [
-                          { id: "finance-income", label: "수입관리" },
-                          { id: "finance-expense", label: "지출관리" },
-                          { id: "finance-receivable", label: "미수금관리" },
-                          { id: "finance-settlement", label: "정산현황" },
-                        ],
-                      },
-                      {
-                        id: "settings",
-                        label: "설정",
-                        subItems: [
-                          { id: "adminSettings", label: "관리자 설정" },
-                          { id: "notification-settings", label: "알림 설정" },
-                        ],
-                      },
-                    ].map((menu, mIdx) => (
+                    {MENU_PERMISSION_TREE.map((menu, mIdx) => (
                       <div key={`menu-perm-${menu.id}-${mIdx}`} className="space-y-1">
                         <label className="flex items-center gap-2 p-2 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg cursor-pointer">
                           <input
                             type="checkbox"
                             checked={
-                              roleSettingsFormData.menus?.[
-                                menu.id as keyof typeof roleSettingsFormData.menus
-                              ] ?? false
+                              roleSettingsFormData.menus?.[menu.id] ?? false
                             }
                             onChange={(e) => {
                               const checked = e.target.checked;
-                              const newMenus = {
-                                ...roleSettingsFormData.menus,
+                              const newMenus: Record<string, boolean> = {
+                                ...(roleSettingsFormData.menus || {}),
                                 [menu.id]: checked,
                               };
                               if (menu.subItems) {
                                 menu.subItems.forEach((sub) => {
-                                  newMenus[sub.id] = checked;
+                                  if (
+                                    sub.id === "adminSettings" &&
+                                    selectedRoleSetting !== "admin"
+                                  ) {
+                                    newMenus[sub.id] = false;
+                                  } else {
+                                    newMenus[sub.id] = checked;
+                                  }
                                 });
                               }
                               setRoleSettingsFormData({
@@ -9193,39 +9479,62 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                         </label>
                         {menu.subItems && (
                           <div className="pl-6 flex flex-col gap-1">
-                            {menu.subItems.map((sub, sIdx) => (
-                              <label
-                                key={`sub-perm-${sub.id}-${sIdx}`}
-                                className="flex items-center gap-2 p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg cursor-pointer"
-                              >
-                                <input
-                                  type="checkbox"
-                                  checked={
-                                    roleSettingsFormData.menus?.[
-                                      sub.id as keyof typeof roleSettingsFormData.menus
-                                    ] ?? false
-                                  }
-                                  onChange={(e) => {
-                                    const newMenus = {
-                                      ...roleSettingsFormData.menus,
-                                      [sub.id]: e.target.checked,
-                                    };
-                                    // if checked, also check parent
-                                    if (e.target.checked) {
-                                      newMenus[menu.id] = true;
+                            {menu.subItems.map((sub, sIdx) => {
+                              const isAdminOnlyDisabled =
+                                sub.id === "adminSettings" &&
+                                selectedRoleSetting !== "admin";
+                              return (
+                                <label
+                                  key={`sub-perm-${sub.id}-${sIdx}`}
+                                  className={cn(
+                                    "flex items-center gap-2 p-1.5 rounded-lg",
+                                    isAdminOnlyDisabled
+                                      ? "opacity-50 cursor-not-allowed"
+                                      : "hover:bg-neutral-100 dark:hover:bg-neutral-700 cursor-pointer",
+                                  )}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    disabled={isAdminOnlyDisabled}
+                                    checked={
+                                      isAdminOnlyDisabled
+                                        ? false
+                                        : (roleSettingsFormData.menus?.[
+                                            sub.id
+                                          ] ?? false)
                                     }
-                                    setRoleSettingsFormData({
-                                      ...roleSettingsFormData,
-                                      menus: newMenus,
-                                    });
-                                  }}
-                                  className="w-3.5 h-3.5 text-blue-600 bg-white border-gray-300 rounded focus:ring-blue-500"
-                                />
-                                <span className="text-xs text-neutral-600 dark:text-neutral-400">
-                                  {sub.label}
-                                </span>
-                              </label>
-                            ))}
+                                    onChange={(e) => {
+                                      if (isAdminOnlyDisabled) return;
+                                      const checked = e.target.checked;
+                                      const newMenus: Record<string, boolean> = {
+                                        ...(roleSettingsFormData.menus || {}),
+                                        [sub.id]: checked,
+                                      };
+                                      if (checked) {
+                                        newMenus[menu.id] = true;
+                                      } else {
+                                        const hasAnyOtherCheckedSub =
+                                          menu.subItems?.some(
+                                            (sibling) =>
+                                              newMenus[sibling.id] === true,
+                                          ) ?? false;
+                                        if (!hasAnyOtherCheckedSub) {
+                                          newMenus[menu.id] = false;
+                                        }
+                                      }
+                                      setRoleSettingsFormData({
+                                        ...roleSettingsFormData,
+                                        menus: newMenus,
+                                      });
+                                    }}
+                                    className="w-3.5 h-3.5 text-blue-600 bg-white border-gray-300 rounded focus:ring-blue-500"
+                                  />
+                                  <span className="text-xs text-neutral-600 dark:text-neutral-400">
+                                    {sub.label}
+                                  </span>
+                                </label>
+                              );
+                            })}
                           </div>
                         )}
                       </div>
@@ -9536,6 +9845,151 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                     placeholder="예: 1년, 2년 등"
                   />
                 </div>
+
+                {/* 상위 체류자격 및 체크리스트 대체 조회 제외 설정 */}
+                <div className="p-4 bg-neutral-50/80 dark:bg-neutral-800/40 rounded-2xl border border-neutral-100 dark:border-neutral-800 space-y-4">
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300">
+                        상위 체류자격 (선택)
+                      </label>
+                      {visaFormData.parentCode && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVisaParentExplicitlyEdited(true);
+                            setVisaFormData({ ...visaFormData, parentCode: "" });
+                          }}
+                          className="text-[11px] font-bold text-neutral-500 hover:text-red-500 transition-colors"
+                        >
+                          상위 설정 해제
+                        </button>
+                      )}
+                    </div>
+                    <SearchableSelect
+                      options={visaTypes
+                        .filter(
+                          (v) =>
+                            v.id !== selectedVisa?.id &&
+                            normalizeVisaCodeKey(v.code) !==
+                              normalizeVisaCodeKey(visaFormData.code),
+                        )
+                        .map((v) => ({
+                          value: v.code,
+                          label: `${v.code} (${v.name})`,
+                          description: v.category || "",
+                        }))}
+                      value={visaFormData.parentCode || ""}
+                      onChange={(val) => {
+                        setVisaParentExplicitlyEdited(true);
+                        setVisaFormData({
+                          ...visaFormData,
+                          parentCode: normalizeVisaCode(val),
+                        });
+                      }}
+                      placeholder="상위 체류자격 선택 (예: E-7-4R → E-7-4)"
+                    />
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                      세부 체류자격에 개별 체크리스트가 없는 경우, 설정된 상위 체류자격의 체크리스트를 다단계로 대체 조회합니다.
+                    </p>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300">
+                        상위 체크리스트 적용 제외 업무 (선택)
+                      </label>
+                      {(visaFormData.checklistFallbackBlockedTaskContents?.length || 0) > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setVisaModalConflictConfirmed(false);
+                            setVisaFormData({
+                              ...visaFormData,
+                              checklistFallbackBlockedTaskContents: [],
+                            });
+                          }}
+                          className="text-[11px] font-bold text-neutral-500 hover:text-red-500 transition-colors"
+                        >
+                          선택 해제 ({visaFormData.checklistFallbackBlockedTaskContents?.length})
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                      선택한 업무는 개별 체크리스트가 없을 때 상위 체류자격 체크리스트를 대체 적용하지 않고 &quot;상위 체크리스트 적용 제외&quot;로 표시합니다.
+                    </p>
+                    <div className="max-h-36 overflow-y-auto custom-scrollbar bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-700 p-2 space-y-1">
+                      {availableTaskContentsForVisaModal.length === 0 ? (
+                        <div className="text-xs text-neutral-400 py-2 text-center">
+                          등록된 업무 내용이 없습니다.
+                        </div>
+                      ) : (
+                        availableTaskContentsForVisaModal.map((taskName) => {
+                          const currentBlocked =
+                            visaFormData.checklistFallbackBlockedTaskContents || [];
+                          const checked = currentBlocked.includes(taskName);
+                          return (
+                            <label
+                              key={`visa-block-task-${taskName}`}
+                              className="flex items-center gap-2 px-2 py-1.5 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-800 cursor-pointer text-xs text-neutral-700 dark:text-neutral-200"
+                            >
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  setVisaModalConflictConfirmed(false);
+                                  const next = e.target.checked
+                                    ? [...currentBlocked, taskName]
+                                    : currentBlocked.filter((t) => t !== taskName);
+                                  setVisaFormData({
+                                    ...visaFormData,
+                                    checklistFallbackBlockedTaskContents:
+                                      parseBlockedTaskContents(next),
+                                  });
+                                }}
+                                className="rounded border-neutral-300 text-blue-600 focus:ring-blue-500"
+                              />
+                              <span className="truncate">{taskName}</span>
+                            </label>
+                          );
+                        })
+                      )}
+                    </div>
+                  </div>
+
+                  {visaModalValidation.blockingError && (
+                    <div className="p-3 rounded-xl bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800/40 flex items-start gap-2 text-xs text-red-700 dark:text-red-300">
+                      <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                      <span>{visaModalValidation.blockingError}</span>
+                    </div>
+                  )}
+
+                  {visaModalValidation.conflicts.length > 0 && (
+                    <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/40 space-y-2 text-xs text-amber-800 dark:text-amber-300">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-500" />
+                        <div>
+                          <div className="font-bold">개별 체크리스트와 적용 제외 설정 충돌 감지</div>
+                          <p className="mt-0.5 leading-relaxed">
+                            다음 업무는 현재 체류자격에 개별 체크리스트가 이미 등록되어 있어 조회 시 개별 체크리스트가 우선 적용됩니다:{" "}
+                            <strong>{visaModalValidation.conflicts.join(", ")}</strong>
+                          </p>
+                        </div>
+                      </div>
+                      <label className="flex items-center gap-2 pt-1 cursor-pointer font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={visaModalConflictConfirmed}
+                          onChange={(e) =>
+                            setVisaModalConflictConfirmed(e.target.checked)
+                          }
+                          className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                        />
+                        <span>위 충돌 안내를 확인했으며 설정을 저장합니다.</span>
+                      </label>
+                    </div>
+                  )}
+                </div>
                 <div className="space-y-2">
                   <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300">
                     활동범위
@@ -9610,7 +10064,12 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                   </button>
                   <button
                     type="submit"
-                    className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2"
+                    disabled={
+                      !!visaModalValidation.blockingError ||
+                      (visaModalValidation.conflicts.length > 0 &&
+                        !visaModalConflictConfirmed)
+                    }
+                    className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
                   >
                     <Save size={20} />
                     저장
@@ -10188,13 +10647,27 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
               exit={{ scale: 0.9, opacity: 0 }}
               className={cn(
                 "bg-white dark:bg-neutral-900 w-full rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 transition-all",
-                (importStep === "preview" || importStep === "result") && importTarget === "nationalities" ? "max-w-3xl" : "max-w-lg"
+                (importStep === "preview" || importStep === "result") &&
+                  importTarget === "visaTypes"
+                  ? "max-w-4xl"
+                  : importTarget === "visaTypes"
+                    ? "max-w-2xl"
+                    : (importStep === "preview" || importStep === "result") &&
+                        importTarget === "nationalities"
+                      ? "max-w-3xl"
+                      : "max-w-lg",
               )}
             >
               <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
                 <h3 className="text-xl font-bold dark:text-white">
                   {importTarget === "visaTypes"
-                    ? "체류자격 데이터 임포트"
+                    ? `체류자격 데이터 가져오기 ${
+                        importStep === "result"
+                          ? "(반영 완료)"
+                          : importStep === "preview"
+                            ? "(저장 전 미리보기 및 검증)"
+                            : "(방식 선택 및 열 매핑)"
+                      }`
                     : importTarget === "visaTaskContents"
                       ? "업무 내용 데이터 임포트"
                       : importTarget === "nationalities"
@@ -10215,7 +10688,465 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                 </button>
               </div>
 
-              {importTarget === "nationalities" && importStep === "result" && importResult ? (
+              {importTarget === "visaTypes" && importStep === "result" && visaImportResult ? (
+                <div className="p-6 space-y-5 flex flex-col max-h-[82vh] overflow-y-auto">
+                  <div className="flex flex-col items-center justify-center text-center py-3 space-y-2">
+                    {visaImportResult.failedRows.length > 0 ? (
+                      <AlertTriangle className="text-amber-500" size={44} />
+                    ) : (
+                      <CheckCircle2 className="text-emerald-500" size={44} />
+                    )}
+                    <h4 className="text-lg font-bold dark:text-white">
+                      {visaImportResult.failedRows.length > 0
+                        ? "일부 항목을 제외하고 저장이 완료되었습니다"
+                        : "체류자격 데이터가 안전하게 반영되었습니다"}
+                    </h4>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">
+                      처리 방식:{" "}
+                      <strong>
+                        {visaImportResult.mode === "safe_merge"
+                          ? "안전 병합 (기존 문서 ID 및 미포함 필드 유지)"
+                          : "신규 추가만 (기존 데이터 미변경)"}
+                      </strong>
+                    </p>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-5 gap-3">
+                    <div className="bg-emerald-50 dark:bg-emerald-950/20 p-3 rounded-2xl text-center border border-emerald-100 dark:border-emerald-900/30">
+                      <div className="text-[11px] text-emerald-600 dark:text-emerald-400 font-bold">신규 추가</div>
+                      <div className="text-xl font-extrabold text-emerald-700 dark:text-emerald-300 mt-1">
+                        {visaImportResult.newSaved}
+                      </div>
+                    </div>
+                    <div className="bg-blue-50 dark:bg-blue-950/20 p-3 rounded-2xl text-center border border-blue-100 dark:border-blue-900/30">
+                      <div className="text-[11px] text-blue-600 dark:text-blue-400 font-bold">기존 수정</div>
+                      <div className="text-xl font-extrabold text-blue-700 dark:text-blue-300 mt-1">
+                        {visaImportResult.updatedSaved}
+                      </div>
+                    </div>
+                    <div className="bg-neutral-50 dark:bg-neutral-800/60 p-3 rounded-2xl text-center border border-neutral-200 dark:border-neutral-700">
+                      <div className="text-[11px] text-neutral-500 font-bold">변경 없음(생략)</div>
+                      <div className="text-xl font-extrabold text-neutral-700 dark:text-neutral-300 mt-1">
+                        {visaImportResult.unchangedSkipped}
+                      </div>
+                    </div>
+                    <div className="bg-indigo-50 dark:bg-indigo-950/20 p-3 rounded-2xl text-center border border-indigo-100 dark:border-indigo-900/30">
+                      <div className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold">기존 데이터 유지</div>
+                      <div className="text-xl font-extrabold text-indigo-700 dark:text-indigo-300 mt-1">
+                        {visaImportResult.keptExistingCount}
+                      </div>
+                    </div>
+                    <div className="bg-red-50 dark:bg-red-950/20 p-3 rounded-2xl text-center border border-red-100 dark:border-red-900/30">
+                      <div className="text-[11px] text-red-600 dark:text-red-400 font-bold">저장 실패</div>
+                      <div className="text-xl font-extrabold text-red-700 dark:text-red-300 mt-1">
+                        {visaImportResult.failedRows.length}
+                      </div>
+                    </div>
+                  </div>
+
+                  {visaRefreshState === "loading" && (
+                    <div className="p-3.5 rounded-2xl bg-blue-50 dark:bg-blue-950/20 border border-blue-100 dark:border-blue-900/30 flex items-center gap-2 text-xs text-blue-700 dark:text-blue-300">
+                      <RotateCw size={15} className="animate-spin shrink-0" />
+                      <span>화면의 체류자격 목록을 최신 상태로 새로고침하는 중입니다...</span>
+                    </div>
+                  )}
+
+                  {visaRefreshState === "success" && (
+                    <div className="p-3.5 rounded-2xl bg-emerald-50 dark:bg-emerald-950/20 border border-emerald-100 dark:border-emerald-900/30 flex items-center gap-2 text-xs text-emerald-700 dark:text-emerald-300">
+                      <CheckCircle2 size={15} className="shrink-0" />
+                      <span>체류자격 목록과 검색 화면이 즉시 최신 데이터로 동기화되었습니다.</span>
+                    </div>
+                  )}
+
+                  {visaRefreshState === "failed" && (
+                    <div className="p-4 rounded-2xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 space-y-2.5 text-xs text-amber-800 dark:text-amber-300">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-500" />
+                        <div>
+                          <div className="font-bold">Firestore 저장은 완료되었으나 화면 새로고침에 실패했습니다</div>
+                          <p className="mt-0.5 leading-relaxed">
+                            {visaRefreshError || "네트워크 상태를 확인한 뒤 아래 버튼으로 목록 새로고침만 다시 시도해주세요. (데이터가 중복 저장되지 않습니다.)"}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRetryVisaRefresh}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-amber-600 text-white font-bold hover:bg-amber-700 transition-colors"
+                      >
+                        <RotateCw size={14} />
+                        새로고침만 다시 시도
+                      </button>
+                    </div>
+                  )}
+
+                  {visaImportResult.failedRows.length > 0 && (
+                    <div className="p-4 bg-red-50 dark:bg-red-950/20 border border-red-100 dark:border-red-900/30 rounded-2xl space-y-2">
+                      <div className="flex items-center gap-2 text-red-700 dark:text-red-400 font-bold text-xs">
+                        <AlertCircle size={16} />
+                        <span>저장 실패 항목 ({visaImportResult.failedRows.length}건)</span>
+                      </div>
+                      <div className="max-h-36 overflow-y-auto divide-y divide-red-100/60 dark:divide-red-900/30 text-xs">
+                        {visaImportResult.failedRows.map((fail, idx) => (
+                          <div key={`visa-fail-${fail.rowNumber}-${idx}`} className="py-1.5 text-neutral-700 dark:text-neutral-300">
+                            <span className="font-bold text-red-600 mr-2">행 {fail.rowNumber} ({fail.code}):</span>
+                            {fail.error}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="pt-2 flex">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setIsImportModalOpen(false);
+                        setImportStep("map");
+                        setVisaImportPreview(null);
+                        setVisaImportResult(null);
+                        setImportData([]);
+                        setImportTarget(null);
+                      }}
+                      className="w-full bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 font-bold py-4 rounded-2xl hover:bg-neutral-800 dark:hover:bg-neutral-200 transition-colors"
+                    >
+                      확인 및 닫기
+                    </button>
+                  </div>
+                </div>
+              ) : importTarget === "visaTypes" && importStep === "preview" && visaImportPreview ? (
+                <div className="p-6 space-y-4 flex flex-col max-h-[82vh]">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-neutral-500 dark:text-neutral-400">
+                      처리 방식:{" "}
+                      <strong className="text-neutral-800 dark:text-white">
+                        {visaImportPreview.mode === "safe_merge"
+                          ? "안전 병합 (기본값)"
+                          : "신규 추가만"}
+                      </strong>
+                      {" · "}
+                      카드를 클릭하여 상태별 행을 필터링할 수 있습니다.
+                    </div>
+                    <div className="flex gap-1 bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl text-xs">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVisaImportMode("safe_merge");
+                          handleGoToVisaPreview("safe_merge");
+                        }}
+                        className={cn(
+                          "px-2.5 py-1 rounded-lg font-bold transition-colors",
+                          visaImportPreview.mode === "safe_merge"
+                            ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                            : "text-neutral-500",
+                        )}
+                      >
+                        안전 병합
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setVisaImportMode("add_only");
+                          handleGoToVisaPreview("add_only");
+                        }}
+                        className={cn(
+                          "px-2.5 py-1 rounded-lg font-bold transition-colors",
+                          visaImportPreview.mode === "add_only"
+                            ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                            : "text-neutral-500",
+                        )}
+                      >
+                        신규 추가만
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-3 sm:grid-cols-6 gap-2 text-center">
+                    <button
+                      type="button"
+                      onClick={() => setVisaPreviewFilter("all")}
+                      className={cn(
+                        "p-2.5 rounded-xl border transition-all",
+                        visaPreviewFilter === "all"
+                          ? "bg-neutral-100 dark:bg-neutral-800 border-neutral-300 dark:border-neutral-600"
+                          : "bg-neutral-50 dark:bg-neutral-800/40 border-transparent",
+                      )}
+                    >
+                      <div className="text-[10px] text-neutral-500 font-bold">엑셀 전체</div>
+                      <div className="text-base font-extrabold dark:text-white">{visaImportPreview.summary.totalRows}</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisaPreviewFilter("new")}
+                      className={cn(
+                        "p-2.5 rounded-xl border transition-all",
+                        visaPreviewFilter === "new"
+                          ? "bg-emerald-100 dark:bg-emerald-950/40 border-emerald-300 dark:border-emerald-700"
+                          : "bg-emerald-50/60 dark:bg-emerald-950/15 border-transparent",
+                      )}
+                    >
+                      <div className="text-[10px] text-emerald-600 dark:text-emerald-400 font-bold">신규 추가</div>
+                      <div className="text-base font-extrabold text-emerald-700 dark:text-emerald-300">{visaImportPreview.summary.newCount}</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisaPreviewFilter("update")}
+                      className={cn(
+                        "p-2.5 rounded-xl border transition-all",
+                        visaPreviewFilter === "update"
+                          ? "bg-blue-100 dark:bg-blue-950/40 border-blue-300 dark:border-blue-700"
+                          : "bg-blue-50/60 dark:bg-blue-950/15 border-transparent",
+                      )}
+                    >
+                      <div className="text-[10px] text-blue-600 dark:text-blue-400 font-bold">기존 수정</div>
+                      <div className="text-base font-extrabold text-blue-700 dark:text-blue-300">{visaImportPreview.summary.updateCount}</div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setVisaPreviewFilter("unchanged")}
+                      className={cn(
+                        "p-2.5 rounded-xl border transition-all",
+                        visaPreviewFilter === "unchanged"
+                          ? "bg-neutral-200 dark:bg-neutral-700 border-neutral-400"
+                          : "bg-neutral-50 dark:bg-neutral-800/40 border-transparent",
+                      )}
+                    >
+                      <div className="text-[10px] text-neutral-500 font-bold">변경 없음</div>
+                      <div className="text-base font-extrabold text-neutral-700 dark:text-neutral-300">{visaImportPreview.summary.unchangedCount}</div>
+                    </button>
+                    <div className="p-2.5 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/15 border border-transparent">
+                      <div className="text-[10px] text-indigo-600 dark:text-indigo-400 font-bold">기존 유지(미포함)</div>
+                      <div className="text-base font-extrabold text-indigo-700 dark:text-indigo-300">{visaImportPreview.summary.keptExistingCount}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setVisaPreviewFilter("issues")}
+                      className={cn(
+                        "p-2.5 rounded-xl border transition-all",
+                        visaPreviewFilter === "issues"
+                          ? "bg-red-100 dark:bg-red-950/40 border-red-300 dark:border-red-700"
+                          : "bg-red-50/60 dark:bg-red-950/15 border-transparent",
+                      )}
+                    >
+                      <div className="text-[10px] text-red-600 dark:text-red-400 font-bold">중복·상위·오류</div>
+                      <div className="text-base font-extrabold text-red-700 dark:text-red-300">
+                        {visaImportPreview.summary.duplicateCount +
+                          visaImportPreview.summary.invalidParentCount +
+                          visaImportPreview.summary.errorCount}
+                      </div>
+                    </button>
+                  </div>
+
+                  {visaImportPreview.hasBlockingIssues && (
+                    <div className="p-3.5 rounded-2xl bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-800/40 flex items-start gap-2.5 text-xs text-red-700 dark:text-red-300">
+                      <AlertCircle size={16} className="shrink-0 mt-0.5" />
+                      <div className="space-y-0.5">
+                        <div className="font-bold">
+                          저장이 차단되었습니다 (중복 약호 {visaImportPreview.summary.duplicateCount}건, 잘못된 상위약호 {visaImportPreview.summary.invalidParentCount}건, 오류 {visaImportPreview.summary.errorCount}건)
+                        </div>
+                        <p className="leading-relaxed">
+                          중복 신약호나 잘못된 상위 체류자격(자기참조·미등록 상위·순환참조)은 자동 덮어쓰기나 임의 수정하지 않습니다. 엑셀 파일을 수정한 뒤 다시 업로드해주세요.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+
+                  {!visaImportPreview.hasBlockingIssues && visaImportPreview.hasWarnings && (
+                    <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/40 space-y-2 text-xs text-amber-800 dark:text-amber-300">
+                      <div className="flex items-start gap-2">
+                        <AlertTriangle size={16} className="shrink-0 mt-0.5 text-amber-500" />
+                        <div>
+                          <div className="font-bold">
+                            추가 확인이 필요한 항목이 {visaImportPreview.summary.warningCount}건 있습니다
+                          </div>
+                          <p className="mt-0.5 leading-relaxed">
+                            개별 체크리스트와 상위 적용 제외 업무 충돌 또는 기존 상위약호의 명시적 해제 항목을 아래 목록에서 확인해주세요.
+                          </p>
+                        </div>
+                      </div>
+                      <label className="flex items-center gap-2 cursor-pointer font-semibold">
+                        <input
+                          type="checkbox"
+                          checked={visaImportConflictConfirmed}
+                          onChange={(e) => setVisaImportConflictConfirmed(e.target.checked)}
+                          className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                        />
+                        <span>위 주의 항목을 확인했으며 안전 병합/저장을 진행합니다.</span>
+                      </label>
+                    </div>
+                  )}
+
+                  <div className="border border-neutral-100 dark:border-neutral-800 rounded-2xl overflow-hidden flex-1 min-h-0 flex flex-col">
+                    <div className="overflow-x-auto overflow-y-auto max-h-[320px]">
+                      <table className="w-full text-left border-collapse text-xs">
+                        <thead className="bg-neutral-50 dark:bg-neutral-800/60 sticky top-0 z-10">
+                          <tr className="border-b border-neutral-100 dark:border-neutral-800">
+                            <th className="py-2.5 px-3 font-bold text-neutral-400 w-12">행</th>
+                            <th className="py-2.5 px-3 font-bold text-neutral-400 w-24">신약호</th>
+                            <th className="py-2.5 px-3 font-bold text-neutral-400 w-28">상위약호</th>
+                            <th className="py-2.5 px-3 font-bold text-neutral-400 w-28">상태</th>
+                            <th className="py-2.5 px-3 font-bold text-neutral-400">변경 전/후 및 검증 내용</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-neutral-100 dark:divide-neutral-800">
+                          {visaImportPreview.rows
+                            .filter((row) => {
+                              if (visaPreviewFilter === "all") return true;
+                              if (visaPreviewFilter === "issues") {
+                                return (
+                                  row.status === "duplicate_code" ||
+                                  row.status === "invalid_parent" ||
+                                  row.status === "error"
+                                );
+                              }
+                              if (visaPreviewFilter === "warnings") {
+                                return row.warnings.length > 0;
+                              }
+                              return row.status === visaPreviewFilter;
+                            })
+                            .map((row) => (
+                              <tr
+                                key={`visa-prev-row-${row.rowNumber}-${row.code}`}
+                                className="hover:bg-neutral-50/60 dark:hover:bg-neutral-800/40 align-top"
+                              >
+                                <td className="py-2.5 px-3 text-neutral-500 font-medium">{row.rowNumber}</td>
+                                <td className="py-2.5 px-3 font-bold dark:text-white whitespace-nowrap">
+                                  {row.code || <span className="text-red-500">비어 있음</span>}
+                                  {row.name && (
+                                    <div className="text-[10px] font-normal text-neutral-400 truncate max-w-[140px]">
+                                      {row.name}
+                                    </div>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 text-neutral-600 dark:text-neutral-300 whitespace-nowrap">
+                                  {row.parentCodeDisplay || "-"}
+                                </td>
+                                <td className="py-2.5 px-3 whitespace-nowrap">
+                                  {row.status === "new" && (
+                                    <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-emerald-50 text-emerald-700 dark:bg-emerald-950/40 dark:text-emerald-300">
+                                      신규 추가
+                                    </span>
+                                  )}
+                                  {row.status === "update" && (
+                                    <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-300">
+                                      기존 수정
+                                    </span>
+                                  )}
+                                  {row.status === "unchanged" && (
+                                    <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                                      변경 없음
+                                    </span>
+                                  )}
+                                  {row.status === "duplicate_code" && (
+                                    <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300">
+                                      중복 약호
+                                    </span>
+                                  )}
+                                  {row.status === "invalid_parent" && (
+                                    <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300">
+                                      잘못된 상위
+                                    </span>
+                                  )}
+                                  {row.status === "error" && (
+                                    <span className="px-2 py-0.5 rounded-lg text-[10px] font-bold bg-red-100 text-red-700 dark:bg-red-950/50 dark:text-red-300">
+                                      오류
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="py-2.5 px-3 space-y-1">
+                                  {row.messages.map((msg, mIdx) => (
+                                    <div
+                                      key={mIdx}
+                                      className={cn(
+                                        "text-[11px]",
+                                        row.status === "duplicate_code" ||
+                                          row.status === "invalid_parent" ||
+                                          row.status === "error"
+                                          ? "text-red-600 dark:text-red-400 font-semibold"
+                                          : "text-neutral-600 dark:text-neutral-400",
+                                      )}
+                                    >
+                                      {msg}
+                                    </div>
+                                  ))}
+                                  {row.changes.length > 0 && (
+                                    <div className="space-y-1 pt-1">
+                                      {row.changes.map((diff, dIdx) => (
+                                        <div
+                                          key={dIdx}
+                                          className="text-[11px] bg-blue-50/60 dark:bg-blue-950/20 px-2 py-1 rounded-lg text-neutral-700 dark:text-neutral-300"
+                                        >
+                                          <span className="font-bold text-blue-700 dark:text-blue-400 mr-1.5">
+                                            [{diff.label}]
+                                          </span>
+                                          <span className="line-through text-neutral-400 mr-1.5 break-all">
+                                            {diff.before.length > 60
+                                              ? `${diff.before.slice(0, 60)}...`
+                                              : diff.before}
+                                          </span>
+                                          <span className="text-neutral-400 mr-1.5">→</span>
+                                          <span className="font-semibold text-neutral-900 dark:text-white break-all">
+                                            {diff.after.length > 60
+                                              ? `${diff.after.slice(0, 60)}...`
+                                              : diff.after}
+                                          </span>
+                                        </div>
+                                      ))}
+                                    </div>
+                                  )}
+                                  {row.warnings.map((warn, wIdx) => (
+                                    <div
+                                      key={wIdx}
+                                      className="text-[11px] text-amber-700 dark:text-amber-400 font-medium bg-amber-50/70 dark:bg-amber-950/20 px-2 py-1 rounded-lg"
+                                    >
+                                      주의: {warn}
+                                    </div>
+                                  ))}
+                                </td>
+                              </tr>
+                            ))}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+
+                  {visaImportPreview.keptExistingCodes.length > 0 && (
+                    <div className="text-[11px] text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-800/50 px-3 py-2 rounded-xl">
+                      엑셀에 포함되지 않은 기존 체류자격{" "}
+                      <strong>{visaImportPreview.keptExistingCodes.length}건</strong>은 삭제되지 않고 그대로 유지됩니다.
+                    </div>
+                  )}
+
+                  <div className="pt-2 flex gap-3">
+                    <button
+                      type="button"
+                      onClick={() => setImportStep("map")}
+                      disabled={isImporting}
+                      className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors disabled:opacity-50"
+                    >
+                      이전
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleProcessImport}
+                      disabled={
+                        isImporting ||
+                        visaImportPreview.hasBlockingIssues ||
+                        (visaImportPreview.hasWarnings && !visaImportConflictConfirmed) ||
+                        (visaImportPreview.summary.newCount === 0 &&
+                          visaImportPreview.summary.updateCount === 0)
+                      }
+                      className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      {isImporting
+                        ? `반영 중 (${importProgress}%)`
+                        : visaImportPreview.mode === "safe_merge"
+                          ? `안전 병합 저장 (신규 ${visaImportPreview.summary.newCount} · 수정 ${visaImportPreview.summary.updateCount})`
+                          : `신규 체류자격 추가 (${visaImportPreview.summary.newCount}건)`}
+                    </button>
+                  </div>
+                </div>
+              ) : importTarget === "nationalities" && importStep === "result" && importResult ? (
                 <div className="p-6 space-y-6 flex flex-col max-h-[80vh] overflow-y-auto">
                   <div className="flex flex-col items-center justify-center text-center py-4 space-y-2">
                     <CheckCircle2 className="text-emerald-500" size={48} />
@@ -10567,178 +11498,117 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                     {importData.length}개의 데이터)
                   </p>
 
-                  <div className="space-y-4">
-                    <div className="space-y-2">
-                      <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                        데이터 처리 방식
-                      </label>
-                      <div className="flex p-1 bg-neutral-100 dark:bg-neutral-800 rounded-xl">
-                        <button
-                          type="button"
-                          onClick={() => setImportMode("append")}
-                          className={cn(
-                            "flex-1 py-2 text-sm font-bold rounded-lg transition-all",
-                            importMode === "append"
-                              ? "bg-white dark:bg-neutral-700 shadow-sm text-blue-600 dark:text-blue-400"
-                              : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300",
-                          )}
-                        >
-                          기존 데이터에 추가
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setImportMode("overwrite")}
-                          className={cn(
-                            "flex-1 py-2 text-sm font-bold rounded-lg transition-all",
-                            importMode === "overwrite"
-                              ? "bg-white dark:bg-neutral-700 shadow-sm text-blue-600 dark:text-blue-400"
-                              : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300",
-                          )}
-                        >
-                          기존 데이터 삭제 후 덮어쓰기
-                        </button>
+                  <div className="space-y-4 max-h-[60vh] overflow-y-auto custom-scrollbar pr-1">
+                    {importTarget === "visaTypes" ? (
+                      <div className="space-y-2">
+                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                          체류자격 데이터 처리 방식
+                        </label>
+                        <div className="flex p-1 bg-neutral-100 dark:bg-neutral-800 rounded-xl">
+                          <button
+                            type="button"
+                            onClick={() => setVisaImportMode("safe_merge")}
+                            className={cn(
+                              "flex-1 py-2 text-sm font-bold rounded-lg transition-all",
+                              visaImportMode === "safe_merge"
+                                ? "bg-white dark:bg-neutral-700 shadow-sm text-blue-600 dark:text-blue-400"
+                                : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300",
+                            )}
+                          >
+                            안전 병합 (기본값)
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setVisaImportMode("add_only")}
+                            className={cn(
+                              "flex-1 py-2 text-sm font-bold rounded-lg transition-all",
+                              visaImportMode === "add_only"
+                                ? "bg-white dark:bg-neutral-700 shadow-sm text-blue-600 dark:text-blue-400"
+                                : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300",
+                            )}
+                          >
+                            신규 추가만
+                          </button>
+                        </div>
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          {visaImportMode === "safe_merge"
+                            ? "신약호 기준으로 기존 문서를 ID 그대로 업데이트하며, 변경 없는 항목은 저장을 생략하고 엑셀에 없는 기존 데이터와 미포함 열의 기존 값은 모두 보존합니다."
+                            : "기존 신약호는 수정하지 않고, DB에 없는 신규 신약호만 중복 없이 추가합니다."}
+                        </p>
                       </div>
-                    </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                          데이터 처리 방식
+                        </label>
+                        <div className="flex p-1 bg-neutral-100 dark:bg-neutral-800 rounded-xl">
+                          <button
+                            type="button"
+                            onClick={() => setImportMode("append")}
+                            className={cn(
+                              "flex-1 py-2 text-sm font-bold rounded-lg transition-all",
+                              importMode === "append"
+                                ? "bg-white dark:bg-neutral-700 shadow-sm text-blue-600 dark:text-blue-400"
+                                : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300",
+                            )}
+                          >
+                            기존 데이터에 추가
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setImportMode("overwrite")}
+                            className={cn(
+                              "flex-1 py-2 text-sm font-bold rounded-lg transition-all",
+                              importMode === "overwrite"
+                                ? "bg-white dark:bg-neutral-700 shadow-sm text-blue-600 dark:text-blue-400"
+                                : "text-neutral-500 hover:text-neutral-700 dark:hover:text-neutral-300",
+                            )}
+                          >
+                            기존 데이터 삭제 후 덮어쓰기
+                          </button>
+                        </div>
+                      </div>
+                    )}
 
                     {importTarget === "visaTypes" && (
-                      <>
-                        <div className="grid grid-cols-2 gap-4">
-                          <div className="space-y-2">
-                            <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                              신약호 (필수)
-                            </label>
-                            <select
-                              className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
-                              value={columnMapping.code}
-                              onChange={(e) =>
-                                setColumnMapping({
-                                  ...columnMapping,
-                                  code: e.target.value,
-                                })
-                              }
-                            >
-                              <option value="">선택하세요</option>
-                              {importColumns.map((col, idx) => (
-                                <option key={`import-col-code-${idx}-${col}`} value={col}>
-                                  {col}
+                      <div className="space-y-3">
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {VISA_EXCEL_COLUMN_DEFS.map((colDef) => (
+                            <div key={colDef.key} className="space-y-1.5">
+                              <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                {colDef.label} {colDef.required ? "(필수)" : "(선택)"}
+                              </label>
+                              <select
+                                className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
+                                value={columnMapping[colDef.key] || ""}
+                                onChange={(e) =>
+                                  setColumnMapping({
+                                    ...columnMapping,
+                                    [colDef.key]: e.target.value,
+                                  })
+                                }
+                              >
+                                <option value="">
+                                  {colDef.required ? "선택하세요" : "매핑 안 함 (기존 값 유지)"}
                                 </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="space-y-2">
-                            <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                              분류
-                            </label>
-                            <select
-                              className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
-                              value={columnMapping.category}
-                              onChange={(e) =>
-                                setColumnMapping({
-                                  ...columnMapping,
-                                  category: e.target.value,
-                                })
-                              }
-                            >
-                              <option value="">선택하세요</option>
-                              {importColumns.map((col, idx) => (
-                                <option key={`import-col-cat-${idx}-${col}`} value={col}>
-                                  {col}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
+                                {importColumns.map((col, idx) => (
+                                  <option
+                                    key={`import-col-${colDef.key}-${idx}-${col}`}
+                                    value={col}
+                                  >
+                                    {col}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          ))}
                         </div>
-                        <div className="grid grid-cols-2 gap-4">
-                          <div className="space-y-2">
-                            <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                              체류 유형 (장기/단기)
-                            </label>
-                            <select
-                              className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
-                              value={columnMapping.stayType}
-                              onChange={(e) =>
-                                setColumnMapping({
-                                  ...columnMapping,
-                                  stayType: e.target.value,
-                                })
-                              }
-                            >
-                              <option value="">선택하세요 (기본: 장기)</option>
-                              {importColumns.map((col, idx) => (
-                                <option key={`import-col-stay-${idx}-${col}`} value={col}>
-                                  {col}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="space-y-2">
-                            <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                              체류자격명
-                            </label>
-                            <select
-                              className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
-                              value={columnMapping.name}
-                              onChange={(e) =>
-                                setColumnMapping({
-                                  ...columnMapping,
-                                  name: e.target.value,
-                                })
-                              }
-                            >
-                              <option value="">선택하세요</option>
-                              {importColumns.map((col, idx) => (
-                                <option key={`import-col-name-${idx}-${col}`} value={col}>
-                                  {col}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
-                          <div className="space-y-2">
-                            <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                              1회에 부여할 수 있는 체류기간 상한
-                            </label>
-                            <select
-                              className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
-                              value={columnMapping.stayPeriod}
-                              onChange={(e) =>
-                                setColumnMapping({
-                                  ...columnMapping,
-                                  stayPeriod: e.target.value,
-                                })
-                              }
-                            >
-                              <option value="">선택하세요</option>
-                              {importColumns.map((col, idx) => (
-                                <option key={`import-col-period-${idx}-${col}`} value={col}>
-                                  {col}
-                                </option>
-                              ))}
-                            </select>
-                          </div>
+                        <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 text-[11px] text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                          매핑하지 않은 열(기존 엑셀에 없는 열)은 안전 병합 시 기존 DB 값을 그대로 유지합니다.
+                          <br />
+                          &quot;상위약호&quot; 열이 매핑된 경우 셀이 비어 있거나 &quot;없음&quot;/&quot;-&quot;이면 상위 설정 없음으로 명시 반영되며, &quot;상위 체크리스트 적용 제외 업무&quot;는 줄바꿈(Enter)으로 여러 업무를 구분합니다.
                         </div>
-                        <div className="space-y-2">
-                          <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                            설명
-                          </label>
-                          <select
-                            className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white text-sm"
-                            value={columnMapping.description}
-                            onChange={(e) =>
-                              setColumnMapping({
-                                ...columnMapping,
-                                description: e.target.value,
-                              })
-                            }
-                          >
-                            <option value="">선택하세요</option>
-                            {importColumns.map((col, idx) => (
-                              <option key={`import-col-desc-${idx}-${col}`} value={col}>
-                                {col}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </>
+                      </div>
                     )}
 
                     {importTarget === "nationalities" && (
@@ -11018,9 +11888,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                     </button>
                     <button
                       onClick={
-                        importTarget === "nationalities"
-                          ? handleGoToPreview
-                          : handleProcessImport
+                        importTarget === "visaTypes"
+                          ? () => handleGoToVisaPreview()
+                          : importTarget === "nationalities"
+                            ? handleGoToPreview
+                            : handleProcessImport
                       }
                       disabled={
                         isImporting ||
@@ -11034,7 +11906,13 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                       }
                       className="flex-[2] bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 font-bold py-4 rounded-2xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
                     >
-                      {importTarget === "nationalities" ? "다음" : isImporting ? `임포트 중 (${importProgress}%)` : "시작"}
+                      {importTarget === "visaTypes"
+                        ? "다음: 미리보기 및 검증"
+                        : importTarget === "nationalities"
+                          ? "다음"
+                          : isImporting
+                            ? `임포트 중 (${importProgress}%)`
+                            : "시작"}
                     </button>
                   </div>
                 </div>
@@ -11204,27 +12082,14 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             </div>
                             {selectedVisa &&
                               formatVisaCardContent(selectedVisa) && (
-                                <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
-                                  <Markdown
-                                    remarkPlugins={[
-                                      [remarkGfm, { singleTilde: false }],
-                                      remarkBreaks,
-                                    ]}
-                                    components={{
-                                      a: ({ node, ...props }) => (
-                                        <a
-                                          {...props}
-                                          target="_blank"
-                                          rel="noopener noreferrer"
-                                          className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
-                                        />
-                                      ),
-                                    }}
-                                  >
-                                    {escapeMarkdownLists(
+                                <div className="mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 text-amber-700 dark:text-amber-400">
+                                  <DetailDescriptionRenderer
+                                    content={escapeMarkdownLists(
                                       formatVisaCardContent(selectedVisa),
                                     )}
-                                  </Markdown>
+                                    compact
+                                    className="text-amber-700 dark:text-amber-400"
+                                  />
                                 </div>
                               )}
                           </div>
@@ -11314,27 +12179,14 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               </div>
                               {selectedVisa &&
                                 formatVisaCardContent(selectedVisa) && (
-                                  <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
-                                    <Markdown
-                                      remarkPlugins={[
-                                        [remarkGfm, { singleTilde: false }],
-                                        remarkBreaks,
-                                      ]}
-                                      components={{
-                                        a: ({ node, ...props }) => (
-                                          <a
-                                            {...props}
-                                            target="_blank"
-                                            rel="noopener noreferrer"
-                                            className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
-                                          />
-                                        ),
-                                      }}
-                                    >
-                                      {escapeMarkdownLists(
+                                  <div className="mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 text-amber-700 dark:text-amber-400">
+                                    <DetailDescriptionRenderer
+                                      content={escapeMarkdownLists(
                                         formatVisaCardContent(selectedVisa),
                                       )}
-                                    </Markdown>
+                                      compact
+                                      className="text-amber-700 dark:text-amber-400"
+                                    />
                                   </div>
                                 )}
                             </div>
@@ -13005,26 +13857,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                 </button>
               </div>
               <div className="p-4 sm:p-6 overflow-y-auto custom-scrollbar">
-                <div className="prose prose-sm sm:prose-base dark:prose-invert max-w-none prose-headings:text-neutral-800 dark:prose-headings:text-neutral-200 prose-p:text-neutral-600 dark:prose-p:text-neutral-400 prose-strong:text-neutral-900 dark:prose-strong:text-white prose-li:text-neutral-600 dark:prose-li:text-neutral-400">
-                  <Markdown
-                    remarkPlugins={[
-                      [remarkGfm, { singleTilde: false }],
-                      remarkBreaks,
-                    ]}
-                    components={{
-                      a: ({ node, ...props }) => (
-                        <a
-                          {...props}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all inline-flex items-center gap-1"
-                        />
-                      ),
-                    }}
-                  >
-                    {escapeMarkdownLists(selectedDescriptionModal.content)}
-                  </Markdown>
-                </div>
+                <DetailDescriptionRenderer
+                  content={escapeMarkdownLists(selectedDescriptionModal.content)}
+                />
               </div>
             </motion.div>
           </div>
@@ -13292,6 +14127,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         existingChecklists={taskChecklists}
         existingTemplates={templates}
         onSuccess={(msg) => setToast({ message: msg, type: "success" })}
+        onRefreshAfterImport={async () => {
+          await reloadTaskChecklists({ throwOnError: true });
+        }}
       />
     </div>
   );

@@ -1,4 +1,14 @@
-import { ChecklistItem, ImmigrationTaskDraft, TaskChecklist } from "../types";
+import {
+  ChecklistItem,
+  ImmigrationTaskDraft,
+  TaskChecklist,
+  VisaType,
+} from "../types";
+import {
+  isTaskFallbackBlockedForVisa,
+  normalizeVisaCode,
+  normalizeVisaCodeKey,
+} from "./visaHierarchyUtils";
 
 /**
  * Determines whether a task content uses the desired/target visa code
@@ -26,42 +36,246 @@ export const resolveChecklistVisaCode = (
   return isTargetVisaTaskContent(taskContent) ? targetVisaType : currentVisaType;
 };
 
+export type ChecklistResolutionStatus =
+  | "exact"
+  | "fallback"
+  | "fallback_blocked"
+  | "unregistered"
+  | "empty_query";
+
+export interface ChecklistResolutionResult {
+  checklist: TaskChecklist | null;
+  status: ChecklistResolutionStatus;
+  requestedVisaCode: string;
+  appliedVisaCode: string;
+  fallbackChain: string[];
+  isFallback: boolean;
+  blockedByVisaCode?: string;
+  hasBlockedConflict?: boolean;
+}
+
+const findExactChecklistByCode = (
+  taskChecklists: TaskChecklist[],
+  content: string,
+  visaCodeKey: string,
+): TaskChecklist | null => {
+  return (
+    taskChecklists.find(
+      (c) =>
+        c.taskContent === content &&
+        normalizeVisaCodeKey(c.visaCode) === visaCodeKey,
+    ) || null
+  );
+};
+
+/**
+ * Resolves a matching TaskChecklist with rich resolution metadata:
+ * 1. Exact (taskContent, visaCode) match always takes precedence.
+ * 2. Respects `checklistFallbackBlockedTaskContents` (stops parent fallback and reports `fallback_blocked`).
+ * 3. Follows configured `parentCode` relationships across multiple levels (cycle-safe).
+ * 4. If `parentCode` is explicitly cleared (`""`), does not fallback via string splitting.
+ * 5. For legacy unconfigured visas (`parentCode === undefined` or not in `visaTypes`),
+ *    preserves single-level hyphen fallback ONLY (never arbitrarily strips multiple segments).
+ */
+export const resolveChecklistWithMeta = (
+  taskChecklists: TaskChecklist[],
+  content: string,
+  visaCode: string | undefined,
+  visaTypes?: VisaType[],
+): ChecklistResolutionResult => {
+  const trimmedContent = (content || "").trim();
+  const requestedVisaCode = normalizeVisaCode(visaCode);
+
+  if (!trimmedContent) {
+    return {
+      checklist: null,
+      status: "empty_query",
+      requestedVisaCode,
+      appliedVisaCode: "",
+      fallbackChain: [],
+      isFallback: false,
+    };
+  }
+
+  if (!requestedVisaCode) {
+    const generic =
+      taskChecklists.find((c) => c.taskContent === trimmedContent && !c.visaCode) ||
+      null;
+    return {
+      checklist: generic,
+      status: generic ? "exact" : "unregistered",
+      requestedVisaCode: "",
+      appliedVisaCode: "",
+      fallbackChain: [],
+      isFallback: false,
+    };
+  }
+
+  const visaMap = new Map<string, VisaType>();
+  if (visaTypes && visaTypes.length > 0) {
+    for (const v of visaTypes) {
+      const k = normalizeVisaCodeKey(v.code);
+      if (k && !visaMap.has(k)) {
+        visaMap.set(k, v);
+      }
+    }
+  }
+
+  const requestedKey = normalizeVisaCodeKey(requestedVisaCode);
+  const requestedVisaObj = visaMap.get(requestedKey);
+  const fallbackChain: string[] = [requestedVisaCode];
+
+  // 1. Exact match (individual checklist always takes precedence)
+  const exactMatch = findExactChecklistByCode(
+    taskChecklists,
+    trimmedContent,
+    requestedKey,
+  );
+  if (exactMatch) {
+    const hasBlockedConflict = isTaskFallbackBlockedForVisa(
+      requestedVisaObj,
+      trimmedContent,
+    );
+    return {
+      checklist: exactMatch,
+      status: "exact",
+      requestedVisaCode,
+      appliedVisaCode: exactMatch.visaCode || requestedVisaCode,
+      fallbackChain,
+      isFallback: false,
+      hasBlockedConflict,
+    };
+  }
+
+  // 2. Check fallback exclusion on the selected visa itself
+  if (isTaskFallbackBlockedForVisa(requestedVisaObj, trimmedContent)) {
+    return {
+      checklist: null,
+      status: "fallback_blocked",
+      requestedVisaCode,
+      appliedVisaCode: "",
+      fallbackChain,
+      isFallback: false,
+      blockedByVisaCode: requestedVisaObj?.code || requestedVisaCode,
+    };
+  }
+
+  // 3. Configured parentCode chain (multi-level, cycle-safe)
+  if (requestedVisaObj && requestedVisaObj.parentCode !== undefined) {
+    const explicitParent = normalizeVisaCode(requestedVisaObj.parentCode);
+    if (!explicitParent) {
+      // Explicitly configured as having no parent -> do not hyphen-fallback
+      return {
+        checklist: null,
+        status: "unregistered",
+        requestedVisaCode,
+        appliedVisaCode: "",
+        fallbackChain,
+        isFallback: false,
+      };
+    }
+
+    const visited = new Set<string>([requestedKey]);
+    let cursorCode = explicitParent;
+
+    while (cursorCode) {
+      const cursorKey = normalizeVisaCodeKey(cursorCode);
+      if (!cursorKey || visited.has(cursorKey)) {
+        break;
+      }
+      visited.add(cursorKey);
+      fallbackChain.push(cursorCode);
+
+      const parentMatch = findExactChecklistByCode(
+        taskChecklists,
+        trimmedContent,
+        cursorKey,
+      );
+      if (parentMatch) {
+        return {
+          checklist: parentMatch,
+          status: "fallback",
+          requestedVisaCode,
+          appliedVisaCode: parentMatch.visaCode || cursorCode,
+          fallbackChain,
+          isFallback: true,
+        };
+      }
+
+      const parentVisaObj = visaMap.get(cursorKey);
+      if (isTaskFallbackBlockedForVisa(parentVisaObj, trimmedContent)) {
+        return {
+          checklist: null,
+          status: "fallback_blocked",
+          requestedVisaCode,
+          appliedVisaCode: "",
+          fallbackChain,
+          isFallback: false,
+          blockedByVisaCode: parentVisaObj?.code || cursorCode,
+        };
+      }
+
+      cursorCode = normalizeVisaCode(parentVisaObj?.parentCode);
+    }
+
+    return {
+      checklist: null,
+      status: "unregistered",
+      requestedVisaCode,
+      appliedVisaCode: "",
+      fallbackChain,
+      isFallback: false,
+    };
+  }
+
+  // 4. Legacy compatibility for unconfigured visas: one-level hyphen fallback ONLY
+  const lastHyphenIndex = requestedVisaCode.lastIndexOf("-");
+  if (lastHyphenIndex !== -1) {
+    const legacyParent = requestedVisaCode.substring(0, lastHyphenIndex);
+    const legacyParentKey = normalizeVisaCodeKey(legacyParent);
+    if (legacyParentKey) {
+      fallbackChain.push(legacyParent);
+      const legacyMatch = findExactChecklistByCode(
+        taskChecklists,
+        trimmedContent,
+        legacyParentKey,
+      );
+      if (legacyMatch) {
+        return {
+          checklist: legacyMatch,
+          status: "fallback",
+          requestedVisaCode,
+          appliedVisaCode: legacyMatch.visaCode || legacyParent,
+          fallbackChain,
+          isFallback: true,
+        };
+      }
+    }
+  }
+
+  return {
+    checklist: null,
+    status: "unregistered",
+    requestedVisaCode,
+    appliedVisaCode: "",
+    fallbackChain,
+    isFallback: false,
+  };
+};
+
 /**
  * Finds a matching TaskChecklist by exact (taskContent, visaCode) match,
- * falling back one level up on hyphenated visa codes (e.g., E-7-1 -> E-7).
+ * following configured multi-level parentCode relationships (respecting fallback exclusions),
+ * or falling back one level up on hyphenated codes for legacy unconfigured visas.
  */
 export const findChecklistWithFallback = (
   taskChecklists: TaskChecklist[],
   content: string,
   visaCode: string | undefined,
+  visaTypes?: VisaType[],
 ): TaskChecklist | null => {
-  if (!content) return null;
-
-  if (!visaCode) {
-    return (
-      taskChecklists.find((c) => c.taskContent === content && !c.visaCode) ||
-      null
-    );
-  }
-
-  // 1. Try exact match (e.g., A-2-2)
-  const exactMatch = taskChecklists.find(
-    (c) => c.taskContent === content && c.visaCode === visaCode,
-  );
-  if (exactMatch) return exactMatch;
-
-  // 2. Try one level up fallback (e.g., A-2-2 -> A-2)
-  const lastHyphenIndex = visaCode.lastIndexOf("-");
-  if (lastHyphenIndex !== -1) {
-    const parentCode = visaCode.substring(0, lastHyphenIndex);
-    const parentMatch = taskChecklists.find(
-      (c) => c.taskContent === content && c.visaCode === parentCode,
-    );
-    if (parentMatch) return parentMatch;
-  }
-
-  // If no exact match and no one-level-up match, return null (do not load)
-  return null;
+  return resolveChecklistWithMeta(taskChecklists, content, visaCode, visaTypes)
+    .checklist;
 };
 
 /**
@@ -267,6 +481,7 @@ export const areVisaCodesEquivalent = (
 
 export interface VisaChecklistTransitionInput {
   taskChecklists: TaskChecklist[];
+  visaTypes?: VisaType[];
   taskContent: string | undefined;
   prevVisaType: string | undefined;
   prevTargetVisaType: string | undefined;
@@ -286,6 +501,8 @@ export interface VisaChecklistTransitionResult {
   nextEffectiveVisa: string | undefined;
   prevChecklist: TaskChecklist | null;
   nextChecklist: TaskChecklist | null;
+  prevResolution: ChecklistResolutionResult;
+  nextResolution: ChecklistResolutionResult;
   isTargetVisaTask: boolean;
   isSameChecklist: boolean;
   checklistChanged: boolean;
@@ -314,16 +531,21 @@ export const evaluateVisaChecklistTransition = (
     input.nextTargetVisaType,
   );
 
-  const prevChecklist = findChecklistWithFallback(
+  const prevResolution = resolveChecklistWithMeta(
     input.taskChecklists,
     input.taskContent || "",
     prevEffectiveVisa,
+    input.visaTypes,
   );
-  const nextChecklist = findChecklistWithFallback(
+  const nextResolution = resolveChecklistWithMeta(
     input.taskChecklists,
     input.taskContent || "",
     nextEffectiveVisa,
+    input.visaTypes,
   );
+
+  const prevChecklist = prevResolution.checklist;
+  const nextChecklist = nextResolution.checklist;
 
   const isEffectiveVisaUnchanged = areVisaCodesEquivalent(
     prevEffectiveVisa,
@@ -354,6 +576,8 @@ export const evaluateVisaChecklistTransition = (
     nextEffectiveVisa,
     prevChecklist,
     nextChecklist,
+    prevResolution,
+    nextResolution,
     isTargetVisaTask,
     isSameChecklist,
     checklistChanged,
@@ -406,6 +630,7 @@ export interface VisaChangePlanInput {
   scope: "current" | "target" | "subTaskTarget";
   subTaskIndex?: number;
   taskChecklists: TaskChecklist[];
+  visaTypes?: VisaType[];
   mainTaskType?: string;
   mainTaskContent: string | undefined;
   prevVisaType: string | undefined;
@@ -442,7 +667,7 @@ const isImmigrationTaskType = (type: string | undefined): boolean => {
 
 /**
  * Evaluates a visa change across the main task and all applicable additional tasks
- * as a single atomic plan, detecting unregistered checklist data-loss risks.
+ * as a single atomic plan, detecting unregistered/blocked checklist data-loss risks.
  */
 export const evaluateVisaChangePlan = (
   input: VisaChangePlanInput,
@@ -460,6 +685,7 @@ export const evaluateVisaChangePlan = (
     if (isImmigrationTaskType(input.mainTaskType)) {
       const mainTransition = evaluateVisaChecklistTransition({
         taskChecklists: input.taskChecklists,
+        visaTypes: input.visaTypes,
         taskContent: input.mainTaskContent,
         prevVisaType: prevVisa,
         prevTargetVisaType: input.prevTargetVisaType,
@@ -489,6 +715,7 @@ export const evaluateVisaChangePlan = (
       if (!isImmigrationTaskType(subTask.type)) return;
       const subTransition = evaluateVisaChecklistTransition({
         taskChecklists: input.taskChecklists,
+        visaTypes: input.visaTypes,
         taskContent: subTask.taskContent,
         prevVisaType: prevVisa,
         prevTargetVisaType: subTask.targetVisaType,
@@ -520,6 +747,7 @@ export const evaluateVisaChangePlan = (
     if (isImmigrationTaskType(input.mainTaskType)) {
       const mainTransition = evaluateVisaChecklistTransition({
         taskChecklists: input.taskChecklists,
+        visaTypes: input.visaTypes,
         taskContent: input.mainTaskContent,
         prevVisaType: input.prevVisaType,
         prevTargetVisaType: prevVisa,
@@ -552,6 +780,7 @@ export const evaluateVisaChangePlan = (
     if (subTask && isImmigrationTaskType(subTask.type)) {
       const subTransition = evaluateVisaChecklistTransition({
         taskChecklists: input.taskChecklists,
+        visaTypes: input.visaTypes,
         taskContent: subTask.taskContent,
         prevVisaType: input.prevVisaType,
         prevTargetVisaType: prevVisa,

@@ -50,8 +50,10 @@ interface DataContextType {
   badgeDescriptions: Record<string, string>;
   loading: boolean;
   quotaExceeded: boolean;
-  reloadVisaTypes: () => Promise<VisaType[]>;
+  reloadVisaTypes: (options?: { throwOnError?: boolean }) => Promise<VisaType[]>;
   setVisaTypes: React.Dispatch<React.SetStateAction<VisaType[]>>;
+  reloadTaskChecklists: (options?: { throwOnError?: boolean }) => Promise<TaskChecklist[]>;
+  setTaskChecklists: React.Dispatch<React.SetStateAction<TaskChecklist[]>>;
   reloadNationalities: () => Promise<Nationality[]>;
   setNationalities: React.Dispatch<React.SetStateAction<Nationality[]>>;
   reloadTemplates: () => Promise<void>;
@@ -449,14 +451,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
     fetchMasterData();
   }, [currentUser]);
 
-  const reloadVisaTypes = useCallback(async () => {
+  const reloadVisaTypes = useCallback(async (options?: { throwOnError?: boolean }) => {
     try {
       firestoreReadManager.invalidate('master:visa_types');
       try { localStorage.removeItem('cached_visa_types'); } catch (e) {}
       const docs = await firestoreReadManager.getQueryOrFetch<VisaType>(
         'master:visa_types',
         collection(db, 'visa_types'),
-        { source: 'DataContext:reloadVisaTypes' }
+        { source: 'DataContext:reloadVisaTypes', forceRefresh: true }
       );
       const sorted = sortVisaTypes(docs);
       setVisaTypes(sorted);
@@ -464,6 +466,35 @@ export function DataProvider({ children }: { children: ReactNode }) {
       return sorted;
     } catch (error) {
       handleFirestoreError(error, OperationType.LIST, 'visa_types');
+      if (options?.throwOnError) {
+        throw error;
+      }
+      return [];
+    }
+  }, []);
+
+  const reloadTaskChecklists = useCallback(async (options?: { throwOnError?: boolean }) => {
+    try {
+      firestoreReadManager.invalidate('master:task_checklists');
+      try { localStorage.removeItem('cached_task_checklists'); } catch (e) {}
+      const docs = await firestoreReadManager.getQueryOrFetch<TaskChecklist>(
+        'master:task_checklists',
+        collection(db, 'task_checklists'),
+        { source: 'DataContext:reloadTaskChecklists', forceRefresh: true }
+      );
+      const sorted = [...docs].sort((a, b) => {
+        const dateA = a.createdAt || '';
+        const dateB = b.createdAt || '';
+        return dateB.localeCompare(dateA);
+      });
+      setTaskChecklists(sorted);
+      try { localStorage.setItem('cached_task_checklists', JSON.stringify(sorted)); } catch (e) {}
+      return sorted;
+    } catch (error) {
+      handleFirestoreError(error, OperationType.LIST, 'task_checklists');
+      if (options?.throwOnError) {
+        throw error;
+      }
       return [];
     }
   }, []);
@@ -818,6 +849,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       quotaExceeded,
       reloadVisaTypes,
       setVisaTypes,
+      reloadTaskChecklists,
+      setTaskChecklists,
       reloadNationalities,
       setNationalities,
       reloadTemplates,

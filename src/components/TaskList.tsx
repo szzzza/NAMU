@@ -89,9 +89,7 @@ import DatePicker, { registerLocale } from "react-datepicker";
 import { format } from "date-fns";
 import { ko } from "date-fns/locale/ko";
 import * as XLSX from "xlsx";
-import Markdown from "react-markdown";
-import remarkBreaks from "remark-breaks";
-import remarkGfm from "remark-gfm";
+import DetailDescriptionRenderer from "./DetailDescriptionRenderer";
 import { db, auth, handleFirestoreError, OperationType } from "../firebase";
 import ConfirmModal from "./ConfirmModal";
 import Toast from "./Toast";
@@ -131,6 +129,7 @@ import {
   calculateActiveGroupIds,
   checkVisibility,
   findChecklistWithFallback as findChecklistWithFallbackUtil,
+  resolveChecklistWithMeta,
   normalizeChecklistItems,
   cloneChecklistItems,
   resolveChecklistVisaCode,
@@ -162,7 +161,6 @@ import {
   formatPhoneNumber,
   formatRegistrationNumber,
   formatDateTime,
-  escapeMarkdownLists,
   buildHierarchy,
   formatVisaInfoModal,
   formatVisaCardContent,
@@ -995,7 +993,8 @@ export default function TaskList({
   const findChecklistWithFallback = (
     content: string,
     visaCode: string | undefined,
-  ) => findChecklistWithFallbackUtil(taskChecklists, content, visaCode);
+  ) =>
+    findChecklistWithFallbackUtil(taskChecklists, content, visaCode, visaTypes);
 
   const getAutoFeeForState = (
     mainTaskContent: string | undefined,
@@ -1265,6 +1264,7 @@ export default function TaskList({
       scope,
       subTaskIndex,
       taskChecklists,
+      visaTypes,
       mainTaskType: formData.type,
       mainTaskContent: formData.taskContent,
       prevVisaType: formData.visaType,
@@ -1349,6 +1349,7 @@ export default function TaskList({
     const plan = evaluateVisaChangePlan({
       scope: "current",
       taskChecklists,
+      visaTypes,
       mainTaskType: params.currentForm.type,
       mainTaskContent: params.currentForm.taskContent,
       prevVisaType: draftVisa,
@@ -8485,32 +8486,14 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     </div>
                                     {selectedVisa &&
                                       formatVisaCardContent(selectedVisa) && (
-                                        <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
-                                          <Markdown
-                                            remarkPlugins={[
-                                              [
-                                                remarkGfm,
-                                                { singleTilde: false },
-                                              ],
-                                              remarkBreaks,
-                                            ]}
-                                            components={{
-                                              a: ({ node, ...props }) => (
-                                                <a
-                                                  {...props}
-                                                  target="_blank"
-                                                  rel="noopener noreferrer"
-                                                  className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
-                                                />
-                                              ),
-                                            }}
-                                          >
-                                            {escapeMarkdownLists(
-                                              formatVisaCardContent(
-                                                selectedVisa,
-                                              ),
+                                        <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50">
+                                          <DetailDescriptionRenderer
+                                            content={formatVisaCardContent(
+                                              selectedVisa,
                                             )}
-                                          </Markdown>
+                                            compact
+                                            className="text-amber-700 dark:text-amber-400 prose-strong:text-current"
+                                          />
                                         </div>
                                       )}
                                   </div>
@@ -9053,27 +9036,14 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   </div>
                                   {selectedVisa &&
                                     formatVisaCardContent(selectedVisa) && (
-                                      <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
-                                        <Markdown
-                                          remarkPlugins={[
-                                            [remarkGfm, { singleTilde: false }],
-                                            remarkBreaks,
-                                          ]}
-                                          components={{
-                                            a: ({ node, ...props }) => (
-                                              <a
-                                                {...props}
-                                                target="_blank"
-                                                rel="noopener noreferrer"
-                                                className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
-                                              />
-                                            ),
-                                          }}
-                                        >
-                                          {escapeMarkdownLists(
-                                            formatVisaCardContent(selectedVisa),
+                                      <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50">
+                                        <DetailDescriptionRenderer
+                                          content={formatVisaCardContent(
+                                            selectedVisa,
                                           )}
-                                        </Markdown>
+                                          compact
+                                          className="text-amber-700 dark:text-amber-400 prose-strong:text-current"
+                                        />
                                       </div>
                                     )}
                                 </div>
@@ -9098,31 +9068,78 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               );
                             })()}
 
-                          {renderExtendedChecklist(
-                            formData.requirements,
-                            formData.requiredDocuments,
-                            formData.checklistProgress,
-                            (updatedProgress) => {
-                              setFormData({
-                                ...formData,
-                                checklistProgress: updatedProgress,
-                              });
-                              if (isReadOnly && selectedTask) {
-                                updateDoc(doc(db, "tasks", selectedTask.id), {
-                                  checklistProgress: updatedProgress,
-                                });
-                              }
-                            },
-                            formData.isDeleted || false,
-                            findChecklistWithFallback(
+                          {(() => {
+                            const mainEffectiveVisa = resolveChecklistVisaCode(
+                              formData.taskContent,
+                              formData.visaType,
+                              formData.targetVisaType,
+                            );
+                            const mainResolution = resolveChecklistWithMeta(
+                              taskChecklists,
                               formData.taskContent || "",
-                              resolveChecklistVisaCode(
-                                formData.taskContent,
-                                formData.visaType,
-                                formData.targetVisaType,
-                              ),
-                            ),
-                          )}
+                              mainEffectiveVisa,
+                              visaTypes,
+                            );
+                            const hasSavedItems =
+                              (formData.requirements?.length || 0) > 0 ||
+                              (formData.requiredDocuments?.length || 0) > 0;
+                            return (
+                              <>
+                                {mainResolution.isFallback && (
+                                  <div className="md:col-span-2 px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200/80 dark:border-amber-800/50 text-[11px] font-semibold text-amber-800 dark:text-amber-200 flex flex-wrap items-center gap-2">
+                                    <Info size={13} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                                    <span>
+                                      선택 체류자격:{" "}
+                                      <strong className="font-bold">
+                                        {mainResolution.requestedVisaCode}
+                                      </strong>
+                                    </span>
+                                    <span className="text-amber-400 dark:text-amber-600">|</span>
+                                    <span>
+                                      적용 기준:{" "}
+                                      <strong className="font-bold">
+                                        {mainResolution.appliedVisaCode} 공통 체크리스트
+                                      </strong>
+                                    </span>
+                                  </div>
+                                )}
+                                {!mainResolution.checklist &&
+                                  mainResolution.status === "fallback_blocked" &&
+                                  !hasSavedItems && (
+                                    <div className="md:col-span-2 px-3 py-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2 [word-break:keep-all]">
+                                      <Info size={14} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                                      <span>
+                                        선택하신 체류자격(
+                                        <strong>
+                                          {mainResolution.requestedVisaCode}
+                                        </strong>
+                                        )은 <strong>{formData.taskContent}</strong>{" "}
+                                        업무에 대해 상위 체크리스트 자동 적용 제외로
+                                        설정되어 있습니다.
+                                      </span>
+                                    </div>
+                                  )}
+                                {renderExtendedChecklist(
+                                  formData.requirements,
+                                  formData.requiredDocuments,
+                                  formData.checklistProgress,
+                                  (updatedProgress) => {
+                                    setFormData({
+                                      ...formData,
+                                      checklistProgress: updatedProgress,
+                                    });
+                                    if (isReadOnly && selectedTask) {
+                                      updateDoc(doc(db, "tasks", selectedTask.id), {
+                                        checklistProgress: updatedProgress,
+                                      });
+                                    }
+                                  },
+                                  formData.isDeleted || false,
+                                  mainResolution.checklist,
+                                )}
+                              </>
+                            );
+                          })()}
                         </motion.div>
                       )}
                       <div className="grid grid-cols-1 gap-4">
@@ -9426,35 +9443,14 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                               formatVisaCardContent(
                                                 selectedVisa,
                                               ) && (
-                                                <div className="text-[11px] text-amber-600 dark:text-amber-500 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50 prose prose-sm dark:prose-invert max-w-none prose-strong:text-current">
-                                                  <Markdown
-                                                    remarkPlugins={[
-                                                      [
-                                                        remarkGfm,
-                                                        { singleTilde: false },
-                                                      ],
-                                                      remarkBreaks,
-                                                    ]}
-                                                    components={{
-                                                      a: ({
-                                                        node,
-                                                        ...props
-                                                      }) => (
-                                                        <a
-                                                          {...props}
-                                                          target="_blank"
-                                                          rel="noopener noreferrer"
-                                                          className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all"
-                                                        />
-                                                      ),
-                                                    }}
-                                                  >
-                                                    {escapeMarkdownLists(
-                                                      formatVisaCardContent(
-                                                        selectedVisa,
-                                                      ),
+                                                <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50">
+                                                  <DetailDescriptionRenderer
+                                                    content={formatVisaCardContent(
+                                                      selectedVisa,
                                                     )}
-                                                  </Markdown>
+                                                    compact
+                                                    className="text-amber-700 dark:text-amber-400 prose-strong:text-current"
+                                                  />
                                                 </div>
                                               )}
                                           </div>
@@ -9484,34 +9480,81 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 })()}
 
                               {/* Simplified Checklist for Subtask */}
-                              {renderExtendedChecklist(
-                                subTask.requirements,
-                                subTask.requiredDocuments,
-                                subTask.checklistProgress,
-                                (newProgress) => {
-                                  const newAdd = [...formData.additionalTasks!];
-                                  newAdd[idx].checklistProgress = newProgress;
-                                  setFormData({
-                                    ...formData,
-                                    additionalTasks: newAdd,
-                                  });
-                                  if (isReadOnly && selectedTask) {
-                                    updateDoc(
-                                      doc(db, "tasks", selectedTask.id),
-                                      { additionalTasks: newAdd },
-                                    );
-                                  }
-                                },
-                                formData.isDeleted || false,
-                                findChecklistWithFallback(
+                              {(() => {
+                                const subEffectiveVisa = resolveChecklistVisaCode(
+                                  subTask.taskContent,
+                                  formData.visaType,
+                                  subTask.targetVisaType,
+                                );
+                                const subResolution = resolveChecklistWithMeta(
+                                  taskChecklists,
                                   subTask.taskContent || "",
-                                  resolveChecklistVisaCode(
-                                    subTask.taskContent,
-                                    formData.visaType,
-                                    subTask.targetVisaType,
-                                  ),
-                                ),
-                              )}
+                                  subEffectiveVisa,
+                                  visaTypes,
+                                );
+                                const hasSavedSubItems =
+                                  (subTask.requirements?.length || 0) > 0 ||
+                                  (subTask.requiredDocuments?.length || 0) > 0;
+                                return (
+                                  <>
+                                    {subResolution.isFallback && (
+                                      <div className="px-3 py-2 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200/80 dark:border-amber-800/50 text-[11px] font-semibold text-amber-800 dark:text-amber-200 flex flex-wrap items-center gap-2">
+                                        <Info size={13} className="shrink-0 text-amber-600 dark:text-amber-400" />
+                                        <span>
+                                          선택 체류자격:{" "}
+                                          <strong className="font-bold">
+                                            {subResolution.requestedVisaCode}
+                                          </strong>
+                                        </span>
+                                        <span className="text-amber-400 dark:text-amber-600">|</span>
+                                        <span>
+                                          적용 기준:{" "}
+                                          <strong className="font-bold">
+                                            {subResolution.appliedVisaCode} 공통 체크리스트
+                                          </strong>
+                                        </span>
+                                      </div>
+                                    )}
+                                    {!subResolution.checklist &&
+                                      subResolution.status === "fallback_blocked" &&
+                                      !hasSavedSubItems && (
+                                        <div className="px-3 py-2.5 rounded-xl bg-amber-50/80 dark:bg-amber-950/20 border border-amber-200 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200 flex items-start gap-2 [word-break:keep-all]">
+                                          <Info size={14} className="shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                                          <span>
+                                            선택하신 체류자격(
+                                            <strong>
+                                              {subResolution.requestedVisaCode}
+                                            </strong>
+                                            )은 <strong>{subTask.taskContent}</strong>{" "}
+                                            업무에 대해 상위 체크리스트 자동 적용 제외로
+                                            설정되어 있습니다.
+                                          </span>
+                                        </div>
+                                      )}
+                                    {renderExtendedChecklist(
+                                      subTask.requirements,
+                                      subTask.requiredDocuments,
+                                      subTask.checklistProgress,
+                                      (newProgress) => {
+                                        const newAdd = [...formData.additionalTasks!];
+                                        newAdd[idx].checklistProgress = newProgress;
+                                        setFormData({
+                                          ...formData,
+                                          additionalTasks: newAdd,
+                                        });
+                                        if (isReadOnly && selectedTask) {
+                                          updateDoc(
+                                            doc(db, "tasks", selectedTask.id),
+                                            { additionalTasks: newAdd },
+                                          );
+                                        }
+                                      },
+                                      formData.isDeleted || false,
+                                      subResolution.checklist,
+                                    )}
+                                  </>
+                                );
+                              })()}
 
                               <div className="space-y-1">
                                 <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
@@ -10898,63 +10941,35 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               exit={{ opacity: 0, scale: 0.95 }}
               className="bg-white dark:bg-neutral-900 w-full max-w-2xl rounded-2xl shadow-xl overflow-hidden max-h-[90vh] flex flex-col"
             >
-              <div className="p-4 sm:p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
-                <h3 className="text-lg font-bold text-neutral-900 dark:text-white">
+              <div className="p-4 sm:p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-3">
+                <h3 className="text-lg font-bold text-neutral-900 dark:text-white [word-break:keep-all]">
                   {selectedDescriptionModal.title}
                 </h3>
                 <button
                   onClick={() => setSelectedDescriptionModal(null)}
-                  className="p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors"
+                  className="p-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors shrink-0"
                 >
                   <X size={20} />
                 </button>
               </div>
               <div className="p-4 sm:p-6 overflow-y-auto custom-scrollbar">
-                <div className="prose dark:prose-invert max-w-none prose-sm sm:prose-base prose-img:rounded-xl prose-img:border prose-img:border-neutral-200 dark:prose-img:border-neutral-800">
-                  <Markdown
-                    remarkPlugins={[
-                      [remarkGfm, { singleTilde: false }],
-                      remarkBreaks,
-                    ]}
-                    components={{
-                      img: ({ node, ...props }) =>
-                        props.src ? (
-                          <img
-                            {...props}
-                            src={props.src}
-                            referrerPolicy="no-referrer"
-                            className="cursor-pointer hover:opacity-90 transition-opacity"
-                            onClick={(e) => {
-                              const markdownContainer =
-                                e.currentTarget.closest(".prose");
-                              const allImages = Array.from(
-                                markdownContainer?.querySelectorAll("img") ||
-                                  [],
-                              ).map((img) => img.src);
-                              const src = props.src || "";
-                              const index = allImages.indexOf(src);
-                              setSelectedImage({
-                                src,
-                                index: Math.max(0, index),
-                                images:
-                                  allImages.length > 0 ? allImages : [src],
-                              });
-                            }}
-                          />
-                        ) : null,
-                      a: ({ node, ...props }) => (
-                        <a
-                          {...props}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="text-gray-500 dark:text-gray-400 font-bold no-underline hover:text-black dark:hover:text-white transition-all inline-flex items-center gap-1"
-                        />
-                      ),
-                    }}
-                  >
-                    {escapeMarkdownLists(selectedDescriptionModal.content)}
-                  </Markdown>
-                </div>
+                <DetailDescriptionRenderer
+                  content={selectedDescriptionModal.content}
+                  onImageClick={(src, e) => {
+                    const markdownContainer = e.currentTarget.closest(
+                      ".namu-description-content",
+                    );
+                    const allImages = Array.from(
+                      markdownContainer?.querySelectorAll("img") || [],
+                    ).map((img) => img.src);
+                    const index = allImages.indexOf(src);
+                    setSelectedImage({
+                      src,
+                      index: Math.max(0, index),
+                      images: allImages.length > 0 ? allImages : [src],
+                    });
+                  }}
+                />
               </div>
             </motion.div>
           </div>
@@ -11644,17 +11659,28 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
               {pendingVisaChange.plan.isBlocked ? (
                 <div className="space-y-2.5 text-xs leading-relaxed">
-                  <p className="font-semibold text-rose-600 dark:text-rose-400">
-                    선택한 체류자격에 적용할 체크리스트가 등록되어 있지 않아 기존
-                    요건·제출서류·진행률 보호를 위해 변경을 중단했습니다.
+                  <p className="font-semibold text-rose-600 dark:text-rose-400 [word-break:keep-all]">
+                    선택한 체류자격에 적용할 수 있는 체크리스트가 없거나 상위 체크리스트
+                    적용 제외 업무로 설정되어 있어 기존 요건·제출서류·진행률 보호를 위해
+                    변경을 중단했습니다.
                   </p>
                   <div className="p-3 rounded-xl bg-neutral-50 dark:bg-neutral-800/70 border border-neutral-200/70 dark:border-neutral-700/70 space-y-1">
                     <div className="font-bold text-neutral-800 dark:text-neutral-200">
-                      체크리스트 미등록 업무
+                      변경 제한 대상 업무
                     </div>
-                    <ul className="list-disc pl-4 space-y-0.5 text-neutral-600 dark:text-neutral-300">
+                    <ul className="list-disc pl-4 space-y-1 text-neutral-600 dark:text-neutral-300">
                       {pendingVisaChange.plan.blockedItems.map((item) => (
-                        <li key={item.key}>{item.label}</li>
+                        <li key={item.key}>
+                          <span>{item.label}</span>{" "}
+                          <span className="text-[11px] font-semibold text-rose-600 dark:text-rose-400">
+                            (
+                            {item.transition.nextResolution.status ===
+                            "fallback_blocked"
+                              ? "상위 체크리스트 적용 제외 업무"
+                              : "미등록 체크리스트"}
+                            )
+                          </span>
+                        </li>
                       ))}
                     </ul>
                   </div>
@@ -11800,14 +11826,23 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                 {visaMismatchDialog.plan.isBlocked ? (
                   <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-900/20 border border-rose-200/70 dark:border-rose-800/50 space-y-1 text-rose-700 dark:text-rose-300">
                     <div className="font-bold">
-                      고객정보 체류자격({visaMismatchDialog.customerVisaType})에 등록된
-                      체크리스트가 없습니다.
+                      고객정보 체류자격({visaMismatchDialog.customerVisaType})에
+                      적용 가능한 체크리스트가 없습니다.
                     </div>
-                    <p>
-                      미등록 체크리스트로 인해 기존 조회 초안의 요건·제출서류·선택 상태가
-                      사라지지 않도록 고객 체류자격 적용이 제한됩니다. (대상:{" "}
+                    <p className="[word-break:keep-all]">
+                      체크리스트 미등록 또는 상위 체크리스트 적용 제외 설정으로 인해
+                      기존 조회 초안의 요건·제출서류·선택 상태가 사라지지 않도록 고객
+                      체류자격 적용이 제한됩니다. (대상:{" "}
                       {visaMismatchDialog.plan.blockedItems
-                        .map((i) => i.label)
+                        .map(
+                          (i) =>
+                            `${i.label} [${
+                              i.transition.nextResolution.status ===
+                              "fallback_blocked"
+                                ? "상위 적용 제외"
+                                : "미등록"
+                            }]`,
+                        )
                         .join(", ")}
                       )
                     </p>

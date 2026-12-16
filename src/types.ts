@@ -675,6 +675,10 @@ export interface VisaType {
   applicablePersons?: string; // 해당자
   stayPeriod?: string; // 체류기간 상한
   stayType?: 'long' | 'short'; // 체류 기간 유형
+  parentCode?: string; // 실제 상위 체류자격 약호
+  checklistFallbackBlockedTaskContents?: string[]; // 상위 체크리스트를 적용하면 안 되는 업무 목록
+  createdAt?: string;
+  updatedAt?: string;
 }
 
 export interface GniSetting {
