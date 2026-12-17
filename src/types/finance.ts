@@ -1,3 +1,5 @@
+export type ExpensePayerType = 'COMPANY' | 'EMPLOYEE' | 'EXCLUDED';
+
 export interface FinancialTransaction {
   id: string;
   type: 'income' | 'expense'; // 수입 | 지출
@@ -16,6 +18,9 @@ export interface FinancialTransaction {
   // 상세 정보
   paymentMethod: 'cash' | 'bank_transfer' | 'card' | 'other'; // 결제수단 (현금, 계좌이체, 카드, 기타)
   bankAccount?: string; // 계좌정보 / 결제정보
+  expensePayerType?: ExpensePayerType; // 비용 부담 유형 (사무소 공용자금 | 사원 | 개인환급 제외)
+  expensePayerId?: string | null; // 비용 부담 사원 고유 UID (expensePayerType === 'EMPLOYEE' 시)
+  expensePayerName?: string | null; // 거래 당시 비용 부담 사원 성명 스냅샷
   memo?: string; // 비고/메모
   receiptUrl?: string; // 영수증/증빙 파일 URL
   receiptFileName?: string;

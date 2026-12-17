@@ -25,6 +25,7 @@ import {
 } from "./pdfSignatureService";
 import { CustomerActiveSignature } from "../types";
 import { PdfSignatureUsage } from "../types/pdfMapping";
+import { isOtherTaskContent } from "../utils/taskContentUtils";
 
 export interface JobSeekerPdfGenerationOptions {
   task?: any;
@@ -579,16 +580,24 @@ export function buildJobSeekerPdfFieldValues(
   values["bDate_day"] = dateParts.day;
 
   // 12. Tasks / Application Matters
-  const taskTitle = (t.taskContent || t.title || s.desiredVisaType || visaType || "출입국 민원 대행").trim();
+  const isOtherTask = isOtherTaskContent(t.taskContent);
+  const customOtherTitle = isOtherTask ? String(t.customTaskContent || "").trim() : "";
+  const taskTitle = isOtherTask
+    ? customOtherTitle
+    : (t.taskContent || t.title || s.desiredVisaType || visaType || "출입국 민원 대행").trim();
   values["tasksStr"] = taskTitle;
-  values["std_delegatedMatters"] = [
-    { index: "1.", title: `${taskTitle} 및 관련 서류 작성·제출`, note: "" },
-    { index: "2.", title: "출입국·외국인청 접수 및 결과 수령", note: "" }
-  ];
-  values["imm_immigrationMatters"] = [
-    `[ V ] ${taskTitle}`,
-    `[ V ] 외국인등록 및 체류관리 제반 업무`
-  ];
+  values["std_delegatedMatters"] = taskTitle
+    ? [
+        { index: "1.", title: `${taskTitle} 및 관련 서류 작성·제출`, note: "" },
+        { index: "2.", title: "출입국·외국인청 접수 및 결과 수령", note: "" }
+      ]
+    : [];
+  values["imm_immigrationMatters"] = isOtherTask
+    ? []
+    : [
+        `[ V ] ${taskTitle}`,
+        `[ V ] 외국인등록 및 체류관리 제반 업무`
+      ];
 
   // 13. Fees & Contracts
   const totalFeeNum = Number(t.totalFee || s.totalFee || t.fee || 0);
@@ -601,7 +610,9 @@ export function buildJobSeekerPdfFieldValues(
     values["amountStr"] = "";
     values["totalFee"] = "";
   }
-  values["article1"] = `${taskTitle} 업무 대행`;
+  values["article1"] = isOtherTask
+    ? customOtherTitle
+    : `${taskTitle} 업무 대행`;
   values["article14"] = "특약사항: 상호 협의에 따라 업무를 성실히 수행함.";
   values["payDateStr"] = dateParts.formatted;
 

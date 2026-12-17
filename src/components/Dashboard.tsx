@@ -57,6 +57,10 @@ import { firestoreReadManager } from '../services/firestoreReadManager';
 import { UserProfile, Task, Customer, Announcement, SNSPost, DashboardSettings } from '../types';
 import { formatCurrency, formatCompactKoreanMoney, formatSettlementMoneyWithFloor, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists, getTaskCustomerDisplayName, isDateInMonth, parseDateToTime } from '../lib/utils';
 import { calculateCanonicalFinanceSummary } from '../services/financeAccountingService';
+import {
+  calculateEmployeeSettlementAmounts,
+  isExpenseAttributedToEmployee,
+} from '../services/expensePayerService';
 import CalendarView from './CalendarView';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
@@ -80,6 +84,7 @@ import {
   DEFAULT_TASK_STATUSES,
 } from '../services/jobSeekerStatusMappingService';
 import { RolePermissionsMap, hasAnyFinanceAccess } from '../utils/menuPermissionUtils';
+import { getTaskContentLabel } from '../utils/taskContentUtils';
 
 interface DashboardProps {
   profile: UserProfile;
@@ -377,11 +382,14 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
               taskId: t.id,
               jobSeekerId: t.jobSeekerId || null,
               taskSerialNumber: t.serialNumber || '',
-              taskContent: t.taskContent || '',
+              taskContent: getTaskContentLabel(t.taskContent, t.customTaskContent),
               customerId: t.customerId || '',
               customerName: custName,
               customerNameKor: t.customerNameKor || '',
               bankAccount: (it.bankAccount || it.payer || '').trim(),
+              expensePayerType: it.expensePayerType || undefined,
+              expensePayerId: it.expensePayerId || undefined,
+              expensePayerName: it.expensePayerName || undefined,
               assignedStaffName: t.assignedStaffName || '',
               sourceFeeId: feeId
             });
@@ -451,6 +459,9 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
               customerName: seekerName,
               customerNameKor: s.nameKor || '',
               bankAccount: (it.bankAccount || it.payer || '').trim(),
+              expensePayerType: it.expensePayerType || undefined,
+              expensePayerId: it.expensePayerId || undefined,
+              expensePayerName: it.expensePayerName || undefined,
               assignedStaffName: s.assignedStaffName || s.assignedStaff || '',
               sourceFeeId: feeId
             });
@@ -492,55 +503,29 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     const normalizedUser = userName.replace(/\s+/g, '').toLowerCase();
 
     combinedFinanceTransactions.forEach((data: any) => {
-      const isExp = data.type === 'expense' || data.type === 'refund' || data.incomeType === '환불/매출조정' || data.category?.includes('환불');
       if (
-        !data.isDeleted &&
-        data.status !== 'CANCELLED' &&
-        data.status !== 'cancelled' &&
-        data.status !== '취소' &&
-        data.status !== 'CANCEL' &&
-        data.isActive !== false &&
-        isExp &&
         data.date &&
-        data.date.startsWith(selectedMonth)
+        data.date.startsWith(selectedMonth) &&
+        profile?.uid &&
+        isExpenseAttributedToEmployee(data, profile.uid, users || [], 'TRANSITION_COMPAT')
       ) {
-        const amt = Number(data.amount || 0);
-        const bankAcc = (data.bankAccount || '').trim();
-        const normalizedBank = bankAcc.replace(/\s+/g, '').toLowerCase();
-        if (normalizedUser && normalizedBank && (normalizedBank.includes(normalizedUser) || normalizedUser.includes(normalizedBank))) {
-          myCurExp += amt;
-        }
+        myCurExp += Math.abs(Number(data.amount || 0));
       }
     });
     setMyMonthlyExpense(myCurExp);
-  }, [combinedFinanceTransactions, selectedMonth, profile?.displayName, (profile as any)?.name]);
+  }, [combinedFinanceTransactions, selectedMonth, profile?.uid, users]);
 
   // Derived detail lists for settlement modal
   const curUserName = (profile?.displayName || (profile as any)?.name || '').trim();
-  const curNormalizedUser = curUserName.replace(/\s+/g, '').toLowerCase();
 
-  // 1. My Expense Settlement Items (본인 귀속 지출정산 내역)
+  // 1. My Expense Settlement Items (본인 귀속 지출정산 내역 — 공통 귀속 판단 함수 사용)
   const myExpenseItems = useMemo(() => {
+    if (!profile?.uid) return [];
     return combinedFinanceTransactions.filter((data: any) => {
-      const isExp = data.type === 'expense' || data.type === 'refund' || data.incomeType === '환불/매출조정' || data.category?.includes('환불');
-      if (
-        !data.isDeleted &&
-        data.status !== 'CANCELLED' &&
-        data.status !== 'cancelled' &&
-        data.status !== '취소' &&
-        data.status !== 'CANCEL' &&
-        data.isActive !== false &&
-        isExp &&
-        data.date &&
-        data.date.startsWith(selectedMonth)
-      ) {
-        const bankAcc = (data.bankAccount || '').trim();
-        const normalizedBank = bankAcc.replace(/\s+/g, '').toLowerCase();
-        return !!(curNormalizedUser && normalizedBank && (normalizedBank.includes(curNormalizedUser) || curNormalizedUser.includes(normalizedBank)));
-      }
-      return false;
+      if (!data.date || !data.date.startsWith(selectedMonth)) return false;
+      return isExpenseAttributedToEmployee(data, profile.uid, users || [], 'TRANSITION_COMPAT');
     });
-  }, [combinedFinanceTransactions, selectedMonth, curNormalizedUser]);
+  }, [combinedFinanceTransactions, selectedMonth, profile?.uid, users]);
 
   // 2. All Monthly Expenses (당월 전체 지출 내역)
   const curMonthExpenseItems = useMemo(() => {
@@ -1451,7 +1436,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
             customerId: t.customerId,
             targetName: getTaskCustomerDisplayName(t, customers),
             contact: t.customerContact || '',
-            typeOrContent: t.taskContent || t.type || '',
+            typeOrContent: getTaskContentLabel(t.taskContent, t.customTaskContent) || t.type || '',
             lastContactAt: t.lastContactAt,
             nextContactDate: t.nextContactDate,
             isContactCompleted: Boolean(t.isContactCompleted),
@@ -1854,8 +1839,13 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
             const netProfit = stats.revenue - monthlyExpense;
             const distRate = profile?.distributionRate;
             const hasDistribution = typeof distRate === 'number' && !isNaN(distRate) && distRate > 0;
-            const distAmount = hasDistribution ? netProfit * (distRate / 100) : 0;
-            const totalSettlement = distAmount + myMonthlyExpense;
+            const settlementCalc = calculateEmployeeSettlementAmounts(
+              netProfit,
+              hasDistribution ? distRate : 0,
+              myMonthlyExpense
+            );
+            const distAmount = settlementCalc.baseSettlementAmount;
+            const totalSettlement = settlementCalc.finalSettlementAmount;
 
             return (
               <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
@@ -2548,7 +2538,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                   >
                     <div className="flex-1 min-w-0">
                       <p className="font-bold text-sm dark:text-white truncate group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">{getTaskCustomerDisplayName(task, customers)}</p>
-                      <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{task.taskContent || task.type}</p>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{getTaskContentLabel(task.taskContent, task.customTaskContent) || task.type}</p>
                     </div>
                     <div className="text-right ml-4 shrink-0">
                       <p className="text-xs font-bold text-amber-600 dark:text-amber-400">
@@ -2621,7 +2611,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                   >
                     <div className="flex-1 min-w-0">
                       <p className="font-bold text-sm dark:text-white truncate group-hover:text-purple-600 dark:group-hover:text-purple-400 transition-colors">{getTaskCustomerDisplayName(task, customers)}</p>
-                      <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{task.taskContent || task.type}</p>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{getTaskContentLabel(task.taskContent, task.customTaskContent) || task.type}</p>
                     </div>
                     <div className="text-right ml-4 shrink-0">
                       <p className="text-xs font-bold text-purple-600 dark:text-purple-400">
@@ -3329,15 +3319,24 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                         지급 예정
                       </span>
                     </div>
-                    <span className="text-base sm:text-lg font-extrabold text-amber-800 dark:text-amber-300 font-mono mt-0.5 block">
-                      {formatSettlementMoneyWithFloor(
-                        (profile?.distributionRate ? (stats.revenue - monthlyExpense) * (profile.distributionRate / 100) : 0) + myMonthlyExpense
-                      )}
-                    </span>
-                    <div className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1 leading-tight">
-                      배분: {formatSettlementMoneyWithFloor(profile?.distributionRate ? (stats.revenue - monthlyExpense) * (profile.distributionRate / 100) : 0)}
-                      <br />+ 지출정산: {formatSettlementMoneyWithFloor(myMonthlyExpense)}
-                    </div>
+                    {(() => {
+                      const modalSettlement = calculateEmployeeSettlementAmounts(
+                        stats.revenue - monthlyExpense,
+                        profile?.distributionRate || 0,
+                        myMonthlyExpense
+                      );
+                      return (
+                        <>
+                          <span className="text-base sm:text-lg font-extrabold text-amber-800 dark:text-amber-300 font-mono mt-0.5 block">
+                            {formatSettlementMoneyWithFloor(modalSettlement.finalSettlementAmount)}
+                          </span>
+                          <div className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1 leading-tight">
+                            배분: {formatSettlementMoneyWithFloor(modalSettlement.baseSettlementAmount)}
+                            <br />+ 지출정산: {formatSettlementMoneyWithFloor(modalSettlement.personalExpenseAmount)}
+                          </div>
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 

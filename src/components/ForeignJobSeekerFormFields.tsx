@@ -51,8 +51,10 @@ import { syncFromJobSeeker } from '../utils/entitySync';
 import LinkedExpenseAccordion from './LinkedExpenseAccordion';
 import LinkedJobCompanyAccordion from './LinkedJobCompanyAccordion';
 import ContactScheduleSection from './ContactScheduleSection';
+import { ExpensePayerSelect } from './ExpensePayerSelect';
 import { TaskSchedule, Customer } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
+import { getTaskContentLabel } from '../utils/taskContentUtils';
 import {
   findAllMatchingCustomers,
   CustomerMatchCandidate,
@@ -254,7 +256,7 @@ export default function ForeignJobSeekerFormFields({
   onOpenFilePreview,
   onOpenPdfAutoFill
 }: ForeignJobSeekerFormFieldsProps) {
-  const { nationalities = [], visaTypes = [], tasks = [] } = useData();
+  const { nationalities = [], visaTypes = [], tasks = [], users = [] } = useData();
   const driveSyncState = useDriveSyncState();
   const [driveCheckConnected, setDriveCheckConnected] = React.useState<boolean | null>(null);
 
@@ -278,7 +280,7 @@ export default function ForeignJobSeekerFormFields({
       const updates: any = {
         taskId: targetTask.id,
         taskSerialNumber: targetTask.serialNumber || '',
-        taskContent: targetTask.taskContent || '',
+        taskContent: getTaskContentLabel(targetTask.taskContent, targetTask.customTaskContent),
       };
 
       if (syncFeeWithSelectedTask) {
@@ -312,7 +314,7 @@ export default function ForeignJobSeekerFormFields({
         }
       }
 
-      setRelinkSuccessMsg(`연동 업무가 [${targetTask.serialNumber}] (${targetTask.taskContent || ''})로 변경되었습니다.`);
+      setRelinkSuccessMsg(`연동 업무가 [${targetTask.serialNumber}] (${getTaskContentLabel(targetTask.taskContent, targetTask.customTaskContent)})로 변경되었습니다.`);
       setTimeout(() => {
         setRelinkSuccessMsg(null);
         setIsTaskLinkModalOpen(false);
@@ -333,6 +335,7 @@ export default function ForeignJobSeekerFormFields({
       return all.filter((t: any) => 
         (t.serialNumber && t.serialNumber.toLowerCase().includes(search)) ||
         (t.taskContent && t.taskContent.toLowerCase().includes(search)) ||
+        (t.customTaskContent && t.customTaskContent.toLowerCase().includes(search)) ||
         (t.customerName && t.customerName.toLowerCase().includes(search)) ||
         (t.managementNo && t.managementNo.toLowerCase().includes(search))
       );
@@ -994,7 +997,12 @@ export default function ForeignJobSeekerFormFields({
           amount: 0,
           date: "",
           feeType: "EXPENSE",
+          bankAccount: "",
+          expensePayerType: "",
+          expensePayerId: "",
+          expensePayerName: "",
           memo: "",
+          _isNewExpense: true,
         },
       ],
     }));
@@ -1038,7 +1046,18 @@ export default function ForeignJobSeekerFormFields({
 
   const updateItemizedFeeItem = (
     id: string,
-    updates: Partial<{ label: string; amount: number; isPaid?: boolean; date?: string; feeType?: string; memo?: string }>
+    updates: Partial<{
+      label: string;
+      amount: number;
+      isPaid?: boolean;
+      date?: string;
+      feeType?: string;
+      bankAccount?: string;
+      expensePayerType?: 'COMPANY' | 'EMPLOYEE' | 'EXCLUDED' | '';
+      expensePayerId?: string;
+      expensePayerName?: string;
+      memo?: string;
+    }>
   ) => {
     setFormData((prev: any) => {
       let sanitizedUpdates = { ...updates };
@@ -3180,7 +3199,7 @@ export default function ForeignJobSeekerFormFields({
                 {serial ? (
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 px-2.5 py-1 rounded-lg border border-blue-200 dark:border-blue-800 flex items-center gap-1.5">
-                      <Link size={13} /> 연동 업무: {serial} {linkedTask?.taskContent ? `(${linkedTask.taskContent})` : ''}
+                      <Link size={13} /> 연동 업무: {serial} {linkedTask?.taskContent ? `(${getTaskContentLabel(linkedTask.taskContent, linkedTask.customTaskContent)})` : ''}
                     </span>
                     <button
                       type="button"
@@ -3506,6 +3525,45 @@ export default function ForeignJobSeekerFormFields({
                         )}
                       </div>
                     </div>
+                    {isExpense && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-2 pl-0 sm:pl-4">
+                        <div>
+                          <label className="block text-[11px] font-bold text-rose-600 dark:text-rose-400 mb-1">
+                            비용 부담자 <span className="text-rose-500">*</span>
+                          </label>
+                          <ExpensePayerSelect
+                            users={users}
+                            compact
+                            disabled={!canEditFee}
+                            expensePayerType={item.expensePayerType}
+                            expensePayerId={item.expensePayerId}
+                            expensePayerName={item.expensePayerName}
+                            onChange={(next) =>
+                              updateItemizedFeeItem(item.id, {
+                                expensePayerType: next.expensePayerType,
+                                expensePayerId: next.expensePayerId,
+                                expensePayerName: next.expensePayerName,
+                              })
+                            }
+                          />
+                        </div>
+                        <div>
+                          <label className="block text-[11px] font-bold text-neutral-500 dark:text-neutral-400 mb-1">
+                            계좌 / 카드정보 <span className="font-normal">(선택)</span>
+                          </label>
+                          <input
+                            type="text"
+                            disabled={!canEditFee}
+                            value={item.bankAccount || ""}
+                            onChange={(e) =>
+                              updateItemizedFeeItem(item.id, { bankAccount: e.target.value })
+                            }
+                            placeholder="예: 신한은행, 법인카드"
+                            className="w-full text-xs px-2.5 py-2 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none focus:ring-2 focus:ring-rose-500 dark:text-white disabled:opacity-70 disabled:bg-neutral-100 dark:disabled:bg-neutral-800/50"
+                          />
+                        </div>
+                      </div>
+                    )}
                   </div>
                 );
               })}
@@ -3921,7 +3979,7 @@ export default function ForeignJobSeekerFormFields({
                                 {t.serialNumber || '번호 없음'}
                               </span>
                               <span className="text-xs font-bold text-neutral-900 dark:text-white truncate">
-                                {t.taskContent || '(업무 내용 없음)'}
+                                {getTaskContentLabel(t.taskContent, t.customTaskContent) || '(업무 내용 없음)'}
                               </span>
                               {isCurrent && (
                                 <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">

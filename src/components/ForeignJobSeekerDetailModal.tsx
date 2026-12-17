@@ -158,15 +158,36 @@ export default function ForeignJobSeekerDetailModal({
     e.preventDefault();
     if (!effectiveId) return;
 
+    const missingExpensePayer = (formData.itemizedFees || []).find(
+      (item: any) =>
+        item.feeType === 'EXPENSE' &&
+        item._isNewExpense &&
+        (!item.expensePayerType || (item.expensePayerType === 'EMPLOYEE' && !item.expensePayerId))
+    );
+    if (missingExpensePayer) {
+      onToast?.('신규 지출/정산 항목의 비용 부담자를 선택해주세요.', 'error');
+      return;
+    }
+
     setSubmitting(true);
     setUploadStatusMsg('구직자 정보를 저장하고 있습니다...');
 
     try {
       const nowIso = new Date().toISOString();
-      const updates = {
+      const cleanedItemizedFees = Array.isArray(formData.itemizedFees)
+        ? formData.itemizedFees.map((item: any) => {
+            const { _isNewExpense, ...rest } = item;
+            return rest;
+          })
+        : formData.itemizedFees;
+      const sanitizedFormData = {
         ...formData,
+        itemizedFees: cleanedItemizedFees,
+      };
+      const updates = {
+        ...sanitizedFormData,
         updatedAt: serverTimestamp(),
-        statusUpdatedAt: formData.statusUpdatedAt || nowIso
+        statusUpdatedAt: sanitizedFormData.statusUpdatedAt || nowIso
       };
       delete updates.id;
 
@@ -174,15 +195,15 @@ export default function ForeignJobSeekerDetailModal({
 
       // Cross-sync with related task entities and financial income/expense
       await syncJobSeekerToTasks({
-        ...formData,
+        ...sanitizedFormData,
         id: effectiveId
       });
       await syncJobSeekerFeesToIncome({
-        ...formData,
+        ...sanitizedFormData,
         id: effectiveId
       });
       await syncFromJobSeeker({
-        ...formData,
+        ...sanitizedFormData,
         id: effectiveId
       });
 

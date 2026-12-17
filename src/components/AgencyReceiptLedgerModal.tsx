@@ -7,6 +7,7 @@ import { CSS } from '@dnd-kit/utilities';
 import { Task, UserProfile } from '../types';
 import { format } from 'date-fns';
 import { formatPhoneNumber } from '../lib/utils';
+import { getTaskContentLabel, isOtherTaskContent } from '../utils/taskContentUtils';
 
 interface AgencyReceiptLedgerModalProps {
   isOpen: boolean;
@@ -29,7 +30,7 @@ const SortableTaskCard = ({ task, onRemove }: { task: Task, onRemove: () => void
       </div>
       <div className="flex-1 min-w-0">
         <p className="font-bold text-sm text-neutral-900 dark:text-white truncate">{task.customerName}</p>
-        <p className="text-xs text-neutral-500 truncate">{task.taskContent}</p>
+        <p className="text-xs text-neutral-500 truncate">{getTaskContentLabel(task.taskContent, task.customTaskContent)}</p>
       </div>
       <button onClick={onRemove} className="p-1.5 text-neutral-400 hover:text-red-500 transition-colors">
         <X size={16} />
@@ -87,7 +88,9 @@ export default function AgencyReceiptLedgerModal({ isOpen, onClose, tasks, profi
       foreignerPhone: formatPhoneNumber(t.customerContact || ''),
       agencyName: profile.displayName || '',
       agencyBirthDate: profile.birthDate || '',
-      taskContent: t.taskContent ? t.taskContent.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').replace(/[^가-힣\s]/g, '').replace(/\s+/g, ' ').trim() : '',
+      taskContent: isOtherTaskContent(t.taskContent)
+        ? (t.customTaskContent || '').trim()
+        : (t.taskContent ? t.taskContent.replace(/\([^)]*\)/g, '').replace(/\[[^\]]*\]/g, '').replace(/[^가-힣\s]/g, '').replace(/\s+/g, ' ').trim() : ''),
       fee: '',
       result: ''
     }));
@@ -847,7 +850,7 @@ export default function AgencyReceiptLedgerModal({ isOpen, onClose, tasks, profi
                         )}
                         <div>
                           <p className="font-bold text-sm text-neutral-900 dark:text-white">{t.customerName} <span className="font-normal text-xs text-neutral-500">| {t.status}</span></p>
-                          <p className="text-xs text-neutral-600 dark:text-neutral-400">{t.taskContent}</p>
+                          <p className="text-xs text-neutral-600 dark:text-neutral-400">{getTaskContentLabel(t.taskContent, t.customTaskContent)}</p>
                         </div>
                       </div>
                     ))}

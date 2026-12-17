@@ -237,18 +237,6 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
     return null;
   };
 
-  // Body class toggle for hiding background floating widgets (e.g. messenger icon)
-  useEffect(() => {
-    if (isOpen) {
-      document.body.classList.add("ocr-modal-open");
-    } else {
-      document.body.classList.remove("ocr-modal-open");
-    }
-    return () => {
-      document.body.classList.remove("ocr-modal-open");
-    };
-  }, [isOpen]);
-
   // Today OCR count tracking (Daily 1,500 Limit Deduction)
   const DAILY_OCR_LIMIT = 1500;
 

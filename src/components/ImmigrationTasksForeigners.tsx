@@ -30,6 +30,7 @@ import { getJobSeekerTemplateConfig } from '../services/jobSeekerTemplateConfigS
 import { findTemplateDocument } from '../services/pdfTemplateMappingService';
 import Toast from './Toast';
 import { normalizeVisaType } from '../utils/visaNormalizer';
+import { getTaskContentLabel } from '../utils/taskContentUtils';
 
 import JobSeekerPdfAutoFillModal from './JobSeekerPdfAutoFillModal';
 const ForeignJobSeekerFormFields = React.lazy(() => import('./ForeignJobSeekerFormFields'));
@@ -223,7 +224,7 @@ interface JobSeeker {
   balance?: number;
   balanceDate?: string;
   isBalancePaid?: boolean;
-  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; paymentMethod?: string; memo?: string; }[];
+  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; paymentMethod?: string; memo?: string; bankAccount?: string; expensePayerType?: 'COMPANY' | 'EMPLOYEE' | 'EXCLUDED' | ''; expensePayerId?: string; expensePayerName?: string; }[];
 
   statusUpdatedAt?: any;
   statusDate?: string;
@@ -635,7 +636,7 @@ export default function ImmigrationTasksForeigners() {
     balance: 0,
     balanceDate: '',
     isBalancePaid: false,
-    itemizedFees: [] as { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; paymentMethod?: string; memo?: string; }[],
+    itemizedFees: [] as { id: string; label: string; amount: number; isPaid?: boolean; date?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; paymentMethod?: string; memo?: string; bankAccount?: string; expensePayerType?: 'COMPANY' | 'EMPLOYEE' | 'EXCLUDED' | ''; expensePayerId?: string; expensePayerName?: string; }[],
 
     // 주요 일정
     schedules: [] as TaskSchedule[],
@@ -730,7 +731,21 @@ export default function ImmigrationTasksForeigners() {
   const handleSaveFee = async () => {
     const seekerId = (formData as any).id;
     if (!seekerId) return;
+    const missingExpensePayer = (formData.itemizedFees || []).find(
+      (item: any) =>
+        item.feeType === 'EXPENSE' &&
+        item._isNewExpense &&
+        (!item.expensePayerType || (item.expensePayerType === 'EMPLOYEE' && !item.expensePayerId))
+    );
+    if (missingExpensePayer) {
+      setToast({ message: '신규 지출/정산 항목의 비용 부담자를 선택해주세요.', type: 'error' });
+      return;
+    }
     try {
+      const cleanedItemizedFees = (formData.itemizedFees || []).map((item: any) => {
+        const { _isNewExpense, ...rest } = item;
+        return rest;
+      });
       const feeUpdates = {
         totalFee: formData.totalFee || 0,
         downPayment: formData.downPayment || 0,
@@ -739,7 +754,7 @@ export default function ImmigrationTasksForeigners() {
         balance: formData.balance || 0,
         balanceDate: formData.balanceDate || '',
         isBalancePaid: !!formData.balanceDate,
-        itemizedFees: formData.itemizedFees || [],
+        itemizedFees: cleanedItemizedFees,
         updatedAt: serverTimestamp(),
       };
       await updateDoc(doc(db, 'foreign_job_seekers', seekerId), feeUpdates);
@@ -1801,6 +1816,16 @@ export default function ImmigrationTasksForeigners() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    const missingExpensePayer = (formData.itemizedFees || []).find(
+      (item: any) =>
+        item.feeType === 'EXPENSE' &&
+        item._isNewExpense &&
+        (!item.expensePayerType || (item.expensePayerType === 'EMPLOYEE' && !item.expensePayerId))
+    );
+    if (missingExpensePayer) {
+      setToast({ message: '신규 지출/정산 항목의 비용 부담자를 선택해주세요.', type: 'error' });
+      return;
+    }
     setSubmitting(true);
     const isEdit = !!(formData as any).id;
     setUploadStatusMsg(isEdit ? '수정 중' : '등록 중');
@@ -1822,8 +1847,14 @@ export default function ImmigrationTasksForeigners() {
         endDate: ''
       }));
 
+      const cleanedItemizedFees = (formData.itemizedFees || []).map((item: any) => {
+        const { _isNewExpense, ...rest } = item;
+        return rest;
+      });
+
       const fullFormData = {
         ...formData,
+        itemizedFees: cleanedItemizedFees,
         experience: combinedCareers,
       };
 
@@ -2214,7 +2245,7 @@ export default function ImmigrationTasksForeigners() {
       );
       const currentTaskId = createdTaskId || (formData as any).taskId || matchedLinkedTask?.id || '';
       const currentTaskSerial = createdTaskSerial || (formData as any).taskSerialNumber || matchedLinkedTask?.serialNumber || '';
-      const currentTaskContent = (createdTaskId ? autoTaskContent : '') || (formData as any).taskContent || matchedLinkedTask?.taskContent || '';
+      const currentTaskContent = (createdTaskId ? autoTaskContent : '') || (formData as any).taskContent || (matchedLinkedTask ? getTaskContentLabel(matchedLinkedTask.taskContent, matchedLinkedTask.customTaskContent) : '') || '';
 
       const dataToSave = {
         ...formData,

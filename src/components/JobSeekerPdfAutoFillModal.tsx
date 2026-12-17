@@ -33,6 +33,7 @@ import {
   Star
 } from "lucide-react";
 import { useData } from "../contexts/DataContext";
+import { getTaskContentLabel } from "../utils/taskContentUtils";
 import { auth } from "../firebase";
 import { pdfTemplateRegistry, PdfTemplateRegistryEntry } from "../config/pdfTemplateRegistry";
 import {
@@ -904,7 +905,7 @@ export default function JobSeekerPdfAutoFillModal({
                 {linkedTask?.taskContent && (
                   <>
                     <span>•</span>
-                    <span className="text-blue-600 dark:text-blue-400">연계업무: {linkedTask.taskContent}</span>
+                    <span className="text-blue-600 dark:text-blue-400">연계업무: {getTaskContentLabel(linkedTask.taskContent, linkedTask.customTaskContent)}</span>
                   </>
                 )}
               </div>

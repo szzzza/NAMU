@@ -17,6 +17,7 @@ import { resolveProductionPdfSource } from '../services/productionPdfTemplateSer
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
 import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureService';
 import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
+import { isOtherTaskContent } from '../utils/taskContentUtils';
 
 registerLocale('ko', ko);
 
@@ -99,6 +100,9 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
       setUseSignature(true);
       setSigInfo({ hasSignatureField: false, activeSignature: null });
       
+      const isOther = isOtherTaskContent(task.taskContent);
+      const customOtherDetail = isOther ? (task.customTaskContent || '').trim() : '';
+
       setFormData(prev => ({
         ...prev,
         foreignerName: task.customerName || '',
@@ -107,8 +111,8 @@ export default function AgencyConfirmationModal({ isOpen, onClose, task, profile
         foreignerAlienRegNo: task.registrationNumber || task.personalDetails?.alienRegistrationNumber || '',
         foreignerPhone: formatPhoneNumber(task.customerContact || ''),
         foreignerVisaStatus: (task.taskContent?.includes('체류자격 부여') || task.taskContent?.includes('체류자격 변경')) ? (task.targetVisaType || task.visaType || '') : (task.visaType || ''),
-        delegatedTasks: [],
-        otherTaskDetail: '',
+        delegatedTasks: isOther && customOtherDetail ? ['기타신고'] : [],
+        otherTaskDetail: customOtherDetail,
         confirmDate: new Date(),
       }));
     }

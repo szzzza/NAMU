@@ -416,7 +416,6 @@ function isOwnMenuAllowed(
   rolePermissionsMap?: RolePermissionsMap | null
 ): boolean {
   if (!profile) return false;
-  if (menuKey === 'messenger') return true;
   if (menuKey === 'adminSettings' && profile.role !== 'admin') return false;
   return resolveRawMenuPermission(profile, menuKey, rolePermissionsMap);
 }
@@ -433,7 +432,6 @@ export function canAccessMenu(
   rolePermissionsMap?: RolePermissionsMap | null
 ): boolean {
   if (!profile) return false;
-  if (menuKey === 'messenger') return true;
 
   // Walk up ancestor chain first: parent blocked => all descendants blocked
   let parentKey: string | undefined = MENU_PARENT_MAP[menuKey];
@@ -591,7 +589,6 @@ const FALLBACK_NAV_CANDIDATES: readonly string[] = [
   'finance-settlement',
   'notification-settings',
   'admin-settings',
-  'messenger',
 ] as const;
 
 /**
@@ -610,5 +607,5 @@ export function getFirstAccessibleNav(
     }
   }
 
-  return 'messenger';
+  return 'dashboard';
 }

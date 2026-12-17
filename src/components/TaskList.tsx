@@ -145,6 +145,12 @@ import {
   canManageTaskFeeForProfile,
   getEffectiveTasksViewMode,
 } from "../utils/taskPermissionUtils";
+import {
+  OTHER_TASK_CONTENT,
+  isOtherTaskContent,
+  getTaskContentLabel,
+  getTaskDriveFolderContent,
+} from "../utils/taskContentUtils";
 import { syncFromTask } from "../utils/entitySync";
 import { 
   syncTaskToJobSeeker, 
@@ -152,6 +158,7 @@ import {
   getSharedJobSeekerTaskFields 
 } from "../services/jobSeekerTaskSyncService";
 import { normalizeTaskStatus } from "../services/jobSeekerStatusMappingService";
+import { ExpensePayerSelect } from "./ExpensePayerSelect";
 import {
   formatDate,
   parseDate,
@@ -987,6 +994,9 @@ export default function TaskList({
     // 3. Add from taskChecklists (Firestore)
     taskChecklists.forEach((c) => addIfUnique(c.taskContent));
 
+    // 4. Always append "기타" at the end (without modifying Firestore visa_task_contents or duplicating)
+    addIfUnique(OTHER_TASK_CONTENT);
+
     return contents;
   }, [visaTaskContents, taskChecklists]);
 
@@ -1004,18 +1014,21 @@ export default function TaskList({
   ) => {
     let total = 0;
 
-    const mainVisaCode = resolveChecklistVisaCode(
-      mainTaskContent,
-      mainVisaType,
-      mainTargetVisaType,
-    );
-    const mainChecklist = findChecklistWithFallback(mainTaskContent || "", mainVisaCode);
-    if (mainChecklist?.defaultFee !== undefined) {
-      total += mainChecklist.defaultFee;
+    if (!isOtherTaskContent(mainTaskContent)) {
+      const mainVisaCode = resolveChecklistVisaCode(
+        mainTaskContent,
+        mainVisaType,
+        mainTargetVisaType,
+      );
+      const mainChecklist = findChecklistWithFallback(mainTaskContent || "", mainVisaCode);
+      if (mainChecklist?.defaultFee !== undefined) {
+        total += mainChecklist.defaultFee;
+      }
     }
 
     if (additionalTasks && additionalTasks.length > 0) {
       additionalTasks.forEach(subTask => {
+        if (isOtherTaskContent(subTask.taskContent)) return;
         const subVisaCode = resolveChecklistVisaCode(
           subTask.taskContent,
           mainVisaType,
@@ -1537,6 +1550,7 @@ export default function TaskList({
     schoolName: "",
     type: "출입국(VISA)",
     taskContent: "",
+    customTaskContent: "",
     status: "consultation",
     contractDate: format(new Date(), "yyyy-MM-dd"),
     receptionDate: format(new Date(), "yyyy-MM-dd"),
@@ -1557,6 +1571,10 @@ export default function TaskList({
     isContactCompleted: false,
     description: "",
   });
+  const [otherTaskContentErrors, setOtherTaskContentErrors] = useState<{
+    main?: boolean;
+    subIndices?: Record<number, boolean>;
+  }>({});
   const formDataRef = useRef<Partial<Task>>(formData);
   formDataRef.current = formData;
 
@@ -2187,6 +2205,7 @@ export default function TaskList({
           delete (sharedFields as any).contractDate;
           delete (sharedFields as any).schedules;
           delete (sharedFields as any).taskContent;
+          delete (sharedFields as any).customTaskContent;
           delete (sharedFields as any).status;
 
           const hasPrevVisaMismatch = hasDraftCustomerVisaMismatch({
@@ -2226,6 +2245,7 @@ export default function TaskList({
               isBalancePaid: prev.isBalancePaid || false,
               itemizedFees: prev.itemizedFees || [],
               taskContent: prev.taskContent || "",
+              customTaskContent: prev.customTaskContent || "",
               schedules: prev.schedules || [],
               status: prev.status || "consultation"
             } : {})
@@ -2298,6 +2318,7 @@ export default function TaskList({
         isBalancePaid: prev.isBalancePaid || false,
         itemizedFees: prev.itemizedFees || [],
         taskContent: prev.taskContent || "",
+        customTaskContent: prev.customTaskContent || "",
         schedules: prev.schedules || [],
         status: prev.status || "consultation"
       } : {})
@@ -2629,6 +2650,7 @@ export default function TaskList({
     setIsFeeEditing(false);
     setPendingVisaChange(null);
     setVisaMismatchDialog(null);
+    setOtherTaskContentErrors({});
     resolvedVisaMismatchKeyRef.current = null;
     clearOcrTemporaryState();
     if (task) {
@@ -2680,6 +2702,7 @@ export default function TaskList({
                 itemizedFees: task.itemizedFees ?? prev.itemizedFees ?? [],
                 contractDate: task.contractDate ?? prev.contractDate,
                 taskContent: task.taskContent ?? prev.taskContent,
+                customTaskContent: task.customTaskContent ?? prev.customTaskContent,
                 status: normalizeTaskStatus(task.status, prev.status || "consultation"),
                 jobSeekerId: seekerData.id,
                 foreignJobSeekerId: seekerData.id,
@@ -2748,6 +2771,7 @@ export default function TaskList({
           schoolName: "",
           type: defaultType,
           taskContent: draft.taskContent || "",
+          customTaskContent: "",
           requirements: draftRequirements,
           requiredDocuments: draftDocuments,
           checklistProgress: {
@@ -2809,6 +2833,7 @@ export default function TaskList({
           schoolName: "",
           type: defaultType,
           taskContent: "",
+          customTaskContent: "",
           status: "consultation",
           contractDate: format(new Date(), "yyyy-MM-dd"),
           receptionDate: format(new Date(), "yyyy-MM-dd"),
@@ -2846,11 +2871,13 @@ export default function TaskList({
     isDraftOriginRef.current = false;
     setPendingVisaChange(null);
     setVisaMismatchDialog(null);
+    setOtherTaskContentErrors({});
     resolvedVisaMismatchKeyRef.current = null;
     clearOcrTemporaryState();
   };
 
   const handleCancel = () => {
+    setOtherTaskContentErrors({});
     // If we are currently editing an existing task, go back to read-only view
     if (selectedTask && !isReadOnly) {
       setIsReadOnly(true);
@@ -3435,7 +3462,11 @@ export default function TaskList({
       let uploadFileObj = file;
       let finalSubfolder = undefined;
       const today = format(new Date(), "yyMMdd");
-      const docFolder = selectedTask?.taskContent || "신규업무";
+      const docFolder =
+        getTaskDriveFolderContent(
+          selectedTask?.taskContent,
+          selectedTask?.customTaskContent,
+        ) || "신규업무";
       finalSubfolder = `${today}_${docFolder}`;
 
       const now = new Date();
@@ -3502,7 +3533,10 @@ export default function TaskList({
                 customerId: customerIdVal,
                 taskId: selectedTask.id,
                 serialNumber: selectedTask.serialNumber,
-                taskContent: selectedTask.taskContent || "",
+                taskContent: getTaskDriveFolderContent(
+                  selectedTask.taskContent,
+                  selectedTask.customTaskContent,
+                ),
                 customerName: formData.customerName || "",
               });
               targetFolderId = taskFolderRes.driveFolderId;
@@ -3807,7 +3841,29 @@ export default function TaskList({
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
 
+    // 신규 지출/정산 항목의 비용 부담자 필수 선택 검증
+    const missingExpensePayer = (formData.itemizedFees || []).find(
+      (item: any) =>
+        item.feeType === "EXPENSE" &&
+        item._isNewExpense &&
+        (!item.expensePayerType || (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId))
+    );
+    if (missingExpensePayer) {
+      setToast({ message: "신규 지출/정산 항목의 비용 부담자를 선택해주세요.", type: "error" });
+      return;
+    }
+
     if (formData.isJobSeeker && !selectedTask) {
+      const missingSeekerExpensePayer = ((seekerFormData as any).itemizedFees || []).find(
+        (item: any) =>
+          item.feeType === "EXPENSE" &&
+          item._isNewExpense &&
+          (!item.expensePayerType || (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId))
+      );
+      if (missingSeekerExpensePayer) {
+        setToast({ message: "신규 지출/정산 항목의 비용 부담자를 선택해주세요.", type: "error" });
+        return;
+      }
       if (!saveConfirm) {
         setSaveConfirm(true);
         return;
@@ -3816,9 +3872,17 @@ export default function TaskList({
       setIsSaving(true);
       try {
         setToast({ message: "등록 중...", type: "info" });
+
+        const cleanedSeekerItemizedFees = Array.isArray((seekerFormData as any).itemizedFees)
+          ? (seekerFormData as any).itemizedFees.map((item: any) => {
+              const { _isNewExpense, ...rest } = item;
+              return rest;
+            })
+          : (seekerFormData as any).itemizedFees;
         
         const compiledSeekerFormData = {
           ...seekerFormData,
+          ...(cleanedSeekerItemizedFees ? { itemizedFees: cleanedSeekerItemizedFees } : {}),
           name: seekerFormData.name || formData.customerName || "",
           nameKor: seekerFormData.nameKor || formData.customerNameKor || "",
           registrationNumber: seekerFormData.registrationNumber || formData.registrationNumber || "",
@@ -3989,6 +4053,32 @@ export default function TaskList({
       return;
     }
 
+    // Validation for "기타" customTaskContent (main & subtasks)
+    const mainOtherMissing =
+      isOtherTaskContent(formData.taskContent) &&
+      !(formData.customTaskContent || "").trim();
+    const subOtherMissingIndices: Record<number, boolean> = {};
+    (formData.additionalTasks || []).forEach((st, idx) => {
+      if (
+        isOtherTaskContent(st.taskContent) &&
+        !(st.customTaskContent || "").trim()
+      ) {
+        subOtherMissingIndices[idx] = true;
+      }
+    });
+    if (mainOtherMissing || Object.keys(subOtherMissingIndices).length > 0) {
+      setOtherTaskContentErrors({
+        main: mainOtherMissing,
+        subIndices: subOtherMissingIndices,
+      });
+      setToast({
+        message: "기타 업무 내용을 입력해 주세요.",
+        type: "error",
+      });
+      return;
+    }
+    setOtherTaskContentErrors({});
+
     if (!saveConfirm) {
       setSaveConfirm(true);
       return;
@@ -4041,26 +4131,57 @@ export default function TaskList({
       let taskId = selectedTask?.id;
       let savedData: any;
 
+      // Normalize customTaskContent for main & subtasks
+      const normalizedCustomTaskContent = isOtherTaskContent(formData.taskContent)
+        ? (formData.customTaskContent || "").trim()
+        : "";
+      const normalizedAdditionalTasks = formData.additionalTasks
+        ? formData.additionalTasks.map((st) => ({
+            ...st,
+            customTaskContent: isOtherTaskContent(st.taskContent)
+              ? (st.customTaskContent || "").trim()
+              : "",
+          }))
+        : formData.additionalTasks;
+      const nextDriveTaskContent = getTaskDriveFolderContent(
+        formData.taskContent,
+        normalizedCustomTaskContent,
+      );
+
       if (selectedTask) {
         // Check if folder rename is needed
+        const prevDriveTaskContent = getTaskDriveFolderContent(
+          selectedTask.taskContent,
+          selectedTask.customTaskContent,
+        );
         if (
           selectedTask.driveFolderId &&
-          selectedTask.taskContent !== formData.taskContent
+          prevDriveTaskContent !== nextDriveTaskContent
         ) {
           try {
             const createdDate = new Date(selectedTask.createdAt || Date.now());
             const formattedDate = format(createdDate, "yyMMdd");
-            const newFolderName = `${formattedDate}_${formData.taskContent || "신규업무"}`;
+            const newFolderName = `${formattedDate}_${nextDriveTaskContent || "신규업무"}`;
             await renameDriveFolder(selectedTask.driveFolderId, newFolderName);
           } catch (renameErr) {
             console.error("Failed to rename drive folder:", renameErr);
           }
         }
 
+        const cleanedSubmitItemizedFees = (formData.itemizedFees || []).map((item: any) => {
+          const { _isNewExpense, ...rest } = item;
+          return rest;
+        });
+
         // Sanitize data to remove undefined values before sending to Firestore
         savedData = JSON.parse(
           JSON.stringify({
             ...formData,
+            customTaskContent: normalizedCustomTaskContent,
+            ...(normalizedAdditionalTasks !== undefined
+              ? { additionalTasks: normalizedAdditionalTasks }
+              : {}),
+            itemizedFees: cleanedSubmitItemizedFees,
             status: normalizeTaskStatus(formData.status, "consultation"),
             checklistProgress: updatedChecklistProgress,
             linkedDocuments: Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
@@ -4098,8 +4219,18 @@ export default function TaskList({
           formData.type || "출입국(VISA)",
         );
 
+        const cleanedNewItemizedFees = (formData.itemizedFees || []).map((item: any) => {
+          const { _isNewExpense, ...rest } = item;
+          return rest;
+        });
+
         const finalFormData = {
           ...formData,
+          customTaskContent: normalizedCustomTaskContent,
+          ...(normalizedAdditionalTasks !== undefined
+            ? { additionalTasks: normalizedAdditionalTasks }
+            : {}),
+          itemizedFees: cleanedNewItemizedFees,
           status: normalizeTaskStatus(formData.status, "consultation"),
           serialNumber: actualSerialNumber,
           driveFolderId: null,
@@ -4130,7 +4261,7 @@ export default function TaskList({
               customerId: formData.customerId || "",
               taskId,
               serialNumber: actualSerialNumber,
-              taskContent: formData.taskContent || "",
+              taskContent: nextDriveTaskContent,
               customerName: formData.customerName || "",
             });
             taskDriveFolderId = taskFolderRes.driveFolderId;
@@ -4914,14 +5045,19 @@ export default function TaskList({
   };
 
   const addExpenseFee = () => {
-    const newItem = {
+    const newItem: any = {
       id: crypto.randomUUID(),
       label: "지출/정산",
       amount: 0,
       isPaid: false,
       date: "",
       feeType: "EXPENSE" as const,
+      bankAccount: "",
+      expensePayerType: "",
+      expensePayerId: "",
+      expensePayerName: "",
       memo: "",
+      _isNewExpense: true,
     };
     const currentItemized = [...(formData.itemizedFees || []), newItem];
     setFormData({
@@ -4979,7 +5115,21 @@ export default function TaskList({
     });
   };
 
-  const updateItemizedFeeItem = (id: string, updates: Partial<{ label: string; amount: number; isPaid: boolean; date: string; feeType?: string; memo?: string }>) => {
+  const updateItemizedFeeItem = (
+    id: string,
+    updates: Partial<{
+      label: string;
+      amount: number;
+      isPaid: boolean;
+      date: string;
+      feeType?: string;
+      bankAccount?: string;
+      expensePayerType?: 'COMPANY' | 'EMPLOYEE' | 'EXCLUDED' | '';
+      expensePayerId?: string;
+      expensePayerName?: string;
+      memo?: string;
+    }>
+  ) => {
     let sanitizedUpdates = { ...updates };
     if (updates.amount !== undefined) {
       const targetItem = (formData.itemizedFees || []).find(item => item.id === id);
@@ -5014,13 +5164,28 @@ export default function TaskList({
 
   const handleSaveFee = async () => {
     if (!selectedTask) return;
+    const missingExpensePayer = (formData.itemizedFees || []).find(
+      (item: any) =>
+        item.feeType === "EXPENSE" &&
+        item._isNewExpense &&
+        (!item.expensePayerType || (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId))
+    );
+    if (missingExpensePayer) {
+      setToast({ message: "신규 지출/정산 항목의 비용 부담자를 선택해주세요.", type: "error" });
+      return;
+    }
+
     try {
+      const cleanedItemizedFees = (formData.itemizedFees || []).map((item: any) => {
+        const { _isNewExpense, ...rest } = item;
+        return rest;
+      });
       const feeUpdates: any = {
         totalFee: formData.totalFee || 0,
         downPayment: formData.downPayment || 0,
         downPaymentDate: formData.downPaymentDate || "",
         isDownPaymentPaid: !!formData.downPaymentDate,
-        itemizedFees: formData.itemizedFees || [],
+        itemizedFees: cleanedItemizedFees,
         balance: formData.balance || 0,
         balanceDate: formData.balanceDate || "",
         isBalancePaid: !!formData.balanceDate,
@@ -5131,13 +5296,13 @@ export default function TaskList({
       "고객 성별": task.customerGender === "male" ? "남성" : "여성",
       "고객 유형": task.customerType === "domestic" ? "내국인" : "외국인",
       "업무 유형": task.type,
-      "업무 내용": task.taskContent || "",
+      "업무 내용": getTaskContentLabel(task.taskContent, task.customTaskContent),
       "목표 체류자격": task.targetVisaType || "",
       계약일: task.contractDate,
       수임액: task.totalFee ? formatWithCommas(task.totalFee) : "",
       상태: STATUS_LABELS[normalizeTaskStatus(task.status)],
       담당자: task.assignedStaffName,
-      비고: task.taskContent || "",
+      비고: getTaskContentLabel(task.taskContent, task.customTaskContent),
     }));
 
     const ws = XLSX.utils.json_to_sheet(dataToExport);
@@ -5159,16 +5324,27 @@ export default function TaskList({
     }
 
     const customerDisplayName = getTaskCustomerDisplayName(t, customers);
+    const searchLower = searchTerm.toLowerCase();
     const matchesSearch =
-      t.customerName.toLowerCase().includes(searchTerm.toLowerCase()) ||
+      t.customerName.toLowerCase().includes(searchLower) ||
       (t.customerNameKor &&
-        t.customerNameKor.toLowerCase().includes(searchTerm.toLowerCase())) ||
-      customerDisplayName.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      t.type.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        t.customerNameKor.toLowerCase().includes(searchLower)) ||
+      customerDisplayName.toLowerCase().includes(searchLower) ||
+      t.type.toLowerCase().includes(searchLower) ||
       (t.serialNumber &&
-        t.serialNumber.toLowerCase().includes(searchTerm.toLowerCase())) ||
+        t.serialNumber.toLowerCase().includes(searchLower)) ||
       (t.taskContent &&
-        t.taskContent.toLowerCase().includes(searchTerm.toLowerCase()));
+        t.taskContent.toLowerCase().includes(searchLower)) ||
+      (t.customTaskContent &&
+        t.customTaskContent.toLowerCase().includes(searchLower)) ||
+      (t.additionalTasks &&
+        t.additionalTasks.some(
+          (st) =>
+            (st.taskContent &&
+              st.taskContent.toLowerCase().includes(searchLower)) ||
+            (st.customTaskContent &&
+              st.customTaskContent.toLowerCase().includes(searchLower)),
+        ));
     const normalizedTaskStatus = normalizeTaskStatus(t.status);
     const matchesStatus = filterStatus === "all" || normalizedTaskStatus === filterStatus;
     const matchesType = filterType === "all" || t.type === filterType;
@@ -6905,7 +7081,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   {task.type}
                   {task.taskContent && (
                     <span className="text-sm font-normal text-neutral-500 dark:text-neutral-400 ml-2">
-                      | {task.taskContent}
+                      | {getTaskContentLabel(task.taskContent, task.customTaskContent)}
                     </span>
                   )}
                 </h3>
@@ -8809,7 +8985,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       <h4 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
                         <Briefcase size={18} />{" "}
                         {formData.type && formData.taskContent
-                          ? `[${formData.type}] ${formData.taskContent}`
+                          ? `[${formData.type}] ${getTaskContentLabel(formData.taskContent, formData.customTaskContent)}`
                           : "본 업무"}
                       </h4>
                       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -8839,10 +9015,15 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   typeChar +
                                   newSerial.substring(7);
                               }
+                              setOtherTaskContentErrors((prev) => ({
+                                ...prev,
+                                main: false,
+                              }));
                               setFormData({
                                 ...formData,
                                 type: newType,
                                 taskContent: "",
+                                customTaskContent: "",
                                 serialNumber: newSerial,
                               });
                             }}
@@ -8876,6 +9057,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             <SearchableSelect
                               options={allTaskContents
                                 .filter((content) => {
+                                  if (isOtherTaskContent(content)) return true;
                                   if (
                                     content?.includes("체류자격 부여") ||
                                     content?.includes("체류자격 변경") ||
@@ -8898,6 +9080,28 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               value={formData.taskContent || ""}
                               onChange={(val) => {
                                 const content = val;
+                                setOtherTaskContentErrors((prev) => ({
+                                  ...prev,
+                                  main: false,
+                                }));
+
+                                if (isOtherTaskContent(content)) {
+                                  setFormData({
+                                    ...formData,
+                                    taskContent: OTHER_TASK_CONTENT,
+                                    customTaskContent: isOtherTaskContent(formData.taskContent)
+                                      ? formData.customTaskContent || ""
+                                      : "",
+                                    requirements: [],
+                                    requiredDocuments: [],
+                                    checklistProgress: {
+                                      requirements: [],
+                                      requiredDocuments: [],
+                                    },
+                                  });
+                                  return;
+                                }
+
                                 // 체류자격 부여/변경/외활동인 경우, 선택된 비자 코드와 일치하는 체크리스트를 찾음
                                 const visaCode =
                                   content?.includes("체류자격 부여") ||
@@ -8927,6 +9131,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 setFormData({
                                   ...formData,
                                   taskContent: content,
+                                  customTaskContent: "",
                                   requirements: checklist
                                     ? normalizeChecklistItems(
                                         checklist.requirements,
@@ -8947,6 +9152,50 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               disabled={formData.isDeleted || isReadOnly}
                               placeholder="업무 내용 검색 또는 선택"
                             />
+                            {isOtherTaskContent(formData.taskContent) && (
+                              <div className="pt-2 space-y-1">
+                                <div className="flex items-center justify-between">
+                                  <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                    업무 내용 직접 입력{" "}
+                                    <span className="text-red-500">*</span>
+                                  </label>
+                                  <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                                    {(formData.customTaskContent || "").length}/100
+                                  </span>
+                                </div>
+                                <input
+                                  type="text"
+                                  maxLength={100}
+                                  disabled={formData.isDeleted || isReadOnly}
+                                  value={formData.customTaskContent || ""}
+                                  onChange={(e) => {
+                                    const nextVal = e.target.value;
+                                    setFormData({
+                                      ...formData,
+                                      customTaskContent: nextVal,
+                                    });
+                                    if (nextVal.trim() && otherTaskContentErrors.main) {
+                                      setOtherTaskContentErrors((prev) => ({
+                                        ...prev,
+                                        main: false,
+                                      }));
+                                    }
+                                  }}
+                                  placeholder="예: 출입국 사실증명 발급 대행"
+                                  className={cn(
+                                    "w-full p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl focus:ring-2 outline-none dark:text-white disabled:opacity-70 text-sm",
+                                    otherTaskContentErrors.main
+                                      ? "border border-red-400 dark:border-red-500 focus:ring-red-500"
+                                      : "border border-transparent focus:ring-indigo-500",
+                                  )}
+                                />
+                                {otherTaskContentErrors.main && (
+                                  <p className="text-xs font-medium text-red-500 dark:text-red-400">
+                                    기타 업무 내용을 입력해 주세요
+                                  </p>
+                                )}
+                              </div>
+                            )}
                           </div>
 
                           {(formData.taskContent?.includes("체류자격 부여") ||
@@ -9069,6 +9318,35 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             })()}
 
                           {(() => {
+                            if (isOtherTaskContent(formData.taskContent)) {
+                              return (
+                                <>
+                                  <div className="md:col-span-2 px-3 py-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 text-xs text-neutral-600 dark:text-neutral-300 flex items-center gap-2">
+                                    <Info size={14} className="shrink-0 text-neutral-400 dark:text-neutral-500" />
+                                    <span>기타 업무는 요건·제출서류가 자동으로 나오지 않습니다</span>
+                                  </div>
+                                  {renderExtendedChecklist(
+                                    formData.requirements,
+                                    formData.requiredDocuments,
+                                    formData.checklistProgress,
+                                    (updatedProgress) => {
+                                      setFormData({
+                                        ...formData,
+                                        checklistProgress: updatedProgress,
+                                      });
+                                      if (isReadOnly && selectedTask) {
+                                        updateDoc(doc(db, "tasks", selectedTask.id), {
+                                          checklistProgress: updatedProgress,
+                                        });
+                                      }
+                                    },
+                                    formData.isDeleted || false,
+                                    null,
+                                  )}
+                                </>
+                              );
+                            }
+
                             const mainEffectiveVisa = resolveChecklistVisaCode(
                               formData.taskContent,
                               formData.visaType,
@@ -9180,7 +9458,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               <h4 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2 pr-8">
                                 <Briefcase size={18} />{" "}
                                 {subTask.type && subTask.taskContent
-                                  ? `[${subTask.type}] ${subTask.taskContent}`
+                                  ? `[${subTask.type}] ${getTaskContentLabel(subTask.taskContent, subTask.customTaskContent)}`
                                   : "추가 업무"}
                               </h4>
                               <div className="absolute top-4 right-4">
@@ -9192,6 +9470,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         formData.additionalTasks!.filter(
                                           (_, i) => i !== idx,
                                         );
+                                      setOtherTaskContentErrors((prev) => ({
+                                        ...prev,
+                                        subIndices: {},
+                                      }));
 
                                       const feeUpdate = calculateFeeUpdate(
                                         formData.taskContent,
@@ -9237,7 +9519,15 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         ...newAdd[idx],
                                         type: e.target.value,
                                         taskContent: "",
+                                        customTaskContent: "",
                                       };
+                                      setOtherTaskContentErrors((prev) => ({
+                                        ...prev,
+                                        subIndices: {
+                                          ...(prev.subIndices || {}),
+                                          [idx]: false,
+                                        },
+                                      }));
                                       setFormData({
                                         ...formData,
                                         additionalTasks: newAdd,
@@ -9259,6 +9549,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     disabled={formData.isDeleted || isReadOnly}
                                     options={allTaskContents
                                       .filter((content) => {
+                                        if (isOtherTaskContent(content)) return true;
                                         if (subTask.type === "출입국(VISA)") {
                                           if (
                                             content?.includes(
@@ -9291,6 +9582,38 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     value={subTask.taskContent || ""}
                                     onChange={(val) => {
                                       const content = val;
+                                      setOtherTaskContentErrors((prev) => ({
+                                        ...prev,
+                                        subIndices: {
+                                          ...(prev.subIndices || {}),
+                                          [idx]: false,
+                                        },
+                                      }));
+
+                                      if (isOtherTaskContent(content)) {
+                                        const newAdd = [
+                                          ...formData.additionalTasks!,
+                                        ];
+                                        newAdd[idx] = {
+                                          ...newAdd[idx],
+                                          taskContent: OTHER_TASK_CONTENT,
+                                          customTaskContent: isOtherTaskContent(newAdd[idx].taskContent)
+                                            ? newAdd[idx].customTaskContent || ""
+                                            : "",
+                                          requirements: [],
+                                          requiredDocuments: [],
+                                          checklistProgress: {
+                                            requirements: [],
+                                            requiredDocuments: [],
+                                          },
+                                        };
+                                        setFormData({
+                                          ...formData,
+                                          additionalTasks: newAdd,
+                                        });
+                                        return;
+                                      }
+
                                       const visaCodeForChecklist =
                                         content?.includes("체류자격 부여") ||
                                         content?.includes("체류자격 변경") ||
@@ -9309,6 +9632,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       newAdd[idx] = {
                                         ...newAdd[idx],
                                         taskContent: content || "",
+                                        customTaskContent: "",
                                         requirements: checklist
                                           ? normalizeChecklistItems(
                                               checklist.requirements,
@@ -9347,6 +9671,63 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     placeholder="업무 내용 검색 또는 선택"
                                   />
                                 </div>
+                                {isOtherTaskContent(subTask.taskContent) && (
+                                  <div className="space-y-1 md:col-span-2">
+                                    <div className="flex items-center justify-between">
+                                      <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                        업무 내용 직접 입력{" "}
+                                        <span className="text-red-500">*</span>
+                                      </label>
+                                      <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                                        {(subTask.customTaskContent || "").length}/100
+                                      </span>
+                                    </div>
+                                    <input
+                                      type="text"
+                                      maxLength={100}
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      value={subTask.customTaskContent || ""}
+                                      onChange={(e) => {
+                                        const nextVal = e.target.value;
+                                        const newAdd = [
+                                          ...formData.additionalTasks!,
+                                        ];
+                                        newAdd[idx] = {
+                                          ...newAdd[idx],
+                                          customTaskContent: nextVal,
+                                        };
+                                        setFormData({
+                                          ...formData,
+                                          additionalTasks: newAdd,
+                                        });
+                                        if (
+                                          nextVal.trim() &&
+                                          otherTaskContentErrors.subIndices?.[idx]
+                                        ) {
+                                          setOtherTaskContentErrors((prev) => ({
+                                            ...prev,
+                                            subIndices: {
+                                              ...(prev.subIndices || {}),
+                                              [idx]: false,
+                                            },
+                                          }));
+                                        }
+                                      }}
+                                      placeholder="예: 출입국 사실증명 발급 대행"
+                                      className={cn(
+                                        "w-full p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl focus:ring-2 outline-none dark:text-white disabled:opacity-70 text-sm",
+                                        otherTaskContentErrors.subIndices?.[idx]
+                                          ? "border border-red-400 dark:border-red-500 focus:ring-red-500"
+                                          : "border border-transparent focus:ring-indigo-500",
+                                      )}
+                                    />
+                                    {otherTaskContentErrors.subIndices?.[idx] && (
+                                      <p className="text-xs font-medium text-red-500 dark:text-red-400">
+                                        기타 업무 내용을 입력해 주세요
+                                      </p>
+                                    )}
+                                  </div>
+                                )}
                                 {(subTask.taskContent?.includes(
                                   "체류자격 부여",
                                 ) ||
@@ -9481,6 +9862,38 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                               {/* Simplified Checklist for Subtask */}
                               {(() => {
+                                if (isOtherTaskContent(subTask.taskContent)) {
+                                  return (
+                                    <>
+                                      <div className="px-3 py-2.5 rounded-xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700 text-xs text-neutral-600 dark:text-neutral-300 flex items-center gap-2">
+                                        <Info size={14} className="shrink-0 text-neutral-400 dark:text-neutral-500" />
+                                        <span>기타 업무는 요건·제출서류가 자동으로 나오지 않습니다</span>
+                                      </div>
+                                      {renderExtendedChecklist(
+                                        subTask.requirements,
+                                        subTask.requiredDocuments,
+                                        subTask.checklistProgress,
+                                        (newProgress) => {
+                                          const newAdd = [...formData.additionalTasks!];
+                                          newAdd[idx].checklistProgress = newProgress;
+                                          setFormData({
+                                            ...formData,
+                                            additionalTasks: newAdd,
+                                          });
+                                          if (isReadOnly && selectedTask) {
+                                            updateDoc(
+                                              doc(db, "tasks", selectedTask.id),
+                                              { additionalTasks: newAdd },
+                                            );
+                                          }
+                                        },
+                                        formData.isDeleted || false,
+                                        null,
+                                      )}
+                                    </>
+                                  );
+                                }
+
                                 const subEffectiveVisa = resolveChecklistVisaCode(
                                   subTask.taskContent,
                                   formData.visaType,
@@ -9592,6 +10005,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             id: "add_" + Date.now(),
                             type: "출입국(VISA)",
                             taskContent: "",
+                            customTaskContent: "",
                             targetVisaType: "",
                             requirements: [],
                             requiredDocuments: [],
@@ -10371,21 +10785,60 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         />
                                       )}
                                     </div>
-                                    {canEditFee && (
-                                      <button
-                                        type="button"
-                                        onClick={() => removeItemizedFee(item.id)}
-                                        className="text-neutral-400 hover:text-red-500 p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all shrink-0"
-                                        title="항목 삭제"
-                                      >
-                                        <Trash2 size={16} />
-                                      </button>
-                                    )}
+                                      {canEditFee && (
+                                        <button
+                                          type="button"
+                                          onClick={() => removeItemizedFee(item.id)}
+                                          className="text-neutral-400 hover:text-red-500 p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all shrink-0"
+                                          title="항목 삭제"
+                                        >
+                                          <Trash2 size={16} />
+                                        </button>
+                                      )}
+                                    </div>
                                   </div>
+                                  {isExpense && (
+                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-2 pl-0 sm:pl-4">
+                                      <div>
+                                        <label className="block text-[11px] font-bold text-rose-600 dark:text-rose-400 mb-1">
+                                          비용 부담자 <span className="text-rose-500">*</span>
+                                        </label>
+                                        <ExpensePayerSelect
+                                          users={staff}
+                                          compact
+                                          disabled={!canEditFee}
+                                          expensePayerType={item.expensePayerType}
+                                          expensePayerId={item.expensePayerId}
+                                          expensePayerName={item.expensePayerName}
+                                          onChange={(next) =>
+                                            updateItemizedFeeItem(item.id, {
+                                              expensePayerType: next.expensePayerType,
+                                              expensePayerId: next.expensePayerId,
+                                              expensePayerName: next.expensePayerName,
+                                            })
+                                          }
+                                        />
+                                      </div>
+                                      <div>
+                                        <label className="block text-[11px] font-bold text-neutral-500 dark:text-neutral-400 mb-1">
+                                          계좌 / 카드정보 <span className="font-normal">(선택)</span>
+                                        </label>
+                                        <input
+                                          type="text"
+                                          disabled={!canEditFee}
+                                          value={item.bankAccount || ""}
+                                          onChange={(e) =>
+                                            updateItemizedFeeItem(item.id, { bankAccount: e.target.value })
+                                          }
+                                          placeholder="예: 신한은행, 법인카드"
+                                          className="w-full text-xs px-2.5 py-2 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none focus:ring-2 focus:ring-rose-500 dark:text-white disabled:opacity-70"
+                                        />
+                                      </div>
+                                    </div>
+                                  )}
                                 </div>
-                              </div>
-                            );
-                          })}
+                              );
+                            })}
 
                           <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
 

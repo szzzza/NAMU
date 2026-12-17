@@ -2,6 +2,17 @@ import { PDFDocument, PDFFont, rgb } from 'pdf-lib';
 import * as XLSX from 'xlsx';
 import { embedKoreanFont } from '../utils/pdfFontLoader';
 import { formatCurrency } from '../lib/utils';
+import {
+  ExpensePayerTransactionLike,
+  ExpensePayerUser,
+  ExpenseSettlementMode,
+  calculateEmployeeSettlementAmounts,
+  getUserDisplayName,
+  isExpenseAttributedToEmployee,
+  isUserDisabled,
+  resolveExpensePayerAttribution,
+  summarizeUnidentifiedExpenses,
+} from './expensePayerService';
 
 export interface UnifiedFinanceExportItem {
   id: string;
@@ -56,72 +67,81 @@ export interface EmployeeSettlementSummary {
   totalPersonalExpense: number;
   totalFinalSettlement: number;
   netProfitUsed: number;
+  unidentifiedExpenseCount: number;
+  unidentifiedExpenseAmount: number;
 }
 
 /**
- * Match an expense transaction to an employee strictly by payment card / bank account info (bankAccount)
- * containing the employee's name or account number.
- * Note: createdById / createdByName represents the data entrant and is excluded from reimbursement matching.
+ * Unified expense-to-employee matcher shared across Dashboard, FinanceManagement, PDF & Excel.
+ * - New transactions with expensePayerType strictly obey UID / COMPANY / EXCLUDED rules.
+ * - Excludes pending/cancelled/deleted/inactive transactions and non-business expenses (refunds, internal transfers, payouts).
+ * - Prevents multi-employee double reimbursement even for legacy bankAccount records.
  */
 export function isExpenseMatchedToUser(
-  tx: { createdById?: string; createdByName?: string; bankAccount?: string; memo?: string; employeeId?: string },
-  user: { uid: string; displayName?: string; name?: string; accountNumber?: string }
+  tx: ExpensePayerTransactionLike,
+  user: ExpensePayerUser,
+  allUsers?: ExpensePayerUser[],
+  mode: ExpenseSettlementMode = 'TRANSITION_COMPAT'
 ): boolean {
-  const bankAcc = (tx.bankAccount || '').trim();
-  if (!bankAcc) return false;
-
-  const normalizedBank = bankAcc.replace(/\s+/g, '').toLowerCase();
-
-  // 1. Check user name in payment bankAccount / card info
-  const userName = (user.displayName || user.name || '').trim();
-  const normalizedUser = userName.replace(/\s+/g, '').toLowerCase();
-  if (normalizedUser && normalizedUser.length >= 2) {
-    if (normalizedBank.includes(normalizedUser) || normalizedUser.includes(normalizedBank)) {
-      return true;
-    }
-  }
-
-  // 2. Check user's registered account number in bankAccount if present
-  const cleanAcc = (user.accountNumber || '').replace(/[^0-9]/g, '');
-  const cleanBankAcc = bankAcc.replace(/[^0-9]/g, '');
-  if (cleanAcc && cleanAcc.length >= 6 && cleanBankAcc && cleanBankAcc.includes(cleanAcc)) {
-    return true;
-  }
-
-  return false;
+  const pool = allUsers && allUsers.length > 0 ? allUsers : [user];
+  return isExpenseAttributedToEmployee(tx, user.uid, pool, mode);
 }
 
 /**
  * Common summary function for employee settlement calculation.
- * Reused by UI, PDF, and Excel export.
+ * Reused by Dashboard, FinanceManagement UI, PDF, and Excel export.
  */
 export function buildEmployeeSettlementSummary({
   users,
   netProfit,
   expenseTransactions,
+  mode = 'TRANSITION_COMPAT',
 }: {
-  users: Array<{
-    uid: string;
-    displayName?: string;
-    name?: string;
-    distributionRate?: number;
-    bankName?: string;
-    accountNumber?: string;
-    status?: string;
-    approved?: boolean;
-  }>;
+  users: ExpensePayerUser[];
   netProfit: number;
-  expenseTransactions: Array<{
-    amount: number;
-    createdById?: string;
-    createdByName?: string;
-    bankAccount?: string;
-    memo?: string;
-    type?: string;
-    employeeId?: string;
-  }>;
+  expenseTransactions: ExpensePayerTransactionLike[];
+  mode?: ExpenseSettlementMode;
 }): EmployeeSettlementSummary {
-  const activeUsers = (users || []).filter((u) => u.status !== 'disabled');
+  const allUsers = users || [];
+  const activeUsers = allUsers.filter((u) => !isUserDisabled(u));
+  const userByUid = new Map<string, ExpensePayerUser>();
+  allUsers.forEach((u) => {
+    if (u.uid) userByUid.set(u.uid, u);
+  });
+
+  // Resolve each expense transaction ONCE -> guarantees zero multi-employee double reimbursement
+  const expensesByUid = new Map<string, { amount: number; count: number; fallbackName?: string }>();
+  for (const tx of expenseTransactions || []) {
+    const attr = resolveExpensePayerAttribution(tx, allUsers, mode);
+    if (attr.reimbursable && attr.employeeUid) {
+      const prev = expensesByUid.get(attr.employeeUid) || { amount: 0, count: 0 };
+      expensesByUid.set(attr.employeeUid, {
+        amount: prev.amount + Math.abs(Number(tx.amount) || 0),
+        count: prev.count + 1,
+        fallbackName: prev.fallbackName || attr.employeeName || undefined,
+      });
+    }
+  }
+
+  // Include active users PLUS any retired/disabled/deleted employee who has attributed expenses in this period
+  const targetUserMap = new Map<string, ExpensePayerUser>();
+  activeUsers.forEach((u) => {
+    if (u.uid) targetUserMap.set(u.uid, u);
+  });
+  expensesByUid.forEach((entry, uid) => {
+    if (!targetUserMap.has(uid)) {
+      const historical = userByUid.get(uid);
+      targetUserMap.set(
+        uid,
+        historical || {
+          uid,
+          displayName: entry.fallbackName || '이전 사원',
+          disabled: true,
+          distributionRate: 0,
+        }
+      );
+    }
+  });
 
   const employees: EmployeeSettlementItem[] = [];
   let totalDistributionRate = 0;
@@ -129,41 +149,32 @@ export function buildEmployeeSettlementSummary({
   let totalPersonalExpense = 0;
   let totalFinalSettlement = 0;
 
-  activeUsers.forEach((user) => {
-    const rate = typeof user.distributionRate === 'number' && !isNaN(user.distributionRate) ? user.distributionRate : 0;
+  targetUserMap.forEach((user) => {
+    const disabled = isUserDisabled(user);
+    const rate =
+      !disabled && typeof user.distributionRate === 'number' && Number.isFinite(user.distributionRate)
+        ? user.distributionRate
+        : 0;
 
-    // Match in-range expenses for this specific user
-    const userExpenses = (expenseTransactions || []).filter(
-      (tx) =>
-        (!tx.type || tx.type === 'expense') &&
-        !(tx as any).isDeleted &&
-        (tx as any).status !== 'CANCELLED' &&
-        (tx as any).status !== 'cancelled' &&
-        (tx as any).status !== '취소' &&
-        (tx as any).status !== 'CANCEL' &&
-        (tx as any).isActive !== false &&
-        isExpenseMatchedToUser(tx, user)
-    );
-
-    const personalExpenseAmount = userExpenses.reduce((sum, tx) => sum + (Number(tx.amount) || 0), 0);
-    const baseSettlementAmount = Math.floor(netProfit * (rate / 100));
-    const finalSettlementAmount = baseSettlementAmount + personalExpenseAmount;
+    const expEntry = expensesByUid.get(user.uid) || { amount: 0, count: 0 };
+    const calc = calculateEmployeeSettlementAmounts(netProfit, rate, expEntry.amount);
 
     totalDistributionRate += rate;
-    totalBaseSettlement += baseSettlementAmount;
-    totalPersonalExpense += personalExpenseAmount;
-    totalFinalSettlement += finalSettlementAmount;
+    totalBaseSettlement += calc.baseSettlementAmount;
+    totalPersonalExpense += calc.personalExpenseAmount;
+    totalFinalSettlement += calc.finalSettlementAmount;
 
+    const baseName = getUserDisplayName(user) || expEntry.fallbackName || '미등록';
     employees.push({
       uid: user.uid,
-      name: user.displayName || user.name || '미등록',
+      name: disabled ? `${baseName} (퇴사/비활성)` : baseName,
       distributionRate: rate,
-      baseSettlementAmount,
-      personalExpenseAmount,
-      finalSettlementAmount,
+      baseSettlementAmount: calc.baseSettlementAmount,
+      personalExpenseAmount: calc.personalExpenseAmount,
+      finalSettlementAmount: calc.finalSettlementAmount,
       bankName: user.bankName || '-',
       accountNumber: user.accountNumber || '-',
-      expenseCount: userExpenses.length,
+      expenseCount: expEntry.count,
     });
   });
 
@@ -177,6 +188,7 @@ export function buildEmployeeSettlementSummary({
 
   const roundedRate = Math.round(totalDistributionRate * 100) / 100;
   const isRateValid = Math.abs(roundedRate - 100) < 0.01;
+  const unidentified = summarizeUnidentifiedExpenses(expenseTransactions || [], allUsers);
 
   return {
     employees,
@@ -186,6 +198,8 @@ export function buildEmployeeSettlementSummary({
     totalPersonalExpense,
     totalFinalSettlement,
     netProfitUsed: netProfit,
+    unidentifiedExpenseCount: unidentified.count,
+    unidentifiedExpenseAmount: unidentified.totalAmount,
   };
 }
 

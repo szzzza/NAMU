@@ -8,7 +8,9 @@ import {
   updateDoc
 } from 'firebase/firestore';
 import { db } from '../firebase';
-import { FinancialTransaction, FinancialReceivable } from '../types/finance';
+import { FinancialTransaction, FinancialReceivable, ExpensePayerType } from '../types/finance';
+import { mergeExpensePayerForSync } from './expensePayerService';
+import { getTaskContentLabel } from '../utils/taskContentUtils';
 
 export type IncomeSourceType = 'TASK' | 'JOB_SEEKER';
 
@@ -20,6 +22,10 @@ export interface FeeItemPayload {
   depositDate?: string; // YYYY-MM-DD (입금일자)
   dueDate?: string; // YYYY-MM-DD (미수금 납부예정일)
   paymentMethod?: 'bank_transfer' | 'cash' | 'card' | 'other' | string;
+  bankAccount?: string; // 계좌 / 카드정보
+  expensePayerType?: ExpensePayerType | '';
+  expensePayerId?: string;
+  expensePayerName?: string;
   memo?: string;
   isReceivable?: boolean;
 }
@@ -439,6 +445,7 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
           date: normDate,
           depositDate: normDate,
           paymentMethod: normalizePaymentMethod(fee.paymentMethod),
+          bankAccount: (fee.bankAccount && fee.bankAccount.trim()) ? fee.bankAccount.trim() : (matchingTx?.data.bankAccount || ''),
           memo: fee.memo || (isExpense ? `[정산 지출] ${defaultCategory}` : isRefund ? `[환불] ${defaultCategory}` : ''),
           customerId: context.customerId || matchingTx?.data.customerId || '',
           customerName: context.customerName || matchingTx?.data.customerName || '',
@@ -459,6 +466,23 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
         if (isExpense) {
           payload.expenseType = '정산비용';
           delete (payload as any).incomeType;
+
+          // Preserve confirmed expense payer info & bankAccount on re-sync; never overwrite with blank
+          const mergedPayer = mergeExpensePayerForSync(
+            {
+              bankAccount: fee.bankAccount,
+              expensePayerType: fee.expensePayerType,
+              expensePayerId: fee.expensePayerId,
+              expensePayerName: fee.expensePayerName,
+            },
+            matchingTx?.data
+          );
+          payload.bankAccount = mergedPayer.bankAccount;
+          if (mergedPayer.expensePayerType) {
+            payload.expensePayerType = mergedPayer.expensePayerType;
+            payload.expensePayerId = mergedPayer.expensePayerId ?? null;
+            payload.expensePayerName = mergedPayer.expensePayerName ?? null;
+          }
         } else if (isRefund) {
           payload.expenseType = '환불/매출조정';
           delete (payload as any).incomeType;
@@ -538,6 +562,7 @@ export async function syncTaskFeesToIncome(
     };
   }
 
+  const taskContentLabel = getTaskContentLabel(task.taskContent, task.customTaskContent);
   const fees: FeeItemPayload[] = [];
 
   // 1. 계약금 (Down Payment)
@@ -549,7 +574,7 @@ export async function syncTaskFeesToIncome(
     amount: downPaymentAmount,
     depositDate: task.downPaymentDate || '',
     paymentMethod: task.paymentMethod || 'bank_transfer',
-    memo: task.taskContent ? `[계약금] ${task.taskContent}` : '계약금'
+    memo: taskContentLabel ? `[계약금] ${taskContentLabel}` : '계약금'
   });
 
   // 2. 분할 입금 / 미수금 / 항목별 수임료 (itemizedFees)
@@ -600,6 +625,10 @@ export async function syncTaskFeesToIncome(
         depositDate: item.date || '',
         dueDate: item.dueDate || '',
         paymentMethod: item.paymentMethod || task.paymentMethod || 'bank_transfer',
+        bankAccount: item.bankAccount || '',
+        expensePayerType: item.expensePayerType || '',
+        expensePayerId: item.expensePayerId || '',
+        expensePayerName: item.expensePayerName || '',
         memo: item.memo || item.label || '',
         isReceivable: isReceivable,
       });
@@ -615,7 +644,7 @@ export async function syncTaskFeesToIncome(
     amount: balanceAmount,
     depositDate: task.balanceDate || '',
     paymentMethod: task.paymentMethod || 'bank_transfer',
-    memo: task.taskContent ? `[잔금] ${task.taskContent}` : '잔금'
+    memo: taskContentLabel ? `[잔금] ${taskContentLabel}` : '잔금'
   });
 
   const context: FeeSyncContext = {
@@ -627,7 +656,7 @@ export async function syncTaskFeesToIncome(
     taskId: task.id,
     jobSeekerId: task.jobSeekerId || task.foreignJobSeekerId || '',
     taskSerialNumber: task.serialNumber || '',
-    taskContent: task.taskContent || '',
+    taskContent: taskContentLabel,
     fees,
     userProfile
   };
@@ -718,6 +747,10 @@ export async function syncJobSeekerFeesToIncome(
         depositDate: item.date || '',
         dueDate: item.dueDate || '',
         paymentMethod: item.paymentMethod || seeker.paymentMethod || 'bank_transfer',
+        bankAccount: item.bankAccount || '',
+        expensePayerType: item.expensePayerType || '',
+        expensePayerId: item.expensePayerId || '',
+        expensePayerName: item.expensePayerName || '',
         memo: item.memo || item.label || '',
         isReceivable: isReceivable,
       });

@@ -9,11 +9,8 @@ import { Readable } from "stream";
 import axios from "axios";
 import fs from "fs";
 import * as cheerio from "cheerio";
-import cron from 'node-cron';
 import { getAdminDb, getAdminAuth, getAdminStorage } from "./server/firebaseAdmin.ts";
 import { buildCustomerFolderName, buildJobSeekerFolderName } from "./server/driveFolderNameUtils.ts";
-import { getWork24TestJobs } from "./server/services/work24Recruitment.ts";
-import { getOrSyncWork24Jobs, runWork24ScheduledSync } from "./server/services/work24SyncService.ts";
 import {
   executeGoogleDriveOcr,
   validateFileFormatAndSize,
@@ -1926,8 +1923,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       // 3. Ensure Task Folder: "{serialNumber}_{taskContent}" or just "{serialNumber}"
       const rawFolderName = taskContent ? `${serialNumber}_${taskContent}` : serialNumber;
       
-      // Sanitize folder name by replacing / \ ? * : < > | with _ and trimming
+      // Sanitize folder name by stripping " and replacing / \ ? * : < > | with _ and trimming
       const cleanFolderName = rawFolderName
+        .replace(/"/g, "")
         .replace(/[\/\\?*:<>|]/g, "_")
         .replace(/\s+/g, " ")
         .trim();
@@ -3664,56 +3662,6 @@ app.get("/api/job-contact", async (req, res) => {
 
     const result: any = { contact: contact || '상세 링크 참조', address: address || '상세 링크 참조' };
 
-    if (url.includes('work24.go.kr')) {
-      const extractThTd = (thText: string) => {
-         let res = "";
-         $('th').each((i, el) => {
-           if ($(el).text().replace(/\s+/g, '').includes(thText.replace(/\s+/g, ''))) {
-              res = $(el).next('td').text().replace(/\s+/g, ' ').trim();
-           }
-         });
-         return res;
-      };
-      
-      const jobDesc = $("strong:contains('직무내용')").closest('div').text().replace(/직무내용/, '').replace(/\s+/g, ' ').trim();
-      const hw = extractThTd("학력");
-      const kw = extractThTd("경력");
-      const wage = extractThTd("임금 조건") || extractThTd("임금조건");
-      const empType = extractThTd("고용 형태") || extractThTd("고용형태");
-      const welfare = extractThTd("기타 복리후생") || $("h4:contains('복리후생')").parent().text().replace(/\s+/g, ' ').trim();
-      const workType = extractThTd("근무 형태") || extractThTd("근무형태");
-      const workTime = extractThTd("상세 근무시간") || extractThTd("상세근무시간") || extractThTd("근무시간");
-      const prefs = extractThTd("우대조건");
-      const otherPrefs = extractThTd("기타 우대사항");
-      
-      let applyMethod = "";
-      $("strong:contains('접수 방법')").each((i, el) => {
-         applyMethod = $(el).parent().next().text().replace(/\s+/g, ' ').trim();
-      });
-      if (!applyMethod) applyMethod = extractThTd("접수방법");
-      
-      let docs = "";
-      $("strong:contains('제출 서류')").each((i, el) => {
-         docs = $(el).parent().next().text().replace(/\s+/g, ' ').trim();
-      });
-      if (!docs) docs = extractThTd("제출서류");
-
-      result.details = {
-        jobDesc,
-        education: hw,
-        experience: kw,
-        wage,
-        empType,
-        welfare,
-        workType,
-        workTime,
-        preferences: prefs,
-        otherPreferences: otherPrefs,
-        applyMethod,
-        documents: docs
-      };
-    }
-
     jobContactCache.set(url, { data: result, timestamp: Date.now() });
     
     return res.json(result);
@@ -3759,153 +3707,6 @@ app.get("/api/jobs", async (req, res) => {
   } catch (error) {
     console.error("Failed to fetch jobs:", error);
     res.status(500).json({ error: "Failed to fetch jobs" });
-  }
-});
-
-// 고용24 실시간/캐시 채용정보 조회 API (Firestore 연동, 30분 캐시, 동시성 락, 중복 제거, 관리자 강제 수집 권한 검사)
-app.get("/api/recruitment/work24", async (req, res) => {
-  try {
-    const forceRequested = req.query.force === "true";
-    const limit = req.query.limit ? Math.min(Number(req.query.limit) || 50, 100) : 50;
-
-    let allowForce = false;
-
-    // 강제 수집 요청 시 관리자 권한 검사
-    if (forceRequested) {
-      const authHeader = req.headers.authorization;
-      const idToken = authHeader?.startsWith("Bearer ") ? authHeader.split("Bearer ")[1]?.trim() : null;
-
-      if (!idToken) {
-        return res.status(403).json({
-          success: false,
-          error: "관리자 권한 필요",
-          message: "고용24 강제 수집은 관리자만 실행할 수 있습니다. 일반 사용자는 캐시 조회만 가능합니다.",
-          jobs: []
-        });
-      }
-
-      try {
-        const authAdmin = getAdminAuth();
-        const decoded = await authAdmin.verifyIdToken(idToken);
-        const db = getAdminDb();
-
-        if (db && decoded?.uid) {
-          const userDoc = await db.collection("users").doc(decoded.uid).get();
-          const userData = userDoc.data();
-          if (userData?.role === "admin") {
-            allowForce = true;
-          }
-        }
-      } catch (authErr: any) {
-        console.warn("[Work24 API] Admin token verification failed:", authErr?.message);
-        return res.status(403).json({
-          success: false,
-          error: "인증 실패",
-          message: "관리자 인증 정보가 유효하지 않습니다. 다시 로그인해 주세요.",
-          jobs: []
-        });
-      }
-
-      if (!allowForce) {
-        return res.status(403).json({
-          success: false,
-          error: "권한 없음",
-          message: "관리자 권한이 있는 사용자만 강제 수집을 실행할 수 있습니다.",
-          jobs: []
-        });
-      }
-    }
-
-    const result = await getOrSyncWork24Jobs({ force: allowForce, limit });
-    res.json(result);
-  } catch (error: any) {
-    console.error("[API] /api/recruitment/work24 error:", error);
-
-    // HTML 서버 에러 응답 노출 방지 및 사용자 친화적 메시지 정제
-    let sanitizedMessage = "고용24 채용정보를 불러오는 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.";
-    if (error?.message && !error.message.includes("<") && !error.message.includes("html") && !error.message.includes("<!DOCTYPE")) {
-      sanitizedMessage = error.message;
-    }
-
-    res.status(500).json({
-      success: false,
-      error: "고용24 조회 실패",
-      message: sanitizedMessage,
-      jobs: []
-    });
-  }
-});
-
-/**
- * 무인 24시간 자동 크롤링 전용 엔드포인트
- * 
- * 조건 및 특징:
- * 1. 외부 스케줄러(30분 주기 cron 등)에서 POST 호출
- * 2. 24시간 언제든, 주말/공휴일 제한 없이 상시 실행
- * 3. WORK24_CRON_SECRET 환경변수로 엔드포인트 보호
- * 4. Firestore lock(work24_sync_meta/status)을 확인하여 중복 실행 방지 (이미 실행 중이면 status: 'skipped')
- * 5. 기존 Firestore 구조, 검색조건, 마감공고 안전삭제 로직 100% 재사용
- */
-app.post("/api/recruitment/work24/scheduled-sync", async (req, res) => {
-  try {
-    // 1. WORK24_CRON_SECRET 보안 검증
-    const configuredSecret = process.env.WORK24_CRON_SECRET?.trim();
-    if (configuredSecret) {
-      const authHeader = req.headers.authorization;
-      const bearerToken = authHeader?.startsWith("Bearer ") ? authHeader.substring(7).trim() : null;
-      const headerSecret = (req.headers["x-cron-secret"] as string)?.trim();
-      const querySecret = (req.query.secret as string)?.trim();
-      const bodySecret = (req.body?.secret as string)?.trim();
-
-      const providedSecret = bearerToken || headerSecret || querySecret || bodySecret;
-
-      if (!providedSecret || providedSecret !== configuredSecret) {
-        return res.status(401).json({
-          success: false,
-          status: "unauthorized",
-          error: "인증 실패",
-          message: "유효하지 않거나 누락된 WORK24_CRON_SECRET 입니다."
-        });
-      }
-    }
-
-    const limit = req.body?.limit || req.query.limit ? Math.min(Number(req.body?.limit || req.query.limit) || 100, 200) : 100;
-
-    // 2. 24시간 무인 동기화 실행
-    const result = await runWork24ScheduledSync({ limit });
-
-    if (result.status === "failed") {
-      return res.status(500).json(result);
-    }
-
-    res.json(result);
-  } catch (error: any) {
-    console.error("[API] /api/recruitment/work24/scheduled-sync error:", error);
-    res.status(500).json({
-      success: false,
-      status: "failed",
-      error: "스케줄 동기화 실패",
-      message: error?.message || "스케줄 동기화 실행 중 서버 오류가 발생했습니다."
-    });
-  }
-});
-
-// 고용24 상용직 4대 직종 채용정보 테스트 API (첫 페이지 10건)
-app.get("/api/recruitment/work24/test", async (req, res) => {
-  try {
-    const jobs = await getWork24TestJobs(10);
-    res.json({
-      success: true,
-      count: jobs.length,
-      jobs: jobs
-    });
-  } catch (error: any) {
-    console.error("Work24 test API error:", error);
-    res.status(500).json({
-      success: false,
-      error: "Failed to fetch Work24 test recruitment data",
-      message: error?.message || "Unknown error"
-    });
   }
 });
 

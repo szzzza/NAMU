@@ -73,7 +73,6 @@ import {
   SNSChannel, 
   SNSPostStatus,
   Notification,
-  Message,
   ImmigrationTaskDraft
 } from './types';
 
@@ -82,8 +81,7 @@ import Dashboard from './components/Dashboard';
 import type { FinanceTab } from './types/finance';
 import Toast from './components/Toast';
 import ImmigrationFloatingSubmenu from './components/ImmigrationFloatingSubmenu';
-import { FirestoreReadDiagnosticsBadge } from './components/FirestoreReadDiagnosticsBadge';
-import { playNamuNotificationSound, playNamuMessageSound } from './utils/sound';
+import { playNamuNotificationSound } from './utils/sound';
 import {
   RolePermissionsMap,
   canAccessMenu,
@@ -138,7 +136,6 @@ const AdminSettings = lazyWithRetry(() => import('./components/AdminSettings'));
 const ProfileSettings = lazyWithRetry(() => import('./components/ProfileSettings'));
 const ConsultationLogList = lazyWithRetry(() => import('./components/ConsultationLogList'));
 const TaskProcessingLogList = lazyWithRetry(() => import('./components/TaskProcessingLogList'));
-const Messenger = lazyWithRetry(() => import('./components/Messenger'));
 const TaskGuide = lazyWithRetry(() => import('./components/TaskGuide'));
 const ImmigrationTaskGuide = lazyWithRetry(() => import('./components/ImmigrationTaskGuide'));
 const PointsCalculator = lazyWithRetry(() => import('./components/PointsCalculator'));
@@ -149,7 +146,7 @@ const ConfirmModal = lazyWithRetry(() => import('./components/ConfirmModal'));
 const NotificationSettings = lazyWithRetry(() => import('./components/NotificationSettings'));
 const FinanceManagement = lazyWithRetry(() => import('./components/FinanceManagement'));
 
-type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'messenger' | 'settings' | 'admin-settings' | 'admin-settings-ocr' | 'notification-settings';
+type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'settings' | 'admin-settings' | 'admin-settings-ocr' | 'notification-settings';
 
 const isItemActive = (item: any, currentNav: string): boolean => {
   if (item.id === currentNav) return true;
@@ -580,12 +577,6 @@ export default function App() {
     playNamuNotificationSound(vol);
   };
 
-  const playMessengerSound = () => {
-    if (profile?.messageNotificationSound === false) return;
-    const vol = profile?.messageNotificationVolume !== undefined ? profile.messageNotificationVolume : 80;
-    playNamuMessageSound(vol);
-  };
-
   const prevNotificationsRef = useRef<Notification[]>([]);
 
   useEffect(() => {
@@ -609,33 +600,6 @@ export default function App() {
         setNotifications(newNotifications);
       }, (error) => {
         handleFirestoreError(error, OperationType.LIST, 'notifications');
-      });
-      return () => unsubscribe();
-    }
-  }, [user]);
-
-  // Messenger sound listener
-  useEffect(() => {
-    if (user) {
-      const q = query(
-        collection(db, 'messages'),
-        orderBy('createdAt', 'desc'),
-        limit(1)
-      );
-      const unsubscribe = onSnapshot(q, (snap) => {
-        if (!snap.empty) {
-          const msg = snap.docs[0].data() as Message;
-          if (msg.senderId !== user.uid && (msg.recipientId === 'all' || msg.recipientId === user.uid)) {
-            // Only play if it's a new message (within last 5 seconds to avoid playing on initial load)
-            const msgTime = new Date(msg.createdAt).getTime();
-            const now = new Date().getTime();
-            if (now - msgTime < 5000) {
-              playMessengerSound();
-            }
-          }
-        }
-      }, (error) => {
-        handleFirestoreError(error, OperationType.LIST, 'messages');
       });
       return () => unsubscribe();
     }
@@ -1569,10 +1533,6 @@ export default function App() {
         </div>
       </main>
 
-      <Suspense fallback={null}>
-        <Messenger profile={profile!} />
-      </Suspense>
-
       <AnimatePresence>
         {isProfileSettingsOpen && (
           <Suspense fallback={null}>
@@ -1606,9 +1566,6 @@ export default function App() {
           setIsImmigrationTasksOpen(false);
         }}
       />
-
-      {/* Dev Firestore Read Diagnostics Tracker */}
-      <FirestoreReadDiagnosticsBadge userEmail={user?.email || profile?.email} />
     </div>
   );
 }

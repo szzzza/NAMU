@@ -1,356 +1,902 @@
-import React, { useState, useMemo } from 'react';
-import { 
-  Calculator, 
-  Award, 
-  CheckCircle2, 
-  XCircle, 
-  Info, 
-  RotateCcw, 
-  Printer, 
-  Sparkles, 
-  TrendingUp, 
-  Coins, 
-  BookOpen, 
-  User, 
-  GraduationCap, 
-  Building2, 
-  ShieldAlert, 
-  FileText,
-  ChevronRight
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AlertTriangle,
+  Award,
+  BookOpen,
+  Calculator,
+  Calendar,
+  Check,
+  CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardCheck,
+  Info,
+  Loader2,
+  Minus,
+  Plus,
+  Printer,
+  RotateCcw,
+  Search,
+  SlidersHorizontal,
+  Sparkles,
+  X,
+  XCircle,
 } from 'lucide-react';
-import { UserProfile } from '../types';
-
-export interface PointsCalculatorItem {
-  id: string;
-  visaCode: string;
-  title: string;
-  description: string;
-  passThreshold: number;
-  maxScore: number;
-  bonusLimit: number;
-  notice: string;
-  updatedAt: string;
-}
-
-const DEFAULT_CALCULATORS: PointsCalculatorItem[] = [
-  {
-    id: "e74",
-    visaCode: "E-7-4",
-    title: "E-7-4 숙련기능인력 점수제",
-    description: "숙련기능인력 점수제 전환 신청 자격 평가",
-    passThreshold: 200,
-    maxScore: 300,
-    bonusLimit: 70,
-    notice: "E-7-4 점수제는 분기별 모집 인원에 따른 고득점자순 선발 특성이 있습니다. 최소 200점 이상이어야 접수 가능하며, 가점 항목(추천서/인구감소지역) 확보 시 합격률이 급격히 올라갑니다.",
-    updatedAt: "2026-08-07T08:00:00.000Z"
-  },
-  {
-    id: "f27",
-    visaCode: "F-2-7",
-    title: "F-2-7 점수제 우수인재",
-    description: "점수제 우수인재 거주 비자 자격 평가",
-    passThreshold: 80,
-    maxScore: 170,
-    bonusLimit: 40,
-    notice: "F-2-7 점수제는 최소 80점 이상 충족 시 거주 비자 신청 자격이 부여됩니다. 한국어능력(KIIP 5단계)과 연간 소득 증빙이 핵심 요소입니다.",
-    updatedAt: "2026-08-07T08:00:00.000Z"
-  }
-];
+import {
+  PointsCalculatorV2,
+  PointsItemV2,
+  PointsPrereqV2,
+  PointsSectionKind,
+  PointsSectionV2,
+  UserProfile,
+} from '../types';
+import { fetchPointsCalculators } from '../services/pointsCalculatorService';
+import {
+  PointsRuleEvaluation,
+  calculatePoints,
+} from '../utils/pointsEngine';
+import { useAutoHideScrollbar } from '../hooks/useAutoHideScrollbar';
 
 interface Props {
   profile?: UserProfile;
+  embedded?: boolean;
 }
 
-type VisaType = 'E-7-4' | 'F-2-7';
+const KIND_BADGE_STYLE: Record<PointsSectionKind, string> = {
+  기본: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300',
+  필수: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-900/40 dark:text-indigo-300',
+  선택: 'bg-sky-100 text-sky-700 dark:bg-sky-900/40 dark:text-sky-300',
+  가점: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
+  감점: 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300',
+};
 
-export default function PointsCalculator({ profile }: Props) {
-  const [selectedVisa, setSelectedVisa] = useState<VisaType>('E-7-4');
+const PREREQ_KIND_STYLE: Record<
+  PointsPrereqV2['kind'],
+  { label: string; badge: string; border: string }
+> = {
+  기본요건: {
+    label: '기본요건',
+    badge: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300',
+    border: 'border-blue-200/70 dark:border-blue-900/40',
+  },
+  제외대상: {
+    label: '제외대상',
+    badge: 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300',
+    border: 'border-rose-200/70 dark:border-rose-900/40',
+  },
+  점수제면제: {
+    label: '점수제면제',
+    badge: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300',
+    border: 'border-emerald-200/70 dark:border-emerald-900/40',
+  },
+};
 
-  // E-7-4 States
-  const [e74Age, setE74Age] = useState<number>(30); // 만 나이
-  const [e74Income, setE74Income] = useState<number>(3500); // 만원 단위 (최근 2년 평균)
-  const [e74Korean, setE74Korean] = useState<number>(4); // KIIP/TOPIK 급수 (1~5)
-  const [e74WorkYears, setE74WorkYears] = useState<number>(3); // 현재 사업장 근속연수
-  const [e74Education, setE74Education] = useState<string>('associate_kr'); // 학력
-  const [e74Recommendation, setE74Recommendation] = useState<boolean>(false); // 중앙부처/지자체 추천
-  const [e74DepopulatedArea, setE74DepopulatedArea] = useState<boolean>(false); // 인구감소지역 근무
-  const [e74License, setE74License] = useState<boolean>(false); // 국내 자격증/면허
-  const [e74Asset, setE74Asset] = useState<number>(0); // 적금/자산 형성
-  const [e74Penalty, setE74Penalty] = useState<number>(0); // 감점
+function formatRuleTitle(ev: PointsRuleEvaluation): string {
+  if (ev.rule.description && ev.rule.description.trim()) {
+    return ev.rule.description.trim();
+  }
+  if (ev.rule.kind === '총점이상') {
+    return `총점 ${ev.targetValue}점 이상`;
+  }
+  if (ev.rule.kind === '묶음이상') {
+    return `${ev.targetSectionName} ${ev.targetValue}점 이상`;
+  }
+  return `${ev.targetSectionName} ${ev.targetValue}개 이상 선택`;
+}
 
-  // F-2-7 States
-  const [f27Age, setF27Age] = useState<number>(28);
-  const [f27Education, setF27Education] = useState<string>('master_stem');
-  const [f27Korean, setF27Korean] = useState<number>(5);
-  const [f27Income, setF27Income] = useState<number>(4500); // 만원 단위
-  const [f27DomesticStudy, setF27DomesticStudy] = useState<string>('master'); // 국내 유학 경력
-  const [f27KiipCompleted, setF27KiipCompleted] = useState<boolean>(true); // 사회통합프로그램 5단계 이수
-  const [f27Recommendation, setF27Recommendation] = useState<boolean>(false); // 추천서
-  const [f27Volunteer, setF27Volunteer] = useState<boolean>(false); // 봉사활동
-  const [f27Penalty, setF27Penalty] = useState<number>(0); // 감점
+function formatRuleUnit(kind: PointsRuleEvaluation['rule']['kind']): string {
+  return kind === '필수개수' ? '개' : '점';
+}
 
-  // Dynamic Calculators from localStorage
-  const calculators = useMemo<PointsCalculatorItem[]>(() => {
-    try {
-      const saved = localStorage.getItem("points_calculators");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) return parsed;
-      }
-      const legacySaved = localStorage.getItem("points_calculator_settings");
-      if (legacySaved) {
-        const parsed = JSON.parse(legacySaved);
-        if (parsed.e74PassThreshold || parsed.f27PassThreshold) {
-          return [
-            {
-              id: "e74",
-              visaCode: "E-7-4",
-              title: "E-7-4 숙련기능인력 점수제",
-              description: "숙련기능인력 점수제 전환 자격 평가",
-              passThreshold: parsed.e74PassThreshold || 200,
-              maxScore: 300,
-              bonusLimit: parsed.e74BonusLimit || 70,
-              notice: parsed.pointsNotice || DEFAULT_CALCULATORS[0].notice,
-              updatedAt: new Date().toISOString()
-            },
-            {
-              id: "f27",
-              visaCode: "F-2-7",
-              title: "F-2-7 점수제 우수인재",
-              description: "점수제 우수인재 거주 비자 자격 평가",
-              passThreshold: parsed.f27PassThreshold || 80,
-              maxScore: 170,
-              bonusLimit: parsed.f27BonusLimit || 40,
-              notice: parsed.pointsNotice || DEFAULT_CALCULATORS[1].notice,
-              updatedAt: new Date().toISOString()
-            }
-          ];
-        }
-      }
-    } catch (e) {
-      console.error(e);
+function formatItemPoints(points: number | null, isCountMode: boolean): string {
+  if (points === null || points === undefined) return '미확인';
+  const sign = points > 0 ? '+' : '';
+  return isCountMode ? `${sign}${points}점/건` : `${sign}${points}점`;
+}
+
+function formatSectionScoreLabel(
+  score: number,
+  cap: number | null,
+  kind: PointsSectionKind
+): string {
+  const scoreStr = score > 0 && kind === '가점' ? `+${score}` : `${score}`;
+  if (cap !== null && cap !== undefined) {
+    const absCap = Math.abs(cap);
+    if (kind === '감점') {
+      return `${score}점 / 상한 -${absCap}점`;
     }
-    return DEFAULT_CALCULATORS;
+    return `${scoreStr} / ${absCap}점`;
+  }
+  return `${scoreStr}점`;
+}
+
+export default function PointsCalculator({ profile: _profile, embedded = false }: Props) {
+  const [calculators, setCalculators] = useState<PointsCalculatorV2[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [selectedCalcId, setSelectedCalcId] = useState<string>('');
+  const [selections, setSelections] = useState<Record<string, number>>({});
+  const [activeSwitches, setActiveSwitches] = useState<Record<string, boolean>>({});
+  const [checkedPrereqs, setCheckedPrereqs] = useState<Record<string, boolean>>({});
+  const [isInfoModalOpen, setIsInfoModalOpen] = useState(false);
+
+  const [isDropdownOpen, setIsDropdownOpen] = useState(false);
+  const [calcSearch, setCalcSearch] = useState('');
+  const [isPrereqsOpen, setIsPrereqsOpen] = useState(true);
+  const dropdownRef = useRef<HTMLDivElement | null>(null);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const resultPanelRef = useRef<HTMLElement | null>(null);
+
+  const resultScrollRef = useAutoHideScrollbar<HTMLDivElement>();
+  const modalBodyScrollRef = useAutoHideScrollbar<HTMLDivElement>();
+  const prereqsScrollRef = useAutoHideScrollbar<HTMLDivElement>();
+  const dropdownListScrollRef = useAutoHideScrollbar<HTMLDivElement>();
+
+  const handleScrollToResult = () => {
+    resultPanelRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  };
+
+  useEffect(() => {
+    if (!isInfoModalOpen) return;
+    const handleEsc = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsInfoModalOpen(false);
+      }
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => {
+      document.removeEventListener('keydown', handleEsc);
+    };
+  }, [isInfoModalOpen]);
+
+  useEffect(() => {
+    if (!isDropdownOpen) return;
+    const handleClickOutside = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setIsDropdownOpen(false);
+        setCalcSearch('');
+      }
+    };
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setIsDropdownOpen(false);
+        setCalcSearch('');
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    if (calculators.length >= 8) {
+      requestAnimationFrame(() => searchInputRef.current?.focus());
+    }
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isDropdownOpen, calculators.length]);
+
+  useEffect(() => {
+    let mounted = true;
+    const load = async () => {
+      setLoading(true);
+      setLoadError(null);
+      try {
+        const all = await fetchPointsCalculators();
+        const enabledList = all.filter((c) => c.enabled);
+        if (!mounted) return;
+        setCalculators(enabledList);
+        setSelectedCalcId((prev) => {
+          if (prev && enabledList.some((c) => c.id === prev)) return prev;
+          return enabledList[0]?.id || '';
+        });
+      } catch (err: any) {
+        if (!mounted) return;
+        setLoadError(err?.message || '점수제 계산기 데이터를 불러오지 못했습니다.');
+      } finally {
+        if (mounted) setLoading(false);
+      }
+    };
+    load();
+    return () => {
+      mounted = false;
+    };
   }, []);
 
-  const [selectedCalcId, setSelectedCalcId] = useState<string>(calculators[0]?.id || "e74");
+  const currentCalc = useMemo(
+    () => calculators.find((c) => c.id === selectedCalcId) || calculators[0] || null,
+    [calculators, selectedCalcId]
+  );
 
-  const currentCalc = useMemo(() => {
-    return calculators.find(c => c.id === selectedCalcId) || calculators[0] || DEFAULT_CALCULATORS[0];
-  }, [calculators, selectedCalcId]);
-
-  const e74Threshold = calculators.find(c => c.visaCode === "E-7-4")?.passThreshold || 200;
-  const f27Threshold = calculators.find(c => c.visaCode === "F-2-7")?.passThreshold || 80;
-  const customNotice = currentCalc.notice;
-
-  // Calculate E-7-4 Score
-  const e74Score = useMemo(() => {
-    let ageScore = 10;
-    if (e74Age >= 18 && e74Age <= 24) ageScore = 20;
-    else if (e74Age >= 25 && e74Age <= 29) ageScore = 30;
-    else if (e74Age >= 30 && e74Age <= 34) ageScore = 25;
-    else if (e74Age >= 35 && e74Age <= 39) ageScore = 15;
-    else ageScore = 10;
-
-    let incomeScore = 0;
-    if (e74Income >= 5000) incomeScore = 60;
-    else if (e74Income >= 4500) incomeScore = 50;
-    else if (e74Income >= 4000) incomeScore = 40;
-    else if (e74Income >= 3500) incomeScore = 30;
-    else if (e74Income >= 3000) incomeScore = 20;
-    else if (e74Income >= 2600) incomeScore = 10;
-
-    let koreanScore = 0;
-    if (e74Korean >= 5) koreanScore = 25;
-    else if (e74Korean === 4) koreanScore = 20;
-    else if (e74Korean === 3) koreanScore = 15;
-    else if (e74Korean === 2) koreanScore = 10;
-    else if (e74Korean === 1) koreanScore = 5;
-
-    let workScore = 0;
-    if (e74WorkYears >= 3) workScore = 30;
-    else if (e74WorkYears >= 2) workScore = 20;
-    else if (e74WorkYears >= 1) workScore = 10;
-
-    let eduScore = 0;
-    if (e74Education === 'bachelor_kr' || e74Education === 'master_kr') eduScore = 20;
-    else if (e74Education === 'associate_kr') eduScore = 15;
-    else if (e74Education === 'bachelor_overseas') eduScore = 10;
-
-    let bonusScore = 0;
-    if (e74Recommendation) bonusScore += 30;
-    if (e74DepopulatedArea) bonusScore += 20;
-    if (e74License) bonusScore += 10;
-    if (e74Asset >= 3000) bonusScore += 10;
-    else if (e74Asset >= 1000) bonusScore += 5;
-
-    const basicTotal = ageScore + incomeScore + koreanScore + workScore + eduScore;
-    const grandTotal = Math.max(0, basicTotal + bonusScore - e74Penalty);
-
-    return {
-      ageScore,
-      incomeScore,
-      koreanScore,
-      workScore,
-      eduScore,
-      basicTotal,
-      bonusScore,
-      penalty: e74Penalty,
-      grandTotal,
-      isPass: grandTotal >= e74Threshold,
-      passThreshold: e74Threshold
-    };
-  }, [e74Age, e74Income, e74Korean, e74WorkYears, e74Education, e74Recommendation, e74DepopulatedArea, e74License, e74Asset, e74Penalty, e74Threshold]);
-
-  // Calculate F-2-7 Score
-  const f27Score = useMemo(() => {
-    let ageScore = 3;
-    if (f27Age >= 25 && f27Age <= 29) ageScore = 25;
-    else if ((f27Age >= 18 && f27Age <= 24) || (f27Age >= 30 && f27Age <= 34)) ageScore = 23;
-    else if (f27Age >= 35 && f27Age <= 39) ageScore = 20;
-    else if (f27Age >= 40 && f27Age <= 44) ageScore = 12;
-    else if (f27Age >= 45 && f27Age <= 50) ageScore = 8;
-    else ageScore = 3;
-
-    let eduScore = 10;
-    if (f27Education === 'phd_stem') eduScore = 25;
-    else if (f27Education === 'phd_other') eduScore = 20;
-    else if (f27Education === 'master_stem') eduScore = 20;
-    else if (f27Education === 'master_other') eduScore = 17;
-    else if (f27Education === 'bachelor_stem') eduScore = 17;
-    else if (f27Education === 'bachelor_other') eduScore = 15;
-    else if (f27Education === 'associate') eduScore = 10;
-
-    let koreanScore = 0;
-    if (f27Korean >= 5) koreanScore = 20;
-    else if (f27Korean === 4) koreanScore = 15;
-    else if (f27Korean === 3) koreanScore = 10;
-    else if (f27Korean === 2) koreanScore = 5;
-    else if (f27Korean === 1) koreanScore = 3;
-
-    let incomeScore = 0;
-    if (f27Income >= 10000) incomeScore = 60;
-    else if (f27Income >= 8000) incomeScore = 55;
-    else if (f27Income >= 6000) incomeScore = 50;
-    else if (f27Income >= 5000) incomeScore = 45;
-    else if (f27Income >= 4000) incomeScore = 35;
-    else if (f27Income >= 3000) incomeScore = 20;
-    else if (f27Income >= 2000) incomeScore = 10;
-
-    let bonusScore = 0;
-    if (f27DomesticStudy === 'phd') bonusScore += 15;
-    else if (f27DomesticStudy === 'master') bonusScore += 10;
-    else if (f27DomesticStudy === 'bachelor') bonusScore += 7;
-    else if (f27DomesticStudy === 'associate') bonusScore += 5;
-
-    if (f27KiipCompleted) bonusScore += 10;
-    if (f27Recommendation) bonusScore += 10;
-    if (f27Volunteer) bonusScore += 5;
-
-    const basicTotal = ageScore + eduScore + koreanScore + incomeScore;
-    const grandTotal = Math.max(0, basicTotal + bonusScore - f27Penalty);
-
-    return {
-      ageScore,
-      eduScore,
-      koreanScore,
-      incomeScore,
-      basicTotal,
-      bonusScore,
-      penalty: f27Penalty,
-      grandTotal,
-      isPass: grandTotal >= f27Threshold,
-      passThreshold: f27Threshold
-    };
-  }, [f27Age, f27Education, f27Korean, f27Income, f27DomesticStudy, f27KiipCompleted, f27Recommendation, f27Volunteer, f27Penalty, f27Threshold]);
-
-  const currentScore = selectedVisa === 'E-7-4' ? e74Score : f27Score;
+  // Switch calculator -> reset interactive state
+  const handleSelectCalc = (calcId: string) => {
+    setIsDropdownOpen(false);
+    setCalcSearch('');
+    if (calcId === selectedCalcId) return;
+    setSelectedCalcId(calcId);
+    setSelections({});
+    setActiveSwitches({});
+    setCheckedPrereqs({});
+    setIsInfoModalOpen(false);
+    setIsPrereqsOpen(true);
+  };
 
   const handleReset = () => {
-    if (selectedVisa === 'E-7-4') {
-      setE74Age(30);
-      setE74Income(3500);
-      setE74Korean(4);
-      setE74WorkYears(3);
-      setE74Education('associate_kr');
-      setE74Recommendation(false);
-      setE74DepopulatedArea(false);
-      setE74License(false);
-      setE74Asset(0);
-      setE74Penalty(0);
-    } else {
-      setF27Age(28);
-      setF27Education('master_stem');
-      setF27Korean(5);
-      setF27Income(4500);
-      setF27DomesticStudy('master');
-      setF27KiipCompleted(true);
-      setF27Recommendation(false);
-      setF27Volunteer(false);
-      setF27Penalty(0);
-    }
+    setSelections({});
+    setActiveSwitches({});
+    setCheckedPrereqs({});
   };
 
   const handlePrint = () => {
     window.print();
   };
 
+  const activeSwitchIds = useMemo(
+    () => Object.entries(activeSwitches).filter(([, on]) => on).map(([id]) => id),
+    [activeSwitches]
+  );
+
+  const calcResult = useMemo(() => {
+    if (!currentCalc) return null;
+    return calculatePoints(currentCalc, selections, activeSwitchIds);
+  }, [currentCalc, selections, activeSwitchIds]);
+
+  const sectionTree = useMemo(() => {
+    if (!currentCalc) return { topLevel: [] as PointsSectionV2[], childrenMap: new Map<string, PointsSectionV2[]>() };
+    const sorted = [...(currentCalc.sections || [])].sort((a, b) => a.order - b.order);
+    const childrenMap = new Map<string, PointsSectionV2[]>();
+    for (const sec of sorted) {
+      const parentKey = (sec.parentId || '').trim();
+      const list = childrenMap.get(parentKey) || [];
+      list.push(sec);
+      childrenMap.set(parentKey, list);
+    }
+    return {
+      topLevel: childrenMap.get('') || [],
+      childrenMap,
+    };
+  }, [currentCalc]);
+
+  const groupedPrereqs = useMemo(() => {
+    if (!currentCalc) return [] as Array<{ kind: PointsPrereqV2['kind']; items: PointsPrereqV2[] }>;
+    const order: PointsPrereqV2['kind'][] = ['기본요건', '제외대상', '점수제면제'];
+    return order
+      .map((kind) => ({
+        kind,
+        items: (currentCalc.prereqs || []).filter((p) => p.kind === kind),
+      }))
+      .filter((g) => g.items.length > 0);
+  }, [currentCalc]);
+
+  const prereqCounts = useMemo(() => {
+    const all = groupedPrereqs.flatMap((g) => g.items);
+    const checked = all.filter((p) => checkedPrereqs[p.id]).length;
+    return { checked, total: all.length };
+  }, [groupedPrereqs, checkedPrereqs]);
+
+  const dropdownGroups = useMemo(() => {
+    const sorted = [...calculators].sort((a, b) => (a.order ?? 0) - (b.order ?? 0));
+    const q = calculators.length >= 8 ? calcSearch.trim().toLowerCase() : '';
+    const filtered = q
+      ? sorted.filter(
+          (c) =>
+            (c.visaCode || '').toLowerCase().includes(q) ||
+            (c.title || '').toLowerCase().includes(q)
+        )
+      : sorted;
+
+    const groups: Array<{ visaCode: string; items: PointsCalculatorV2[] }> = [];
+    const groupByCode = new Map<string, { visaCode: string; items: PointsCalculatorV2[] }>();
+    for (const calc of filtered) {
+      const code = (calc.visaCode || '').trim();
+      let group = groupByCode.get(code);
+      if (!group) {
+        group = { visaCode: code, items: [] };
+        groupByCode.set(code, group);
+        groups.push(group);
+      }
+      group.items.push(calc);
+    }
+    return groups;
+  }, [calculators, calcSearch]);
+
+  const ruleSourceRows = useMemo(() => {
+    if (!currentCalc) return [] as Array<{ id: string; title: string; source: string }>;
+    const sectionNameById = new Map<string, string>();
+    for (const sec of currentCalc.sections || []) {
+      sectionNameById.set(sec.id, sec.name);
+    }
+    return (currentCalc.rules || []).map((r) => {
+      const targetName = r.targetSectionId
+        ? sectionNameById.get(r.targetSectionId) || r.targetSectionId
+        : '총점';
+      const fallbackTitle =
+        r.kind === '총점이상'
+          ? `총점 ${r.value}점 이상`
+          : r.kind === '묶음이상'
+          ? `${targetName} ${r.value}점 이상`
+          : `${targetName} ${r.value}개 이상 선택`;
+      return {
+        id: r.id,
+        title: (r.description || '').trim() || fallbackTitle,
+        source: (r.source || '').trim(),
+      };
+    });
+  }, [currentCalc]);
+
+  // Selection handlers
+  const handleToggleSingle = (section: PointsSectionV2, item: PointsItemV2) => {
+    if (item.status === '미확인' || item.points === null) return;
+    setSelections((prev) => {
+      const next = { ...prev };
+      const wasSelected = (prev[item.id] || 0) > 0;
+      for (const sibling of section.items) {
+        delete next[sibling.id];
+      }
+      if (!wasSelected) {
+        next[item.id] = 1;
+      }
+      return next;
+    });
+  };
+
+  const handleToggleMultiple = (item: PointsItemV2) => {
+    if (item.status === '미확인' || item.points === null) return;
+    setSelections((prev) => {
+      const next = { ...prev };
+      if ((prev[item.id] || 0) > 0) {
+        delete next[item.id];
+      } else {
+        next[item.id] = 1;
+      }
+      return next;
+    });
+  };
+
+  const handleChangeCount = (item: PointsItemV2, rawVal: number) => {
+    if (item.status === '미확인' || item.points === null) return;
+    let nextVal = Number.isFinite(rawVal) ? Math.floor(rawVal) : 0;
+    if (nextVal < 0) nextVal = 0;
+    if (item.maxCount !== null && item.maxCount !== undefined && Number.isFinite(item.maxCount)) {
+      nextVal = Math.min(nextVal, Math.max(0, Math.floor(item.maxCount)));
+    }
+    setSelections((prev) => {
+      const next = { ...prev };
+      if (nextVal <= 0) {
+        delete next[item.id];
+      } else {
+        next[item.id] = nextVal;
+      }
+      return next;
+    });
+  };
+
+  const renderSection = (section: PointsSectionV2, depth = 0): React.ReactNode => {
+    if (!calcResult) return null;
+    const score = calcResult.sectionScores[section.id] ?? 0;
+    const rawScore = calcResult.sectionRawScores[section.id] ?? 0;
+    const isCapped = section.cap !== null && section.cap !== undefined && rawScore !== score;
+    const sortedItems = [...(section.items || [])].sort((a, b) => a.order - b.order);
+    const childSections = sectionTree.childrenMap.get(section.id) || [];
+    const isDeduction = section.kind === '감점';
+
+    return (
+      <div
+        key={section.id}
+        className={
+          depth === 0
+            ? 'bg-white dark:bg-neutral-900 rounded-2xl p-5 sm:p-6 border border-neutral-200/80 dark:border-neutral-800 shadow-sm space-y-4'
+            : 'bg-neutral-50/70 dark:bg-neutral-800/40 rounded-xl p-4 border border-neutral-200/70 dark:border-neutral-700/70 space-y-3'
+        }
+      >
+        {/* Section Header */}
+        <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-neutral-100 dark:border-neutral-800">
+          <div className="space-y-1 min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`px-2 py-0.5 rounded-md text-[11px] font-bold ${KIND_BADGE_STYLE[section.kind]}`}
+              >
+                {section.kind}
+              </span>
+              <h3
+                className={
+                  depth === 0
+                    ? 'text-base font-extrabold text-neutral-900 dark:text-white'
+                    : 'text-sm font-bold text-neutral-800 dark:text-neutral-100'
+                }
+              >
+                {section.name}
+              </h3>
+              {sortedItems.length > 0 && (
+                <span className="text-[11px] font-medium text-neutral-400">
+                  {section.selectMode === '하나만'
+                    ? '단일 선택 (재클릭 해제)'
+                    : section.selectMode === '여러개'
+                    ? '다중 선택'
+                    : '건수 입력'}
+                </span>
+              )}
+            </div>
+            {section.description && (
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+                {section.description}
+              </p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <span
+              className={`text-sm font-extrabold font-mono px-2.5 py-1 rounded-lg ${
+                isDeduction
+                  ? score < 0
+                    ? 'bg-rose-50 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300'
+                    : 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300'
+                  : score > 0
+                  ? 'bg-blue-50 text-blue-700 dark:bg-blue-900/30 dark:text-blue-300'
+                  : 'bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-300'
+              }`}
+            >
+              {formatSectionScoreLabel(score, section.cap ?? null, section.kind)}
+            </span>
+            {isCapped && (
+              <span
+                className="text-[10px] font-bold px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300"
+                title={`상한 적용 전 합계: ${rawScore}점`}
+              >
+                상한 적용
+              </span>
+            )}
+          </div>
+        </div>
+
+        {/* Direct Items */}
+        {sortedItems.length > 0 && (
+          <div
+            className={
+              section.selectMode === '건수'
+                ? 'space-y-2'
+                : 'grid grid-cols-1 md:grid-cols-2 gap-2.5'
+            }
+          >
+            {sortedItems.map((item) => {
+              const isUnverified = item.status === '미확인' || item.points === null;
+              const isEstimated = item.status === '추정';
+              const currentCount = selections[item.id] || 0;
+              const isSelected = currentCount > 0;
+              const isNegative = (item.points ?? 0) < 0 || isDeduction;
+
+              if (section.selectMode === '건수') {
+                const subtotal =
+                  !isUnverified && item.points !== null ? item.points * currentCount : 0;
+                const maxLimit =
+                  item.maxCount !== null && item.maxCount !== undefined ? item.maxCount : undefined;
+
+                return (
+                  <div
+                    key={item.id}
+                    className={`flex flex-wrap items-center justify-between gap-3 p-3 rounded-xl border transition-colors ${
+                      isUnverified
+                        ? 'bg-neutral-100/70 dark:bg-neutral-800/30 border-neutral-200 dark:border-neutral-800 opacity-55 cursor-not-allowed'
+                        : isSelected
+                        ? isNegative
+                          ? 'bg-rose-50/70 dark:bg-rose-950/20 border-rose-300 dark:border-rose-800'
+                          : 'bg-blue-50/60 dark:bg-blue-950/25 border-blue-300 dark:border-blue-800'
+                        : 'bg-neutral-50/70 dark:bg-neutral-800/40 border-neutral-200/70 dark:border-neutral-700/70'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="text-xs sm:text-sm font-bold text-neutral-800 dark:text-neutral-100">
+                          {item.name}
+                        </span>
+                        {isEstimated && (
+                          <span
+                            title={item.statusReason || '매뉴얼 대조 확인 필요'}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 cursor-help"
+                          >
+                            <AlertTriangle size={10} />
+                            확인 필요
+                          </span>
+                        )}
+                        {isUnverified && (
+                          <span
+                            title={item.statusReason || '배점 미확인'}
+                            className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-neutral-200 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300 cursor-help"
+                          >
+                            미확인
+                          </span>
+                        )}
+                      </div>
+                      {(item.note || maxLimit !== undefined) && (
+                        <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                          {item.note}
+                          {item.note && maxLimit !== undefined ? ' · ' : ''}
+                          {maxLimit !== undefined ? `최대 ${maxLimit}건` : ''}
+                        </div>
+                      )}
+                    </div>
+
+                    <div className="flex items-center gap-3 shrink-0">
+                      <span
+                        className={`text-xs font-extrabold font-mono ${
+                          isUnverified
+                            ? 'text-neutral-400'
+                            : isNegative
+                            ? 'text-rose-600 dark:text-rose-400'
+                            : 'text-blue-600 dark:text-blue-400'
+                        }`}
+                      >
+                        {formatItemPoints(item.points, true)}
+                      </span>
+
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={isUnverified || currentCount <= 0}
+                          onClick={() => handleChangeCount(item, currentCount - 1)}
+                          aria-label={`${item.name} 건수 감소`}
+                          className="w-7 h-7 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 flex items-center justify-center text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <Minus size={13} />
+                        </button>
+                        <input
+                          type="number"
+                          min={0}
+                          max={maxLimit}
+                          disabled={isUnverified}
+                          value={currentCount}
+                          onChange={(e) =>
+                            handleChangeCount(item, parseInt(e.target.value || '0', 10))
+                          }
+                          aria-label={`${item.name} 건수`}
+                          className="w-12 text-center py-1 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-xs font-bold text-neutral-900 dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:opacity-50"
+                        />
+                        <button
+                          type="button"
+                          disabled={
+                            isUnverified ||
+                            (maxLimit !== undefined && currentCount >= maxLimit)
+                          }
+                          onClick={() => handleChangeCount(item, currentCount + 1)}
+                          aria-label={`${item.name} 건수 증가`}
+                          className="w-7 h-7 rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 flex items-center justify-center text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          <Plus size={13} />
+                        </button>
+                      </div>
+
+                      {currentCount > 0 && (
+                        <span
+                          className={`text-xs font-extrabold font-mono min-w-[46px] text-right ${
+                            isNegative
+                              ? 'text-rose-600 dark:text-rose-400'
+                              : 'text-emerald-600 dark:text-emerald-400'
+                          }`}
+                        >
+                          {subtotal > 0 ? `+${subtotal}` : subtotal}점
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                );
+              }
+
+              // '하나만' (radio toggleable) or '여러개' (checkbox)
+              const isRadio = section.selectMode === '하나만';
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  disabled={isUnverified}
+                  onClick={() =>
+                    isRadio
+                      ? handleToggleSingle(section, item)
+                      : handleToggleMultiple(item)
+                  }
+                  className={`flex items-start justify-between gap-2.5 p-3 rounded-xl border text-left transition-all ${
+                    isUnverified
+                      ? 'bg-neutral-100/70 dark:bg-neutral-800/30 border-neutral-200 dark:border-neutral-800 opacity-55 cursor-not-allowed'
+                      : isSelected
+                      ? isNegative
+                        ? 'bg-rose-50/80 dark:bg-rose-950/25 border-rose-400 dark:border-rose-700 ring-1 ring-rose-300/60 dark:ring-rose-800/60 cursor-pointer'
+                        : 'bg-blue-50/80 dark:bg-blue-950/30 border-blue-400 dark:border-blue-700 ring-1 ring-blue-300/60 dark:ring-blue-800/60 cursor-pointer'
+                      : 'bg-neutral-50/70 dark:bg-neutral-800/40 border-neutral-200/70 dark:border-neutral-700/70 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/80 cursor-pointer'
+                  }`}
+                >
+                  <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                    <span
+                      className={`mt-0.5 w-4 h-4 shrink-0 flex items-center justify-center border ${
+                        isRadio ? 'rounded-full' : 'rounded'
+                      } ${
+                        isSelected
+                          ? isNegative
+                            ? 'border-rose-600 bg-rose-600 text-white'
+                            : 'border-blue-600 bg-blue-600 text-white'
+                          : 'border-neutral-300 dark:border-neutral-600 bg-white dark:bg-neutral-900'
+                      }`}
+                    >
+                      {isSelected &&
+                        (isRadio ? (
+                          <span className="w-1.5 h-1.5 rounded-full bg-white" />
+                        ) : (
+                          <svg
+                            viewBox="0 0 12 12"
+                            className="w-2.5 h-2.5 stroke-current fill-none"
+                            strokeWidth="2.2"
+                          >
+                            <path d="M2 6.5L4.5 9L10 3" />
+                          </svg>
+                        ))}
+                    </span>
+
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`text-xs sm:text-sm font-semibold leading-snug ${
+                            isUnverified
+                              ? 'text-neutral-400 dark:text-neutral-500'
+                              : 'text-neutral-800 dark:text-neutral-100'
+                          }`}
+                        >
+                          {item.name}
+                        </span>
+                        {isEstimated && (
+                          <span
+                            title={item.statusReason || '매뉴얼 대조 확인 필요'}
+                            className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 cursor-help"
+                          >
+                            <AlertTriangle size={10} />
+                            확인 필요
+                          </span>
+                        )}
+                        {isUnverified && (
+                          <span
+                            title={item.statusReason || '배점 미확인'}
+                            className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-neutral-200 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300 cursor-help"
+                          >
+                            미확인
+                          </span>
+                        )}
+                      </div>
+                      {item.note && (
+                        <p className="text-[11px] text-neutral-500 dark:text-neutral-400 leading-snug">
+                          {item.note}
+                        </p>
+                      )}
+                    </div>
+                  </div>
+
+                  <span
+                    className={`shrink-0 text-xs font-extrabold font-mono px-2 py-0.5 rounded-md ${
+                      isUnverified
+                        ? 'bg-neutral-200/70 text-neutral-500 dark:bg-neutral-800 dark:text-neutral-500'
+                        : isNegative
+                        ? 'bg-rose-100/80 text-rose-700 dark:bg-rose-900/40 dark:text-rose-300'
+                        : section.kind === '가점'
+                        ? 'bg-emerald-100/80 text-emerald-700 dark:bg-emerald-900/40 dark:text-emerald-300'
+                        : 'bg-blue-100/80 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
+                    }`}
+                  >
+                    {formatItemPoints(item.points, false)}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Child Sections */}
+        {childSections.length > 0 && (
+          <div className="space-y-3 pt-1">
+            {childSections.map((child) => renderSection(child, depth + 1))}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  if (loading) {
+    return (
+      <div className="py-20 flex flex-col items-center justify-center gap-3 text-neutral-500 dark:text-neutral-400">
+        <Loader2 size={28} className="animate-spin text-blue-600" />
+        <p className="text-sm font-semibold">점수제 계산기를 불러오는 중입니다...</p>
+      </div>
+    );
+  }
+
+  if (loadError) {
+    return (
+      <div className="p-6 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-800 text-rose-700 dark:text-rose-300 text-sm font-medium flex items-center gap-2.5">
+        <XCircle size={18} />
+        <span>{loadError}</span>
+      </div>
+    );
+  }
+
+  if (calculators.length === 0 || !currentCalc || !calcResult) {
+    return (
+      <div className="bg-white dark:bg-neutral-900 rounded-2xl p-10 border border-neutral-200 dark:border-neutral-800 text-center space-y-3">
+        <Calculator size={40} className="mx-auto text-neutral-400" />
+        <h2 className="text-lg font-bold text-neutral-900 dark:text-white">
+          사용 가능한 점수제 계산기가 없습니다
+        </h2>
+        <p className="text-sm text-neutral-500 dark:text-neutral-400 max-w-md mx-auto">
+          관리자 설정 &gt; 점수제 계산기 설정에서 엑셀 파일로 계산기를 등록하거나 사용 여부를 켜주세요.
+        </p>
+      </div>
+    );
+  }
+
+  const progressPct =
+    currentCalc.maxScore && currentCalc.maxScore > 0
+      ? Math.max(0, Math.min(100, (calcResult.totalScore / currentCalc.maxScore) * 100))
+      : 0;
+
   return (
     <div className="space-y-6">
       {/* Header Banner */}
-      <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white rounded-2xl p-6 sm:p-8 shadow-xl relative overflow-hidden">
+      <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white rounded-2xl p-6 sm:p-7 shadow-xl relative overflow-hidden">
         <div className="absolute right-0 top-0 bottom-0 opacity-10 flex items-center pr-8 pointer-events-none">
-          <Calculator size={220} />
+          <Calculator size={200} />
         </div>
         <div className="relative z-10 max-w-3xl">
-          <div className="inline-flex items-center gap-2 bg-blue-500/20 text-blue-200 border border-blue-400/30 px-3 py-1 rounded-full text-xs font-semibold mb-3 backdrop-blur-sm">
+          <div className="inline-flex items-center gap-2 bg-blue-500/20 text-blue-200 border border-blue-400/30 px-3 py-1 rounded-lg text-xs font-semibold mb-3">
             <Sparkles size={14} className="text-blue-300" />
-            출입국 비자 점수 산정 도구
+            출입국 점수제 비자 시뮬레이션
           </div>
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-            외국인 점수제 비자 시뮬레이션 계산기
+            {currentCalc.title}
           </h1>
-          <p className="text-blue-100/80 text-sm sm:text-base mt-2 leading-relaxed">
-            E-7-4 (숙련기능인력) 및 F-2-7 (우수인재) 점수제 비자의 기준 항목을 시뮬레이션하고 합격가능 여부를 실시간으로 판정합니다.
+          <p className="text-blue-100/85 text-sm mt-2 leading-relaxed">
+            {currentCalc.taskScope || currentCalc.passSummary || '체류자격별 점수제 요건을 선택하고 합격 여부 및 체류기간을 확인합니다.'}
           </p>
         </div>
       </div>
 
-      {/* Visa Selection Tabs */}
-      <div className="flex flex-wrap items-center justify-between gap-4 bg-white dark:bg-neutral-900 p-2 rounded-2xl border border-neutral-200/80 dark:border-neutral-800 shadow-sm">
-        <div className="flex flex-wrap items-center gap-2">
-          {calculators.map((calc) => {
-            const isActive = currentCalc.id === calc.id;
-            return (
-              <button
-                key={calc.id}
-                type="button"
-                onClick={() => {
-                  setSelectedCalcId(calc.id);
-                  if (calc.visaCode === "F-2-7") {
-                    setSelectedVisa("F-2-7");
-                  } else {
-                    setSelectedVisa("E-7-4");
-                  }
-                }}
-                className={`flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold transition-all cursor-pointer ${
-                  isActive
-                    ? "bg-blue-600 text-white shadow-md shadow-blue-500/20"
-                    : "text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+      {/* Calculator Selector Dropdown + Actions */}
+      <div
+        className={`flex flex-wrap items-center gap-3 bg-white dark:bg-neutral-900 p-2.5 sm:px-3.5 rounded-2xl border border-neutral-200/80 dark:border-neutral-800 shadow-sm print:hidden ${
+          embedded ? 'justify-end' : 'justify-between'
+        }`}
+      >
+        {!embedded && (
+          <div ref={dropdownRef} className="relative flex-1 min-w-[240px] max-w-xl">
+            <button
+              type="button"
+              role="combobox"
+              aria-expanded={isDropdownOpen}
+              aria-haspopup="listbox"
+              onClick={() => {
+                setIsDropdownOpen((prev) => {
+                  if (prev) setCalcSearch('');
+                  return !prev;
+                });
+              }}
+              className="w-full flex items-center justify-between gap-2.5 px-3.5 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50/70 dark:bg-neutral-800/60 hover:border-blue-400 dark:hover:border-blue-500 transition-colors text-left cursor-pointer"
+            >
+              <span className="flex items-center gap-2 min-w-0">
+                <span className="shrink-0 px-2 py-0.5 rounded-md text-xs font-extrabold bg-blue-600 text-white">
+                  {currentCalc.visaCode}
+                </span>
+                <span className="text-sm font-bold text-neutral-900 dark:text-white truncate">
+                  {currentCalc.title}
+                </span>
+              </span>
+              <ChevronDown
+                size={16}
+                className={`shrink-0 text-neutral-400 transition-transform duration-150 ${
+                  isDropdownOpen ? 'rotate-180' : ''
                 }`}
-              >
-                <Award size={18} />
-                {calc.title}
-              </button>
-            );
-          })}
-        </div>
+              />
+            </button>
 
-        <div className="flex items-center gap-2 px-2">
+            {isDropdownOpen && (
+              <div
+                role="listbox"
+                className="absolute left-0 right-0 top-full mt-1.5 z-40 bg-white dark:bg-neutral-900 rounded-xl border border-neutral-200 dark:border-neutral-700 shadow-xl overflow-hidden"
+              >
+                {calculators.length >= 8 && (
+                  <div className="p-2 border-b border-neutral-100 dark:border-neutral-800 bg-neutral-50/70 dark:bg-neutral-800/40">
+                    <div className="relative flex items-center">
+                      <Search
+                        size={14}
+                        className="absolute left-2.5 text-neutral-400 pointer-events-none"
+                      />
+                      <input
+                        ref={searchInputRef}
+                        type="text"
+                        value={calcSearch}
+                        onChange={(e) => setCalcSearch(e.target.value)}
+                        placeholder="체류자격 또는 계산기 이름 검색..."
+                        className="w-full pl-8 pr-7 py-1.5 text-xs sm:text-sm rounded-lg border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      />
+                      {calcSearch && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCalcSearch('');
+                            searchInputRef.current?.focus();
+                          }}
+                          aria-label="검색어 지우기"
+                          className="absolute right-2 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 cursor-pointer"
+                        >
+                          <X size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+
+                <div
+                  ref={dropdownListScrollRef}
+                  className="max-h-80 overflow-y-auto auto-hide-scroll py-1"
+                >
+                  {dropdownGroups.length === 0 ? (
+                    <div className="px-4 py-6 text-center text-xs text-neutral-400">
+                      검색 결과가 없습니다.
+                    </div>
+                  ) : (
+                    dropdownGroups.map((group) => {
+                      const hasMultiple = group.items.length > 1;
+                      return (
+                        <div key={group.visaCode || '_ungrouped'}>
+                          {hasMultiple && (
+                            <div className="px-3.5 py-1.5 text-[11px] font-extrabold text-neutral-500 dark:text-neutral-400 bg-neutral-50/90 dark:bg-neutral-800/70 border-y border-neutral-100 dark:border-neutral-800">
+                              {group.visaCode}
+                            </div>
+                          )}
+                          {group.items.map((calc) => {
+                            const isActive = calc.id === currentCalc.id;
+                            return (
+                              <button
+                                key={calc.id}
+                                type="button"
+                                role="option"
+                                aria-selected={isActive}
+                                onClick={() => handleSelectCalc(calc.id)}
+                                className={`w-full flex items-center justify-between gap-2.5 py-2 text-left text-xs sm:text-sm transition-colors cursor-pointer ${
+                                  hasMultiple ? 'pl-5 pr-3.5' : 'px-3.5'
+                                } ${
+                                  isActive
+                                    ? 'bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-200 font-bold'
+                                    : 'text-neutral-700 dark:text-neutral-200 hover:bg-neutral-100/80 dark:hover:bg-neutral-800/80 font-medium'
+                                }`}
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <span
+                                    className={`shrink-0 px-1.5 py-0.5 rounded text-[11px] font-extrabold ${
+                                      isActive
+                                        ? 'bg-blue-600 text-white'
+                                        : 'bg-blue-50 text-blue-700 dark:bg-blue-900/40 dark:text-blue-300'
+                                    }`}
+                                  >
+                                    {calc.visaCode}
+                                  </span>
+                                  <span className="truncate">{calc.title}</span>
+                                </span>
+                                {isActive && (
+                                  <Check
+                                    size={15}
+                                    className="shrink-0 text-blue-600 dark:text-blue-400"
+                                  />
+                                )}
+                              </button>
+                            );
+                          })}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
             onClick={handleReset}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
           >
             <RotateCcw size={14} />
             초기화
@@ -358,7 +904,7 @@ export default function PointsCalculator({ profile }: Props) {
           <button
             type="button"
             onClick={handlePrint}
-            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
+            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors cursor-pointer"
           >
             <Printer size={14} />
             인쇄 / 저장
@@ -366,500 +912,647 @@ export default function PointsCalculator({ profile }: Props) {
         </div>
       </div>
 
-      {/* Main Grid: Inputs vs Results */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-        {/* Left Column: Interactive Form Inputs */}
-        <div className="lg:col-span-8 space-y-6">
-          {selectedVisa === 'E-7-4' ? (
-            /* E-7-4 Form Controls */
-            <div className="bg-white dark:bg-neutral-900 rounded-2xl p-6 border border-neutral-200/80 dark:border-neutral-800 shadow-sm space-y-6">
-              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-4">
-                <h2 className="text-lg font-bold text-neutral-900 dark:text-white flex items-center gap-2">
-                  <FileText className="text-blue-600" size={20} />
-                  E-7-4 점수 산정 세부 항목 입력
-                </h2>
-                <span className="text-xs text-neutral-500 dark:text-neutral-400">기준점수: 200점 이상</span>
-              </div>
-
-              {/* Basic Items Group */}
-              <div className="space-y-5">
-                <h3 className="text-sm font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider flex items-center gap-1.5">
-                  <BookOpen size={16} /> 1. 기본 항목 (소득, 한국어, 근속, 연령, 학력)
-                </h3>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* 연평균 소득 */}
-                  <div className="bg-neutral-50 dark:bg-neutral-800/50 p-4 rounded-xl border border-neutral-100 dark:border-neutral-800 space-y-2">
-                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center justify-between">
-                      <span>최근 2년간 연평균 소득 (만원)</span>
-                      <span className="text-blue-600 dark:text-blue-400 font-extrabold">{e74Score.incomeScore}점</span>
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <Coins className="text-amber-500 shrink-0" size={18} />
-                      <input
-                        type="number"
-                        step="100"
-                        value={e74Income}
-                        onChange={(e) => setE74Income(Number(e.target.value))}
-                        className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-neutral-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                      />
-                    </div>
-                    <p className="text-[11px] text-neutral-500">5,000만원↑: 60점 / 4,500만↑: 50점 / 4,000만↑: 40점</p>
-                  </div>
-
-                  {/* 한국어 능력 */}
-                  <div className="bg-neutral-50 dark:bg-neutral-800/50 p-4 rounded-xl border border-neutral-100 dark:border-neutral-800 space-y-2">
-                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center justify-between">
-                      <span>한국어 능력 (TOPIK / KIIP 단계)</span>
-                      <span className="text-blue-600 dark:text-blue-400 font-extrabold">{e74Score.koreanScore}점</span>
-                    </label>
-                    <select
-                      value={e74Korean}
-                      onChange={(e) => setE74Korean(Number(e.target.value))}
-                      className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-neutral-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                    >
-                      <option value={5}>5단계 / TOPIK 5급 이상 (25점)</option>
-                      <option value={4}>4단계 / TOPIK 4급 (20점)</option>
-                      <option value={3}>3단계 / TOPIK 3급 (15점)</option>
-                      <option value={2}>2단계 / TOPIK 2급 (10점)</option>
-                      <option value={1}>1단계 / TOPIK 1급 (5점)</option>
-                      <option value={0}>없음 (0점)</option>
-                    </select>
-                  </div>
-
-                  {/* 현 사업장 근속연수 */}
-                  <div className="bg-neutral-50 dark:bg-neutral-800/50 p-4 rounded-xl border border-neutral-100 dark:border-neutral-800 space-y-2">
-                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center justify-between">
-                      <span>현재 사업장 근속기간</span>
-                      <span className="text-blue-600 dark:text-blue-400 font-extrabold">{e74Score.workScore}점</span>
-                    </label>
-                    <select
-                      value={e74WorkYears}
-                      onChange={(e) => setE74WorkYears(Number(e.target.value))}
-                      className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-neutral-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                    >
-                      <option value={3}>3년 이상 연속 근무 (30점)</option>
-                      <option value={2}>2년 이상 ~ 3년 미만 (20점)</option>
-                      <option value={1}>1년 이상 ~ 2년 미만 (10점)</option>
-                      <option value={0}>1년 미만 (0점)</option>
-                    </select>
-                  </div>
-
-                  {/* 만 나이 */}
-                  <div className="bg-neutral-50 dark:bg-neutral-800/50 p-4 rounded-xl border border-neutral-100 dark:border-neutral-800 space-y-2">
-                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center justify-between">
-                      <span>연령 (만 나이)</span>
-                      <span className="text-blue-600 dark:text-blue-400 font-extrabold">{e74Score.ageScore}점</span>
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <User className="text-neutral-400 shrink-0" size={18} />
-                      <input
-                        type="number"
-                        value={e74Age}
-                        onChange={(e) => setE74Age(Number(e.target.value))}
-                        className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-neutral-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                      />
-                    </div>
-                    <p className="text-[11px] text-neutral-500">25~29세: 30점 / 30~34세: 25점 / 18~24세: 20점</p>
-                  </div>
-
-                  {/* 학력 */}
-                  <div className="bg-neutral-50 dark:bg-neutral-800/50 p-4 rounded-xl border border-neutral-100 dark:border-neutral-800 space-y-2 md:col-span-2">
-                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center justify-between">
-                      <span>최종 학력</span>
-                      <span className="text-blue-600 dark:text-blue-400 font-extrabold">{e74Score.eduScore}점</span>
-                    </label>
-                    <select
-                      value={e74Education}
-                      onChange={(e) => setE74Education(e.target.value)}
-                      className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-neutral-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                    >
-                      <option value="bachelor_kr">국내 학사 이상 (20점)</option>
-                      <option value="associate_kr">국내 전문학사 (15점)</option>
-                      <option value="bachelor_overseas">해외 학사 이상 (10점)</option>
-                      <option value="highschool">고등학교 졸업 이하 (0점)</option>
-                    </select>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bonus Items Group */}
-              <div className="space-y-4 pt-4 border-t border-neutral-100 dark:border-neutral-800">
-                <h3 className="text-sm font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
-                  <Sparkles size={16} /> 2. 가점 항목 (최대 합산 가점 적용)
-                </h3>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                  <label className="flex items-center justify-between p-3.5 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-neutral-200/60 dark:border-neutral-800 cursor-pointer hover:bg-neutral-100/80 transition-colors">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={e74Recommendation}
-                        onChange={(e) => setE74Recommendation(e.target.checked)}
-                        className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
-                      />
-                      <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">중앙부처/지자체 추천서</span>
-                    </div>
-                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">+30점</span>
-                  </label>
-
-                  <label className="flex items-center justify-between p-3.5 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-neutral-200/60 dark:border-neutral-800 cursor-pointer hover:bg-neutral-100/80 transition-colors">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={e74DepopulatedArea}
-                        onChange={(e) => setE74DepopulatedArea(e.target.checked)}
-                        className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
-                      />
-                      <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">인구감소지역/읍면 근무</span>
-                    </div>
-                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">+20점</span>
-                  </label>
-
-                  <label className="flex items-center justify-between p-3.5 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-neutral-200/60 dark:border-neutral-800 cursor-pointer hover:bg-neutral-100/80 transition-colors">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={e74License}
-                        onChange={(e) => setE74License(e.target.checked)}
-                        className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
-                      />
-                      <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">국내 운전면허/자격증 보유</span>
-                    </div>
-                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">+10점</span>
-                  </label>
-
-                  <div className="p-3.5 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-neutral-200/60 dark:border-neutral-800 space-y-1">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">국내 자산 형성 (만원)</span>
-                      <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">
-                        +{e74Asset >= 3000 ? 10 : e74Asset >= 1000 ? 5 : 0}점
-                      </span>
-                    </div>
-                    <input
-                      type="number"
-                      step="500"
-                      value={e74Asset}
-                      onChange={(e) => setE74Asset(Number(e.target.value))}
-                      placeholder="예금/적금 금액 입력"
-                      className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs font-bold"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Penalty Group */}
-              <div className="space-y-3 pt-4 border-t border-neutral-100 dark:border-neutral-800">
-                <h3 className="text-sm font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider flex items-center gap-1.5">
-                  <ShieldAlert size={16} /> 3. 감점 항목 (위법행위)
-                </h3>
-                <div className="bg-rose-50/50 dark:bg-rose-900/10 p-4 rounded-xl border border-rose-200/60 dark:border-rose-900/40 space-y-2">
-                  <label className="text-xs font-bold text-rose-800 dark:text-rose-300 flex items-center justify-between">
-                    <span>출입국관리법/국내법 위반 감점</span>
-                    <span className="text-rose-600 font-extrabold">-{e74Penalty}점</span>
-                  </label>
-                  <select
-                    value={e74Penalty}
-                    onChange={(e) => setE74Penalty(Number(e.target.value))}
-                    className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-rose-900 dark:text-rose-200"
-                  >
-                    <option value={0}>없음 (0점)</option>
-                    <option value={5}>주의/경고 1회 (-5점)</option>
-                    <option value={10}>벌금 100만원 미만 / 과태료 (-10점)</option>
-                    <option value={20}>벌금 100만원~300만원 미만 (-20점)</option>
-                    <option value={50}>벌금 300만원 이상 (-50점)</option>
-                  </select>
-                </div>
-              </div>
+      {/* Full-Width Prereqs Checklist (above switches & result panel) */}
+      {groupedPrereqs.length > 0 && (
+        <div className="bg-white dark:bg-neutral-900 rounded-2xl p-4 sm:p-5 border border-neutral-200/80 dark:border-neutral-800 shadow-sm">
+          <div
+            className={`flex flex-wrap items-center justify-between gap-2 ${
+              isPrereqsOpen
+                ? 'border-b border-neutral-100 dark:border-neutral-800 pb-3 mb-4'
+                : ''
+            }`}
+          >
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <h3 className="text-sm sm:text-base font-extrabold text-neutral-900 dark:text-white flex items-center gap-2">
+                <ClipboardCheck size={18} className="text-blue-600 shrink-0" />
+                기본요건 · 제외대상 · 점수제면제 확인
+              </h3>
+              <span className="text-[11px] text-neutral-400 font-medium">
+                점수 합산 무관
+              </span>
             </div>
-          ) : (
-            /* F-2-7 Form Controls */
-            <div className="bg-white dark:bg-neutral-900 rounded-2xl p-6 border border-neutral-200/80 dark:border-neutral-800 shadow-sm space-y-6">
-              <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-4">
-                <h2 className="text-lg font-bold text-neutral-900 dark:text-white flex items-center gap-2">
-                  <TrendingUp className="text-blue-600" size={20} />
-                  F-2-7 점수 산정 세부 항목 입력
-                </h2>
-                <span className="text-xs text-neutral-500 dark:text-neutral-400">합격 기준: 80점 이상</span>
-              </div>
 
-              {/* Basic Items Group */}
-              <div className="space-y-5">
-                <h3 className="text-sm font-bold text-blue-600 dark:text-blue-400 uppercase tracking-wider flex items-center gap-1.5">
-                  <BookOpen size={16} /> 1. 기본 항목 (연령, 학력, 한국어, 소득 - 최대 140점)
-                </h3>
+            <div className="flex items-center gap-2 shrink-0">
+              <span className="text-xs font-bold font-mono px-2 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+                {prereqCounts.checked} / {prereqCounts.total}
+              </span>
+              <button
+                type="button"
+                onClick={() => setIsPrereqsOpen((prev) => !prev)}
+                aria-expanded={isPrereqsOpen}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              >
+                <span>{isPrereqsOpen ? '접기' : '펼치기'}</span>
+                {isPrereqsOpen ? <ChevronUp size={15} /> : <ChevronDown size={15} />}
+              </button>
+            </div>
+          </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  {/* 연령 */}
-                  <div className="bg-neutral-50 dark:bg-neutral-800/50 p-4 rounded-xl border border-neutral-100 dark:border-neutral-800 space-y-2">
-                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center justify-between">
-                      <span>연령 (만 나이)</span>
-                      <span className="text-blue-600 dark:text-blue-400 font-extrabold">{f27Score.ageScore}점</span>
-                    </label>
-                    <input
-                      type="number"
-                      value={f27Age}
-                      onChange={(e) => setF27Age(Number(e.target.value))}
-                      className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-neutral-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                    />
-                    <p className="text-[11px] text-neutral-500">25~29세: 25점 / 18~24, 30~34세: 23점 / 35~39세: 20점</p>
-                  </div>
-
-                  {/* 학력 */}
-                  <div className="bg-neutral-50 dark:bg-neutral-800/50 p-4 rounded-xl border border-neutral-100 dark:border-neutral-800 space-y-2">
-                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center justify-between">
-                      <span>학력</span>
-                      <span className="text-blue-600 dark:text-blue-400 font-extrabold">{f27Score.eduScore}점</span>
-                    </label>
-                    <select
-                      value={f27Education}
-                      onChange={(e) => setF27Education(e.target.value)}
-                      className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-neutral-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                    >
-                      <option value="phd_stem">박사 (이공계) (25점)</option>
-                      <option value="phd_other">박사 (기타계열) (20점)</option>
-                      <option value="master_stem">석사 (이공계) (20점)</option>
-                      <option value="master_other">석사 (기타계열) (17점)</option>
-                      <option value="bachelor_stem">학사 (이공계) (17점)</option>
-                      <option value="bachelor_other">학사 (기타계열) (15점)</option>
-                      <option value="associate">전문학사 (10점)</option>
-                    </select>
-                  </div>
-
-                  {/* 한국어 능력 */}
-                  <div className="bg-neutral-50 dark:bg-neutral-800/50 p-4 rounded-xl border border-neutral-100 dark:border-neutral-800 space-y-2">
-                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center justify-between">
-                      <span>한국어 능력 (TOPIK / KIIP)</span>
-                      <span className="text-blue-600 dark:text-blue-400 font-extrabold">{f27Score.koreanScore}점</span>
-                    </label>
-                    <select
-                      value={f27Korean}
-                      onChange={(e) => setF27Korean(Number(e.target.value))}
-                      className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-neutral-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                    >
-                      <option value={5}>5단계 / TOPIK 5급 이상 (20점)</option>
-                      <option value={4}>4단계 / TOPIK 4급 (15점)</option>
-                      <option value={3}>3단계 / TOPIK 3급 (10점)</option>
-                      <option value={2}>2단계 / TOPIK 2급 (5점)</option>
-                      <option value={1}>1단계 / TOPIK 1급 (3점)</option>
-                      <option value={0}>없음 (0점)</option>
-                    </select>
-                  </div>
-
-                  {/* 연간 소득 */}
-                  <div className="bg-neutral-50 dark:bg-neutral-800/50 p-4 rounded-xl border border-neutral-100 dark:border-neutral-800 space-y-2">
-                    <label className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center justify-between">
-                      <span>연간 소득 (만원)</span>
-                      <span className="text-blue-600 dark:text-blue-400 font-extrabold">{f27Score.incomeScore}점</span>
-                    </label>
-                    <div className="flex items-center gap-2">
-                      <Coins className="text-amber-500 shrink-0" size={18} />
-                      <input
-                        type="number"
-                        step="500"
-                        value={f27Income}
-                        onChange={(e) => setF27Income(Number(e.target.value))}
-                        className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-neutral-900 dark:text-white focus:ring-2 focus:ring-blue-500 outline-none"
-                      />
-                    </div>
-                    <p className="text-[11px] text-neutral-500">1억원↑: 60점 / 8,000만↑: 55점 / 5,000만↑: 45점</p>
-                  </div>
-                </div>
-              </div>
-
-              {/* Bonus Group */}
-              <div className="space-y-4 pt-4 border-t border-neutral-100 dark:border-neutral-800">
-                <h3 className="text-sm font-bold text-emerald-600 dark:text-emerald-400 uppercase tracking-wider flex items-center gap-1.5">
-                  <Sparkles size={16} /> 2. 가점 항목 (최대 40점)
-                </h3>
-
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                  <div className="bg-neutral-50 dark:bg-neutral-800/40 p-3.5 rounded-xl border border-neutral-200/60 dark:border-neutral-800 space-y-2">
-                    <label className="text-xs font-bold text-neutral-800 dark:text-neutral-200 flex items-center justify-between">
-                      <span>국내 유학 학위 경력</span>
-                      <span className="text-emerald-600 font-bold">
-                        +{f27DomesticStudy === 'phd' ? 15 : f27DomesticStudy === 'master' ? 10 : f27DomesticStudy === 'bachelor' ? 7 : f27DomesticStudy === 'associate' ? 5 : 0}점
-                      </span>
-                    </label>
-                    <select
-                      value={f27DomesticStudy}
-                      onChange={(e) => setF27DomesticStudy(e.target.value)}
-                      className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-2.5 py-1.5 text-xs font-bold"
-                    >
-                      <option value="phd">국내 박사 학위 (+15점)</option>
-                      <option value="master">국내 석사 학위 (+10점)</option>
-                      <option value="bachelor">국내 학사 학위 (+7점)</option>
-                      <option value="associate">국내 전문학사 (+5점)</option>
-                      <option value="none">없음 (0점)</option>
-                    </select>
-                  </div>
-
-                  <label className="flex items-center justify-between p-3.5 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-neutral-200/60 dark:border-neutral-800 cursor-pointer hover:bg-neutral-100/80 transition-colors">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={f27KiipCompleted}
-                        onChange={(e) => setF27KiipCompleted(e.target.checked)}
-                        className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
-                      />
-                      <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">사회통합프로그램 5단계 완료</span>
-                    </div>
-                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">+10점</span>
-                  </label>
-
-                  <label className="flex items-center justify-between p-3.5 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-neutral-200/60 dark:border-neutral-800 cursor-pointer hover:bg-neutral-100/80 transition-colors">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={f27Recommendation}
-                        onChange={(e) => setF27Recommendation(e.target.checked)}
-                        className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
-                      />
-                      <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">중앙행정기관장 추천</span>
-                    </div>
-                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">+10점</span>
-                  </label>
-
-                  <label className="flex items-center justify-between p-3.5 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-neutral-200/60 dark:border-neutral-800 cursor-pointer hover:bg-neutral-100/80 transition-colors">
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="checkbox"
-                        checked={f27Volunteer}
-                        onChange={(e) => setF27Volunteer(e.target.checked)}
-                        className="w-4 h-4 text-blue-600 rounded focus:ring-blue-500"
-                      />
-                      <span className="text-xs font-bold text-neutral-800 dark:text-neutral-200">사회공헌/봉사활동 (1년 이상)</span>
-                    </div>
-                    <span className="text-xs font-bold text-emerald-600 dark:text-emerald-400">+5점</span>
-                  </label>
-                </div>
-              </div>
-
-              {/* Penalty Group */}
-              <div className="space-y-3 pt-4 border-t border-neutral-100 dark:border-neutral-800">
-                <h3 className="text-sm font-bold text-rose-600 dark:text-rose-400 uppercase tracking-wider flex items-center gap-1.5">
-                  <ShieldAlert size={16} /> 3. 감점 항목
-                </h3>
-                <div className="bg-rose-50/50 dark:bg-rose-900/10 p-4 rounded-xl border border-rose-200/60 dark:border-rose-900/40 space-y-2">
-                  <label className="text-xs font-bold text-rose-800 dark:text-rose-300 flex items-center justify-between">
-                    <span>법위반 감점</span>
-                    <span className="text-rose-600 font-extrabold">-{f27Penalty}점</span>
-                  </label>
-                  <select
-                    value={f27Penalty}
-                    onChange={(e) => setF27Penalty(Number(e.target.value))}
-                    className="w-full bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg px-3 py-2 text-sm font-bold text-rose-900 dark:text-rose-200"
+          {isPrereqsOpen && (
+            <div
+              ref={prereqsScrollRef}
+              className={`max-h-80 overflow-y-auto auto-hide-scroll grid grid-cols-1 gap-3.5 ${
+                groupedPrereqs.length === 2
+                  ? 'md:grid-cols-2'
+                  : groupedPrereqs.length >= 3
+                  ? 'md:grid-cols-2 lg:grid-cols-3'
+                  : ''
+              }`}
+            >
+              {groupedPrereqs.map((group) => {
+                const meta = PREREQ_KIND_STYLE[group.kind];
+                return (
+                  <div
+                    key={group.kind}
+                    className={`p-3.5 sm:p-4 rounded-xl border ${meta.border} bg-neutral-50/50 dark:bg-neutral-800/30 space-y-2.5`}
                   >
-                    <option value={0}>없음 (0점)</option>
-                    <option value={5}>출입국관리법 위반 1회 (-5점)</option>
-                    <option value={10}>출입국관리법 위반 2회 이상 (-10점)</option>
-                    <option value={15}>형사처벌 / 벌금형 (-15점)</option>
-                  </select>
-                </div>
-              </div>
+                    <span
+                      className={`inline-block px-2 py-0.5 rounded-md text-[11px] font-bold ${meta.badge}`}
+                    >
+                      {meta.label}
+                    </span>
+                    <div className="space-y-2">
+                      {group.items.map((pr) => {
+                        const checked = !!checkedPrereqs[pr.id];
+                        const sourceText = (pr.source || '').trim();
+                        return (
+                          <div
+                            key={pr.id}
+                            className="flex items-start justify-between gap-2"
+                          >
+                            <label className="flex items-start gap-2 text-xs sm:text-sm text-neutral-700 dark:text-neutral-200 cursor-pointer flex-1 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) =>
+                                  setCheckedPrereqs((prev) => ({
+                                    ...prev,
+                                    [pr.id]: e.target.checked,
+                                  }))
+                                }
+                                className="mt-0.5 w-4 h-4 shrink-0 rounded text-blue-600 border-neutral-300 dark:border-neutral-600"
+                              />
+                              <span
+                                className={`leading-snug ${
+                                  checked ? 'line-through text-neutral-400' : ''
+                                }`}
+                              >
+                                {pr.text}
+                              </span>
+                            </label>
+                            {sourceText && (
+                              <span
+                                title={sourceText}
+                                aria-label={`근거: ${sourceText}`}
+                                className="relative group shrink-0 mt-0.5 inline-flex items-center text-neutral-400 hover:text-neutral-600 dark:text-neutral-500 dark:hover:text-neutral-300 cursor-help"
+                              >
+                                <BookOpen size={13} />
+                                <span
+                                  role="tooltip"
+                                  className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute right-full mr-2 top-1/2 -translate-y-1/2 z-30 w-max max-w-[220px] px-2.5 py-1.5 rounded-lg bg-neutral-900 dark:bg-neutral-700 text-white text-[11px] font-medium leading-snug shadow-lg whitespace-normal"
+                                >
+                                  {sourceText}
+                                </span>
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           )}
         </div>
+      )}
 
-        {/* Right Column: Score Summary Card */}
-        <div className="lg:col-span-4 space-y-6">
-          <div className="bg-white dark:bg-neutral-900 rounded-2xl p-6 border border-neutral-200/80 dark:border-neutral-800 shadow-lg sticky top-24 space-y-6">
-            <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
-              <span className="text-xs font-extrabold tracking-wider text-neutral-400 uppercase">
-                {selectedVisa} 점수 결과
-              </span>
-              <span className="text-xs font-bold px-2.5 py-1 bg-neutral-100 dark:bg-neutral-800 rounded-full text-neutral-600 dark:text-neutral-300">
-                합격기준 {currentScore.passThreshold}점
-              </span>
+      {/* Main Content Grid */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+        {/* Left Column: Switches, Sections, Prereqs */}
+        <div className="lg:col-span-8 space-y-5">
+          {/* Top Switches */}
+          {currentCalc.switches && currentCalc.switches.length > 0 && (
+            <div className="bg-indigo-50/60 dark:bg-indigo-950/25 rounded-2xl p-4 sm:p-5 border border-indigo-200/70 dark:border-indigo-900/50 space-y-3">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-indigo-800 dark:text-indigo-300">
+                <SlidersHorizontal size={15} />
+                <span>적용 조건 스위치</span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                {currentCalc.switches.map((sw) => {
+                  const isOn = !!activeSwitches[sw.id];
+                  return (
+                    <button
+                      key={sw.id}
+                      type="button"
+                      onClick={() =>
+                        setActiveSwitches((prev) => ({ ...prev, [sw.id]: !prev[sw.id] }))
+                      }
+                      className={`flex items-start justify-between gap-3 p-3 rounded-xl border text-left transition-all cursor-pointer ${
+                        isOn
+                          ? 'bg-indigo-600 text-white border-indigo-600 shadow-sm'
+                          : 'bg-white dark:bg-neutral-900 text-neutral-800 dark:text-neutral-200 border-indigo-200/80 dark:border-neutral-700 hover:border-indigo-400'
+                      }`}
+                    >
+                      <div className="min-w-0 flex-1 space-y-0.5">
+                        <div className="text-xs sm:text-sm font-bold">{sw.name}</div>
+                        {sw.description && (
+                          <p
+                            className={`text-[11px] leading-snug ${
+                              isOn
+                                ? 'text-indigo-100'
+                                : 'text-neutral-500 dark:text-neutral-400'
+                            }`}
+                          >
+                            {sw.description}
+                          </p>
+                        )}
+                      </div>
+                      <span
+                        className={`shrink-0 mt-0.5 w-10 h-5 rounded-full p-0.5 transition-colors flex items-center ${
+                          isOn
+                            ? 'bg-white/30 justify-end'
+                            : 'bg-neutral-200 dark:bg-neutral-700 justify-start'
+                        }`}
+                      >
+                        <span className="w-4 h-4 rounded-full bg-white shadow-xs" />
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Sections Tree */}
+          {sectionTree.topLevel.map((sec) => renderSection(sec, 0))}
+        </div>
+
+        {/* Right Column: Result Summary Panel */}
+        <aside
+          ref={resultPanelRef}
+          className={`lg:col-span-4 ${
+            embedded
+              ? 'lg:sticky lg:top-4 scroll-mt-4'
+              : 'lg:sticky lg:top-[85px] scroll-mt-[85px]'
+          } print:static`}
+        >
+          <div
+            ref={resultScrollRef}
+            className={`bg-white dark:bg-neutral-900 rounded-2xl p-5 sm:p-6 border border-neutral-200/80 dark:border-neutral-800 shadow-lg space-y-5 ${
+              embedded
+                ? 'lg:max-h-[calc(100vh-32px)]'
+                : 'lg:max-h-[calc(100vh-101px)]'
+            } lg:overflow-y-auto auto-hide-scroll print:max-h-none print:overflow-visible`}
+          >
+            {/* Header */}
+            <div className="flex items-center justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800 pb-3">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <Award size={16} className="text-blue-600 shrink-0" />
+                <span className="text-xs font-extrabold text-neutral-500 dark:text-neutral-400 truncate">
+                  {currentCalc.visaCode} 산정 결과
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setIsInfoModalOpen(true)}
+                  title="유의사항·근거 보기"
+                  aria-label="유의사항·근거 보기"
+                  className="relative group shrink-0 inline-flex items-center justify-center text-blue-500 dark:text-blue-400 opacity-70 hover:opacity-100 transition-opacity cursor-pointer"
+                >
+                  <Info size={16} />
+                  <span
+                    role="tooltip"
+                    className="pointer-events-none opacity-0 group-hover:opacity-100 transition-opacity duration-150 absolute left-1/2 -translate-x-1/2 top-full mt-1.5 z-40 w-max px-2 py-1 rounded-md bg-neutral-900 dark:bg-neutral-700 text-white text-[11px] font-medium shadow-lg whitespace-nowrap"
+                  >
+                    유의사항·근거 보기
+                  </span>
+                </button>
+              </div>
+              {currentCalc.maxScore !== null && (
+                <span className="text-xs font-bold px-2 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 shrink-0">
+                  만점 {currentCalc.maxScore}점
+                </span>
+              )}
             </div>
 
-            {/* Total Points Big Display */}
-            <div className="text-center py-4 space-y-2">
-              <div className="inline-flex items-baseline gap-1">
-                <span className="text-5xl font-black text-neutral-900 dark:text-white tracking-tight">
-                  {currentScore.grandTotal}
+            {/* Big Total Score & Pass Badge */}
+            <div className="text-center py-1 space-y-3">
+              <div className="inline-flex items-baseline gap-1.5">
+                <span className="text-5xl font-black font-mono text-neutral-900 dark:text-white tracking-tight">
+                  {calcResult.totalScore}
                 </span>
-                <span className="text-xl font-bold text-neutral-400">점</span>
+                <span className="text-lg font-bold text-neutral-400">
+                  {currentCalc.maxScore !== null ? `/ ${currentCalc.maxScore}점` : '점'}
+                </span>
               </div>
 
-              {/* Pass / Fail Status Badge */}
               <div>
-                {currentScore.isPass ? (
-                  <div className="inline-flex items-center gap-1.5 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-4 py-2 rounded-full font-bold text-sm">
+                {calcResult.passed ? (
+                  <div className="inline-flex items-center gap-1.5 bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 px-4 py-2 rounded-xl font-bold text-sm">
                     <CheckCircle2 size={18} className="text-emerald-600 dark:text-emerald-400" />
-                    신청가능 (합격기준 충족)
+                    합격 기준 충족
                   </div>
                 ) : (
-                  <div className="inline-flex items-center gap-1.5 bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 px-4 py-2 rounded-full font-bold text-sm">
+                  <div className="inline-flex items-center gap-1.5 bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 border border-rose-200 dark:border-rose-800 px-4 py-2 rounded-xl font-bold text-sm">
                     <XCircle size={18} className="text-rose-600 dark:text-rose-400" />
-                    점수 부족 (추가 점수 필요)
+                    기준 미충족 (불합격)
                   </div>
                 )}
               </div>
             </div>
 
-            {/* Score Progress Bar */}
-            <div className="space-y-1.5">
-              <div className="flex justify-between text-xs font-bold text-neutral-500">
-                <span>0점</span>
-                <span>목표: {currentScore.passThreshold}점</span>
-                <span>최대점수</span>
+            {/* Progress Bar (only when maxScore exists) */}
+            {currentCalc.maxScore !== null && currentCalc.maxScore > 0 && (
+              <div className="space-y-1">
+                <div className="w-full h-2.5 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
+                  <div
+                    className={`h-full rounded-full transition-all duration-300 ${
+                      calcResult.passed ? 'bg-emerald-500' : 'bg-blue-600'
+                    }`}
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+                <div className="flex justify-between text-[11px] font-mono text-neutral-400">
+                  <span>0점</span>
+                  <span>{Math.round(progressPct)}%</span>
+                  <span>{currentCalc.maxScore}점</span>
+                </div>
               </div>
-              <div className="w-full h-3 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden p-0.5 relative">
-                <div
-                  className={`h-full rounded-full transition-all duration-500 ${
-                    currentScore.isPass ? 'bg-emerald-500' : 'bg-blue-600'
-                  }`}
-                  style={{
-                    width: `${Math.min(100, (currentScore.grandTotal / (selectedVisa === 'E-7-4' ? 300 : 180)) * 100)}%`
-                  }}
-                />
-              </div>
-            </div>
+            )}
 
-            {/* Category Breakdown List */}
-            <div className="space-y-2.5 pt-2 border-t border-neutral-100 dark:border-neutral-800 text-sm">
-              <h4 className="text-xs font-bold text-neutral-400 uppercase tracking-wider mb-2">항목별 상세 점수</h4>
-              
-              <div className="flex justify-between items-center text-neutral-700 dark:text-neutral-300">
-                <span className="flex items-center gap-1.5 text-xs font-medium">
-                  <BookOpen size={14} className="text-blue-500" /> 기본 항목 합계
-                </span>
-                <span className="font-bold">{currentScore.basicTotal}점</span>
-              </div>
-
-              <div className="flex justify-between items-center text-neutral-700 dark:text-neutral-300">
-                <span className="flex items-center gap-1.5 text-xs font-medium">
-                  <Sparkles size={14} className="text-emerald-500" /> 가점 합계
-                </span>
-                <span className="font-bold text-emerald-600 dark:text-emerald-400">+{currentScore.bonusScore}점</span>
-              </div>
-
-              {currentScore.penalty > 0 && (
-                <div className="flex justify-between items-center text-neutral-700 dark:text-neutral-300">
-                  <span className="flex items-center gap-1.5 text-xs font-medium">
-                    <ShieldAlert size={14} className="text-rose-500" /> 감점
+            {/* Stay Period */}
+            {currentCalc.periods && currentCalc.periods.length > 0 && (
+              <div className="p-3.5 rounded-xl bg-indigo-50/70 dark:bg-indigo-950/30 border border-indigo-200/70 dark:border-indigo-900/50 space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1.5">
+                    <Calendar size={14} />
+                    예상 허가 체류기간
                   </span>
-                  <span className="font-bold text-rose-600 dark:text-rose-400">-{currentScore.penalty}점</span>
+                  <span className="text-sm font-extrabold text-indigo-900 dark:text-indigo-200">
+                    {calcResult.matchedPeriod ? calcResult.matchedPeriod.period : '해당 없음'}
+                  </span>
+                </div>
+                {calcResult.matchedPeriod?.stage && (
+                  <div className="text-[11px] font-semibold text-indigo-700/90 dark:text-indigo-300/90">
+                    {calcResult.matchedPeriod.stage}
+                  </div>
+                )}
+                {calcResult.matchedPeriod?.note && (
+                  <div className="text-[11px] text-indigo-600/80 dark:text-indigo-400">
+                    {calcResult.matchedPeriod.note}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Pass Rules Evaluation */}
+            <div className="space-y-2.5 pt-3 border-t border-neutral-100 dark:border-neutral-800">
+              <h4 className="text-xs font-extrabold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+                통과 조건 판정
+              </h4>
+
+              {calcResult.ruleResults.length === 0 ? (
+                <p className="text-xs text-neutral-400">적용 중인 통과 조건이 없습니다.</p>
+              ) : (
+                <div className="space-y-2">
+                  {/* Standalone AND rules */}
+                  {calcResult.standaloneRuleResults.map((ev) => {
+                    const unit = formatRuleUnit(ev.rule.kind);
+                    return (
+                      <div
+                        key={ev.rule.id}
+                        className={`p-2.5 rounded-xl border text-xs flex items-start justify-between gap-2 ${
+                          ev.passed
+                            ? 'bg-emerald-50/50 dark:bg-emerald-950/20 border-emerald-200/70 dark:border-emerald-900/40'
+                            : 'bg-rose-50/60 dark:bg-rose-950/20 border-rose-200/70 dark:border-rose-900/40'
+                        }`}
+                      >
+                        <div className="flex items-start gap-2 min-w-0">
+                          {ev.passed ? (
+                            <CheckCircle2
+                              size={15}
+                              className="text-emerald-600 dark:text-emerald-400 shrink-0 mt-0.5"
+                            />
+                          ) : (
+                            <XCircle
+                              size={15}
+                              className="text-rose-600 dark:text-rose-400 shrink-0 mt-0.5"
+                            />
+                          )}
+                          <div className="min-w-0">
+                            <div className="font-bold text-neutral-800 dark:text-neutral-100">
+                              {formatRuleTitle(ev)}
+                            </div>
+                            <div className="text-[11px] text-neutral-500 dark:text-neutral-400 font-mono">
+                              현재 {ev.currentValue}
+                              {unit} / 기준 {ev.targetValue}
+                              {unit}
+                            </div>
+                          </div>
+                        </div>
+                        <span
+                          className={`shrink-0 font-bold whitespace-nowrap ${
+                            ev.passed
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }`}
+                        >
+                          {ev.passed ? '충족' : `${ev.shortfall}${unit} 부족`}
+                        </span>
+                      </div>
+                    );
+                  })}
+
+                  {/* OR-Group rules */}
+                  {calcResult.orGroupResults.map((group) => (
+                    <div
+                      key={group.orGroup}
+                      className={`p-3 rounded-xl border space-y-2 ${
+                        group.passed
+                          ? 'bg-emerald-50/40 dark:bg-emerald-950/15 border-emerald-200 dark:border-emerald-900/40'
+                          : 'bg-rose-50/40 dark:bg-rose-950/15 border-rose-200 dark:border-rose-900/40'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between text-[11px] font-bold">
+                        <span className="text-neutral-700 dark:text-neutral-200">
+                          택일 조건 ({group.orGroup}) — 아래 분기 중 1개 이상 충족
+                        </span>
+                        <span
+                          className={
+                            group.passed
+                              ? 'text-emerald-600 dark:text-emerald-400'
+                              : 'text-rose-600 dark:text-rose-400'
+                          }
+                        >
+                          {group.passed ? '충족' : '미충족'}
+                        </span>
+                      </div>
+
+                      <div className="space-y-1.5">
+                        {group.branches.map((br) => (
+                          <div
+                            key={br.branch}
+                            className="p-2 rounded-lg bg-white/80 dark:bg-neutral-900/70 border border-neutral-200/70 dark:border-neutral-800 space-y-1"
+                          >
+                            {group.branches.length > 1 && (
+                              <div className="flex items-center justify-between text-[10px] font-bold text-neutral-500">
+                                <span>분기: {br.branch}</span>
+                                <span
+                                  className={
+                                    br.passed ? 'text-emerald-600' : 'text-neutral-400'
+                                  }
+                                >
+                                  {br.passed ? 'O 충족' : 'X 미충족'}
+                                </span>
+                              </div>
+                            )}
+                            {br.rules.map((ev) => {
+                              const unit = formatRuleUnit(ev.rule.kind);
+                              return (
+                                <div
+                                  key={ev.rule.id}
+                                  className="flex items-center justify-between gap-2 text-[11px]"
+                                >
+                                  <span className="flex items-center gap-1.5 min-w-0 text-neutral-700 dark:text-neutral-200">
+                                    {ev.passed ? (
+                                      <CheckCircle2
+                                        size={12}
+                                        className="text-emerald-600 shrink-0"
+                                      />
+                                    ) : (
+                                      <XCircle
+                                        size={12}
+                                        className="text-rose-500 shrink-0"
+                                      />
+                                    )}
+                                    <span className="truncate">{formatRuleTitle(ev)}</span>
+                                  </span>
+                                  <span
+                                    className={`shrink-0 font-mono font-bold ${
+                                      ev.passed ? 'text-emerald-600' : 'text-rose-600'
+                                    }`}
+                                  >
+                                    {ev.passed
+                                      ? `${ev.currentValue}${unit}`
+                                      : `${ev.shortfall}${unit} 부족`}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  ))}
                 </div>
               )}
             </div>
 
-            {/* Tips / Advice Notice */}
-            <div className="bg-blue-50/70 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-800/50 rounded-xl p-3.5 space-y-1.5 text-xs">
-              <div className="font-bold text-blue-900 dark:text-blue-200 flex items-center gap-1">
-                <Info size={14} className="text-blue-600 shrink-0" />
-                행정사 실무 조언
+          </div>
+        </aside>
+      </div>
+
+      {/* Mobile Fixed/Sticky Bottom Summary Bar (< lg) */}
+      <div className="sticky bottom-3 z-30 lg:hidden print:hidden">
+        <button
+          type="button"
+          onClick={handleScrollToResult}
+          className="w-full flex items-center justify-between gap-3 px-4 py-3 rounded-2xl bg-neutral-900/95 dark:bg-neutral-800/95 text-white backdrop-blur-md border border-white/10 shadow-xl cursor-pointer active:scale-[0.99] transition-transform"
+        >
+          <span className="flex items-center gap-2 min-w-0 text-sm font-bold truncate">
+            <span className="font-mono whitespace-nowrap">
+              총점 {calcResult.totalScore}
+              {currentCalc.maxScore !== null ? ` / ${currentCalc.maxScore}점` : '점'}
+            </span>
+            <span className="text-neutral-500">·</span>
+            <span
+              className={`inline-flex items-center gap-1 whitespace-nowrap ${
+                calcResult.passed ? 'text-emerald-400' : 'text-rose-400'
+              }`}
+            >
+              {calcResult.passed ? (
+                <CheckCircle2 size={15} className="shrink-0" />
+              ) : (
+                <XCircle size={15} className="shrink-0" />
+              )}
+              {calcResult.passed ? '합격' : '불합격'}
+            </span>
+          </span>
+          <span className="shrink-0 inline-flex items-center gap-1 text-xs font-semibold text-blue-300">
+            결과 보기
+            <ChevronDown size={15} />
+          </span>
+        </button>
+      </div>
+
+      {/* 유의사항 · 근거 모달 */}
+      {isInfoModalOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="points-info-modal-title"
+          onClick={() => setIsInfoModalOpen(false)}
+          className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs print:hidden"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-xl max-h-[85vh] flex flex-col shadow-2xl overflow-hidden"
+          >
+            {/* Modal Header */}
+            <div className="flex items-center justify-between gap-3 px-5 py-4 border-b border-neutral-100 dark:border-neutral-800 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <Info size={18} className="text-blue-500 dark:text-blue-400 shrink-0" />
+                <h3
+                  id="points-info-modal-title"
+                  className="text-base font-extrabold text-neutral-900 dark:text-white truncate"
+                >
+                  {currentCalc.visaCode} 유의사항 · 근거
+                </h3>
               </div>
-              <p className="text-blue-800/80 dark:text-blue-300/80 leading-relaxed">
-                {customNotice ? customNotice : (selectedVisa === 'E-7-4'
-                  ? `E-7-4 점수제는 분기별 모집 인원에 따른 고득점자순 선발 특성이 있습니다. 최소 ${e74Threshold}점 이상이어야 접수 가능하며, 가점 항목(추천서/인구감소지역) 확보 시 합격률이 급격히 올라갑니다.`
-                  : `F-2-7 점수제는 최소 ${f27Threshold}점 이상 충족 시 거주 비자 신청 자격이 부여됩니다. 한국어능력(KIIP 5단계)과 연간 소득 증빙이 핵심 요소입니다.`)}
-              </p>
+              <button
+                type="button"
+                onClick={() => setIsInfoModalOpen(false)}
+                aria-label="모달 닫기"
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+              >
+                <X size={18} />
+              </button>
+            </div>
+
+            {/* Modal Body */}
+            <div
+              ref={modalBodyScrollRef}
+              className="flex-1 overflow-y-auto auto-hide-scroll p-5 space-y-5"
+            >
+              {/* 1. 유의사항 & 통과기준요약 */}
+              <section className="space-y-2.5">
+                <h4 className="text-xs font-extrabold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <Info size={13} className="text-blue-500" />
+                  유의사항 및 통과기준 요약
+                </h4>
+                {currentCalc.passSummary || currentCalc.notice ? (
+                  <div className="space-y-2.5">
+                    {currentCalc.passSummary && (
+                      <div className="p-3.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/25 border border-blue-200/70 dark:border-blue-900/50 space-y-1">
+                        <div className="text-[11px] font-bold text-blue-700 dark:text-blue-300">
+                          통과기준 요약
+                        </div>
+                        <p className="text-xs sm:text-sm text-neutral-800 dark:text-neutral-100 whitespace-pre-wrap leading-relaxed">
+                          {currentCalc.passSummary}
+                        </p>
+                      </div>
+                    )}
+                    {currentCalc.notice && (
+                      <div className="p-3.5 rounded-xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-200/70 dark:border-neutral-700/70 space-y-1">
+                        <div className="text-[11px] font-bold text-neutral-600 dark:text-neutral-300">
+                          안내문 (유의사항)
+                        </div>
+                        <p className="text-xs sm:text-sm text-neutral-700 dark:text-neutral-200 whitespace-pre-wrap leading-relaxed">
+                          {currentCalc.notice}
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <p className="text-xs text-neutral-400">등록된 유의사항 및 통과기준 요약이 없습니다.</p>
+                )}
+              </section>
+
+              {/* 2. 통과 조건별 근거 */}
+              <section className="space-y-2.5 pt-4 border-t border-neutral-100 dark:border-neutral-800">
+                <h4 className="text-xs font-extrabold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <BookOpen size={13} className="text-indigo-500" />
+                  통과 조건별 근거 ({ruleSourceRows.length})
+                </h4>
+                {ruleSourceRows.length > 0 ? (
+                  <div className="space-y-2">
+                    {ruleSourceRows.map((row) => (
+                      <div
+                        key={row.id}
+                        className="p-3 rounded-xl bg-neutral-50/80 dark:bg-neutral-800/50 border border-neutral-200/70 dark:border-neutral-700/70 space-y-1"
+                      >
+                        <div className="text-xs font-bold text-neutral-800 dark:text-neutral-100">
+                          {row.title}
+                        </div>
+                        <div className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                          근거: {row.source || '미기재'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-neutral-400">등록된 통과 조건이 없습니다.</p>
+                )}
+              </section>
+
+              {/* 3. 선택한 항목 중 '추정' 항목 목록과 확인사유 */}
+              <section className="space-y-2.5 pt-4 border-t border-neutral-100 dark:border-neutral-800">
+                <h4 className="text-xs font-extrabold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider flex items-center gap-1.5">
+                  <AlertTriangle size={13} className="text-amber-500" />
+                  선택한 항목 중 추정(확인 필요) 항목 ({calcResult.selectedEstimatedItems.length})
+                </h4>
+                {calcResult.selectedEstimatedItems.length > 0 ? (
+                  <div className="space-y-2">
+                    {calcResult.selectedEstimatedItems.map((entry) => (
+                      <div
+                        key={entry.item.id}
+                        className="p-3 rounded-xl bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/70 space-y-1"
+                      >
+                        <div className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                          [{entry.sectionName}] {entry.item.name}
+                        </div>
+                        <div className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                          확인사유: {entry.item.statusReason || '매뉴얼 대조 확인 필요'}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-xs text-neutral-400">
+                    현재 선택한 항목 중 추정(확인 필요) 항목이 없습니다.
+                  </p>
+                )}
+              </section>
+
+              {/* 4. 계산기 근거 · 적용업무 */}
+              <section className="space-y-2.5 pt-4 border-t border-neutral-100 dark:border-neutral-800">
+                <h4 className="text-xs font-extrabold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+                  계산기 근거 및 적용업무
+                </h4>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                  <div className="p-3 rounded-xl bg-neutral-50/80 dark:bg-neutral-800/50 border border-neutral-200/70 dark:border-neutral-700/70 space-y-1">
+                    <div className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
+                      계산기 근거
+                    </div>
+                    <div className="text-xs font-semibold text-neutral-800 dark:text-neutral-100 whitespace-pre-wrap">
+                      {currentCalc.source || '미기재'}
+                    </div>
+                  </div>
+                  <div className="p-3 rounded-xl bg-neutral-50/80 dark:bg-neutral-800/50 border border-neutral-200/70 dark:border-neutral-700/70 space-y-1">
+                    <div className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
+                      적용업무
+                    </div>
+                    <div className="text-xs font-semibold text-neutral-800 dark:text-neutral-100 whitespace-pre-wrap">
+                      {currentCalc.taskScope || '미기재'}
+                    </div>
+                  </div>
+                </div>
+              </section>
+            </div>
+
+            {/* Modal Footer */}
+            <div className="flex items-center justify-end px-5 py-3.5 border-t border-neutral-100 dark:border-neutral-800 bg-neutral-50/60 dark:bg-neutral-800/30 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsInfoModalOpen(false)}
+                className="px-4 py-2 rounded-xl text-xs sm:text-sm font-bold bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 hover:opacity-90 transition-opacity cursor-pointer"
+              >
+                닫기
+              </button>
             </div>
           </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

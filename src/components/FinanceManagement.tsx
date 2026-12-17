@@ -37,8 +37,10 @@ import {
   Loader2,
   UserCheck,
   RotateCcw,
-  User
+  User,
+  ShieldCheck
 } from 'lucide-react';
+import { FinanceDataAuditModal } from './FinanceDataAuditModal';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   collection, 
@@ -56,7 +58,9 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import { UserProfile, Task, Customer } from '../types';
-import { FinancialTransaction, FinanceTab } from '../types/finance';
+import { getTaskContentLabel } from '../utils/taskContentUtils';
+import { FinancialTransaction, FinanceTab, ExpensePayerType } from '../types/finance';
+import { ExpensePayerSelect } from './ExpensePayerSelect';
 import { cn, formatCurrency, formatDate, formatKoreanMoneyUnit } from '../lib/utils';
 import * as XLSX from 'xlsx';
 import {
@@ -140,6 +144,7 @@ export default function FinanceManagement({
   );
   const [transactions, setTransactions] = useState<FinancialTransaction[]>([]);
   const [loading, setLoading] = useState(true);
+  const [isAuditModalOpen, setIsAuditModalOpen] = useState(false);
 
   // Dynamic Income / Expense Categories
   const [incomeCategories, setIncomeCategories] = useState<string[]>(
@@ -317,6 +322,9 @@ export default function FinanceManagement({
     date: formatLocalDate(new Date()),
     paymentMethod: 'bank_transfer' as 'cash' | 'bank_transfer' | 'card' | 'other',
     bankAccount: '',
+    expensePayerType: '' as ExpensePayerType | '',
+    expensePayerId: '',
+    expensePayerName: '',
     memo: '',
     taskId: '',
     taskSerialNumber: '',
@@ -559,6 +567,9 @@ export default function FinanceManagement({
         date: tx.date || formatLocalDate(new Date()),
         paymentMethod: tx.paymentMethod || 'bank_transfer',
         bankAccount: tx.bankAccount || '',
+        expensePayerType: tx.expensePayerType || '',
+        expensePayerId: tx.expensePayerId || '',
+        expensePayerName: tx.expensePayerName || '',
         memo: tx.memo ? String(tx.memo)
           .replace(/\[(업무|구직자)?\s*(착수금|계약금)\]/g, '[계약금]')
           .replace(/\[(업무|구직자)?\s*잔금\]/g, '[잔금]')
@@ -622,6 +633,9 @@ export default function FinanceManagement({
         date: formatLocalDate(new Date()),
         paymentMethod: 'bank_transfer',
         bankAccount: '',
+        expensePayerType: '',
+        expensePayerId: '',
+        expensePayerName: '',
         memo: '',
         taskId: '',
         taskSerialNumber: '',
@@ -643,6 +657,20 @@ export default function FinanceManagement({
       return;
     }
 
+    // 신규 지출 등록 시 비용 부담자 선택 필수 (특정 사원 자동 기본값 금지)
+    if (formData.type === 'expense' && !editingTransaction && !formData.expensePayerType) {
+      alert('비용 부담자를 선택해주세요.');
+      return;
+    }
+    if (
+      formData.type === 'expense' &&
+      formData.expensePayerType === 'EMPLOYEE' &&
+      !formData.expensePayerId
+    ) {
+      alert('비용 부담 사원을 선택해주세요.');
+      return;
+    }
+
     try {
       const payload: any = {
         type: formData.type,
@@ -661,6 +689,17 @@ export default function FinanceManagement({
         customerNameKor: formData.customerNameKor || null,
         updatedAt: new Date().toISOString()
       };
+
+      if (formData.type === 'expense' && formData.expensePayerType) {
+        payload.expensePayerType = formData.expensePayerType;
+        if (formData.expensePayerType === 'EMPLOYEE') {
+          payload.expensePayerId = formData.expensePayerId || null;
+          payload.expensePayerName = formData.expensePayerName || null;
+        } else {
+          payload.expensePayerId = null;
+          payload.expensePayerName = null;
+        }
+      }
 
       if (editingTransaction) {
         if (editingTransaction.id.startsWith('virtual_')) {
@@ -795,7 +834,7 @@ export default function FinanceManagement({
         customerNameKor: customer.nameKor || singleTask.customerNameKor || '',
         taskId: singleTask.id,
         taskSerialNumber: singleTask.serialNumber || '',
-        taskContent: singleTask.taskContent || '',
+        taskContent: getTaskContentLabel(singleTask.taskContent, singleTask.customTaskContent),
         amount: prev.amount === 0 ? (singleTask.balance || singleTask.totalFee || 0) : prev.amount
       }));
     } else {
@@ -848,7 +887,7 @@ export default function FinanceManagement({
         ...prev,
         taskId: found.id,
         taskSerialNumber: found.serialNumber || '',
-        taskContent: found.taskContent || '',
+        taskContent: getTaskContentLabel(found.taskContent, found.customTaskContent),
         customerId: found.customerId || prev.customerId || '',
         customerName: preferredName,
         customerNameKor: found.customerNameKor || prev.customerNameKor || '',
@@ -950,10 +989,14 @@ export default function FinanceManagement({
             taskId: t.id,
             jobSeekerId: t.jobSeekerId || null,
             taskSerialNumber: t.serialNumber || '',
-            taskContent: t.taskContent || '',
+            taskContent: getTaskContentLabel(t.taskContent, t.customTaskContent),
             customerId: t.customerId || '',
             customerName: custName,
             customerNameKor: t.customerNameKor || '',
+            bankAccount: (it.bankAccount || it.payer || '').trim(),
+            expensePayerType: it.expensePayerType || undefined,
+            expensePayerId: it.expensePayerId || undefined,
+            expensePayerName: it.expensePayerName || undefined,
             sourceFeeId: feeId,
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
@@ -1024,6 +1067,10 @@ export default function FinanceManagement({
             customerId: s.customerId || '',
             customerName: seekerName,
             customerNameKor: s.nameKor || '',
+            bankAccount: (it.bankAccount || it.payer || '').trim(),
+            expensePayerType: it.expensePayerType || undefined,
+            expensePayerId: it.expensePayerId || undefined,
+            expensePayerName: it.expensePayerName || undefined,
             sourceFeeId: feeId,
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
@@ -1194,7 +1241,7 @@ export default function FinanceManagement({
               serialNumber: t.serialNumber || '',
               managementNo: t.managementNo || '',
               customerName: (t.customerNameKor && t.customerNameKor.trim()) ? t.customerNameKor.trim() : (t.customerName || '고객 미상'),
-              taskContent: t.taskContent || t.type || '업무',
+              taskContent: getTaskContentLabel(t.taskContent, t.customTaskContent) || t.type || '업무',
               feeLabel: it.label || '미수금',
               amount: Number(it.amount) || 0,
               totalFee: t.totalFee || 0,
@@ -1840,6 +1887,24 @@ export default function FinanceManagement({
           </div>
 
           <div className="flex items-center gap-2 self-end sm:self-auto">
+            {/* 0. 관리자 전용 읽기 전용 데이터 검증 */}
+            {profile?.role === 'admin' && (
+            <div className="relative group">
+              <button
+                type="button"
+                onClick={() => setIsAuditModalOpen(true)}
+                aria-label="재무 데이터 검증 (읽기 전용)"
+                title="재무 데이터 검증 (읽기 전용)"
+                className="w-11 h-11 rounded-xl bg-indigo-50 dark:bg-indigo-900/20 text-indigo-600 dark:text-indigo-400 border border-indigo-200/80 dark:border-indigo-800/60 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 active:scale-95 flex items-center justify-center shadow-sm transition-all cursor-pointer"
+              >
+                <ShieldCheck size={19} className="stroke-[2.2]" />
+              </button>
+              <div className="pointer-events-none absolute -bottom-8 left-1/2 -translate-x-1/2 px-2.5 py-1 bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 text-[11px] font-semibold rounded-md shadow-md whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity duration-150 z-30">
+                데이터 검증 (읽기 전용)
+              </div>
+            </div>
+            )}
+
             {/* 1. 수입 등록 */}
             {canAccessIncome && (
             <div className="relative group">
@@ -3277,6 +3342,32 @@ export default function FinanceManagement({
                   </div>
                 )}
 
+                {/* Notice for legacy expenses without confirmed expensePayerType / expensePayerId */}
+                {employeeSettlementSummary.unidentifiedExpenseCount > 0 && (
+                  <div className="p-3.5 rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/20 border border-indigo-200/80 dark:border-indigo-900/40 text-xs text-indigo-900 dark:text-indigo-200 flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-start gap-2.5">
+                      <AlertCircle size={16} className="text-indigo-600 dark:text-indigo-400 shrink-0 mt-0.5" />
+                      <div>
+                        <p className="font-bold">
+                          비용 부담자 미확인 기존 지출: {employeeSettlementSummary.unidentifiedExpenseCount}건 (합계 {formatCurrency(employeeSettlementSummary.unidentifiedExpenseAmount)})
+                        </p>
+                        <p className="text-[11px] text-indigo-700/90 dark:text-indigo-300/80 mt-0.5">
+                          전체 사업 지출 집계에는 정상 포함되며, 기존 거래는 승인 전까지 자동 변경되지 않습니다. 신규 지출은 비용 부담자 UID 기준으로 정확히 집계됩니다.
+                        </p>
+                      </div>
+                    </div>
+                    {profile?.role === 'admin' && (
+                      <button
+                        type="button"
+                        onClick={() => setIsAuditModalOpen(true)}
+                        className="px-3 py-1.5 rounded-xl text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 text-white transition-colors cursor-pointer shrink-0"
+                      >
+                        비용 부담자 검증 보기
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 {/* Employee Settlement Table */}
                 <div className="overflow-x-auto rounded-2xl border border-neutral-100 dark:border-neutral-800">
                   <table className="w-full text-left border-collapse text-xs">
@@ -3696,7 +3787,7 @@ export default function FinanceManagement({
                                       {t.serialNumber || '번호없음'}
                                     </span>
                                     <span className="text-xs font-bold text-neutral-800 dark:text-neutral-100 truncate">
-                                      {t.taskContent || '업무'}
+                                      {getTaskContentLabel(t.taskContent, t.customTaskContent) || '업무'}
                                     </span>
                                     {t.status && (
                                       <span className="text-[10px] px-1.5 py-0.2 rounded font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400">
@@ -3745,6 +3836,33 @@ export default function FinanceManagement({
                   />
                 </div>
 
+                {/* Expense Payer (지출 등록/수정 전용 필수 항목) */}
+                {formData.type === 'expense' && (
+                  <div>
+                    <label className="block text-xs font-bold text-neutral-500 mb-1">
+                      비용 부담자 <span className="text-rose-500">*</span>
+                    </label>
+                    <ExpensePayerSelect
+                      users={contextUsers}
+                      expensePayerType={formData.expensePayerType}
+                      expensePayerId={formData.expensePayerId}
+                      expensePayerName={formData.expensePayerName}
+                      required={!editingTransaction}
+                      onChange={(next) =>
+                        setFormData((prev) => ({
+                          ...prev,
+                          expensePayerType: next.expensePayerType,
+                          expensePayerId: next.expensePayerId,
+                          expensePayerName: next.expensePayerName,
+                        }))
+                      }
+                    />
+                    <p className="text-[11px] text-neutral-400 dark:text-neutral-500 mt-1">
+                      사원 선택 시 해당 사원의 개인지출 환급 정산에 고유 ID 기준으로 자동 집계됩니다.
+                    </p>
+                  </div>
+                )}
+
                 {/* Payment Method & Bank Account */}
                 <div className="grid grid-cols-2 gap-4">
                   <div>
@@ -3761,7 +3879,9 @@ export default function FinanceManagement({
                     </select>
                   </div>
                   <div>
-                    <label className="block text-xs font-bold text-neutral-500 mb-1">계좌 / 카드정보</label>
+                    <label className="block text-xs font-bold text-neutral-500 mb-1">
+                      계좌 / 카드정보 <span className="font-normal text-neutral-400">(선택)</span>
+                    </label>
                     <input
                       type="text"
                       value={formData.bankAccount}
@@ -3845,6 +3965,20 @@ export default function FinanceManagement({
           </div>
         )}
       </AnimatePresence>
+
+      {/* Admin-only Read-Only Financial Data Verification Modal */}
+      {profile?.role === 'admin' && (
+        <FinanceDataAuditModal
+          isOpen={isAuditModalOpen}
+          onClose={() => setIsAuditModalOpen(false)}
+          startDate={startDate}
+          endDate={endDate}
+          tasks={contextTasks}
+          jobSeekers={contextJobSeekers as any[]}
+          users={contextUsers}
+          jobSeekersIsFull={jobSeekersIsFull}
+        />
+      )}
     </div>
   );
 }

@@ -43,12 +43,10 @@ import {
 import DaumPostcodeEmbed from 'react-daum-postcode';
 import * as XLSX from 'xlsx';
 import { cn } from '../lib/utils';
-import axios from 'axios';
 import { collection, getDocs, doc, setDoc, deleteDoc, addDoc, query, orderBy, where, onSnapshot } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
-import { Work24Job, SNSPost } from '../types';
-import { getInitialFallbackJobs, parseRawJobItem } from '../utils/jobDataHelper';
+import { SNSPost } from '../types';
 import { useData } from '../contexts/DataContext';
 import { ensureCompanyFolder, uploadFileToDrive, trashDriveFile, getDriveFileStreamUrl } from '../services/googleApiService';
 import DocumentViewerModal from './DocumentViewerModal';
@@ -56,7 +54,7 @@ import ForeignJobSeekerDetailModal from './ForeignJobSeekerDetailModal';
 
 export interface UnifiedJobCard {
   id: string;
-  type: 'direct' | 'sns' | 'work24';
+  type: 'direct' | 'sns';
   company: string;
   title: string;
   visa?: string;
@@ -396,23 +394,12 @@ const RowVisaSearchInput: React.FC<RowVisaSearchInputProps> = ({
 };
 
 export default function ImmigrationTasksJobs() {
-  const [activeTab, setActiveTab] = useState<'all' | 'sites' | 'registered' | 'favorites'>('all');
+  const [activeTab, setActiveTab] = useState<'all' | 'registered' | 'favorites'>('all');
   const [favorites, setFavorites] = useState<UnifiedJobCard[]>([]);
   
-  // Data sources with instant fallback initialization
+  // Data sources
   const [directJobs, setDirectJobs] = useState<UnifiedJobCard[]>([]);
   const [snsJobs, setSnsJobs] = useState<UnifiedJobCard[]>([]);
-  const [work24Jobs, setWork24Jobs] = useState<UnifiedJobCard[]>(() => {
-    return getInitialFallbackJobs().map(item => ({
-      ...item,
-      type: 'work24' as const
-    }));
-  });
-  
-  // Work24 pagination & display count (20 items at a time)
-  const [visibleWork24Count, setVisibleWork24Count] = useState<number>(20);
-  const [hasMoreServerWork24, setHasMoreServerWork24] = useState<boolean>(true);
-  const [isLoadingMoreWork24, setIsLoadingMoreWork24] = useState<boolean>(false);
   
   // Loading & sync status
   const [loading, setLoading] = useState(false);
@@ -1062,9 +1049,6 @@ export default function ImmigrationTasksJobs() {
   const [downloadingExcel, setDownloadingExcel] = useState(false);
   const [downloadProgress, setDownloadProgress] = useState(0);
 
-  // IntersectionObserver sentinel ref
-  const observerSentinelRef = useRef<HTMLDivElement | null>(null);
-
   // Load User Favorites
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
@@ -1125,7 +1109,7 @@ export default function ImmigrationTasksJobs() {
       const list: UnifiedJobCard[] = [];
       snapshot.forEach(docSnap => {
         const data = docSnap.data();
-        if (data.source !== 'work24') {
+        if ((!data.source || data.source === 'direct') && !data.site) {
           list.push({
             id: `direct_${docSnap.id}`,
             type: 'direct',
@@ -1206,119 +1190,26 @@ export default function ImmigrationTasksJobs() {
     }
   }, []);
 
-  // 3. Fetch Priority 3: Work24 Jobs (`/api/recruitment/work24` with Firestore fallback)
-  const fetchWork24Jobs = useCallback(async (forceRefresh: boolean = false) => {
-    let rawList: any[] | null = null;
-    let apiError: any = null;
-
-    // 1차: 서버 API 호출 시도
-    try {
-      let headers: Record<string, string> = {};
-      if (forceRefresh) {
-        const currentUser = auth.currentUser;
-        if (currentUser) {
-          const token = await currentUser.getIdToken(true);
-          headers['Authorization'] = `Bearer ${token}`;
-        }
-      }
-
-      const res = await axios.get('/api/recruitment/work24', {
-        params: { force: forceRefresh ? 'true' : undefined, limit: 100 },
-        headers,
-        timeout: 6000
-      });
-
-      if (res.data && Array.isArray(res.data.jobs)) {
-        rawList = res.data.jobs;
-      }
-    } catch (e: any) {
-      apiError = e;
-      console.warn("[Work24] Server API fetch failed (Vercel serverless or network), attempting Firestore direct query fallback...", e?.message);
-    }
-
-    // 2차: API 실패 시 Firestore 직접 조회 (work24_jobs 및 jobs site=='work24')
-    if (rawList === null) {
-      let firestoreError: any = null;
-      let fsJobs: any[] = [];
-
-      try {
-        // (1) work24_jobs 컬렉션 조회
-        const snap = await getDocs(collection(db, 'work24_jobs'));
-        if (!snap.empty) {
-          fsJobs = snap.docs.map(d => ({ id: d.id, ...d.data() }));
-        }
-
-        // (2) work24_jobs가 비어있다면 jobs 컬렉션의 site == 'work24' 쿼리
-        if (fsJobs.length === 0) {
-          try {
-            const qSite = query(collection(db, 'jobs'), where('site', '==', 'work24'));
-            const snapSite = await getDocs(qSite);
-            if (!snapSite.empty) {
-              fsJobs = snapSite.docs.map(d => ({ id: d.id, ...d.data() }));
-            }
-          } catch (siteErr) {
-            console.warn("[Work24] jobs collection site==work24 query error:", siteErr);
-          }
-        }
-
-        // 등록일 기준 정렬
-        fsJobs.sort((a, b) => (b.regDate || b.createdAt || '').localeCompare(a.regDate || a.createdAt || ''));
-        rawList = fsJobs;
-      } catch (fsErr: any) {
-        firestoreError = fsErr;
-        console.error("[Work24] Firestore direct query failed:", fsErr);
-      }
-
-      // API와 Firestore 둘 다 에러 발생 시
-      if (firestoreError && rawList === null) {
-        throw new Error("고용24 채용정보를 불러오는 중 오류가 발생했습니다.");
-      }
-    }
-
-    if (rawList !== null) {
-      const seen = new Set<string>();
-      const formatted: UnifiedJobCard[] = [];
-      
-      for (let i = 0; i < rawList.length; i++) {
-        const item = rawList[i];
-        const parsed = parseRawJobItem(item, i);
-        const dedupeKey = `${parsed.company}_${parsed.title}`.toLowerCase().replace(/\s+/g, '');
-        if (seen.has(dedupeKey)) continue;
-        seen.add(dedupeKey);
-
-        formatted.push({
-          ...parsed,
-          type: 'work24'
-        });
-      }
-
-      setWork24Jobs(formatted);
-      setFetchedAt(new Date());
-      setHasMoreServerWork24(false);
-    }
-  }, []);
-
   // Initial master fetch
-  const loadAllData = useCallback(async (forceRefresh: boolean = false) => {
+  const loadAllData = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
       await Promise.allSettled([
         fetchDirectJobs(),
-        fetchSnsPosts(),
-        fetchWork24Jobs(forceRefresh)
+        fetchSnsPosts()
       ]);
-      setVisibleWork24Count(20);
+      setFetchedAt(new Date());
     } catch (err) {
       console.error("Error loading jobs data:", err);
       setError("채용정보를 불러오는 데 실패했습니다.");
     } finally {
       setLoading(false);
     }
-  }, [fetchDirectJobs, fetchSnsPosts, fetchWork24Jobs]);
+  }, [fetchDirectJobs, fetchSnsPosts]);
 
   useEffect(() => {
-    loadAllData(false);
+    loadAllData();
   }, [loadAllData]);
 
   // Listen to custom job categories in Firestore
@@ -1648,15 +1539,9 @@ export default function ImmigrationTasksJobs() {
   // Filtered & Sorted sub-lists
   const filteredDirectJobs = useMemo(() => sortList(directJobs.filter(filterItem)), [directJobs, filterItem, sortList]);
   const filteredSnsJobs = useMemo(() => sortList(snsJobs.filter(filterItem)), [snsJobs, filterItem, sortList]);
-  const filteredWork24Jobs = useMemo(() => sortList(work24Jobs.filter(filterItem)), [work24Jobs, filterItem, sortList]);
-
-  // Sliced Work24 jobs according to visible count (20 at a time)
-  const displayedWork24Jobs = useMemo(() => {
-    return filteredWork24Jobs.slice(0, visibleWork24Count);
-  }, [filteredWork24Jobs, visibleWork24Count]);
 
   // Combined All Jobs for "전체" tab in strict priority order:
-  // 1. 직접 등록한 구인회사 -> 2. SNS 직접 등록 정보 -> 3. 고용24 채용정보
+  // 1. 직접 등록한 구인회사 -> 2. SNS 직접 등록 정보
   const combinedAllJobs = useMemo(() => {
     // Strictly deduplicate by id
     const seenIds = new Set<string>();
@@ -1678,16 +1563,8 @@ export default function ImmigrationTasksJobs() {
       }
     }
 
-    // Priority 3: 고용24 채용정보 (20 items sliced)
-    for (const j of displayedWork24Jobs) {
-      if (!seenIds.has(j.id)) {
-        seenIds.add(j.id);
-        result.push(j);
-      }
-    }
-
     return result;
-  }, [filteredDirectJobs, filteredSnsJobs, displayedWork24Jobs]);
+  }, [filteredDirectJobs, filteredSnsJobs]);
 
   // Filtered registered jobs (Direct + SNS jobs directly registered)
   const filteredRegisteredJobs = useMemo(() => {
@@ -1717,45 +1594,8 @@ export default function ImmigrationTasksJobs() {
   const currentDisplayedJobs = useMemo(() => {
     if (activeTab === 'favorites') return filteredFavorites;
     if (activeTab === 'registered') return filteredRegisteredJobs;
-    if (activeTab === 'sites') return displayedWork24Jobs;
     return combinedAllJobs;
-  }, [activeTab, filteredFavorites, filteredRegisteredJobs, displayedWork24Jobs, combinedAllJobs]);
-
-  // Determine if there are more Work24 items to display or fetch
-  const hasMoreToDisplay = visibleWork24Count < filteredWork24Jobs.length || hasMoreServerWork24;
-
-  // IntersectionObserver callback for Infinite Scroll
-  const handleObserver = useCallback((entries: IntersectionObserverEntry[]) => {
-    const target = entries[0];
-    if (target.isIntersecting && !isLoadingMoreWork24) {
-      // If we have more items already loaded in client memory
-      if (visibleWork24Count < filteredWork24Jobs.length) {
-        setVisibleWork24Count(prev => Math.min(prev + 20, filteredWork24Jobs.length));
-      } else if (hasMoreServerWork24) {
-        // Only if all stored/cached jobs have been displayed, request server for next page
-        setIsLoadingMoreWork24(true);
-        fetchWork24Jobs(false).finally(() => {
-          setIsLoadingMoreWork24(false);
-        });
-      }
-    }
-  }, [visibleWork24Count, filteredWork24Jobs.length, hasMoreServerWork24, isLoadingMoreWork24, fetchWork24Jobs]);
-
-  useEffect(() => {
-    const element = observerSentinelRef.current;
-    if (!element) return;
-
-    const observer = new IntersectionObserver(handleObserver, {
-      root: null,
-      rootMargin: '120px',
-      threshold: 0.1
-    });
-
-    observer.observe(element);
-    return () => {
-      observer.disconnect();
-    };
-  }, [handleObserver, activeTab]);
+  }, [activeTab, filteredFavorites, filteredRegisteredJobs, combinedAllJobs]);
 
   // Excel Download
   const downloadExcel = async () => {
@@ -1767,15 +1607,13 @@ export default function ImmigrationTasksJobs() {
       ? filteredFavorites 
       : activeTab === 'registered' 
         ? filteredRegisteredJobs 
-        : activeTab === 'sites'
-          ? filteredWork24Jobs
-          : combinedAllJobs;
+        : combinedAllJobs;
 
     try {
       const data = listToDownload.map((job, idx) => {
         setDownloadProgress(Math.round(((idx + 1) / listToDownload.length) * 100));
         return {
-          "우선순위/구분": job.type === 'direct' ? '1. 직접등록 구인회사' : job.type === 'sns' ? '2. SNS 직접등록 정보' : '3. 고용24 채용정보',
+          "우선순위/구분": job.type === 'direct' ? '1. 직접등록 구인회사' : '2. SNS 직접등록 정보',
           "상태": job.status || "-",
           "업체명": job.company,
           "사업자등록번호": job.businessNumber || "-",
@@ -1904,27 +1742,10 @@ export default function ImmigrationTasksJobs() {
                 SNS 직접 등록
               </span>
             )}
-            {job.type === 'work24' && (
-              <span className="inline-flex items-center gap-1 px-2.5 py-1 bg-blue-100 dark:bg-blue-900/50 text-blue-800 dark:text-blue-300 text-xs font-bold rounded-lg border border-blue-300 dark:border-blue-700">
-                <Briefcase size={12} className="text-blue-600 dark:text-blue-400" />
-                고용24
-              </span>
-            )}
 
             {job.channel && (
               <span className="text-[11px] px-2 py-0.5 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 rounded-md font-medium">
                 {job.channel === 'blog' ? '네이버 블로그' : job.channel === 'youtube' ? '유튜브' : '인스타그램'}
-              </span>
-            )}
-
-            {job.closeDate && job.type === 'work24' && (
-              <span className={cn(
-                "text-[11px] px-2 py-0.5 rounded-md font-semibold",
-                job.closeDate.includes('채용시') || job.closeDate.includes('상시')
-                  ? "bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300"
-                  : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300"
-              )}>
-                {job.closeDate}
               </span>
             )}
           </div>
@@ -2080,13 +1901,11 @@ export default function ImmigrationTasksJobs() {
             </div>
             <div>
               <h2 className="text-2xl font-bold dark:text-white flex items-center gap-3">
-                {activeTab === 'sites' 
-                  ? '고용24 채용정보' 
-                  : activeTab === 'registered'
-                    ? '등록 구인회사'
-                    : activeTab === 'favorites' 
-                      ? '관심 채용정보' 
-                      : '채용정보'}
+                {activeTab === 'registered'
+                  ? '등록 구인회사'
+                  : activeTab === 'favorites' 
+                    ? '관심 채용정보' 
+                    : '채용정보'}
                 {fetchedAt && (
                   <span className="text-xs font-normal text-neutral-400 dark:text-neutral-500 mt-1">
                     {formatDate(fetchedAt)}
@@ -2094,13 +1913,11 @@ export default function ImmigrationTasksJobs() {
                 )}
               </h2>
               <p className="text-sm text-neutral-500 dark:text-neutral-400">
-                {activeTab === 'sites' 
-                  ? '고용24에서 수집된 채용공고를 확인하세요.' 
-                  : activeTab === 'registered'
-                    ? '직접 등록한 구인회사 및 SNS 등록 채용 정보를 한곳에서 관리합니다.'
-                    : activeTab === 'favorites' 
-                      ? '찜한 채용정보 목록입니다.' 
-                      : '직접 등록 구인회사, SNS 등록 정보, 고용24 채용정보를 통합 제공합니다.'}
+                {activeTab === 'registered'
+                  ? '직접 등록한 구인회사 및 SNS 등록 채용 정보를 한곳에서 관리합니다.'
+                  : activeTab === 'favorites' 
+                    ? '찜한 채용정보 목록입니다.' 
+                    : '직접 등록 구인회사 및 SNS 등록 정보를 통합 제공합니다.'}
               </p>
             </div>
           </div>
@@ -2108,7 +1925,7 @@ export default function ImmigrationTasksJobs() {
           <div className="flex items-center gap-2 flex-wrap">
             {/* 1. 새로고침 아이콘 */}
             <button
-              onClick={() => loadAllData(true)}
+              onClick={() => loadAllData()}
               disabled={loading}
               title="새로고침"
               aria-label="새로고침"
@@ -2164,18 +1981,6 @@ export default function ImmigrationTasksJobs() {
             )}
           >
             전체
-          </button>
-          <div className="w-px h-4 bg-neutral-300 dark:bg-neutral-600 mx-1"></div>
-          <button
-            onClick={() => setActiveTab('sites')}
-            className={cn(
-              "px-6 py-2 text-sm font-bold rounded-lg transition-all cursor-pointer",
-              activeTab === 'sites' 
-                ? "bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-sm" 
-                : "text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-300"
-            )}
-          >
-            채용사이트
           </button>
           <div className="w-px h-4 bg-neutral-300 dark:bg-neutral-600 mx-1"></div>
           <button
@@ -2493,7 +2298,7 @@ export default function ImmigrationTasksJobs() {
               <div className="flex flex-col items-center justify-center py-20 text-neutral-500 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800">
                 <Briefcase size={48} className="mb-4 text-neutral-300" />
                 <p className="text-lg font-medium text-red-500">{error}</p>
-                <button onClick={() => loadAllData(true)} className="mt-4 px-4 py-2 bg-neutral-100 dark:bg-neutral-800 rounded-lg hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors text-sm font-semibold cursor-pointer">
+                <button onClick={() => loadAllData()} className="mt-4 px-4 py-2 bg-neutral-100 dark:bg-neutral-800 rounded-lg hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors text-sm font-semibold cursor-pointer">
                   다시 시도
                 </button>
               </div>
@@ -2505,9 +2310,7 @@ export default function ImmigrationTasksJobs() {
                     ? '찜한 채용정보가 없습니다.' 
                     : activeTab === 'registered'
                       ? '등록된 구인회사가 없습니다.'
-                      : activeTab === 'sites'
-                        ? '조건에 맞는 고용24 채용정보가 없습니다.'
-                        : '검색 조건에 맞는 채용정보가 없습니다.'}
+                      : '검색 조건에 맞는 채용정보가 없습니다.'}
                 </p>
                 <p className="text-sm text-neutral-400 mt-2">
                   {activeTab === 'registered'
@@ -2534,7 +2337,7 @@ export default function ImmigrationTasksJobs() {
                     </strong>건 표시 중
                     {activeTab === 'all' && (
                       <span className="ml-2 text-neutral-400">
-                        (직접등록 {filteredDirectJobs.length}건 · SNS {filteredSnsJobs.length}건 · 고용24 {displayedWork24Jobs.length}/{filteredWork24Jobs.length}건)
+                        (직접등록 {filteredDirectJobs.length}건 · SNS {filteredSnsJobs.length}건)
                       </span>
                     )}
                     {activeTab === 'registered' && (
@@ -2542,15 +2345,10 @@ export default function ImmigrationTasksJobs() {
                         (직접등록 {filteredDirectJobs.length}건 · SNS 등록 {filteredSnsJobs.length}건)
                       </span>
                     )}
-                    {activeTab === 'sites' && (
-                      <span className="ml-2 text-neutral-400">
-                        (고용24 채용정보 {displayedWork24Jobs.length}/{filteredWork24Jobs.length}건)
-                      </span>
-                    )}
                   </span>
                   {activeTab === 'all' && (
                     <span className="text-neutral-400 text-[11px]">
-                      우선순위: 직접 등록 구인회사 → SNS 직접 등록 정보 → 고용24 채용정보
+                      우선순위: 직접 등록 구인회사 → SNS 직접 등록 정보
                     </span>
                   )}
                 </div>
@@ -2561,33 +2359,6 @@ export default function ImmigrationTasksJobs() {
                     renderJobCard(job, idx)
                   )}
                 </div>
-
-                {/* Infinite Scroll Sentinel & End of list message */}
-                {(activeTab === 'all' || activeTab === 'sites') && (
-                  <div className="pt-8 pb-12 flex flex-col items-center justify-center">
-                    {/* Observer target sentinel */}
-                    <div ref={observerSentinelRef} className="h-6 w-full flex items-center justify-center">
-                      {isLoadingMoreWork24 ? (
-                        <div className="flex items-center gap-2 text-sm text-blue-600 dark:text-blue-400 font-medium">
-                          <Loader2 size={20} className="animate-spin" />
-                          <span>채용정보를 더 불러오는 중...</span>
-                        </div>
-                      ) : null}
-                    </div>
-
-                    {/* All Loaded Indicator */}
-                    {!hasMoreToDisplay && (
-                      <motion.div 
-                        initial={{ opacity: 0, y: 10 }}
-                        animate={{ opacity: 1, y: 0 }}
-                        className="flex items-center gap-2 px-6 py-3 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 rounded-full text-sm font-medium border border-neutral-200 dark:border-neutral-700 shadow-sm"
-                      >
-                        <CheckCircle2 size={16} className="text-emerald-500" />
-                        <span>모든 채용정보를 불러왔습니다.</span>
-                      </motion.div>
-                    )}
-                  </div>
-                )}
               </>
             )}
       </div>
@@ -3743,7 +3514,7 @@ export default function ImmigrationTasksJobs() {
                   <div>
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11px] font-bold px-2 py-0.5 bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300 rounded">
-                        {selectedJobDetail.type === 'direct' ? '등록회사' : selectedJobDetail.type === 'sns' ? 'SNS 채용' : '고용24'}
+                        {selectedJobDetail.type === 'direct' ? '등록회사' : 'SNS 채용'}
                       </span>
                     </div>
                     <h3 className="font-bold text-lg text-neutral-900 dark:text-white mt-0.5">

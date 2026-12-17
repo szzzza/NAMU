@@ -1043,6 +1043,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       const rawFolderName = taskContent ? `${serialNumber}_${taskContent}` : serialNumber;
       const cleanFolderName = rawFolderName
+        .replace(/"/g, "")
         .replace(/[\/\\?*:<>|]/g, "_")
         .replace(/\s+/g, " ")
         .trim();

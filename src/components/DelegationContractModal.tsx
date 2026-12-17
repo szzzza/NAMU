@@ -18,6 +18,7 @@ import { resolveProductionPdfSource } from '../services/productionPdfTemplateSer
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
 import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureService';
 import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
+import { isOtherTaskContent } from '../utils/taskContentUtils';
 
 registerLocale('ko', ko);
 
@@ -162,6 +163,10 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
         const assignedUser = users.find(u => u.uid === task.assignedStaffId);
         const defaultEulRep = task.assignedStaffName || (assignedUser ? assignedUser.displayName : '');
 
+        const resolvedArticle1 = isOtherTaskContent(task.taskContent)
+          ? (task.customTaskContent || '').trim()
+          : (task.taskContent || task.type || '');
+
         const defaultData = {
           gapName: task.customerName || '',
           gapRepresentative: '',
@@ -169,7 +174,7 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
           eulName: '백야 행정사사무소',
           eulRepresentative: defaultEulRep,
           eulAddress: '경기도 시흥시 능곡번영길 30, 7층 710-05호',
-          article1: task.taskContent || task.type || '',
+          article1: resolvedArticle1,
           amount: totalFee ? totalFee.toString() : '',
           payYear: contractDate.getFullYear().toString(),
           payMonth: (contractDate.getMonth() + 1).toString().padStart(2, '0'),
@@ -186,7 +191,9 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
             // Always refresh from task to reflect latest changes (업무 수정 사항 반영)
             gapName: task.customerName || task.contractFormData.gapName,
             gapAddress: `${task.customerAddress || ''} ${task.customerAddressDetail || ''}`.trim() || task.contractFormData.gapAddress,
-            article1: task.taskContent || task.type || task.contractFormData.article1,
+            article1: isOtherTaskContent(task.taskContent)
+              ? resolvedArticle1
+              : (task.taskContent || task.type || task.contractFormData.article1),
             amount: task.totalFee ? task.totalFee.toString() : task.contractFormData.amount,
             eulRepresentative: defaultEulRep || task.contractFormData.eulRepresentative,
             // Ensure article14 is always an array

@@ -25,6 +25,7 @@ import DatePicker, { registerLocale } from 'react-datepicker';
 import { format } from 'date-fns';
 import { ko } from 'date-fns/locale/ko';
 import SearchableSelect from './SearchableSelect';
+import { isOtherTaskContent } from '../utils/taskContentUtils';
 
 registerLocale('ko', ko);
 
@@ -218,7 +219,7 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
           applicationMonth: (dateObj.getMonth() + 1).toString().padStart(2, '0'),
           applicationDay: dateObj.getDate().toString().padStart(2, '0'),
           gender: task.customerGender || '',
-          applicationType: task.taskContent || '',
+          applicationType: isOtherTaskContent(task.taskContent) ? '' : (task.taskContent || ''),
           targetVisaType: (task.targetVisaType || '').replace(/[^A-Za-z0-9-]/g, '').toUpperCase(),
           job: task.job || '', 
           annualIncome: task.annualIncome || '', 
@@ -256,7 +257,7 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
             ...fd,
             surname: fd.surname || finalSurname || '',
             givenNames: fd.givenNames || finalGivenNames || '',
-            applicationType: task.taskContent || fd.applicationType || '',
+            applicationType: isOtherTaskContent(task.taskContent) ? '' : (task.taskContent || fd.applicationType || ''),
             targetVisaType: (task.targetVisaType || fd.targetVisaType || '').replace(/[^A-Za-z0-9-]/g, '').toUpperCase(),
             birthYear: bYear || fd.birthYear || '',
             birthMonth: bMonth || fd.birthMonth || '',
@@ -569,7 +570,7 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
           else { fieldValues.plannedWorkplacePhone_1line = res.line1; }
       }
 
-      if (formData.applicationType) {
+      if (formData.applicationType && !isOtherTaskContent(formData.applicationType)) {
           const typeStr = formData.applicationType;
           if (typeStr.includes('외국인 등록')) fieldValues.appType_1 = true;
           else if (typeStr.includes('등록증 재발급')) fieldValues.appType_2 = true;

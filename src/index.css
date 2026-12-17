@@ -176,6 +176,57 @@ html, body {
   background-color: rgba(163, 163, 163, 0.8);
 }
 
+/* Shared Auto-hiding Smooth Scrollbar */
+.auto-hide-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+  scrollbar-gutter: stable;
+  overscroll-behavior: contain;
+  transition: scrollbar-color 0.3s ease;
+}
+
+.auto-hide-scroll.is-scrolling {
+  scrollbar-color: rgba(156, 163, 175, 0.6) transparent;
+}
+
+.dark .auto-hide-scroll.is-scrolling {
+  scrollbar-color: rgba(115, 115, 115, 0.6) transparent;
+}
+
+/* Fallback for browsers without standard scrollbar-color support */
+@supports not (scrollbar-color: auto) {
+  .auto-hide-scroll::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+  }
+
+  .auto-hide-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .auto-hide-scroll::-webkit-scrollbar-thumb {
+    background-color: transparent;
+    border-radius: 9999px;
+    transition: background-color 0.3s ease;
+  }
+
+  .auto-hide-scroll.is-scrolling::-webkit-scrollbar-thumb {
+    background-color: rgba(156, 163, 175, 0.6);
+  }
+
+  .auto-hide-scroll.is-scrolling::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(107, 114, 128, 0.8);
+  }
+
+  .dark .auto-hide-scroll.is-scrolling::-webkit-scrollbar-thumb {
+    background-color: rgba(115, 115, 115, 0.6);
+  }
+
+  .dark .auto-hide-scroll.is-scrolling::-webkit-scrollbar-thumb:hover {
+    background-color: rgba(163, 163, 163, 0.8);
+  }
+}
+
 @media print {
   body.is-printing > *:not(#temp-print-container) {
     display: none !important;
@@ -190,15 +241,6 @@ html, body {
 }
 #temp-print-container {
   display: none;
-}
-
-/* 모달이 열려 있는 중에는 메신저 아이콘 및 패널 숨김 */
-body:has([role="dialog"]) [data-messenger-container],
-body:has([aria-modal="true"]) [data-messenger-container],
-body:has(.ocr-modal-open) [data-messenger-container],
-body:has(.fixed.inset-0:not([data-messenger-container])) [data-messenger-container],
-body.modal-open [data-messenger-container] {
-  display: none !important;
 }
 
 /* ==========================================

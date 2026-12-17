@@ -50,7 +50,7 @@ export default function LinkedJobCompanyAccordion({
       const list: UnifiedJobCard[] = [];
       snapshot.forEach(docSnap => {
         const data = docSnap.data();
-        if (data.source !== 'work24') {
+        if ((!data.source || data.source === 'direct') && !data.site) {
           list.push({
             id: `direct_${docSnap.id}`,
             type: 'direct',

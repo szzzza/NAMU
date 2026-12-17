@@ -50,7 +50,6 @@ import {
   Phone,
   MapPin,
   Search,
-  MessageSquare,
   FileText,
   Download,
   ArrowRight,
@@ -121,18 +120,14 @@ import {
   UserProfile,
   UserRole,
   UserPermissions,
-  Message,
   VisaType,
   TaskChecklist,
   ChecklistItem,
   VisaTaskContent,
   Nationality,
   GniSetting,
-  PointCategory,
-  PointCategoryItem,
-  PointsCalculatorItem,
+  PointsCalculatorV2,
 } from "../types";
-import { DEFAULT_POINTS_CALCULATORS } from "../data/defaultPointsCalculators";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkBreaks from "remark-breaks";
@@ -190,7 +185,7 @@ const VISA_TASK_CONTENTS = [
 
 interface AdminSettingsProps {
   profile: UserProfile;
-  initialTab?: "users" | "messenger" | "visa" | "templates" | "dashboard" | "backup" | "ocr";
+  initialTab?: "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr";
 }
 
 
@@ -1375,7 +1370,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       setTaskChecklistOrder(contextTaskChecklistOrder);
   }, [contextTaskChecklistOrder]);
 
-  const [messages, setMessages] = useState<Message[]>([]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
   const [isRoleSettingsModalOpen, setIsRoleSettingsModalOpen] = useState(false);
@@ -1432,7 +1426,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     fetchRolePermissions();
   }, [selectedRoleSetting, isRoleSettingsModalOpen]);
   const [activeTab, setActiveTab] = useState<
-    "users" | "messenger" | "visa" | "templates" | "dashboard" | "backup" | "ocr"
+    "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr"
   >(initialTab || "users");
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
 
@@ -1578,8 +1572,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       matchingDb: string[];
     }[];
   } | null>(null);
-  const [isDeletingMessages, setIsDeletingMessages] = useState(false);
-  const [deleteMessagesConfirm, setDeleteMessagesConfirm] = useState(false);
   const [isDeletingVisaData, setIsDeletingVisaData] = useState(false);
   const [deleteVisaDataConfirm, setDeleteVisaDataConfirm] = useState(false);
 
@@ -1636,333 +1628,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [newDocumentIsWritten, setNewDocumentIsWritten] = useState(false);
   const [newDocumentIsAttached, setNewDocumentIsAttached] = useState(false);
 
-  // Points Calculator Settings State
-  const [pointsCalculators, setPointsCalculators] = useState<PointsCalculatorItem[]>(DEFAULT_POINTS_CALCULATORS);
-
-  const [isCalcModalOpen, setIsCalcModalOpen] = useState(false);
-  const [editingCalc, setEditingCalc] = useState<PointsCalculatorItem | null>(null);
-  const [deleteCalcConfirmId, setDeleteCalcConfirmId] = useState<string | null>(null);
-  const [expandedCalcItems, setExpandedCalcItems] = useState<Record<string, boolean>>({ e74: true });
-  const [expandedCategories, setExpandedCategories] = useState<Record<string, boolean>>({});
-
-  const toggleCalcItem = (id: string) => {
-    setExpandedCalcItems((prev) => ({ ...prev, [id]: !prev[id] }));
-  };
-
-  const toggleCategory = (calcId: string, catId: string) => {
-    const key = `${calcId}_${catId}`;
-    setExpandedCategories((prev) => ({ ...prev, [key]: !(prev[key] ?? true) }));
-  };
-
-  const [calcVisaCode, setCalcVisaCode] = useState("E-7-4");
-  const [calcTitle, setCalcTitle] = useState("");
-  const [calcDescription, setCalcDescription] = useState("");
-  const [calcPassThreshold, setCalcPassThreshold] = useState<number>(200);
-  const [calcMaxScore, setCalcMaxScore] = useState<number>(300);
-  const [calcBonusLimit, setCalcBonusLimit] = useState<number>(70);
-  const [calcNotice, setCalcNotice] = useState("");
-
-  // Category modal states
-  const [isCategoryModalOpen, setIsCategoryModalOpen] = useState(false);
-  const [editingCategoryCalcId, setEditingCategoryCalcId] = useState<string | null>(null);
-  const [editingCategory, setEditingCategory] = useState<PointCategory | null>(null);
-  const [catName, setCatName] = useState("");
-  const [catType, setCatType] = useState<'basic' | 'bonus' | 'deduction'>('basic');
-  const [catSelectionType, setCatSelectionType] = useState<'single' | 'multiple'>('single');
-  const [catMaxPoints, setCatMaxPoints] = useState<number | string>("");
-  const [catDescription, setCatDescription] = useState("");
-  const [deleteCategoryConfirm, setDeleteCategoryConfirm] = useState<{ calcId: string; categoryId: string; categoryName: string } | null>(null);
-
-  // Item modal states
-  const [isItemModalOpen, setIsItemModalOpen] = useState(false);
-  const [editingItemCalcId, setEditingItemCalcId] = useState<string | null>(null);
-  const [editingItemCategoryId, setEditingItemCategoryId] = useState<string | null>(null);
-  const [editingItem, setEditingItem] = useState<PointCategoryItem | null>(null);
-  const [itemName, setItemName] = useState("");
-  const [itemPoints, setItemPoints] = useState<number | string>(10);
-  const [itemDescription, setItemDescription] = useState("");
-  const [deleteItemConfirm, setDeleteItemConfirm] = useState<{ calcId: string; categoryId: string; itemId: string; itemName: string } | null>(null);
-
-  useEffect(() => {
-    try {
-      const saved = localStorage.getItem("points_calculators");
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          const enriched = parsed.map((p: any) => {
-            if (!p.categories || p.categories.length === 0) {
-              const defaultMatch = DEFAULT_POINTS_CALCULATORS.find(d => d.id === p.id || d.visaCode === p.visaCode);
-              if (defaultMatch && defaultMatch.categories) {
-                return { ...p, categories: defaultMatch.categories };
-              }
-            }
-            return p;
-          });
-          setPointsCalculators(enriched);
-          return;
-        }
-      }
-      setPointsCalculators(DEFAULT_POINTS_CALCULATORS);
-      localStorage.setItem("points_calculators", JSON.stringify(DEFAULT_POINTS_CALCULATORS));
-    } catch (e) {
-      console.error("Failed to load points_calculators:", e);
-      setPointsCalculators(DEFAULT_POINTS_CALCULATORS);
-    }
-  }, []);
-
-  const handleSaveCalculatorsToStorage = (newItems: PointsCalculatorItem[]) => {
-    setPointsCalculators(newItems);
-    try {
-      localStorage.setItem("points_calculators", JSON.stringify(newItems));
-    } catch (e) {
-      console.error("Failed to save points_calculators:", e);
-    }
-  };
-
-  const handleOpenAddCalcModal = () => {
-    setEditingCalc(null);
-    setCalcVisaCode("E-7-4");
-    setCalcTitle("");
-    setCalcDescription("");
-    setCalcPassThreshold(200);
-    setCalcMaxScore(300);
-    setCalcBonusLimit(70);
-    setCalcNotice("");
-    setIsCalcModalOpen(true);
-  };
-
-  const handleOpenEditCalcModal = (calc: PointsCalculatorItem) => {
-    setEditingCalc(calc);
-    setCalcVisaCode(calc.visaCode);
-    setCalcTitle(calc.title);
-    setCalcDescription(calc.description || "");
-    setCalcPassThreshold(calc.passThreshold);
-    setCalcMaxScore(calc.maxScore || 300);
-    setCalcBonusLimit(calc.bonusLimit || 70);
-    setCalcNotice(calc.notice || "");
-    setIsCalcModalOpen(true);
-  };
-
-  const handleSaveCalcModal = () => {
-    if (!calcVisaCode.trim() || !calcTitle.trim()) {
-      setToast({ message: "비자 코드와 계산기 명칭을 입력해 주세요.", type: "error" });
-      return;
-    }
-    const nowStr = new Date().toISOString();
-    if (editingCalc) {
-      const updated = pointsCalculators.map((c) =>
-        c.id === editingCalc.id
-          ? {
-              ...c,
-              visaCode: calcVisaCode.trim(),
-              title: calcTitle.trim(),
-              description: calcDescription.trim(),
-              passThreshold: Number(calcPassThreshold) || 0,
-              maxScore: Number(calcMaxScore) || 100,
-              bonusLimit: Number(calcBonusLimit) || 0,
-              notice: calcNotice.trim(),
-              updatedAt: nowStr,
-            }
-          : c
-      );
-      handleSaveCalculatorsToStorage(updated);
-      setToast({ message: "점수제 계산기가 수정되었습니다.", type: "success" });
-    } else {
-      const newCalc: PointsCalculatorItem = {
-        id: "calc_" + Date.now(),
-        visaCode: calcVisaCode.trim(),
-        title: calcTitle.trim(),
-        description: calcDescription.trim(),
-        passThreshold: Number(calcPassThreshold) || 0,
-        maxScore: Number(calcMaxScore) || 100,
-        bonusLimit: Number(calcBonusLimit) || 0,
-        notice: calcNotice.trim(),
-        updatedAt: nowStr,
-        categories: [],
-      };
-      handleSaveCalculatorsToStorage([...pointsCalculators, newCalc]);
-      setToast({ message: "새 점수제 계산기가 추가되었습니다.", type: "success" });
-    }
-    setIsCalcModalOpen(false);
-  };
-
-  const handleDeleteCalc = (id: string) => {
-    const updated = pointsCalculators.filter((c) => c.id !== id);
-    handleSaveCalculatorsToStorage(updated);
-    setDeleteCalcConfirmId(null);
-    setToast({ message: "점수제 계산기가 삭제되었습니다.", type: "success" });
-  };
-
-  // Category CRUD Handlers
-  const handleOpenAddCategory = (calcId: string) => {
-    setEditingCategoryCalcId(calcId);
-    setEditingCategory(null);
-    setCatName("");
-    setCatType("basic");
-    setCatSelectionType("single");
-    setCatMaxPoints("");
-    setCatDescription("");
-    setIsCategoryModalOpen(true);
-  };
-
-  const handleOpenEditCategory = (calcId: string, category: PointCategory) => {
-    setEditingCategoryCalcId(calcId);
-    setEditingCategory(category);
-    setCatName(category.name);
-    setCatType(category.type);
-    setCatSelectionType(category.selectionType || (category.type === 'basic' ? 'single' : 'multiple'));
-    setCatMaxPoints(category.maxPoints !== undefined ? category.maxPoints : "");
-    setCatDescription(category.description || "");
-    setIsCategoryModalOpen(true);
-  };
-
-  const handleSaveCategory = () => {
-    if (!catName.trim()) {
-      setToast({ message: "점수 유형 명칭을 입력해 주세요.", type: "error" });
-      return;
-    }
-    if (!editingCategoryCalcId) return;
-
-    const nowStr = new Date().toISOString();
-    const parsedMax = catMaxPoints !== "" && !isNaN(Number(catMaxPoints)) ? Number(catMaxPoints) : undefined;
-
-    const updated = pointsCalculators.map((calc) => {
-      if (calc.id !== editingCategoryCalcId) return calc;
-      const currentCats = calc.categories || [];
-
-      if (editingCategory) {
-        const nextCats = currentCats.map((cat) =>
-          cat.id === editingCategory.id
-            ? {
-                ...cat,
-                name: catName.trim(),
-                type: catType,
-                selectionType: catSelectionType,
-                maxPoints: parsedMax,
-                description: catDescription.trim() || undefined,
-              }
-            : cat
-        );
-        return { ...calc, categories: nextCats, updatedAt: nowStr };
-      } else {
-        const newCat: PointCategory = {
-          id: "cat_" + Date.now(),
-          name: catName.trim(),
-          type: catType,
-          selectionType: catSelectionType,
-          maxPoints: parsedMax,
-          description: catDescription.trim() || undefined,
-          items: [],
-        };
-        return { ...calc, categories: [...currentCats, newCat], updatedAt: nowStr };
-      }
-    });
-
-    handleSaveCalculatorsToStorage(updated);
-    setToast({
-      message: editingCategory ? "점수 유형이 수정되었습니다." : "새 점수 유형이 생성되었습니다.",
-      type: "success",
-    });
-    setIsCategoryModalOpen(false);
-  };
-
-  const handleDeleteCategory = (calcId: string, categoryId: string) => {
-    const nowStr = new Date().toISOString();
-    const updated = pointsCalculators.map((calc) => {
-      if (calc.id !== calcId) return calc;
-      const filtered = (calc.categories || []).filter((c) => c.id !== categoryId);
-      return { ...calc, categories: filtered, updatedAt: nowStr };
-    });
-    handleSaveCalculatorsToStorage(updated);
-    setDeleteCategoryConfirm(null);
-    setToast({ message: "점수 유형이 삭제되었습니다.", type: "success" });
-  };
-
-  // Item CRUD Handlers
-  const handleOpenAddItem = (calcId: string, categoryId: string) => {
-    setEditingItemCalcId(calcId);
-    setEditingItemCategoryId(categoryId);
-    setEditingItem(null);
-    setItemName("");
-    setItemPoints(10);
-    setItemDescription("");
-    setIsItemModalOpen(true);
-  };
-
-  const handleOpenEditItem = (calcId: string, categoryId: string, item: PointCategoryItem) => {
-    setEditingItemCalcId(calcId);
-    setEditingItemCategoryId(categoryId);
-    setEditingItem(item);
-    setItemName(item.name);
-    setItemPoints(item.points);
-    setItemDescription(item.description || "");
-    setIsItemModalOpen(true);
-  };
-
-  const handleSaveItem = () => {
-    if (!itemName.trim()) {
-      setToast({ message: "항목 명칭을 입력해 주세요.", type: "error" });
-      return;
-    }
-    if (!editingItemCalcId || !editingItemCategoryId) return;
-
-    const nowStr = new Date().toISOString();
-    const parsedPoints = !isNaN(Number(itemPoints)) ? Number(itemPoints) : 0;
-
-    const updated = pointsCalculators.map((calc) => {
-      if (calc.id !== editingItemCalcId) return calc;
-      const cats = (calc.categories || []).map((cat) => {
-        if (cat.id !== editingItemCategoryId) return cat;
-        const currentItems = cat.items || [];
-
-        if (editingItem) {
-          const nextItems = currentItems.map((it) =>
-            it.id === editingItem.id
-              ? {
-                  ...it,
-                  name: itemName.trim(),
-                  points: parsedPoints,
-                  description: itemDescription.trim() || undefined,
-                }
-              : it
-          );
-          return { ...cat, items: nextItems };
-        } else {
-          const newItem: PointCategoryItem = {
-            id: "item_" + Date.now(),
-            name: itemName.trim(),
-            points: parsedPoints,
-            description: itemDescription.trim() || undefined,
-          };
-          return { ...cat, items: [...currentItems, newItem] };
-        }
-      });
-      return { ...calc, categories: cats, updatedAt: nowStr };
-    });
-
-    handleSaveCalculatorsToStorage(updated);
-    setToast({
-      message: editingItem ? "점수 항목이 수정되었습니다." : "새 점수 항목이 생성되었습니다.",
-      type: "success",
-    });
-    setIsItemModalOpen(false);
-  };
-
-  const handleDeleteItem = (calcId: string, categoryId: string, itemId: string) => {
-    const nowStr = new Date().toISOString();
-    const updated = pointsCalculators.map((calc) => {
-      if (calc.id !== calcId) return calc;
-      const cats = (calc.categories || []).map((cat) => {
-        if (cat.id !== categoryId) return cat;
-        const filtered = (cat.items || []).filter((it) => it.id !== itemId);
-        return { ...cat, items: filtered };
-      });
-      return { ...calc, categories: cats, updatedAt: nowStr };
-    });
-    handleSaveCalculatorsToStorage(updated);
-    setDeleteItemConfirm(null);
-    setToast({ message: "점수 항목이 삭제되었습니다.", type: "success" });
-  };
+  // Points Calculator V2 metadata (loaded from Firestore by AdminPointsCalculatorSettings)
+  const [pointsCalculatorsMeta, setPointsCalculatorsMeta] = useState<PointsCalculatorV2[]>([]);
   const [selectedNewHighRiskNationality, setSelectedNewHighRiskNationality] =
     useState("");
   const [
@@ -2372,30 +2039,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       return { key, direction: "asc" };
     });
   };
-
-  useEffect(() => {
-    if (profile.role !== "admin" || activeTab !== "messenger") return;
-
-    const q = collection(db, "messages");
-    const unsubscribe = onSnapshot(
-      q,
-      (snap) => {
-        const msgs = snap.docs.map(
-          (doc) => ({ id: doc.id, ...doc.data() }) as Message,
-        );
-        msgs.sort((a, b) => {
-          const dateA = a.createdAt || "";
-          const dateB = b.createdAt || "";
-          return dateB.localeCompare(dateA);
-        });
-        setMessages(msgs.slice(0, 100));
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.LIST, "messages");
-      },
-    );
-    return () => unsubscribe();
-  }, [profile.role, activeTab]);
 
   const loadDriveTemplates = async () => {
     if (profile.role !== "admin") return;
@@ -4921,27 +4564,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     }
   };
 
-  const handleDeleteAllMessages = async () => {
-    setIsDeletingMessages(true);
-    setDeleteMessagesConfirm(false);
-    try {
-      const q = query(collection(db, "messages"));
-      const snap = await getDocs(q);
-      for (const docRef of snap.docs) {
-        await deleteDoc(doc(db, "messages", docRef.id));
-      }
-      setToast({
-        message: "모든 메신저 기록이 삭제되었습니다.",
-        type: "success",
-      });
-    } catch (error) {
-      console.error("Error deleting messages:", error);
-      setToast({ message: "기록 삭제 중 오류가 발생했습니다.", type: "error" });
-    } finally {
-      setIsDeletingMessages(false);
-    }
-  };
-
   const handleDeleteAllVisaData = async () => {
     setIsDeletingVisaData(true);
     setDeleteVisaDataConfirm(false);
@@ -6573,18 +6195,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             대시보드 관리
           </button>
           <button
-            onClick={() => setActiveTab("messenger")}
-            className={cn(
-              "px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2",
-              activeTab === "messenger"
-                ? "bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none"
-                : "bg-white dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800",
-            )}
-          >
-            <MessageSquare size={18} />
-            메신저 전체 기록
-          </button>
-          <button
             onClick={() => setActiveTab("ocr")}
             className={cn(
               "px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2",
@@ -6789,78 +6399,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                 ))}
               </tbody>
             </table>
-          </div>
-        </div>
-      )}
-
-      {activeTab === "messenger" && (
-        <div className="bg-white dark:bg-neutral-900 p-8 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
-          <div className="flex items-center justify-between mb-8">
-            <div>
-              <h3 className="text-xl font-bold dark:text-white">
-                메신저 전체 기록
-              </h3>
-              <p className="text-sm text-neutral-500 dark:text-neutral-400">
-                사내 메신저를 통해 전송된 모든 메시지 내역입니다.
-              </p>
-            </div>
-            {messages.length > 0 && (
-              <button
-                onClick={() => setDeleteMessagesConfirm(true)}
-                className="flex items-center gap-2 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 px-4 py-2 rounded-xl font-bold hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors"
-              >
-                <Trash2 size={18} />
-                전체 삭제
-              </button>
-            )}
-          </div>
-
-          <div className="space-y-4">
-            {messages.map((msg, mIdx) => (
-              <div
-                key={msg.id ? `msg-${msg.id}-${mIdx}` : `msg-${mIdx}`}
-                className="p-4 bg-neutral-50 dark:bg-neutral-800 rounded-2xl border border-neutral-100 dark:border-neutral-700"
-              >
-                <div className="flex items-center justify-between mb-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-bold text-sm dark:text-white">
-                      {msg.senderName}
-                    </span>
-                    <ArrowRight size={12} className="text-neutral-400" />
-                    <span className="text-xs text-neutral-500 dark:text-neutral-400">
-                      {msg.recipientId === "all"
-                        ? "전체"
-                        : users.find((u) => u.uid === msg.recipientId)
-                            ?.displayName || "알 수 없음"}
-                    </span>
-                  </div>
-                  <span className="text-[10px] text-neutral-400">
-                    {formatDateTime(msg.createdAt)}
-                  </span>
-                </div>
-                <div className="bg-white dark:bg-neutral-900 p-3 rounded-xl border border-neutral-50 dark:border-neutral-800">
-                  {msg.type === "file" ? (
-                    <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
-                      <FileText size={16} />
-                      <span className="text-sm font-bold">{msg.fileName}</span>
-                      <span className="text-xs text-neutral-400">
-                        ({Math.round((msg.fileSize || 0) / 1024)} KB)
-                      </span>
-                    </div>
-                  ) : (
-                    <p className="text-sm text-neutral-700 dark:text-neutral-300 whitespace-pre-wrap">
-                      {msg.content}
-                    </p>
-                  )}
-                </div>
-              </div>
-            ))}
-            {messages.length === 0 && (
-              <div className="text-center py-20 text-neutral-400">
-                <MessageSquare size={48} className="mx-auto mb-4 opacity-10" />
-                <p>메시지 기록이 없습니다.</p>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -8663,7 +8201,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             <div className="flex items-center gap-3">
                               {(() => {
                                 let max = 0;
-                                pointsCalculators.forEach((c) => {
+                                pointsCalculatorsMeta.forEach((c) => {
                                   const dt = new Date(c.updatedAt || 0).getTime();
                                   if (dt > max) max = dt;
                                 });
@@ -8689,9 +8227,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           {expandedSections["pointsCalculatorSettings"] && (
                             <div className="p-6 bg-white dark:bg-neutral-900 border border-neutral-200/80 dark:border-neutral-800 rounded-2xl mt-2">
                               <AdminPointsCalculatorSettings
-                                pointsCalculators={pointsCalculators}
-                                setPointsCalculators={setPointsCalculators}
-                                onSaveToStorage={handleSaveCalculatorsToStorage}
+                                profile={profile}
+                                onCalculatorsLoaded={setPointsCalculatorsMeta}
                                 addToast={(t) =>
                                   setToast({
                                     message: t.message,
@@ -10625,17 +10162,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         onCancel={() => setIsClearDataConfirmOpen(false)}
         type="danger"
         isLoading={isClearingData}
-      />
-
-      <ConfirmModal
-        isOpen={deleteMessagesConfirm}
-        title="메신저 기록 삭제"
-        message="정말 모든 메신저 기록을 삭제하시겠습니까? 이 작업은 되돌릴 수 없습니다."
-        confirmText="삭제"
-        onConfirm={handleDeleteAllMessages}
-        onCancel={() => setDeleteMessagesConfirm(false)}
-        type="danger"
-        isLoading={isDeletingMessages}
       />
 
       <AnimatePresence>
@@ -13937,176 +13463,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             type={toast.type}
             onClose={() => setToast(null)}
           />
-        )}
-      </AnimatePresence>
-      {/* 점수제 계산기 추가/수정 모달 */}
-      <AnimatePresence>
-        {isCalcModalOpen && (
-          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fadeIn">
-            <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-lg overflow-hidden shadow-2xl space-y-0">
-              <div className="flex items-center justify-between p-5 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/30">
-                <h3 className="text-lg font-bold dark:text-white">
-                  {editingCalc ? "점수제 계산기 수정" : "새 점수제 계산기 추가"}
-                </h3>
-                <button
-                  onClick={() => setIsCalcModalOpen(false)}
-                  className="p-1.5 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200 rounded-lg transition-colors"
-                >
-                  <X size={20} />
-                </button>
-              </div>
-
-              <div className="p-6 space-y-4 max-h-[75vh] overflow-y-auto">
-                <div className="grid grid-cols-2 gap-4">
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
-                      비자 코드 <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={calcVisaCode}
-                      onChange={(e) => setCalcVisaCode(e.target.value)}
-                      placeholder="예: E-7-4, F-2-7"
-                      className="w-full px-3 py-2 border border-neutral-200 dark:border-neutral-700 rounded-xl bg-white dark:bg-neutral-800 text-sm dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
-                      계산기 명칭 <span className="text-rose-500">*</span>
-                    </label>
-                    <input
-                      type="text"
-                      value={calcTitle}
-                      onChange={(e) => setCalcTitle(e.target.value)}
-                      placeholder="예: E-7-4 숙련기능인력 점수제"
-                      className="w-full px-3 py-2 border border-neutral-200 dark:border-neutral-700 rounded-xl bg-white dark:bg-neutral-800 text-sm dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
-                    상세 설명
-                  </label>
-                  <input
-                    type="text"
-                    value={calcDescription}
-                    onChange={(e) => setCalcDescription(e.target.value)}
-                    placeholder="예: 숙련기능인력 점수제 전환 자격 평가"
-                    className="w-full px-3 py-2 border border-neutral-200 dark:border-neutral-700 rounded-xl bg-white dark:bg-neutral-800 text-sm dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div className="grid grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
-                      합격 기준점
-                    </label>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        value={calcPassThreshold}
-                        onChange={(e) => setCalcPassThreshold(Number(e.target.value))}
-                        className="w-full px-3 py-2 border border-neutral-200 dark:border-neutral-700 rounded-xl bg-white dark:bg-neutral-800 text-sm font-bold dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                      <span className="text-xs text-neutral-500">점</span>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
-                      총 만점
-                    </label>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        value={calcMaxScore}
-                        onChange={(e) => setCalcMaxScore(Number(e.target.value))}
-                        className="w-full px-3 py-2 border border-neutral-200 dark:border-neutral-700 rounded-xl bg-white dark:bg-neutral-800 text-sm font-bold dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                      <span className="text-xs text-neutral-500">점</span>
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
-                      가점 상한
-                    </label>
-                    <div className="flex items-center gap-1">
-                      <input
-                        type="number"
-                        value={calcBonusLimit}
-                        onChange={(e) => setCalcBonusLimit(Number(e.target.value))}
-                        className="w-full px-3 py-2 border border-neutral-200 dark:border-neutral-700 rounded-xl bg-white dark:bg-neutral-800 text-sm font-bold dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500"
-                      />
-                      <span className="text-xs text-neutral-500">점</span>
-                    </div>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-xs font-semibold text-neutral-700 dark:text-neutral-300 mb-1.5">
-                    실무 유의사항 및 안내 문구
-                  </label>
-                  <textarea
-                    value={calcNotice}
-                    onChange={(e) => setCalcNotice(e.target.value)}
-                    rows={3}
-                    placeholder="계산기 하단에 안내할 실무 조언을 입력하세요..."
-                    className="w-full px-3 py-2 border border-neutral-200 dark:border-neutral-700 rounded-xl bg-white dark:bg-neutral-800 text-sm dark:text-white focus:outline-none focus:ring-2 focus:ring-blue-500 resize-none"
-                  />
-                </div>
-              </div>
-
-              <div className="flex items-center justify-end gap-3 p-4 border-t border-neutral-200 dark:border-neutral-800 bg-neutral-50/50 dark:bg-neutral-800/30">
-                <button
-                  type="button"
-                  onClick={() => setIsCalcModalOpen(false)}
-                  className="px-4 py-2 text-sm font-semibold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-200 dark:hover:bg-neutral-800 rounded-xl transition-colors"
-                >
-                  취소
-                </button>
-                <button
-                  type="button"
-                  onClick={handleSaveCalcModal}
-                  className="px-5 py-2 text-sm font-semibold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-sm transition-colors"
-                >
-                  {editingCalc ? "수정 완료" : "계산기 저장"}
-                </button>
-              </div>
-            </div>
-          </div>
-        )}
-      </AnimatePresence>
-
-      {/* 점수제 계산기 삭제 확인 모달 */}
-      <AnimatePresence>
-        {deleteCalcConfirmId && (
-          <div className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fadeIn">
-            <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-2xl w-full max-w-md p-6 space-y-4 shadow-2xl">
-              <div className="flex items-center gap-3 text-rose-600 dark:text-rose-400">
-                <div className="p-3 bg-rose-50 dark:bg-rose-900/20 rounded-xl">
-                  <Trash2 size={24} />
-                </div>
-                <h3 className="text-lg font-bold dark:text-white">점수제 계산기 삭제</h3>
-              </div>
-              <p className="text-sm text-neutral-600 dark:text-neutral-300">
-                선택하신 점수제 계산기를 정말로 삭제하시겠습니까? 삭제된 계산기 설정은 되돌릴 수 없습니다.
-              </p>
-              <div className="flex items-center justify-end gap-3 pt-2">
-                <button
-                  onClick={() => setDeleteCalcConfirmId(null)}
-                  className="px-4 py-2 text-sm font-semibold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors"
-                >
-                  취소
-                </button>
-                <button
-                  onClick={() => handleDeleteCalc(deleteCalcConfirmId)}
-                  className="px-4 py-2 text-sm font-semibold text-white bg-rose-600 hover:bg-rose-700 rounded-xl transition-colors shadow-sm"
-                >
-                  삭제하기
-                </button>
-              </div>
-            </div>
-          </div>
         )}
       </AnimatePresence>
 

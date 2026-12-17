@@ -5,6 +5,7 @@ import { isTaskCompleted, applyIfValid, updateLinkedActiveTasks, getSharedJobSee
 import { syncJobSeekerFeesToIncome, syncTaskFeesToIncome } from '../services/incomeSyncService';
 import { removeUndefinedDeep } from '../lib/utils';
 import { normalizeVisaType } from './visaNormalizer';
+import { getTaskContentLabel } from './taskContentUtils';
 
 /**
  * Sync data when a Foreign Job Seeker is registered or updated
@@ -568,7 +569,7 @@ export async function syncFromTask(taskData: {
           customerId,
           managementNo: managementNo || firstMatchedManagementNo,
           customerName: customerName || taskData.customerName,
-          taskContent: taskData.taskContent || ''
+          taskContent: getTaskContentLabel(taskData.taskContent, taskData.customTaskContent)
         });
       } catch (incomeErr) {
         console.warn('Failed to sync task fee to income:', incomeErr);

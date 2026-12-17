@@ -38,6 +38,7 @@ import {
 import { doc, updateDoc, addDoc, collection } from 'firebase/firestore';
 import { db } from '../firebase';
 import { Task, UserProfile, TaskSchedule, Customer } from '../types';
+import { getTaskContentLabel } from '../utils/taskContentUtils';
 import { cn, getTaskCustomerDisplayName, removeUndefinedDeep } from '../lib/utils';
 import { useData } from '../contexts/DataContext';
 import { AnimatePresence, motion } from 'motion/react';
@@ -261,7 +262,7 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
 
         list.push({
           value: t.id,
-          label: `[${t.type || '업무'}] ${custName} - ${t.taskContent || '업무내용 미입력'}`,
+          label: `[${t.type || '업무'}] ${custName} - ${getTaskContentLabel(t.taskContent, t.customTaskContent) || '업무내용 미입력'}`,
           description: parts.join(' | '),
           task: t
         });
@@ -1247,7 +1248,7 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
                         {selectedTask ? (
                           <div className="flex items-center gap-2 truncate">
                             <span className="font-bold text-blue-600 dark:text-blue-400 truncate">
-                              [{selectedTask.type}] {selectedTask.taskContent || selectedTask.customerName}
+                              [{selectedTask.type}] {getTaskContentLabel(selectedTask.taskContent, selectedTask.customTaskContent) || selectedTask.customerName}
                             </span>
                             {selectedTask.serialNumber && (
                               <span className="text-[10px] shrink-0 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 px-1.5 py-0.5 rounded">

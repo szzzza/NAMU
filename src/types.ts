@@ -29,6 +29,94 @@ export interface PointsCalculatorItem {
   categories?: PointCategory[];
 }
 
+export type PointsSectionKind = '기본' | '필수' | '선택' | '가점' | '감점';
+export type PointsSelectMode = '하나만' | '여러개' | '건수';
+export type PointsVerifyStatus = '확정' | '추정' | '미확인';
+
+export interface PointsItemV2 {
+  id: string;
+  name: string;
+  points: number | null;        // 감점은 음수. 미확인이면 null
+  maxCount?: number | null;     // 선택방식 '건수'일 때 최대 건수
+  note?: string;
+  source?: string;
+  status: PointsVerifyStatus;
+  statusReason?: string;
+  order: number;
+}
+
+export interface PointsSectionV2 {
+  id: string;
+  parentId: string;             // 최상위는 ''
+  name: string;
+  kind: PointsSectionKind;
+  cap: number | null;           // 상한(감점은 절댓값 기준). 없으면 null
+  selectMode: PointsSelectMode;
+  description?: string;
+  source?: string;
+  order: number;
+  items: PointsItemV2[];
+}
+
+export interface PointsRuleV2 {
+  id: string;
+  kind: '총점이상' | '묶음이상' | '필수개수';
+  targetSectionId: string;      // 총점이상이면 ''
+  value: number;
+  when: string;                 // '' | '스위치켬:ID' | '스위치끔:ID'
+  orGroup: string;
+  branch: string;
+  description?: string;
+  source?: string;
+}
+
+export interface PointsSwitchV2 {
+  id: string;
+  name: string;
+  description?: string;
+  source?: string;
+}
+
+export interface PointsPeriodV2 {
+  order: number;
+  stage: string;
+  when: string;
+  minTotal: number | null;
+  maxTotal: number | null;
+  orSectionId: string;
+  orSectionMin: number | null;
+  period: string;
+  note?: string;
+  source?: string;
+}
+
+export interface PointsPrereqV2 {
+  id: string;
+  kind: '기본요건' | '제외대상' | '점수제면제';
+  text: string;
+  source?: string;
+}
+
+export interface PointsCalculatorV2 {
+  id: string;
+  visaCode: string;
+  title: string;
+  taskScope: string;
+  maxScore: number | null;
+  passSummary: string;
+  notice: string;
+  source: string;
+  order: number;
+  enabled: boolean;
+  sections: PointsSectionV2[];
+  rules: PointsRuleV2[];
+  switches: PointsSwitchV2[];
+  periods: PointsPeriodV2[];
+  prereqs: PointsPrereqV2[];
+  updatedAt: string;
+  updatedBy?: string;
+}
+
 export interface ChecklistItem {
   id: string;
   text: string;
@@ -510,10 +598,12 @@ export interface Task {
   
   type: '출입국(VISA)' | '인허가' | '기업인증' | '토지보상' | '기타';
   taskContent?: string;
+  customTaskContent?: string;
   additionalTasks?: { 
     id: string;
     type: string; 
     taskContent?: string; 
+    customTaskContent?: string;
     targetVisaType?: string;
     description?: string;
     requirements?: ChecklistItem[];
@@ -532,7 +622,7 @@ export interface Task {
   downPaymentDate?: string;
   isBalancePaid: boolean;
   balanceDate?: string;
-  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; dueDate?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; paymentMethod?: string; memo?: string; excludeFromRevenue?: boolean; }[];
+  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; dueDate?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; paymentMethod?: string; bankAccount?: string; expensePayerType?: 'COMPANY' | 'EMPLOYEE' | 'EXCLUDED' | ''; expensePayerId?: string; expensePayerName?: string; memo?: string; excludeFromRevenue?: boolean; }[];
   submissionDeadline?: string;
   completedAt?: string;
   assignedStaffId: string;
@@ -713,20 +803,6 @@ export interface Message {
   updatedAt?: string;
   readBy?: string[]; // Array of user UIDs who read the message
   isDeleted?: boolean;
-}
-
-export interface Work24Job {
-  wantedAuthNo?: string;
-  url: string;
-  company: string;
-  title: string;
-  occupation: string;
-  location: string;
-  salary: string;
-  regDate: string;
-  closeDate: string;
-  collectedAt?: string;
-  updatedAt?: string;
 }
 
 export interface CustomerDocument {
