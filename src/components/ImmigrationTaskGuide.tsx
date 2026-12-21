@@ -32,17 +32,36 @@ import {
   buildImmigrationTaskDraft,
 } from "../utils/checklistUtils";
 import DocumentViewerModal from "./DocumentViewerModal";
+import { canAccessNavItem, RolePermissionsMap } from "../utils/menuPermissionUtils";
+import { usePointsCalculators } from "../hooks/usePointsCalculators";
+import {
+  findPointsCalculatorsForTask,
+  PointsCalculatorMatch,
+} from "../utils/pointsEngine";
+import PointsCalculatorModal, {
+  PointsCalculatorTrigger,
+} from "./PointsCalculatorModal";
 
 interface ImmigrationTaskGuideProps {
   profile: UserProfile;
+  rolePermissionsMap?: RolePermissionsMap;
   onRegisterTask?: (draft: ImmigrationTaskDraft) => void;
 }
 
 export default function ImmigrationTaskGuide({
   profile,
+  rolePermissionsMap,
   onRegisterTask,
 }: ImmigrationTaskGuideProps) {
   const { visaTypes, visaTaskContents, taskChecklists, templates } = useData();
+  const { calculators: pointsCalculators } = usePointsCalculators();
+  const canUsePointsCalc = canAccessNavItem(
+    profile,
+    "immigration-tasks-points-calculator",
+    rolePermissionsMap,
+  );
+  const [activePointsMatch, setActivePointsMatch] =
+    useState<PointsCalculatorMatch | null>(null);
 
   const [visaType, setVisaType] = useState<string>("");
   const [taskContent, setTaskContent] = useState<string>("");
@@ -1378,6 +1397,23 @@ export default function ImmigrationTaskGuide({
                   ? `선택하신 체류자격(${activeVisaCode})의 '${taskContent}' 업무에 등록된 요건 및 제출서류가 없습니다.`
                   : "상단에서 체류자격과 업무 내용을 선택하시면 해당 업무의 요건과 제출서류를 확인할 수 있습니다."}
               </p>
+              {canUsePointsCalc && (() => {
+                const guideMatches = findPointsCalculatorsForTask(
+                  pointsCalculators,
+                  taskContent,
+                  activeVisaCode,
+                );
+                if (guideMatches.length === 0) return null;
+                return (
+                  <div className="mt-4">
+                    <PointsCalculatorTrigger
+                      matches={guideMatches}
+                      variant="button"
+                      onSelect={(match) => setActivePointsMatch(match)}
+                    />
+                  </div>
+                );
+              })()}
             </div>
           )
         ) : (
@@ -1407,21 +1443,46 @@ export default function ImmigrationTaskGuide({
                   </span>
                 )}
               </div>
-              {onRegisterTask && (
-                <button
-                  type="button"
-                  onClick={handleRegisterTaskFromLookup}
-                  className="ml-auto inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer active:scale-[0.99]"
-                >
-                  <ClipboardPlus size={15} />
-                  <span>선택 내용으로 업무등록</span>
-                </button>
-              )}
+              <div className="ml-auto flex items-center gap-2">
+                {canUsePointsCalc && (() => {
+                  const guideMatches = findPointsCalculatorsForTask(
+                    pointsCalculators,
+                    taskContent,
+                    activeVisaCode,
+                  );
+                  if (guideMatches.length === 0) return null;
+                  return (
+                    <PointsCalculatorTrigger
+                      matches={guideMatches}
+                      variant="icon"
+                      onSelect={(match) => setActivePointsMatch(match)}
+                    />
+                  );
+                })()}
+                {onRegisterTask && (
+                  <button
+                    type="button"
+                    onClick={handleRegisterTaskFromLookup}
+                    className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-xs font-bold transition-all bg-blue-600 hover:bg-blue-700 text-white shadow-sm cursor-pointer active:scale-[0.99]"
+                  >
+                    <ClipboardPlus size={15} />
+                    <span>선택 내용으로 업무등록</span>
+                  </button>
+                )}
+              </div>
             </div>
             {renderExtendedChecklistForGuide()}
           </>
         )}
       </div>
+
+      <PointsCalculatorModal
+        isOpen={Boolean(activePointsMatch)}
+        onClose={() => setActivePointsMatch(null)}
+        calculator={activePointsMatch?.calculator || null}
+        initialSwitches={activePointsMatch?.switchOn}
+        profile={profile}
+      />
 
       {selectedDescriptionModal && (
         <AnimatePresence>

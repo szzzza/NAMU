@@ -30,16 +30,29 @@ import {
   PointsSectionV2,
   UserProfile,
 } from '../types';
-import { fetchPointsCalculators } from '../services/pointsCalculatorService';
 import {
   PointsRuleEvaluation,
   calculatePoints,
 } from '../utils/pointsEngine';
+import { PointsAutoBuildResult, PointsAutoMatchedItem } from '../utils/pointsAutoFill';
+import { usePointsCalculators } from '../hooks/usePointsCalculators';
 import { useAutoHideScrollbar } from '../hooks/useAutoHideScrollbar';
+
+export interface PointsCalculatorReloadPayload {
+  selections: Record<string, number>;
+  switches?: string[];
+  autoInfo?: PointsAutoBuildResult;
+}
 
 interface Props {
   profile?: UserProfile;
   embedded?: boolean;
+  calculatorId?: string;
+  initialSwitches?: string[];
+  initialSelections?: Record<string, number>;
+  autoInfo?: PointsAutoBuildResult;
+  onReloadAuto?: () => PointsCalculatorReloadPayload | void;
+  onClose?: () => void;
 }
 
 const KIND_BADGE_STYLE: Record<PointsSectionKind, string> = {
@@ -110,16 +123,45 @@ function formatSectionScoreLabel(
   return `${scoreStr}점`;
 }
 
-export default function PointsCalculator({ profile: _profile, embedded = false }: Props) {
-  const [calculators, setCalculators] = useState<PointsCalculatorV2[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [loadError, setLoadError] = useState<string | null>(null);
+function buildSwitchesMap(ids?: string[]): Record<string, boolean> {
+  const map: Record<string, boolean> = {};
+  for (const id of ids || []) {
+    if (id) map[id] = true;
+  }
+  return map;
+}
 
-  const [selectedCalcId, setSelectedCalcId] = useState<string>('');
-  const [selections, setSelections] = useState<Record<string, number>>({});
-  const [activeSwitches, setActiveSwitches] = useState<Record<string, boolean>>({});
+export default function PointsCalculator({
+  profile: _profile,
+  embedded = false,
+  calculatorId,
+  initialSwitches,
+  initialSelections,
+  autoInfo,
+  onReloadAuto,
+}: Props) {
+  const { calculators: allCalculators, loading, error: loadError } = usePointsCalculators();
+  const calculators = useMemo(
+    () => allCalculators.filter((c) => c.enabled),
+    [allCalculators]
+  );
+
+  const [selectedCalcId, setSelectedCalcId] = useState<string>(calculatorId || '');
+  const [selections, setSelections] = useState<Record<string, number>>(
+    () => (initialSelections ? { ...initialSelections } : {})
+  );
+  const [activeSwitches, setActiveSwitches] = useState<Record<string, boolean>>(
+    () => buildSwitchesMap(initialSwitches)
+  );
   const [checkedPrereqs, setCheckedPrereqs] = useState<Record<string, boolean>>({});
   const [isInfoModalOpen, setIsInfoModalOpen] = useState(false);
+
+  const [activeAutoInfo, setActiveAutoInfo] = useState<PointsAutoBuildResult | undefined>(autoInfo);
+  const [autoItemIds, setAutoItemIds] = useState<Set<string>>(
+    () => new Set((autoInfo?.autoItems || []).map((i) => i.itemId))
+  );
+  const [isAutoDetailOpen, setIsAutoDetailOpen] = useState(false);
+  const [isReloadConfirming, setIsReloadConfirming] = useState(false);
 
   const [isDropdownOpen, setIsDropdownOpen] = useState(false);
   const [calcSearch, setCalcSearch] = useState('');
@@ -141,12 +183,13 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
     if (!isInfoModalOpen) return;
     const handleEsc = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
+        e.stopPropagation();
         setIsInfoModalOpen(false);
       }
     };
-    document.addEventListener('keydown', handleEsc);
+    document.addEventListener('keydown', handleEsc, true);
     return () => {
-      document.removeEventListener('keydown', handleEsc);
+      document.removeEventListener('keydown', handleEsc, true);
     };
   }, [isInfoModalOpen]);
 
@@ -176,36 +219,42 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
   }, [isDropdownOpen, calculators.length]);
 
   useEffect(() => {
-    let mounted = true;
-    const load = async () => {
-      setLoading(true);
-      setLoadError(null);
-      try {
-        const all = await fetchPointsCalculators();
-        const enabledList = all.filter((c) => c.enabled);
-        if (!mounted) return;
-        setCalculators(enabledList);
-        setSelectedCalcId((prev) => {
-          if (prev && enabledList.some((c) => c.id === prev)) return prev;
-          return enabledList[0]?.id || '';
-        });
-      } catch (err: any) {
-        if (!mounted) return;
-        setLoadError(err?.message || '점수제 계산기 데이터를 불러오지 못했습니다.');
-      } finally {
-        if (mounted) setLoading(false);
-      }
-    };
-    load();
-    return () => {
-      mounted = false;
-    };
-  }, []);
+    if (calculatorId) {
+      setSelectedCalcId(calculatorId);
+      return;
+    }
+    setSelectedCalcId((prev) => {
+      if (prev && calculators.some((c) => c.id === prev)) return prev;
+      return calculators[0]?.id || '';
+    });
+  }, [calculatorId, calculators]);
 
-  const currentCalc = useMemo(
-    () => calculators.find((c) => c.id === selectedCalcId) || calculators[0] || null,
-    [calculators, selectedCalcId]
-  );
+  const currentCalc = useMemo(() => {
+    if (calculatorId) {
+      return (
+        calculators.find((c) => c.id === calculatorId) ||
+        allCalculators.find((c) => c.id === calculatorId) ||
+        null
+      );
+    }
+    return calculators.find((c) => c.id === selectedCalcId) || calculators[0] || null;
+  }, [calculatorId, calculators, allCalculators, selectedCalcId]);
+
+  const autoItemMap = useMemo(() => {
+    const map = new Map<string, PointsAutoMatchedItem>();
+    for (const entry of activeAutoInfo?.autoItems || []) {
+      map.set(entry.itemId, entry);
+    }
+    return map;
+  }, [activeAutoInfo]);
+
+  const candidateItemMap = useMemo(() => {
+    const map = new Map<string, PointsAutoMatchedItem>();
+    for (const entry of activeAutoInfo?.candidateItems || []) {
+      map.set(entry.itemId, entry);
+    }
+    return map;
+  }, [activeAutoInfo]);
 
   // Switch calculator -> reset interactive state
   const handleSelectCalc = (calcId: string) => {
@@ -216,6 +265,7 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
     setSelections({});
     setActiveSwitches({});
     setCheckedPrereqs({});
+    setAutoItemIds(new Set());
     setIsInfoModalOpen(false);
     setIsPrereqsOpen(true);
   };
@@ -224,6 +274,22 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
     setSelections({});
     setActiveSwitches({});
     setCheckedPrereqs({});
+    setAutoItemIds(new Set());
+    setIsReloadConfirming(false);
+  };
+
+  const handleConfirmReloadAuto = () => {
+    setIsReloadConfirming(false);
+    if (!onReloadAuto) return;
+    const payload = onReloadAuto();
+    if (payload) {
+      setSelections({ ...(payload.selections || {}) });
+      if (payload.switches) {
+        setActiveSwitches(buildSwitchesMap(payload.switches));
+      }
+      setActiveAutoInfo(payload.autoInfo);
+      setAutoItemIds(new Set((payload.autoInfo?.autoItems || []).map((i) => i.itemId)));
+    }
   };
 
   const handlePrint = () => {
@@ -323,9 +389,17 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
     });
   }, [currentCalc]);
 
-  // Selection handlers
+  // Selection handlers (manual change removes "자동" badge on touched items)
   const handleToggleSingle = (section: PointsSectionV2, item: PointsItemV2) => {
     if (item.status === '미확인' || item.points === null) return;
+    setAutoItemIds((prev) => {
+      let changed = false;
+      const next = new Set(prev);
+      for (const sibling of section.items) {
+        if (next.delete(sibling.id)) changed = true;
+      }
+      return changed ? next : prev;
+    });
     setSelections((prev) => {
       const next = { ...prev };
       const wasSelected = (prev[item.id] || 0) > 0;
@@ -341,6 +415,12 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
 
   const handleToggleMultiple = (item: PointsItemV2) => {
     if (item.status === '미확인' || item.points === null) return;
+    setAutoItemIds((prev) => {
+      if (!prev.has(item.id)) return prev;
+      const next = new Set(prev);
+      next.delete(item.id);
+      return next;
+    });
     setSelections((prev) => {
       const next = { ...prev };
       if ((prev[item.id] || 0) > 0) {
@@ -354,6 +434,12 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
 
   const handleChangeCount = (item: PointsItemV2, rawVal: number) => {
     if (item.status === '미확인' || item.points === null) return;
+    setAutoItemIds((prev) => {
+      if (!prev.has(item.id)) return prev;
+      const next = new Set(prev);
+      next.delete(item.id);
+      return next;
+    });
     let nextVal = Number.isFinite(rawVal) ? Math.floor(rawVal) : 0;
     if (nextVal < 0) nextVal = 0;
     if (item.maxCount !== null && item.maxCount !== undefined && Number.isFinite(item.maxCount)) {
@@ -639,6 +725,26 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
                         >
                           {item.name}
                         </span>
+                        {isSelected && autoItemIds.has(item.id) && (
+                          <span
+                            title={autoItemMap.get(item.id)?.source || '입력값으로 자동 선택됨'}
+                            className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-700 dark:bg-blue-900/50 dark:text-blue-300"
+                          >
+                            자동
+                          </span>
+                        )}
+                        {!isSelected && candidateItemMap.has(item.id) && (
+                          <span
+                            title={
+                              candidateItemMap.get(item.id)?.note ||
+                              candidateItemMap.get(item.id)?.source ||
+                              '해당 여부를 확인해 선택해 주세요'
+                            }
+                            className="px-1.5 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-300"
+                          >
+                            확인
+                          </span>
+                        )}
                         {isEstimated && (
                           <span
                             title={item.statusReason || '매뉴얼 대조 확인 필요'}
@@ -732,31 +838,179 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
       : 0;
 
   return (
-    <div className="space-y-6">
-      {/* Header Banner */}
-      <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white rounded-2xl p-6 sm:p-7 shadow-xl relative overflow-hidden">
-        <div className="absolute right-0 top-0 bottom-0 opacity-10 flex items-center pr-8 pointer-events-none">
-          <Calculator size={200} />
-        </div>
-        <div className="relative z-10 max-w-3xl">
-          <div className="inline-flex items-center gap-2 bg-blue-500/20 text-blue-200 border border-blue-400/30 px-3 py-1 rounded-lg text-xs font-semibold mb-3">
-            <Sparkles size={14} className="text-blue-300" />
-            출입국 점수제 비자 시뮬레이션
+    <div className={embedded ? 'space-y-4' : 'space-y-6'}>
+      {/* Header Banner (full hero on standalone page, compact summary strip in embedded modal) */}
+      {!embedded ? (
+        <div className="bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white rounded-2xl p-6 sm:p-7 shadow-xl relative overflow-hidden">
+          <div className="absolute right-0 top-0 bottom-0 opacity-10 flex items-center pr-8 pointer-events-none">
+            <Calculator size={200} />
           </div>
-          <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
-            {currentCalc.title}
-          </h1>
-          <p className="text-blue-100/85 text-sm mt-2 leading-relaxed">
-            {currentCalc.taskScope || currentCalc.passSummary || '체류자격별 점수제 요건을 선택하고 합격 여부 및 체류기간을 확인합니다.'}
-          </p>
+          <div className="relative z-10 max-w-3xl">
+            <div className="inline-flex items-center gap-2 bg-blue-500/20 text-blue-200 border border-blue-400/30 px-3 py-1 rounded-lg text-xs font-semibold mb-3">
+              <Sparkles size={14} className="text-blue-300" />
+              출입국 점수제 비자 시뮬레이션
+            </div>
+            <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+              {currentCalc.title}
+            </h1>
+            <p className="text-blue-100/85 text-sm mt-2 leading-relaxed">
+              {currentCalc.taskScope || currentCalc.passSummary || '체류자격별 점수제 요건을 선택하고 합격 여부 및 체류기간을 확인합니다.'}
+            </p>
+          </div>
         </div>
-      </div>
+      ) : (
+        <div className="flex flex-wrap items-center justify-between gap-3 bg-neutral-50 dark:bg-neutral-800/60 px-4 py-3 rounded-xl border border-neutral-200/80 dark:border-neutral-700/80">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="px-2 py-0.5 rounded-md text-xs font-extrabold bg-blue-600 text-white">
+                {currentCalc.visaCode}
+              </span>
+              <span className="text-sm font-extrabold text-neutral-900 dark:text-white">
+                {currentCalc.title}
+              </span>
+            </div>
+            {(currentCalc.taskScope || currentCalc.passSummary) && (
+              <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
+                {currentCalc.taskScope || currentCalc.passSummary}
+              </p>
+            )}
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0 print:hidden">
+            <button
+              type="button"
+              onClick={handleReset}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
+            >
+              <RotateCcw size={14} />
+              초기화
+            </button>
+            <button
+              type="button"
+              onClick={handlePrint}
+              className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
+            >
+              <Printer size={14} />
+              인쇄 / 저장
+            </button>
+          </div>
+        </div>
+      )}
 
-      {/* Calculator Selector Dropdown + Actions */}
+      {/* Auto-Fill Banner (when opened with customer/job-seeker autoInfo) */}
+      {activeAutoInfo && (
+        <div className="rounded-2xl border border-blue-200/80 dark:border-blue-900/60 bg-blue-50/60 dark:bg-blue-950/25 p-4 space-y-3 print:hidden">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-blue-800 dark:text-blue-200">
+                <Sparkles size={15} className="text-blue-600 dark:text-blue-400 shrink-0" />
+                {activeAutoInfo.autoItems.length > 0
+                  ? `입력된 정보로 ${activeAutoInfo.autoItems.length}개 항목을 미리 선택했어요`
+                  : '입력된 정보로 자동 선택된 항목이 없어요'}
+              </span>
+              {activeAutoInfo.autoItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setIsAutoDetailOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[11px] font-semibold text-blue-700 dark:text-blue-300 bg-white/80 dark:bg-neutral-900/60 border border-blue-200 dark:border-blue-800 hover:bg-blue-100/70 dark:hover:bg-blue-900/40 cursor-pointer"
+                >
+                  <span>{isAutoDetailOpen ? '내역 접기' : '근거 보기'}</span>
+                  {isAutoDetailOpen ? <ChevronUp size={12} /> : <ChevronDown size={12} />}
+                </button>
+              )}
+            </div>
+
+            {onReloadAuto && (
+              <div className="flex items-center gap-1.5 shrink-0">
+                {isReloadConfirming ? (
+                  <div className="flex items-center gap-1.5 bg-white dark:bg-neutral-900 px-2.5 py-1 rounded-lg border border-blue-300 dark:border-blue-700 shadow-xs">
+                    <span className="text-[11px] font-semibold text-neutral-700 dark:text-neutral-200">
+                      현재 선택을 덮어쓸까요?
+                    </span>
+                    <button
+                      type="button"
+                      onClick={handleConfirmReloadAuto}
+                      className="px-2 py-0.5 rounded text-[11px] font-bold bg-blue-600 text-white hover:bg-blue-700 cursor-pointer"
+                    >
+                      확인
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setIsReloadConfirming(false)}
+                      className="px-2 py-0.5 rounded text-[11px] font-semibold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 cursor-pointer"
+                    >
+                      취소
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setIsReloadConfirming(true)}
+                    className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg text-xs font-bold text-blue-700 dark:text-blue-300 bg-white dark:bg-neutral-900 border border-blue-200 dark:border-blue-800 hover:bg-blue-100/70 dark:hover:bg-blue-900/40 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw size={12} />
+                    입력값 다시 불러오기
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {isAutoDetailOpen && activeAutoInfo.autoItems.length > 0 && (
+            <div className="rounded-xl bg-white/85 dark:bg-neutral-900/70 border border-blue-200/70 dark:border-blue-900/50 p-3 space-y-1.5">
+              {activeAutoInfo.autoItems.map((entry) => (
+                <div
+                  key={`${entry.itemId}-${entry.input}`}
+                  className="flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <span className="font-semibold text-neutral-800 dark:text-neutral-100">
+                    [{entry.sectionName}] {entry.itemName}{' '}
+                    <span className="font-mono text-blue-600 dark:text-blue-400">
+                      ({entry.points > 0 ? `+${entry.points}` : entry.points}점)
+                    </span>
+                  </span>
+                  <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
+                    {entry.source}
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {activeAutoInfo.candidateItems.length > 0 && (
+            <div className="rounded-xl bg-amber-50/90 dark:bg-amber-950/30 border border-amber-200/90 dark:border-amber-800/60 p-3 space-y-1.5">
+              <div className="flex items-center gap-1.5 text-xs font-bold text-amber-800 dark:text-amber-200">
+                <AlertTriangle size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                확인 필요 {activeAutoInfo.candidateItems.length}개
+              </div>
+              <ul className="space-y-1">
+                {activeAutoInfo.candidateItems.map((cand) => (
+                  <li
+                    key={cand.itemId}
+                    className="text-[11px] sm:text-xs text-amber-900/90 dark:text-amber-200/90 leading-snug"
+                  >
+                    <span className="font-bold">[{cand.sectionName}] {cand.itemName}</span>
+                    {cand.note ? ` — ${cand.note}` : ''}
+                    <span className="text-amber-700/80 dark:text-amber-300/80 ml-1">
+                      ({cand.source})
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {activeAutoInfo.missingInputs.length > 0 && (
+            <p className="text-[11px] text-neutral-500 dark:text-neutral-400">
+              구직 정보에 입력하면 자동 반영: {activeAutoInfo.missingInputs.join(', ')}
+            </p>
+          )}
+        </div>
+      )}
+
+      {/* Calculator Selector Dropdown + Actions (standalone only) */}
+      {!embedded && (
       <div
-        className={`flex flex-wrap items-center gap-3 bg-white dark:bg-neutral-900 p-2.5 sm:px-3.5 rounded-2xl border border-neutral-200/80 dark:border-neutral-800 shadow-sm print:hidden ${
-          embedded ? 'justify-end' : 'justify-between'
-        }`}
+        className="flex flex-wrap items-center justify-between gap-3 bg-white dark:bg-neutral-900 p-2.5 sm:px-3.5 rounded-2xl border border-neutral-200/80 dark:border-neutral-800 shadow-sm print:hidden"
       >
         {!embedded && (
           <div ref={dropdownRef} className="relative flex-1 min-w-[240px] max-w-xl">
@@ -911,6 +1165,7 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
           </button>
         </div>
       </div>
+      )}
 
       {/* Full-Width Prereqs Checklist (above switches & result panel) */}
       {groupedPrereqs.length > 0 && (
@@ -1390,9 +1645,10 @@ export default function PointsCalculator({ profile: _profile, embedded = false }
         <div
           role="dialog"
           aria-modal="true"
+          data-points-info-modal="true"
           aria-labelledby="points-info-modal-title"
           onClick={() => setIsInfoModalOpen(false)}
-          className="fixed inset-0 z-[120] flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs print:hidden"
+          className="fixed inset-0 z-[150] flex items-center justify-center p-4 bg-black/50 backdrop-blur-xs print:hidden"
         >
           <div
             onClick={(e) => e.stopPropagation()}

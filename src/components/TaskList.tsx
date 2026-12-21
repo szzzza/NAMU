@@ -173,6 +173,22 @@ import {
   getFinanceCategoriesSync,
   type FinanceCategoriesConfig,
 } from "../services/financeCategoryService";
+import { SHARED_PERSON_FIELDS, pickShared } from "../utils/sharedPersonFields";
+import { canAccessNavItem, RolePermissionsMap } from "../utils/menuPermissionUtils";
+import { usePointsCalculators } from "../hooks/usePointsCalculators";
+import {
+  findPointsCalculatorsForTask,
+  PointsCalculatorMatch,
+} from "../utils/pointsEngine";
+import {
+  buildAutoSelections,
+  collectPointsAutoInputs,
+  PointsAutoBuildResult,
+} from "../utils/pointsAutoFill";
+import PointsCalculatorModal, {
+  PointsCalculatorTrigger,
+  buildPointsAutoSummary,
+} from "./PointsCalculatorModal";
 import {
   formatDate,
   parseDate,
@@ -202,6 +218,7 @@ const WorkChecklistUploadOcrModal = React.lazy(() => import("./document-ocr/Work
 
 interface TaskListProps {
   profile: UserProfile;
+  rolePermissionsMap?: RolePermissionsMap;
   taskToOpen?: string | null;
   taskToOpenOptions?: TaskOpenOptions | null;
   onTaskOpened?: () => void;
@@ -251,25 +268,22 @@ const TASK_TYPES = [
 
 type TaskFormTab = "jobSeeker" | "task" | "fee" | "schedule";
 
-const SHARED_PERSON_FIELD_MAP = [
-  { seekerKey: "name", taskKey: "customerName" },
-  { seekerKey: "nameKor", taskKey: "customerNameKor" },
-  { seekerKey: "gender", taskKey: "customerGender" },
-  { seekerKey: "birthDate", taskKey: "customerBirthDate" },
-  { seekerKey: "registrationNumber", taskKey: "registrationNumber" },
-  { seekerKey: "passportNumber", taskKey: "passportNumber" },
-  { seekerKey: "contact", taskKey: "customerContact" },
-  { seekerKey: "email", taskKey: "customerEmail" },
-  { seekerKey: "nationality", taskKey: "nationality" },
-  { seekerKey: "residence", taskKey: "customerAddress" },
-  { seekerKey: "detailedResidence", taskKey: "customerAddressDetail" },
-  { seekerKey: "visaType", taskKey: "visaType" },
-  { seekerKey: "visaExpiryDate", taskKey: "stayEndDate" },
-] as const;
+const SHARED_PERSON_FIELD_MAP = SHARED_PERSON_FIELDS.map((field) => ({
+  seekerKey: field.seeker,
+  taskKey: field.task,
+}));
 
 const LINKED_SEEKER_FIELD_NAMES: string[] = SHARED_PERSON_FIELD_MAP.map(
   (entry) => entry.seekerKey,
 );
+
+const extractTopSharedSnapshot = (taskObj: any): Record<string, any> => {
+  const snap: Record<string, any> = {};
+  for (const { taskKey } of SHARED_PERSON_FIELD_MAP) {
+    snap[taskKey] = taskObj?.[taskKey] ?? "";
+  }
+  return snap;
+};
 
 export const isUploadedFileMatch = (fileName: string, targetText: string) => {
   if (
@@ -370,6 +384,7 @@ const calculateProgress = (
 
 export default function TaskList({
   profile,
+  rolePermissionsMap,
   taskToOpen,
   taskToOpenOptions,
   onTaskOpened,
@@ -382,6 +397,17 @@ export default function TaskList({
     canDeleteTaskForProfile(profile, task);
   const canUseTaskDocuments = (task: Task | null) =>
     canUseTaskDocumentsForProfile(profile, task);
+  const { calculators: pointsCalculators } = usePointsCalculators();
+  const canUsePointsCalc = canAccessNavItem(
+    profile,
+    "immigration-tasks-points-calculator",
+    rolePermissionsMap,
+  );
+  const [pointsCalcModalState, setPointsCalcModalState] = useState<{
+    match: PointsCalculatorMatch;
+    autoResult: PointsAutoBuildResult;
+    includeSeeker: boolean;
+  } | null>(null);
 
   const {
     users: staff,
@@ -697,11 +723,14 @@ export default function TaskList({
     name: '',
     nameKor: '',
     registrationNumber: '',
+    passportNumber: '',
     birthDate: '',
     gender: 'male',
     nationality: '',
     contact: '',
+    email: '',
     maritalStatus: '',
+    postalCode: '',
     residence: '',
     detailedResidence: '',
     visaType: '',
@@ -2555,22 +2584,60 @@ export default function TaskList({
           incomingVisaType: incomingSeekerVisa,
         });
 
+        const sharedFields = getSharedJobSeekerTaskFields(seekerData, currentSnapshot);
+        // Exclude all fee, payment, and task-specific properties
+        delete (sharedFields as any).totalFee;
+        delete (sharedFields as any).downPayment;
+        delete (sharedFields as any).downPaymentDate;
+        delete (sharedFields as any).isDownPaymentPaid;
+        delete (sharedFields as any).balance;
+        delete (sharedFields as any).balanceDate;
+        delete (sharedFields as any).isBalancePaid;
+        delete (sharedFields as any).itemizedFees;
+        delete (sharedFields as any).contractDate;
+        delete (sharedFields as any).schedules;
+        delete (sharedFields as any).taskContent;
+        delete (sharedFields as any).customTaskContent;
+        delete (sharedFields as any).status;
+
+        const preserveDraftVisaNow =
+          isDraftOriginRef.current && !selectedTask && Boolean(currentSnapshot.visaType);
+        const preserveDraftTargetVisaNow =
+          isDraftOriginRef.current && !selectedTask && Boolean(currentSnapshot.targetVisaType);
+        const mergedTopPreview = {
+          ...currentSnapshot,
+          ...sharedFields,
+          visaType:
+            hasSeekerVisaMismatch || preserveDraftVisaNow
+              ? currentSnapshot.visaType
+              : sharedFields.visaType || currentSnapshot.visaType,
+          targetVisaType: preserveDraftTargetVisaNow
+            ? currentSnapshot.targetVisaType
+            : sharedFields.targetVisaType || currentSnapshot.targetVisaType,
+        };
+        const mergedSeeker = {
+          ...populateSeekerFormFromDoc(seekerData, mergedTopPreview),
+          ...pickShared("task", "seeker", mergedTopPreview, seekerData),
+        };
+        prevTopSharedRef.current = extractTopSharedSnapshot(mergedTopPreview);
+        seekerFormDataRef.current = mergedSeeker;
+        setSeekerFormData(mergedSeeker);
+
         setFormData(prev => {
-          const sharedFields = getSharedJobSeekerTaskFields(seekerData, prev);
-          // Exclude all fee, payment, and task-specific properties
-          delete (sharedFields as any).totalFee;
-          delete (sharedFields as any).downPayment;
-          delete (sharedFields as any).downPaymentDate;
-          delete (sharedFields as any).isDownPaymentPaid;
-          delete (sharedFields as any).balance;
-          delete (sharedFields as any).balanceDate;
-          delete (sharedFields as any).isBalancePaid;
-          delete (sharedFields as any).itemizedFees;
-          delete (sharedFields as any).contractDate;
-          delete (sharedFields as any).schedules;
-          delete (sharedFields as any).taskContent;
-          delete (sharedFields as any).customTaskContent;
-          delete (sharedFields as any).status;
+          const prevSharedFields = getSharedJobSeekerTaskFields(seekerData, prev);
+          delete (prevSharedFields as any).totalFee;
+          delete (prevSharedFields as any).downPayment;
+          delete (prevSharedFields as any).downPaymentDate;
+          delete (prevSharedFields as any).isDownPaymentPaid;
+          delete (prevSharedFields as any).balance;
+          delete (prevSharedFields as any).balanceDate;
+          delete (prevSharedFields as any).isBalancePaid;
+          delete (prevSharedFields as any).itemizedFees;
+          delete (prevSharedFields as any).contractDate;
+          delete (prevSharedFields as any).schedules;
+          delete (prevSharedFields as any).taskContent;
+          delete (prevSharedFields as any).customTaskContent;
+          delete (prevSharedFields as any).status;
 
           const hasPrevVisaMismatch = hasDraftCustomerVisaMismatch({
             isDraftOrigin: isDraftOriginRef.current,
@@ -2584,16 +2651,16 @@ export default function TaskList({
           const preserveDraftTargetVisa =
             isDraftOriginRef.current && !selectedTask && Boolean(prev.targetVisaType);
 
-          return {
+          const nextForm = {
             ...prev,
-            ...sharedFields,
+            ...prevSharedFields,
             visaType:
               hasPrevVisaMismatch || preserveDraftVisa
                 ? prev.visaType
-                : sharedFields.visaType || prev.visaType,
+                : prevSharedFields.visaType || prev.visaType,
             targetVisaType: preserveDraftTargetVisa
               ? prev.targetVisaType
-              : sharedFields.targetVisaType || prev.targetVisaType,
+              : prevSharedFields.targetVisaType || prev.targetVisaType,
             jobSeekerId: seekerData.id,
             foreignJobSeekerId: seekerData.id,
             managementNo: seekerData.managementNo || prev.managementNo,
@@ -2614,10 +2681,10 @@ export default function TaskList({
               status: prev.status || "consultation"
             } : {})
           };
+          prevTopSharedRef.current = extractTopSharedSnapshot(nextForm);
+          return nextForm;
         });
 
-        // Also hydrate seekerFormData so the [구직 정보] tab reflects the linked job seeker record
-        setSeekerFormData(populateSeekerFormFromDoc(seekerData));
         loadSeekerExistingFiles(seekerData);
 
         if (hasSeekerVisaMismatch && incomingSeekerVisa) {
@@ -2770,18 +2837,29 @@ export default function TaskList({
   // Bidirectional shared person sync: Top (formData) -> Bottom (seekerFormData)
   const seekerFormDataRef = useRef<any>(seekerFormData);
   seekerFormDataRef.current = seekerFormData;
+  const prevTopSharedRef = useRef<Record<string, any>>(extractTopSharedSnapshot(formData));
 
   useEffect(() => {
     if (!isModalOpen) return;
-    if (formData.customerType !== "foreigner" || !formData.isJobSeeker) return;
+    if (formData.customerType !== "foreigner" || !formData.isJobSeeker) {
+      prevTopSharedRef.current = extractTopSharedSnapshot(formData);
+      return;
+    }
+
+    const prevTop = prevTopSharedRef.current || {};
+    const nextTopSnap = extractTopSharedSnapshot(formData);
 
     setSeekerFormData((prevSeeker: any) => {
       let changed = false;
       const updates: Record<string, any> = {};
       for (const { seekerKey, taskKey } of SHARED_PERSON_FIELD_MAP) {
-        const taskVal = (formData as any)[taskKey] ?? "";
+        const taskVal = nextTopSnap[taskKey] ?? "";
+        const prevTaskVal = prevTop[taskKey] ?? "";
         const seekerVal = prevSeeker?.[seekerKey] ?? "";
-        if (seekerVal !== taskVal) {
+        // Propagate whenever the top field actually changed, OR when top has a value and bottom is blank
+        const topChanged = taskVal !== prevTaskVal;
+        const fillBlankBottom = taskVal !== "" && seekerVal === "";
+        if ((topChanged || fillBlankBottom) && seekerVal !== taskVal) {
           updates[seekerKey] = taskVal;
           changed = true;
         }
@@ -2796,6 +2874,8 @@ export default function TaskList({
       seekerFormDataRef.current = next;
       return next;
     });
+
+    prevTopSharedRef.current = nextTopSnap;
   }, [
     isModalOpen,
     formData.customerType,
@@ -2810,6 +2890,7 @@ export default function TaskList({
     formData.customerContact,
     formData.customerEmail,
     formData.nationality,
+    formData.customerPostalCode,
     formData.customerAddress,
     formData.customerAddressDetail,
     formData.visaType,
@@ -2834,6 +2915,10 @@ export default function TaskList({
       const nextVal = nextSeeker?.[seekerKey] ?? "";
       if (nextVal !== prevVal) {
         taskUpdates[taskKey] = nextVal;
+        prevTopSharedRef.current = {
+          ...prevTopSharedRef.current,
+          [taskKey]: nextVal,
+        };
         hasTaskUpdate = true;
       }
     }
@@ -3191,6 +3276,7 @@ export default function TaskList({
         status: normalizeTaskStatus(task.status, "consultation"),
       };
       setSelectedTask(normalizedTask);
+      prevTopSharedRef.current = extractTopSharedSnapshot(normalizedTask);
       setFormData(normalizedTask);
 
       const initialHasMore = hasMoreCustomerFields(normalizedTask);
@@ -3211,13 +3297,16 @@ export default function TaskList({
       setActiveFormTab(resolvedInitialTab);
 
       if (shouldLoadSeeker) {
-        // Hydrate immediately from task.jobSearchInfo so saved legacy values show without flicker
-        setSeekerFormData({
+        // Hydrate immediately from task shared fields + task.jobSearchInfo so saved values show without flicker
+        const immediateSeeker = {
           ...createDefaultSeekerFormData(),
           ...extractSeekerFieldsFromTaskJobSearchInfo(normalizedTask),
+          ...pickShared("task", "seeker", normalizedTask),
           managementNo: normalizedTask.managementNo || "",
           desiredVisaType: normalizedTask.jobSearchInfo?.desiredVisaType || normalizedTask.targetVisaType || "",
-        });
+        };
+        seekerFormDataRef.current = immediateSeeker;
+        setSeekerFormData(immediateSeeker);
 
         // Load linked foreign_job_seekers document for both shared person fields and [구직 정보] tab
         (async () => {
@@ -3248,43 +3337,61 @@ export default function TaskList({
               if (!snap.empty) seekerData = { id: snap.docs[0].id, ...snap.docs[0].data() };
             }
             if (seekerData) {
-              setSeekerFormData(populateSeekerFormFromDoc(seekerData, task));
+              // Merge seeker values into empty task fields FIRST before syncing top->bottom
+              const shared = getSharedJobSeekerTaskFields(seekerData, task);
+              const mergedTop = {
+                ...normalizedTask,
+                ...shared,
+              };
+              const hydratedSeeker = {
+                ...populateSeekerFormFromDoc(seekerData, mergedTop),
+                ...pickShared("task", "seeker", mergedTop, seekerData),
+              };
+              prevTopSharedRef.current = extractTopSharedSnapshot(mergedTop);
+              seekerFormDataRef.current = hydratedSeeker;
+              setSeekerFormData(hydratedSeeker);
               loadSeekerExistingFiles(seekerData);
 
-              const shared = getSharedJobSeekerTaskFields(seekerData, task);
-              setFormData((prev) => ({
-                ...prev,
-                ...shared,
-                // Strictly preserve this specific task's fees, contract, and content
-                totalFee: task.totalFee ?? prev.totalFee ?? 0,
-                downPayment: task.downPayment ?? prev.downPayment ?? 0,
-                downPaymentDate: task.downPaymentDate ?? prev.downPaymentDate ?? "",
-                isDownPaymentPaid: task.isDownPaymentPaid ?? prev.isDownPaymentPaid ?? false,
-                balance: task.balance ?? prev.balance ?? 0,
-                balanceDate: task.balanceDate ?? prev.balanceDate ?? "",
-                isBalancePaid: task.isBalancePaid ?? prev.isBalancePaid ?? false,
-                itemizedFees: task.itemizedFees ?? prev.itemizedFees ?? [],
-                contractDate: task.contractDate ?? prev.contractDate,
-                taskContent: task.taskContent ?? prev.taskContent,
-                customTaskContent: task.customTaskContent ?? prev.customTaskContent,
-                status: normalizeTaskStatus(task.status, prev.status || "consultation"),
-                jobSeekerId: seekerData.id,
-                foreignJobSeekerId: seekerData.id,
-                managementNo: seekerData.managementNo || prev.managementNo,
-                isJobSeeker: true,
-              }));
+              setFormData((prev) => {
+                const nextForm = {
+                  ...prev,
+                  ...shared,
+                  // Strictly preserve this specific task's fees, contract, and content
+                  totalFee: task.totalFee ?? prev.totalFee ?? 0,
+                  downPayment: task.downPayment ?? prev.downPayment ?? 0,
+                  downPaymentDate: task.downPaymentDate ?? prev.downPaymentDate ?? "",
+                  isDownPaymentPaid: task.isDownPaymentPaid ?? prev.isDownPaymentPaid ?? false,
+                  balance: task.balance ?? prev.balance ?? 0,
+                  balanceDate: task.balanceDate ?? prev.balanceDate ?? "",
+                  isBalancePaid: task.isBalancePaid ?? prev.isBalancePaid ?? false,
+                  itemizedFees: task.itemizedFees ?? prev.itemizedFees ?? [],
+                  contractDate: task.contractDate ?? prev.contractDate,
+                  taskContent: task.taskContent ?? prev.taskContent,
+                  customTaskContent: task.customTaskContent ?? prev.customTaskContent,
+                  status: normalizeTaskStatus(task.status, prev.status || "consultation"),
+                  jobSeekerId: seekerData.id,
+                  foreignJobSeekerId: seekerData.id,
+                  managementNo: seekerData.managementNo || prev.managementNo,
+                  isJobSeeker: true,
+                };
+                prevTopSharedRef.current = extractTopSharedSnapshot(nextForm);
+                return nextForm;
+              });
               if (initialTab === "jobSeeker") {
                 setActiveFormTab("jobSeeker");
               }
             } else if (task.isJobSeeker) {
-              // Task marked as isJobSeeker but no seeker doc found yet: prefill from task.jobSearchInfo + peeked managementNo
+              // Task marked as isJobSeeker but no seeker doc found yet: prefill from task shared fields + task.jobSearchInfo + peeked managementNo
               const peekedNo = await generateJobSeekerManagementNo(true);
-              setSeekerFormData({
+              const fallbackSeeker = {
                 ...createDefaultSeekerFormData(),
                 ...extractSeekerFieldsFromTaskJobSearchInfo(task),
+                ...pickShared("task", "seeker", normalizedTask),
                 managementNo: task.managementNo || peekedNo,
                 desiredVisaType: task.jobSearchInfo?.desiredVisaType || task.targetVisaType || "",
-              });
+              };
+              seekerFormDataRef.current = fallbackSeeker;
+              setSeekerFormData(fallbackSeeker);
             }
           } catch (loadErr) {
             console.warn("Failed to auto-load shared fields from foreign_job_seekers:", loadErr);
@@ -3326,14 +3433,16 @@ export default function TaskList({
             )
           : 0;
 
-        setFormData({
+        const initialDraftForm: Partial<Task> = {
           serialNumber,
           customerName: "",
           customerContact: "",
           customerEmail: "",
           customerBirthDate: "",
           customerGender: "male",
+          customerPostalCode: "",
           customerAddress: "",
+          customerAddressDetail: "",
           customerType: draft.customerType || "foreigner",
           registrationNumber: "",
           passportNumber: "",
@@ -3380,15 +3489,20 @@ export default function TaskList({
           isContactRequired: false,
           isContactCompleted: false,
           description: "",
-        });
+        };
+        prevTopSharedRef.current = extractTopSharedSnapshot(initialDraftForm);
+        setFormData(initialDraftForm);
 
         if (isJobSeekerDraft) {
           const peekedNo = await generateJobSeekerManagementNo(true);
-          setSeekerFormData({
+          const initialSeeker = {
             ...createDefaultSeekerFormData(),
+            ...pickShared("task", "seeker", initialDraftForm),
             managementNo: peekedNo,
             desiredVisaType: draft.targetVisaType || "",
-          });
+          };
+          seekerFormDataRef.current = initialSeeker;
+          setSeekerFormData(initialSeeker);
         }
         setActiveFormTab(
           draft.initialTab || (isJobSeekerDraft ? "jobSeeker" : "task"),
@@ -3406,14 +3520,16 @@ export default function TaskList({
         setActiveFormTab(
           initialTab && initialTab !== "jobSeeker" ? initialTab : "task",
         );
-        setFormData({
+        const initialNewForm: Partial<Task> = {
           serialNumber,
           customerName: "",
           customerContact: "",
           customerEmail: "",
           customerBirthDate: "",
           customerGender: "male",
+          customerPostalCode: "",
           customerAddress: "",
+          customerAddressDetail: "",
           customerType: "domestic",
           registrationNumber: "",
           passportNumber: "",
@@ -3454,7 +3570,9 @@ export default function TaskList({
           isContactRequired: false,
           isContactCompleted: false,
           description: "",
-        });
+        };
+        prevTopSharedRef.current = extractTopSharedSnapshot(initialNewForm);
+        setFormData(initialNewForm);
       }
     }
     setIsModalOpen(true);
@@ -3480,7 +3598,16 @@ export default function TaskList({
           const sDoc = await getDoc(doc(db, "foreign_job_seekers", existingSeekerId));
           if (sDoc.exists()) {
             const sData = { id: sDoc.id, ...sDoc.data() };
-            setSeekerFormData(populateSeekerFormFromDoc(sData, formData));
+            const shared = getSharedJobSeekerTaskFields(sData, formData);
+            const mergedTop = { ...formData, ...shared, isJobSeeker: true };
+            const mergedSeeker = {
+              ...populateSeekerFormFromDoc(sData, mergedTop),
+              ...pickShared("task", "seeker", mergedTop, sData),
+            };
+            prevTopSharedRef.current = extractTopSharedSnapshot(mergedTop);
+            seekerFormDataRef.current = mergedSeeker;
+            setSeekerFormData(mergedSeeker);
+            setFormData((prev) => ({ ...prev, ...shared, isJobSeeker: true }));
             loadSeekerExistingFiles(sData);
             return;
           }
@@ -3489,6 +3616,8 @@ export default function TaskList({
         }
       }
 
+      // Sync all 14 current top shared fields into seekerFormData when toggling ON
+      prevTopSharedRef.current = extractTopSharedSnapshot(formData);
       if (!seekerFormData?.managementNo) {
         try {
           const peekedNo = await generateJobSeekerManagementNo(true);
@@ -3498,17 +3627,31 @@ export default function TaskList({
             seekerFormData?.status || null,
           );
           const legacyFromTask = extractSeekerFieldsFromTaskJobSearchInfo(formData);
-          setSeekerFormData((prev: any) => ({
-            ...prev,
-            ...legacyFromTask,
-            fillDate: prev.fillDate || format(new Date(), "yyyy.MM.dd"),
-            managementNo: prev.managementNo || peekedNo,
-            desiredVisaType: prev.desiredVisaType || legacyFromTask.desiredVisaType || formData.targetVisaType || "",
-            status: prev.status || matchedSeekerStatus || "등록",
-          }));
+          setSeekerFormData((prev: any) => {
+            const next = {
+              ...prev,
+              ...legacyFromTask,
+              ...pickShared("task", "seeker", formData, prev),
+              fillDate: prev.fillDate || format(new Date(), "yyyy.MM.dd"),
+              managementNo: prev.managementNo || peekedNo,
+              desiredVisaType: prev.desiredVisaType || legacyFromTask.desiredVisaType || formData.targetVisaType || "",
+              status: prev.status || matchedSeekerStatus || "등록",
+            };
+            seekerFormDataRef.current = next;
+            return next;
+          });
         } catch (err) {
           console.warn("[TaskList] Failed to peek managementNo:", err);
         }
+      } else {
+        setSeekerFormData((prev: any) => {
+          const next = {
+            ...prev,
+            ...pickShared("task", "seeker", formData, prev),
+          };
+          seekerFormDataRef.current = next;
+          return next;
+        });
       }
       return;
     }
@@ -5795,16 +5938,29 @@ export default function TaskList({
 
     if (postcodeTarget) {
       if (postcodeTarget.type === 'residence') {
+        const nextZonecode = data.zonecode || "";
         setSeekerFormData((prev: any) => {
-          const next = { ...prev, residence: fullAddress };
+          const next = {
+            ...prev,
+            postalCode: nextZonecode || prev.postalCode || "",
+            residence: fullAddress,
+          };
           seekerFormDataRef.current = next;
           return next;
         });
-        setFormData((prev) => ({
-          ...prev,
-          customerPostalCode: data.zonecode || prev.customerPostalCode,
-          customerAddress: fullAddress,
-        }));
+        setFormData((prev) => {
+          const next = {
+            ...prev,
+            customerPostalCode: nextZonecode || prev.customerPostalCode,
+            customerAddress: fullAddress,
+          };
+          prevTopSharedRef.current = {
+            ...prevTopSharedRef.current,
+            customerPostalCode: next.customerPostalCode ?? "",
+            customerAddress: next.customerAddress ?? "",
+          };
+          return next;
+        });
       } else if (postcodeTarget.type === 'currentWorkplace') {
         setSeekerFormData((prev: any) => ({
           ...prev,
@@ -6640,7 +6796,7 @@ export default function TaskList({
     XLSX.writeFile(wb, filename);
   };
 
-  const filteredTasks = tasks.filter((t) => {
+  const baseFilteredTasks = tasks.filter((t) => {
     // Check permission (admin & manager view all tasks within Task Management only)
     const viewMode = getEffectiveTasksViewMode(profile);
     if (viewMode === "own" && t.assignedStaffId !== profile.uid) {
@@ -6672,9 +6828,70 @@ export default function TaskList({
     const normalizedTaskStatus = normalizeTaskStatus(t.status);
     const matchesStatus = filterStatus === "all" || normalizedTaskStatus === filterStatus;
     const matchesType = filterType === "all" || t.type === filterType;
-    const matchesJobSeeker = !filterJobSeekerOnly || Boolean(t.isJobSeeker);
-    return matchesSearch && matchesStatus && matchesType && matchesJobSeeker;
+    return matchesSearch && matchesStatus && matchesType;
   });
+
+  const allTasksTabCount = baseFilteredTasks.length;
+  const jobSeekerTasksTabCount = baseFilteredTasks.filter((t) => Boolean(t.isJobSeeker)).length;
+  const filteredTasks = baseFilteredTasks.filter((t) => {
+    const matchesJobSeeker = !filterJobSeekerOnly || Boolean(t.isJobSeeker);
+    return matchesJobSeeker;
+  });
+
+  const openPointsCalcModal = (match: PointsCalculatorMatch, includeSeeker: boolean) => {
+    const collected = collectPointsAutoInputs(
+      formData,
+      includeSeeker ? seekerFormData : null,
+    );
+    const autoResult = buildAutoSelections(match.calculator, collected);
+    setPointsCalcModalState({ match, autoResult, includeSeeker });
+  };
+
+  const seekerTabPointsMatches = React.useMemo(() => {
+    if (
+      !canUsePointsCalc ||
+      formData.customerType !== "foreigner" ||
+      !formData.isJobSeeker
+    ) {
+      return [];
+    }
+    const content = formData.taskContent || "";
+    if (!content.includes("체류자격 변경")) return [];
+    const targetVisa = resolveChecklistVisaCode(
+      content,
+      formData.visaType || "",
+      formData.targetVisaType || seekerFormData?.desiredVisaType || "",
+    );
+    return findPointsCalculatorsForTask(pointsCalculators, content, targetVisa);
+  }, [
+    canUsePointsCalc,
+    pointsCalculators,
+    formData.customerType,
+    formData.isJobSeeker,
+    formData.taskContent,
+    formData.visaType,
+    formData.targetVisaType,
+    seekerFormData?.desiredVisaType,
+  ]);
+
+  const seekerTabPointsSummary = React.useMemo(() => {
+    if (seekerTabPointsMatches.length === 0) return null;
+    const primary = seekerTabPointsMatches[0];
+    const collected = collectPointsAutoInputs(formData, seekerFormData);
+    const autoResult = buildAutoSelections(primary.calculator, collected);
+    return buildPointsAutoSummary(primary.calculator, autoResult, primary.switchOn);
+  }, [
+    seekerTabPointsMatches,
+    formData.customerBirthDate,
+    formData.annualIncome,
+    seekerFormData?.birthDate,
+    seekerFormData?.educationLevel,
+    seekerFormData?.topikLevel,
+    seekerFormData?.kiipLevel,
+    seekerFormData?.workPeriod,
+    seekerFormData?.residencePeriod,
+    seekerFormData?.hasDriverLicense,
+  ]);
 
   const getProgressWidth = (status: TaskStatus) => {
     const index = STATUS_STEPS.indexOf(status);
@@ -6688,6 +6905,7 @@ export default function TaskList({
     onProgressUpdate: (p: any) => void,
     isDeletedFlag: boolean,
     masterChecklist?: any,
+    pointsTriggerNode?: React.ReactNode,
   ) => {
     const getRequirementPath = (requiredIfGroupId: string | undefined) => {
       if (!requiredIfGroupId) return "";
@@ -6958,9 +7176,12 @@ export default function TaskList({
           <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-6 p-5 bg-neutral-50 dark:bg-neutral-800/50 rounded-2xl border border-neutral-100 dark:border-neutral-800">
             {reqs && reqs.length > 0 && (
               <div className="space-y-4">
-                <h4 className="text-sm font-bold text-neutral-800 dark:text-neutral-300 flex items-center gap-2">
-                  <CheckCircle2 size={16} className="text-neutral-400" /> 요건
-                </h4>
+                <div className="flex items-center justify-between gap-2">
+                  <h4 className="text-sm font-bold text-neutral-800 dark:text-neutral-300 flex items-center gap-2">
+                    <CheckCircle2 size={16} className="text-neutral-400" /> 요건
+                  </h4>
+                  {pointsTriggerNode}
+                </div>
 
                 {/* Mandatory Requirements */}
                 {reqs.some((r) => r.isMandatory) && (
@@ -7457,20 +7678,23 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
             {sortedDocs && sortedDocs.length > 0 && (
               <div className="space-y-4">
-                <div className="flex items-center gap-2">
-                  <h4 className="text-sm font-bold text-neutral-800 dark:text-neutral-300 flex items-center gap-2">
-                    <FileText size={16} className="text-neutral-400" /> 제출서류
-                  </h4>
-                  {[...taskFiles, ...pendingFiles, ...commonCustomerFiles].length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setIsDocumentViewerOpen(true)}
-                      className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
-                      title="제출서류 연속 미리보기"
-                    >
-                      <Eye size={16} />
-                    </button>
-                  )}
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <h4 className="text-sm font-bold text-neutral-800 dark:text-neutral-300 flex items-center gap-2">
+                      <FileText size={16} className="text-neutral-400" /> 제출서류
+                    </h4>
+                    {[...taskFiles, ...pendingFiles, ...commonCustomerFiles].length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setIsDocumentViewerOpen(true)}
+                        className="p-1 text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded transition-colors"
+                        title="제출서류 연속 미리보기"
+                      >
+                        <Eye size={16} />
+                      </button>
+                    )}
+                  </div>
+                  {(!reqs || reqs.length === 0) && pointsTriggerNode}
                 </div>
 
                 {sortedDocs.some((d) => d.isMandatory) && (
@@ -8235,6 +8459,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               </div>
             )}
           </div>
+        ) : pointsTriggerNode ? (
+          <div className="md:col-span-2 flex items-center justify-end p-3 bg-neutral-50 dark:bg-neutral-800/50 rounded-2xl border border-neutral-100 dark:border-neutral-800">
+            {pointsTriggerNode}
+          </div>
         ) : null}
       </>
     );
@@ -8291,20 +8519,6 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               ))}
             </select>
           </div>
-          <button
-            type="button"
-            onClick={() => setFilterJobSeekerOnly((prev) => !prev)}
-            className={cn(
-              "px-3.5 py-2 rounded-xl text-sm font-semibold border transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5",
-              filterJobSeekerOnly
-                ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
-                : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800",
-            )}
-            aria-pressed={filterJobSeekerOnly}
-          >
-            <UserSearch size={15} />
-            구직자만
-          </button>
           <div className="relative flex-1">
             <Search
               className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
@@ -8337,8 +8551,63 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         </div>
       </div>
 
+      {/* [전체 | 구직자] Task List Tabs */}
+      <div className="border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-1.5 overflow-x-auto">
+        <button
+          type="button"
+          onClick={() => setFilterJobSeekerOnly(false)}
+          className={cn(
+            "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
+            !filterJobSeekerOnly
+              ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-950/30"
+              : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
+          )}
+        >
+          <span>전체</span>
+          <span
+            className={cn(
+              "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+              !filterJobSeekerOnly
+                ? "bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300"
+                : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+            )}
+          >
+            {allTasksTabCount}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => setFilterJobSeekerOnly(true)}
+          className={cn(
+            "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
+            filterJobSeekerOnly
+              ? "border-indigo-600 text-indigo-600 dark:text-indigo-400 bg-indigo-50/60 dark:bg-indigo-950/30"
+              : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
+          )}
+        >
+          <UserSearch size={15} />
+          <span>구직자</span>
+          <span
+            className={cn(
+              "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+              filterJobSeekerOnly
+                ? "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300"
+                : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+            )}
+          >
+            {jobSeekerTasksTabCount}
+          </span>
+        </button>
+      </div>
+
       {/* Task List */}
       <div className="space-y-4">
+        {filterJobSeekerOnly && filteredTasks.length === 0 && (
+          <div className="py-16 text-center text-sm font-medium text-neutral-400 dark:text-neutral-500 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800">
+            조건에 맞는 구직자 업무가 없어요
+          </div>
+        )}
         {filteredTasks.map((task, tIdx) => (
           <motion.div
             layout
@@ -10328,8 +10597,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   const hasScheduleMissingRequired = false;
 
                   const seekerPointsScore =
-                    typeof (seekerFormData as any).pointsScore === "number"
-                      ? (seekerFormData as any).pointsScore
+                    canUsePointsCalc && seekerTabPointsSummary
+                      ? seekerTabPointsSummary.totalScore
                       : null;
                   const feeItemCount = (formData.itemizedFees || []).length;
                   const scheduleItemCount = (formData.schedules || []).length;
@@ -10453,6 +10722,16 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         activeFormTab !== "jobSeeker" && "hidden",
                       )}
                     >
+                      {canUsePointsCalc && seekerTabPointsMatches.length > 0 && (
+                        <div className="flex justify-end">
+                          <PointsCalculatorTrigger
+                            matches={seekerTabPointsMatches}
+                            variant="button"
+                            summaryText={seekerTabPointsSummary?.summaryText}
+                            onSelect={(match) => openPointsCalcModal(match, true)}
+                          />
+                        </div>
+                      )}
                       <ForeignJobSeekerFormFields
                         formData={seekerFormData}
                         setFormData={handleLinkedSeekerFormDataChange}
@@ -11264,6 +11543,26 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             const hasSavedItems =
                               (formData.requirements?.length || 0) > 0 ||
                               (formData.requiredDocuments?.length || 0) > 0;
+                            const mainPointsMatches = canUsePointsCalc
+                              ? findPointsCalculatorsForTask(
+                                  pointsCalculators,
+                                  formData.taskContent || "",
+                                  mainEffectiveVisa,
+                                )
+                              : [];
+                            const mainPointsTrigger =
+                              mainPointsMatches.length > 0 ? (
+                                <PointsCalculatorTrigger
+                                  matches={mainPointsMatches}
+                                  variant="icon"
+                                  onSelect={(match) =>
+                                    openPointsCalcModal(match, Boolean(formData.isJobSeeker))
+                                  }
+                                />
+                              ) : null;
+                            const hasRenderedChecklistBox =
+                              (formData.requirements?.length || 0) > 0 ||
+                              (formData.requiredDocuments?.length || 0) > 0;
                             return (
                               <>
                                 {mainResolution.isFallback && (
@@ -11300,6 +11599,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       </span>
                                     </div>
                                   )}
+                                {!hasRenderedChecklistBox && mainPointsTrigger && (
+                                  <div className="md:col-span-2 flex items-center justify-end">
+                                    {mainPointsTrigger}
+                                  </div>
+                                )}
                                 {renderExtendedChecklist(
                                   formData.requirements,
                                   formData.requiredDocuments,
@@ -11317,6 +11621,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   },
                                   formData.isDeleted || false,
                                   mainResolution.checklist,
+                                  mainPointsTrigger,
                                 )}
                               </>
                             );
@@ -11814,6 +12119,26 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 const hasSavedSubItems =
                                   (subTask.requirements?.length || 0) > 0 ||
                                   (subTask.requiredDocuments?.length || 0) > 0;
+                                const subPointsMatches = canUsePointsCalc
+                                  ? findPointsCalculatorsForTask(
+                                      pointsCalculators,
+                                      subTask.taskContent || "",
+                                      subEffectiveVisa,
+                                    )
+                                  : [];
+                                const subPointsTrigger =
+                                  subPointsMatches.length > 0 ? (
+                                    <PointsCalculatorTrigger
+                                      matches={subPointsMatches}
+                                      variant="icon"
+                                      onSelect={(match) =>
+                                        openPointsCalcModal(match, Boolean(formData.isJobSeeker))
+                                      }
+                                    />
+                                  ) : null;
+                                const hasRenderedSubChecklistBox =
+                                  (subTask.requirements?.length || 0) > 0 ||
+                                  (subTask.requiredDocuments?.length || 0) > 0;
                                 return (
                                   <>
                                     {subResolution.isFallback && (
@@ -11850,6 +12175,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           </span>
                                         </div>
                                       )}
+                                    {!hasRenderedSubChecklistBox && subPointsTrigger && (
+                                      <div className="flex items-center justify-end">
+                                        {subPointsTrigger}
+                                      </div>
+                                    )}
                                     {renderExtendedChecklist(
                                       subTask.requirements,
                                       subTask.requiredDocuments,
@@ -11870,6 +12200,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       },
                                       formData.isDeleted || false,
                                       subResolution.checklist,
+                                      subPointsTrigger,
                                     )}
                                   </>
                                 );
@@ -14514,6 +14845,35 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
           </div>
         </div>
       )}
+
+      <PointsCalculatorModal
+        isOpen={Boolean(pointsCalcModalState)}
+        onClose={() => setPointsCalcModalState(null)}
+        calculator={pointsCalcModalState?.match.calculator || null}
+        initialSwitches={pointsCalcModalState?.match.switchOn}
+        initialSelections={pointsCalcModalState?.autoResult.selections}
+        autoInfo={pointsCalcModalState?.autoResult}
+        onReloadAuto={
+          pointsCalcModalState
+            ? () => {
+                const collected = collectPointsAutoInputs(
+                  formData,
+                  pointsCalcModalState.includeSeeker ? seekerFormData : null,
+                );
+                const autoRes = buildAutoSelections(
+                  pointsCalcModalState.match.calculator,
+                  collected,
+                );
+                return {
+                  selections: autoRes.selections,
+                  switches: pointsCalcModalState.match.switchOn,
+                  autoInfo: autoRes,
+                };
+              }
+            : undefined
+        }
+        profile={profile}
+      />
 
       <AnimatePresence>
         {toast && (

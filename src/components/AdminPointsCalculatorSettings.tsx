@@ -34,6 +34,7 @@ import {
   savePointsCalculatorsWithBackup,
   togglePointsCalculatorEnabled,
 } from '../services/pointsCalculatorService';
+import { useData } from '../contexts/DataContext';
 
 interface AdminPointsCalculatorSettingsProps {
   profile?: UserProfile;
@@ -137,6 +138,7 @@ function loadLegacyPreviewFromStorage(): PointsCalculatorV2[] {
 export const AdminPointsCalculatorSettings: React.FC<
   AdminPointsCalculatorSettingsProps
 > = ({ profile, onCalculatorsLoaded, addToast }) => {
+  const { visaTypes = [] } = useData();
   const canManage = useMemo(() => {
     const email = (profile?.email || '').toLowerCase();
     return (
@@ -263,7 +265,8 @@ export const AdminPointsCalculatorSettings: React.FC<
     setIsParsingExcel(true);
     setImportFileName(file.name);
     try {
-      const result = await parsePointsExcelFile(file, calculators);
+      const validVisaCodes = visaTypes.map((v) => v.code).filter(Boolean);
+      const result = await parsePointsExcelFile(file, calculators, validVisaCodes);
       setImportResult(result);
     } catch (err: any) {
       notify(err?.message || '엑셀 파일을 읽는 중 오류가 발생했습니다.', 'error');

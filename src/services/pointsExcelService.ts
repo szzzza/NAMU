@@ -1,8 +1,11 @@
 import * as XLSX from 'xlsx';
 import {
+  PointsAutoInput,
+  PointsAutoRuleV2,
   PointsCalculatorItem,
   PointsCalculatorV2,
   PointsItemV2,
+  PointsLinkV2,
   PointsPeriodV2,
   PointsPrereqV2,
   PointsRuleV2,
@@ -23,6 +26,8 @@ export const POINTS_EXCEL_SHEETS = {
   SWITCHES: '스위치',
   PERIODS: '체류기간',
   PREREQS: '기본요건',
+  LINKS: '연결',
+  AUTO_RULES: '자동선택',
 } as const;
 
 export const REQUIRED_SHEETS = [
@@ -109,6 +114,23 @@ export const POINTS_EXCEL_HEADERS = {
     '내용',
     '근거',
   ],
+  [POINTS_EXCEL_SHEETS.LINKS]: [
+    '계산기ID',
+    '체류자격',
+    '업무포함문구',
+    '켤스위치',
+    '비고',
+  ],
+  [POINTS_EXCEL_SHEETS.AUTO_RULES]: [
+    '계산기ID',
+    '항목ID',
+    '입력값',
+    '최소',
+    '미만',
+    '일치값',
+    '방식',
+    '비고',
+  ],
 } as const;
 
 const VALID_SECTION_KINDS: ReadonlySet<string> = new Set<PointsSectionKind>([
@@ -137,6 +159,20 @@ const VALID_PREREQ_KINDS: ReadonlySet<string> = new Set<PointsPrereqV2['kind']>(
   '기본요건',
   '제외대상',
   '점수제면제',
+]);
+const VALID_AUTO_INPUTS: ReadonlySet<string> = new Set<PointsAutoInput>([
+  '나이',
+  '학력',
+  'TOPIK',
+  'KIIP',
+  '연소득',
+  '현근무기간',
+  '국내체류기간',
+  '운전면허',
+]);
+const VALID_AUTO_MODES: ReadonlySet<string> = new Set<PointsAutoRuleV2['mode']>([
+  '자동',
+  '후보',
 ]);
 
 export interface PointsExcelValidationIssue {
@@ -244,6 +280,7 @@ function readSheetWithHeaderCheck(
     let hasAnyValue = false;
     for (const [k, v] of Object.entries(raw)) {
       const trimmedKey = k.trim();
+      if (trimmedKey.startsWith('(참고)')) continue;
       normalized[trimmedKey] = v;
       if (asTrimmedString(v) !== '') {
         hasAnyValue = true;
@@ -369,6 +406,33 @@ function canonicalizeCalculatorForDiff(calc: PointsCalculatorV2): string {
         text: (pr.text || '').trim(),
         source: (pr.source || '').trim(),
       })),
+    links: [...(calc.links || [])]
+      .map((l) => ({
+        visaCode: (l.visaCode || '').trim(),
+        taskKeyword: (l.taskKeyword || '').trim(),
+        switchOn: (l.switchOn || '').trim(),
+        note: (l.note || '').trim(),
+      }))
+      .sort((a, b) =>
+        `${a.visaCode}|${a.taskKeyword}|${a.switchOn}|${a.note}`.localeCompare(
+          `${b.visaCode}|${b.taskKeyword}|${b.switchOn}|${b.note}`
+        )
+      ),
+    autoRules: [...(calc.autoRules || [])]
+      .map((r) => ({
+        itemId: (r.itemId || '').trim(),
+        input: r.input,
+        min: r.min ?? null,
+        maxExclusive: r.maxExclusive ?? null,
+        equals: (r.equals || '').trim(),
+        mode: r.mode,
+        note: (r.note || '').trim(),
+      }))
+      .sort((a, b) =>
+        `${a.itemId}|${a.input}|${a.min ?? ''}|${a.maxExclusive ?? ''}|${a.equals}|${a.mode}`.localeCompare(
+          `${b.itemId}|${b.input}|${b.min ?? ''}|${b.maxExclusive ?? ''}|${b.equals}|${b.mode}`
+        )
+      ),
   };
 
   return JSON.stringify(normalized);
@@ -386,7 +450,8 @@ export function arePointsCalculatorsEqual(
  */
 export function parsePointsExcelWorkbook(
   wb: XLSX.WorkBook,
-  existingCalculators: PointsCalculatorV2[] = []
+  existingCalculators: PointsCalculatorV2[] = [],
+  validVisaCodes?: string[]
 ): PointsExcelImportResult {
   const errors: PointsExcelValidationIssue[] = [];
   const warnings: PointsExcelValidationIssue[] = [];
@@ -430,6 +495,18 @@ export function parsePointsExcelWorkbook(
   const prereqRows = readSheetWithHeaderCheck(
     wb,
     POINTS_EXCEL_SHEETS.PREREQS,
+    false,
+    errors
+  );
+  const linkRows = readSheetWithHeaderCheck(
+    wb,
+    POINTS_EXCEL_SHEETS.LINKS,
+    false,
+    errors
+  );
+  const autoRuleRows = readSheetWithHeaderCheck(
+    wb,
+    POINTS_EXCEL_SHEETS.AUTO_RULES,
     false,
     errors
   );
@@ -514,6 +591,8 @@ export function parsePointsExcelWorkbook(
       switches: [],
       periods: [],
       prereqs: [],
+      links: [],
+      autoRules: [],
       updatedAt: nowIso,
     });
   });
@@ -1134,6 +1213,147 @@ export function parsePointsExcelWorkbook(
     });
   });
 
+  // 8. Parse 연결 (optional)
+  const normalizedValidVisaSet =
+    validVisaCodes && validVisaCodes.length > 0
+      ? new Set(validVisaCodes.map((c) => c.trim().toUpperCase().replace(/\s+/g, '')).filter(Boolean))
+      : null;
+
+  linkRows.forEach(({ rowNum, data }) => {
+    const calcId = asTrimmedString(data['계산기ID']);
+    const calc = calcMap.get(calcId);
+    if (!calc) {
+      errors.push({
+        level: 'error',
+        sheet: POINTS_EXCEL_SHEETS.LINKS,
+        row: rowNum,
+        calculatorId: calcId || undefined,
+        message: `계산기ID '${calcId}'가 계산기 시트에 없습니다.`,
+      });
+      return;
+    }
+
+    const visaCode = asTrimmedString(data['체류자격']);
+    const taskKeyword = asTrimmedString(data['업무포함문구']);
+    const switchOn = asTrimmedString(data['켤스위치']);
+    const note = asTrimmedString(data['비고']);
+
+    if (switchOn && !switchIdsByCalc.get(calcId)!.has(switchOn)) {
+      errors.push({
+        level: 'error',
+        sheet: POINTS_EXCEL_SHEETS.LINKS,
+        row: rowNum,
+        calculatorId: calcId,
+        message: `켤스위치 '${switchOn}'가 계산기 '${calcId}'의 스위치 시트에 없습니다.`,
+      });
+    }
+
+    if (visaCode && normalizedValidVisaSet) {
+      const normalizedVisa = visaCode.toUpperCase().replace(/\s+/g, '');
+      if (!normalizedValidVisaSet.has(normalizedVisa)) {
+        warnings.push({
+          level: 'warning',
+          sheet: POINTS_EXCEL_SHEETS.LINKS,
+          row: rowNum,
+          calculatorId: calcId,
+          message: `연결 시트의 체류자격 '${visaCode}'가 체류자격 설정 목록에 없습니다.`,
+        });
+      }
+    }
+
+    const linkItem: PointsLinkV2 = {
+      visaCode,
+      taskKeyword,
+      switchOn,
+      note,
+    };
+    calc.links = calc.links || [];
+    calc.links.push(linkItem);
+  });
+
+  // 9. Parse 자동선택 (optional)
+  autoRuleRows.forEach(({ rowNum, data }) => {
+    const calcId = asTrimmedString(data['계산기ID']);
+    const calc = calcMap.get(calcId);
+    if (!calc) {
+      errors.push({
+        level: 'error',
+        sheet: POINTS_EXCEL_SHEETS.AUTO_RULES,
+        row: rowNum,
+        calculatorId: calcId || undefined,
+        message: `계산기ID '${calcId}'가 계산기 시트에 없습니다.`,
+      });
+      return;
+    }
+
+    const itemId = asTrimmedString(data['항목ID']);
+    if (!itemId || !itemIdsByCalc.get(calcId)!.has(itemId)) {
+      errors.push({
+        level: 'error',
+        sheet: POINTS_EXCEL_SHEETS.AUTO_RULES,
+        row: rowNum,
+        calculatorId: calcId,
+        message: `항목ID '${itemId}'가 계산기 '${calcId}'의 항목 시트에 없습니다.`,
+      });
+    }
+
+    const inputRaw = asTrimmedString(data['입력값']);
+    if (!VALID_AUTO_INPUTS.has(inputRaw)) {
+      errors.push({
+        level: 'error',
+        sheet: POINTS_EXCEL_SHEETS.AUTO_RULES,
+        row: rowNum,
+        calculatorId: calcId,
+        message: `입력값 '${inputRaw}'는 허용되지 않습니다. (허용: 나이, 학력, TOPIK, KIIP, 연소득, 현근무기간, 국내체류기간, 운전면허)`,
+      });
+    }
+
+    const modeRaw = asTrimmedString(data['방식']);
+    if (!VALID_AUTO_MODES.has(modeRaw)) {
+      errors.push({
+        level: 'error',
+        sheet: POINTS_EXCEL_SHEETS.AUTO_RULES,
+        row: rowNum,
+        calculatorId: calcId,
+        message: `방식 '${modeRaw}'는 허용되지 않습니다. (허용: 자동, 후보)`,
+      });
+    }
+
+    const minRes = parseNullableNumber(data['최소']);
+    if (minRes.invalid) {
+      errors.push({
+        level: 'error',
+        sheet: POINTS_EXCEL_SHEETS.AUTO_RULES,
+        row: rowNum,
+        calculatorId: calcId,
+        message: `최소('${data['최소']}')가 숫자가 아닙니다.`,
+      });
+    }
+
+    const maxRes = parseNullableNumber(data['미만']);
+    if (maxRes.invalid) {
+      errors.push({
+        level: 'error',
+        sheet: POINTS_EXCEL_SHEETS.AUTO_RULES,
+        row: rowNum,
+        calculatorId: calcId,
+        message: `미만('${data['미만']}')이 숫자가 아닙니다.`,
+      });
+    }
+
+    const ruleItem: PointsAutoRuleV2 = {
+      itemId,
+      input: (VALID_AUTO_INPUTS.has(inputRaw) ? inputRaw : '나이') as PointsAutoInput,
+      min: minRes.value,
+      maxExclusive: maxRes.value,
+      equals: asTrimmedString(data['일치값']),
+      mode: (VALID_AUTO_MODES.has(modeRaw) ? modeRaw : '자동') as PointsAutoRuleV2['mode'],
+      note: asTrimmedString(data['비고']),
+    };
+    calc.autoRules = calc.autoRules || [];
+    calc.autoRules.push(ruleItem);
+  });
+
   // Sort nested arrays deterministically
   const calculators = Array.from(calcMap.values())
     .map((calc) => ({
@@ -1215,11 +1435,12 @@ export function parsePointsExcelWorkbook(
 
 export async function parsePointsExcelFile(
   file: File,
-  existingCalculators: PointsCalculatorV2[] = []
+  existingCalculators: PointsCalculatorV2[] = [],
+  validVisaCodes?: string[]
 ): Promise<PointsExcelImportResult> {
   const buf = await file.arrayBuffer();
   const wb = XLSX.read(buf, { type: 'array' });
-  return parsePointsExcelWorkbook(wb, existingCalculators);
+  return parsePointsExcelWorkbook(wb, existingCalculators, validVisaCodes);
 }
 
 /**
@@ -1241,6 +1462,8 @@ export function buildPointsExcelWorkbook(
     { 시트: '스위치', 설명: '조건부 통과조건·체류기간을 제어하는 상단 토글 스위치.' },
     { 시트: '체류기간', 설명: '순서대로 처음 맞는 행의 허가기간 적용. 총점 범위 또는 특정 묶음 점수 이상 조건 지원.' },
     { 시트: '기본요건', 설명: '하단 참고 체크리스트(점수 무관). 구분: 기본요건/제외대상/점수제면제.' },
+    { 시트: '연결', 설명: '(선택) 업무·체류자격별 계산기 연결 규칙. 체류자격은 정확히 일치(상위자격 폴백 없음), 업무포함문구 비면 전체 업무.' },
+    { 시트: '자동선택', 설명: '(선택) 고객·구직자 입력값으로 항목 자동 선택/후보 안내 규칙. (참고)로 시작하는 열은 가져오기 시 무시됩니다.' },
     { 시트: '참고', 설명: '안내·검산예시 시트는 가져오기 시 무시됩니다. 내보낸 파일을 수정 후 다시 가져오면 파일에 포함된 계산기만 덮어씁니다.' },
   ];
   const guideSheet = XLSX.utils.json_to_sheet(guideRows);
@@ -1254,6 +1477,8 @@ export function buildPointsExcelWorkbook(
   const switchSheetRows: Record<string, unknown>[] = [];
   const periodSheetRows: Record<string, unknown>[] = [];
   const prereqSheetRows: Record<string, unknown>[] = [];
+  const linkSheetRows: Record<string, unknown>[] = [];
+  const autoRuleSheetRows: Record<string, unknown>[] = [];
 
   for (const calc of sortedCalcs) {
     calcSheetRows.push({
@@ -1353,6 +1578,29 @@ export function buildPointsExcelWorkbook(
         근거: pr.source || '',
       });
     }
+
+    for (const lnk of calc.links || []) {
+      linkSheetRows.push({
+        계산기ID: calc.id,
+        체류자격: lnk.visaCode || '',
+        업무포함문구: lnk.taskKeyword || '',
+        켤스위치: lnk.switchOn || '',
+        비고: lnk.note || '',
+      });
+    }
+
+    for (const ar of calc.autoRules || []) {
+      autoRuleSheetRows.push({
+        계산기ID: calc.id,
+        항목ID: ar.itemId || '',
+        입력값: ar.input || '',
+        최소: ar.min ?? '',
+        미만: ar.maxExclusive ?? '',
+        일치값: ar.equals || '',
+        방식: ar.mode || '자동',
+        비고: ar.note || '',
+      });
+    }
   }
 
   const appendTypedSheet = (
@@ -1371,6 +1619,8 @@ export function buildPointsExcelWorkbook(
   appendTypedSheet(POINTS_EXCEL_SHEETS.SWITCHES, switchSheetRows);
   appendTypedSheet(POINTS_EXCEL_SHEETS.PERIODS, periodSheetRows);
   appendTypedSheet(POINTS_EXCEL_SHEETS.PREREQS, prereqSheetRows);
+  appendTypedSheet(POINTS_EXCEL_SHEETS.LINKS, linkSheetRows);
+  appendTypedSheet(POINTS_EXCEL_SHEETS.AUTO_RULES, autoRuleSheetRows);
 
   return wb;
 }
@@ -1483,6 +1733,8 @@ export function convertLegacyCalculatorsToV2(
       switches: [],
       periods: [],
       prereqs: [],
+      links: [],
+      autoRules: [],
       updatedAt: legacy.updatedAt || new Date().toISOString(),
       updatedBy: '',
     };

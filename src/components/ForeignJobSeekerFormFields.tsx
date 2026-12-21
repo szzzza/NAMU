@@ -53,7 +53,7 @@ import LinkedExpenseAccordion from './LinkedExpenseAccordion';
 import LinkedJobCompanyAccordion from './LinkedJobCompanyAccordion';
 import ContactScheduleSection from './ContactScheduleSection';
 import { ExpensePayerSelect } from './ExpensePayerSelect';
-import { TaskSchedule, Customer } from '../types';
+import { TaskSchedule, Customer, UserProfile } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 import { getTaskContentLabel } from '../utils/taskContentUtils';
 import { DEFAULT_SEEKER_TYPES } from '../services/jobSeekerStatusMappingService';
@@ -64,6 +64,22 @@ import {
   cleanAlphaNum,
   compactName
 } from '../utils/customerMatcher';
+import { canAccessNavItem, RolePermissionsMap } from '../utils/menuPermissionUtils';
+import { resolveChecklistVisaCode } from '../utils/checklistUtils';
+import { usePointsCalculators } from '../hooks/usePointsCalculators';
+import {
+  findPointsCalculatorsForTask,
+  PointsCalculatorMatch,
+} from '../utils/pointsEngine';
+import {
+  buildAutoSelections,
+  collectPointsAutoInputs,
+  PointsAutoBuildResult,
+} from '../utils/pointsAutoFill';
+import PointsCalculatorModal, {
+  PointsCalculatorTrigger,
+  buildPointsAutoSummary,
+} from './PointsCalculatorModal';
 
 const SCHEDULE_TYPES = {
   meeting: '미팅',
@@ -99,6 +115,8 @@ export interface PrevWorkplaceItem {
 }
 
 interface ForeignJobSeekerFormFieldsProps {
+  profile?: UserProfile;
+  rolePermissionsMap?: RolePermissionsMap;
   formData: any;
   setFormData: React.Dispatch<React.SetStateAction<any>>;
   isViewMode?: boolean;
@@ -232,6 +250,8 @@ const AdditionalFileItem: React.FC<AdditionalFileItemProps> = ({
 };
 
 export default function ForeignJobSeekerFormFields({
+  profile: profileProp,
+  rolePermissionsMap,
   formData,
   setFormData,
   isViewMode = false,
@@ -275,6 +295,73 @@ export default function ForeignJobSeekerFormFields({
   const { nationalities = [], visaTypes = [], tasks = [], users = [] } = useData();
   const driveSyncState = useDriveSyncState();
   const [driveCheckConnected, setDriveCheckConnected] = React.useState<boolean | null>(null);
+
+  const effectiveProfile = React.useMemo(() => {
+    if (profileProp) return profileProp;
+    const uid = auth.currentUser?.uid;
+    if (!uid) return undefined;
+    return (users || []).find((u: any) => u.uid === uid) as UserProfile | undefined;
+  }, [profileProp, users]);
+
+  const { calculators: pointsCalculators } = usePointsCalculators();
+  const canUsePointsCalc = React.useMemo(
+    () =>
+      !isEmbedded &&
+      canAccessNavItem(
+        effectiveProfile,
+        'immigration-tasks-points-calculator',
+        rolePermissionsMap
+      ),
+    [isEmbedded, effectiveProfile, rolePermissionsMap]
+  );
+
+  const standaloneTargetVisa = React.useMemo(
+    () =>
+      resolveChecklistVisaCode(
+        '체류자격 변경',
+        formData.visaType || '',
+        formData.desiredVisaType || ''
+      ),
+    [formData.visaType, formData.desiredVisaType]
+  );
+
+  const standaloneCalcMatches = React.useMemo(() => {
+    if (!canUsePointsCalc || !standaloneTargetVisa) return [];
+    return findPointsCalculatorsForTask(
+      pointsCalculators,
+      '체류자격 변경',
+      standaloneTargetVisa
+    );
+  }, [canUsePointsCalc, pointsCalculators, standaloneTargetVisa]);
+
+  const standaloneAutoSummary = React.useMemo(() => {
+    if (!canUsePointsCalc || standaloneCalcMatches.length === 0) return null;
+    const primary = standaloneCalcMatches[0];
+    const collected = collectPointsAutoInputs(null, formData);
+    const autoRes = buildAutoSelections(primary.calculator, collected);
+    return buildPointsAutoSummary(primary.calculator, autoRes, primary.switchOn);
+  }, [
+    canUsePointsCalc,
+    standaloneCalcMatches,
+    formData.birthDate,
+    formData.educationLevel,
+    formData.topikLevel,
+    formData.kiipLevel,
+    formData.workPeriod,
+    formData.residencePeriod,
+    formData.hasDriverLicense,
+  ]);
+
+  const [standalonePointsModal, setStandalonePointsModal] = useState<{
+    match: PointsCalculatorMatch;
+    autoResult: PointsAutoBuildResult;
+  } | null>(null);
+
+  const handleOpenStandalonePointsCalc = (match: PointsCalculatorMatch) => {
+    const collected = collectPointsAutoInputs(null, formData);
+    const autoResult = buildAutoSelections(match.calculator, collected);
+    setStandalonePointsModal({ match, autoResult });
+  };
 
   const [customerCandidates, setCustomerCandidates] = useState<Customer[]>([]);
   const [feeWarningMessage, setFeeWarningMessage] = useState<string>('');
@@ -1708,7 +1795,16 @@ export default function ForeignJobSeekerFormFields({
           )}
 
           <div className={hideSharedPersonFields ? "md:col-span-6" : "md:col-span-4"}>
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 체류자격</label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">희망 체류자격</label>
+              {canUsePointsCalc && standaloneCalcMatches.length > 0 && (
+                <PointsCalculatorTrigger
+                  matches={standaloneCalcMatches}
+                  variant="button"
+                  onSelect={handleOpenStandalonePointsCalc}
+                />
+              )}
+            </div>
             <SearchableSelect
               disabled={isFormDisabled}
               options={[
@@ -1723,6 +1819,11 @@ export default function ForeignJobSeekerFormFields({
               placeholder="체류자격 검색 또는 선택"
               inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
             />
+            {canUsePointsCalc && standaloneAutoSummary && (
+              <p className="mt-1 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                {standaloneAutoSummary.summaryText}
+              </p>
+            )}
           </div>
 
           {/* 4행: 최종학력, 최종학교명 */}
@@ -1888,10 +1989,13 @@ export default function ForeignJobSeekerFormFields({
                 {linkedPostalCode !== undefined && (
                   <input
                     type="text"
+                    name="postalCode"
                     placeholder="우편번호"
-                    value={linkedPostalCode || ''}
-                    readOnly
-                    className="w-24 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-neutral-100/70 dark:bg-neutral-900 dark:text-white text-sm outline-none shrink-0"
+                    value={formData.postalCode ?? linkedPostalCode ?? ''}
+                    onChange={handleInputChange}
+                    disabled={isFormDisabled}
+                    title={linkedFieldNames?.includes('postalCode') ? "위 고객 정보와 연결된 칸이에요" : undefined}
+                    className="w-24 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-blue-500 outline-none shrink-0"
                   />
                 )}
                 <div className="relative flex-1">
@@ -4225,6 +4329,34 @@ export default function ForeignJobSeekerFormFields({
           />
         );
       })()}
+
+      {!isEmbedded && (
+        <PointsCalculatorModal
+          isOpen={Boolean(standalonePointsModal)}
+          onClose={() => setStandalonePointsModal(null)}
+          calculator={standalonePointsModal?.match.calculator || null}
+          initialSwitches={standalonePointsModal?.match.switchOn}
+          initialSelections={standalonePointsModal?.autoResult.selections}
+          autoInfo={standalonePointsModal?.autoResult}
+          onReloadAuto={
+            standalonePointsModal
+              ? () => {
+                  const collected = collectPointsAutoInputs(null, formData);
+                  const autoRes = buildAutoSelections(
+                    standalonePointsModal.match.calculator,
+                    collected
+                  );
+                  return {
+                    selections: autoRes.selections,
+                    switches: standalonePointsModal.match.switchOn,
+                    autoInfo: autoRes,
+                  };
+                }
+              : undefined
+          }
+          profile={effectiveProfile}
+        />
+      )}
 
     </div>
   );

@@ -28,6 +28,8 @@ import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks } from '../services/jo
 import { syncJobSeekerFeesToIncome } from '../services/incomeSyncService';
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { JobSeekerTypeItem, getFullStatusConfig } from '../services/jobSeekerStatusMappingService';
+import { UserProfile } from '../types';
+import { RolePermissionsMap } from '../utils/menuPermissionUtils';
 
 interface ForeignJobSeekerDetailModalProps {
   isOpen: boolean;
@@ -35,6 +37,8 @@ interface ForeignJobSeekerDetailModalProps {
   seekerId?: string | null;
   initialSeeker?: any;
   initialViewMode?: boolean;
+  profile?: UserProfile;
+  rolePermissionsMap?: RolePermissionsMap;
   onSeekerUpdated?: (updatedSeeker: any) => void;
   onSeekerDeleted?: (deletedSeekerId: string) => void;
   onToast?: (message: string, type: 'success' | 'error' | 'info') => void;
@@ -46,6 +50,8 @@ export default function ForeignJobSeekerDetailModal({
   seekerId,
   initialSeeker,
   initialViewMode = true,
+  profile,
+  rolePermissionsMap,
   onSeekerUpdated,
   onSeekerDeleted,
   onToast
@@ -251,7 +257,11 @@ export default function ForeignJobSeekerDetailModal({
 
     if (postcodeTarget) {
       if (postcodeTarget.type === 'residence') {
-        setFormData((prev: any) => ({ ...prev, residence: fullAddress }));
+        setFormData((prev: any) => ({
+          ...prev,
+          residence: fullAddress,
+          postalCode: data.zonecode || prev.postalCode || '',
+        }));
       } else if (postcodeTarget.type === 'currentWorkplace') {
         setFormData((prev: any) => ({ ...prev, currentWorkplaceAddress: fullAddress }));
       } else if (postcodeTarget.type === 'prevWorkplace' && typeof postcodeTarget.index === 'number') {
@@ -402,6 +412,8 @@ export default function ForeignJobSeekerDetailModal({
           <div className="flex-1 overflow-y-auto p-6 relative">
             <form id="foreign-job-seeker-detail-form" onSubmit={handleSubmit} className="space-y-8">
               <ForeignJobSeekerFormFields
+                profile={profile}
+                rolePermissionsMap={rolePermissionsMap}
                 formData={formData}
                 setFormData={(newVal) => {
                   setFormData(newVal);

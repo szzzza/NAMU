@@ -97,6 +97,33 @@ export interface PointsPrereqV2 {
   source?: string;
 }
 
+export interface PointsLinkV2 {
+  visaCode: string;       // 체류자격 약호 (예: "E-7-4", "D-10-2"). 대소문자·공백 무시하고 정확히 일치
+  taskKeyword: string;    // 업무내용에 포함되면 매칭 (예: "체류자격 변경"). 빈 칸이면 해당 체류자격의 모든 업무
+  switchOn: string;       // 매칭 시 자동으로 켤 스위치ID (예: "d10_sw_tech"). 없으면 ""
+  note?: string;
+}
+
+export type PointsAutoInput =
+  | '나이'
+  | '학력'
+  | 'TOPIK'
+  | 'KIIP'
+  | '연소득'
+  | '현근무기간'
+  | '국내체류기간'
+  | '운전면허';
+
+export interface PointsAutoRuleV2 {
+  itemId: string;               // 항목 시트의 항목ID
+  input: PointsAutoInput;
+  min: number | null;           // 이상 (숫자형 입력일 때)
+  maxExclusive: number | null;  // 미만 (숫자형 입력일 때)
+  equals: string;               // 정확히 일치 (문자형 입력일 때: 학력·운전면허)
+  mode: '자동' | '후보';
+  note?: string;
+}
+
 export interface PointsCalculatorV2 {
   id: string;
   visaCode: string;
@@ -113,6 +140,8 @@ export interface PointsCalculatorV2 {
   switches: PointsSwitchV2[];
   periods: PointsPeriodV2[];
   prereqs: PointsPrereqV2[];
+  links?: PointsLinkV2[];
+  autoRules?: PointsAutoRuleV2[];
   updatedAt: string;
   updatedBy?: string;
 }

@@ -6,6 +6,7 @@ import { syncJobSeekerFeesToIncome, syncTaskFeesToIncome } from '../services/inc
 import { removeUndefinedDeep } from '../lib/utils';
 import { normalizeVisaType } from './visaNormalizer';
 import { getTaskContentLabel } from './taskContentUtils';
+import { pickShared } from './sharedPersonFields';
 
 /**
  * Sync data when a Foreign Job Seeker is registered or updated
@@ -128,16 +129,7 @@ export async function syncFromJobSeeker(seekerData: {
 
         const taskRef = doc(db, 'tasks', tId);
         const updates: any = {
-          customerName: applyIfValid(seekerData.name?.trim(), existingTaskData?.customerName) || '',
-          customerNameKor: applyIfValid((seekerData.nameKor || '').trim(), existingTaskData?.customerNameKor) || '',
-          customerContact: applyIfValid(seekerData.contact, existingTaskData?.customerContact) || '',
-          customerBirthDate: applyIfValid(seekerData.birthDate, existingTaskData?.customerBirthDate) || '',
-          customerGender: (applyIfValid(seekerData.gender === 'female' ? 'female' : seekerData.gender === 'male' ? 'male' : undefined, existingTaskData?.customerGender) || 'male'),
-          customerAddress: applyIfValid(seekerData.residence, existingTaskData?.customerAddress) || '',
-          customerAddressDetail: applyIfValid(seekerData.detailedResidence, existingTaskData?.customerAddressDetail) || '',
-          registrationNumber: applyIfValid(seekerData.registrationNumber, existingTaskData?.registrationNumber) || '',
-          visaType: normalizeVisaType(applyIfValid(seekerData.visaType, existingTaskData?.visaType)) || '',
-          nationality: applyIfValid(seekerData.nationality, existingTaskData?.nationality) || '',
+          ...pickShared('seeker', 'task', seekerData, existingTaskData),
           workplace: applyIfValid(seekerData.currentWorkplace, existingTaskData?.workplace) || '',
           job: applyIfValid(seekerData.desiredJob1, existingTaskData?.job) || '',
           isJobSeeker: true,
@@ -155,9 +147,6 @@ export async function syncFromJobSeeker(seekerData: {
 
         if (seekerData.desiredVisaType) {
           updates.targetVisaType = normalizeVisaType(seekerData.desiredVisaType);
-        }
-        if (seekerData.visaExpiryDate) {
-          updates.stayEndDate = seekerData.visaExpiryDate;
         }
         if (managementNo) {
           updates.managementNo = managementNo;
@@ -217,27 +206,19 @@ export async function syncFromJobSeeker(seekerData: {
     if (customerId) {
       try {
         const custRef = doc(db, 'customers', customerId);
+        const custSnap = await getDoc(custRef);
+        const existingCustData = custSnap.exists() ? custSnap.data() : undefined;
         const custUpdates: any = {
+          ...pickShared('seeker', 'customer', seekerData, existingCustData),
           isJobSeeker: true,
           updatedAt: new Date().toISOString(),
         };
-        if (seekerData.name) custUpdates.name = seekerData.name.trim();
-        if (seekerData.nameKor) custUpdates.nameKor = seekerData.nameKor.trim();
-        if (seekerData.contact) custUpdates.contact = seekerData.contact.trim();
-        if (seekerData.registrationNumber) custUpdates.registrationNumber = seekerData.registrationNumber.trim();
-        if (seekerData.birthDate) custUpdates.birthDate = seekerData.birthDate;
-        if (seekerData.gender) custUpdates.gender = seekerData.gender;
-        if (seekerData.residence) custUpdates.address = seekerData.residence;
-        if (seekerData.detailedResidence) custUpdates.detailedAddress = seekerData.detailedResidence;
-        if (seekerData.visaType) custUpdates.visaType = normalizeVisaType(seekerData.visaType);
-        if (seekerData.visaExpiryDate) custUpdates.visaExpiryDate = seekerData.visaExpiryDate;
-        if (seekerData.nationality) custUpdates.nationality = seekerData.nationality;
-        if (seekerData.currentWorkplace) custUpdates.workplace = seekerData.currentWorkplace;
-        if (seekerData.desiredJob1) custUpdates.job = seekerData.desiredJob1;
-        if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = jobSeekExpDate;
-        if (seekerData.photoUrl) custUpdates.photoUrl = seekerData.photoUrl;
+        if (seekerData.currentWorkplace) custUpdates.workplace = applyIfValid(seekerData.currentWorkplace, existingCustData?.workplace);
+        if (seekerData.desiredJob1) custUpdates.job = applyIfValid(seekerData.desiredJob1, existingCustData?.job);
+        if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
+        if (seekerData.photoUrl) custUpdates.photoUrl = applyIfValid(seekerData.photoUrl, existingCustData?.photoUrl);
 
-        await updateDoc(custRef, custUpdates);
+        await updateDoc(custRef, removeUndefinedDeep(custUpdates));
       } catch (custErr) {
         console.warn('Failed to update customer from job seeker:', custErr);
       }
@@ -399,17 +380,10 @@ export async function syncFromTask(taskData: {
           }
         }
 
-        if (customerName) updates.name = customerName;
-        if (taskData.customerNameKor !== undefined) updates.nameKor = taskData.customerNameKor;
-        if (taskData.customerContact !== undefined) updates.contact = taskData.customerContact;
-        if (taskData.customerBirthDate !== undefined) updates.birthDate = taskData.customerBirthDate;
-        if (taskData.customerGender !== undefined) updates.gender = taskData.customerGender;
-        if (taskData.customerAddress !== undefined) updates.residence = taskData.customerAddress;
-        if (taskData.customerAddressDetail !== undefined) updates.detailedResidence = taskData.customerAddressDetail;
-        if (taskData.registrationNumber !== undefined) updates.registrationNumber = taskData.registrationNumber;
-        if (taskData.visaType !== undefined) updates.visaType = normalizeVisaType(taskData.visaType);
-        if (taskData.targetVisaType !== undefined) updates.desiredVisaType = normalizeVisaType(taskData.targetVisaType);
-        if (taskData.stayEndDate !== undefined) updates.visaExpiryDate = taskData.stayEndDate;
+        Object.assign(updates, pickShared('task', 'seeker', taskData, existingSeekerData));
+        if (taskData.targetVisaType) {
+          updates.desiredVisaType = normalizeVisaType(taskData.targetVisaType);
+        }
         if (jobSeekExpDate) {
           updates.jobSeekExpiryDate = jobSeekExpDate;
           updates.jobSearchInfo = {
@@ -418,8 +392,9 @@ export async function syncFromTask(taskData: {
             jobSeekExpiryDate: jobSeekExpDate,
           };
         }
-        if (taskData.nationality !== undefined) updates.nationality = taskData.nationality;
-        if (taskData.workplace !== undefined) updates.currentWorkplace = taskData.workplace;
+        if (taskData.workplace) {
+          updates.currentWorkplace = applyIfValid(taskData.workplace, existingSeekerData?.currentWorkplace);
+        }
         if (taskData.job !== undefined) {
           if (taskData.job && !existingSeekerData?.currentJobDescription) {
             updates.currentJobDescription = taskData.job;
@@ -469,10 +444,7 @@ export async function syncFromTask(taskData: {
         try {
           const sharedTaskUpdates = getSharedJobSeekerTaskFields({
             ...taskData,
-            name: customerName || taskData.customerName,
-            nameKor: taskData.customerNameKor,
-            contact: customerContact || taskData.customerContact,
-            registrationNumber,
+            ...pickShared('task', 'seeker', taskData),
           });
           await updateLinkedActiveTasks(firstMatchedSeekerId, sharedTaskUpdates, taskId);
         } catch (otherTasksErr) {
@@ -504,16 +476,20 @@ export async function syncFromTask(taskData: {
           name: customerName || '',
           nameKor: taskData.customerNameKor || '',
           contact: customerContact || '',
+          email: taskData.customerEmail || '',
           birthDate: taskData.customerBirthDate || '',
           gender: taskData.customerGender || 'male',
+          postalCode: taskData.customerPostalCode || '',
           residence: taskData.customerAddress || '',
           detailedResidence: taskData.customerAddressDetail || '',
           registrationNumber: registrationNumber || '',
+          passportNumber: taskData.passportNumber || '',
           visaType: normalizeVisaType(taskData.visaType) || '',
           desiredVisaType: normalizeVisaType(taskData.targetVisaType) || '',
           visaExpiryDate: taskData.stayEndDate || '',
           jobSeekExpiryDate: jobSeekExpDate,
           nationality: taskData.nationality || '',
+          ...pickShared('task', 'seeker', taskData),
           currentWorkplace: taskData.workplace || '',
           currentJobDescription: taskData.job || '',
           desiredJobNotes: taskData.jobSearchInfo?.desiredJobConditions?.desiredJobType || '',
@@ -545,15 +521,18 @@ export async function syncFromTask(taskData: {
       }
     }
 
-    // Sync job seeker info to Customer document
+    // Sync shared person & job seeker info to Customer document
     if (customerId) {
       try {
         const custRef = doc(db, 'customers', customerId);
+        const custSnap = await getDoc(custRef);
+        const existingCustData = custSnap.exists() ? custSnap.data() : undefined;
         const custUpdates: any = {
+          ...pickShared('task', 'customer', taskData, existingCustData),
           updatedAt: new Date().toISOString(),
         };
         if (taskData.isJobSeeker !== undefined) custUpdates.isJobSeeker = taskData.isJobSeeker;
-        if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = jobSeekExpDate;
+        if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
         await updateDoc(custRef, removeUndefinedDeep(custUpdates));
       } catch (cErr) {
         console.warn('Failed to update customer from task:', cErr);
@@ -613,6 +592,15 @@ export async function syncFromCustomer(customerData: {
   try {
     const customerId = customerData.id;
     const name = customerData.name?.trim();
+    const custBirthDate = (customerData.birthDate || '').trim();
+    const custRegNo = (customerData.registrationNumber || '').trim();
+    const hasIdentityGuard = Boolean(custBirthDate || custRegNo);
+    const matchesSamePersonByIdentity = (docBirth?: string, docReg?: string) => {
+      if (!hasIdentityGuard) return false;
+      const bMatch = Boolean(custBirthDate && docBirth && docBirth.trim() === custBirthDate);
+      const rMatch = Boolean(custRegNo && docReg && docReg.trim() === custRegNo);
+      return bMatch || rMatch;
+    };
     const jobSeekExpDate = customerData.jobSeekExpiryDate || customerData.jobSearchInfo?.jobSeekExpiryDate || '';
 
     // 1. Sync to foreign_job_seekers
@@ -622,10 +610,15 @@ export async function syncFromCustomer(customerData: {
       const snap1 = await getDocs(q1);
       snap1.forEach(d => seekersToUpdate.set(d.id, d.data()));
     }
-    if (seekersToUpdate.size === 0 && name) {
+    if (seekersToUpdate.size === 0 && name && hasIdentityGuard) {
       const q2 = query(collection(db, 'foreign_job_seekers'), where('name', '==', name));
       const snap2 = await getDocs(q2);
-      snap2.forEach(d => seekersToUpdate.set(d.id, d.data()));
+      snap2.forEach(d => {
+        const data = d.data();
+        if (matchesSamePersonByIdentity(data?.birthDate, data?.registrationNumber)) {
+          seekersToUpdate.set(d.id, data);
+        }
+      });
     }
 
     if (seekersToUpdate.size > 0) {
@@ -633,68 +626,67 @@ export async function syncFromCustomer(customerData: {
       for (const [sId, sData] of seekersToUpdate.entries()) {
         const sRef = doc(db, 'foreign_job_seekers', sId);
         const updates: any = {
-          name: customerData.name,
-          nameKor: customerData.nameKor || '',
-          contact: customerData.contact || '',
-          registrationNumber: customerData.registrationNumber || '',
-          birthDate: customerData.birthDate || '',
-          gender: customerData.gender || 'male',
-          residence: customerData.address || '',
-          detailedResidence: customerData.detailedAddress || '',
-          visaType: normalizeVisaType(customerData.visaType) || '',
-          nationality: customerData.nationality || '',
-          currentWorkplace: customerData.workplace || '',
-          currentJobDescription: customerData.job || sData?.currentJobDescription || '',
+          ...pickShared('customer', 'seeker', customerData, sData),
           customerId: customerId,
           updatedAt: serverTimestamp(),
         };
-        if (customerData.visaExpiryDate) {
-          updates.visaExpiryDate = customerData.visaExpiryDate;
-        }
+        const nextWorkplace = applyIfValid(customerData.workplace, sData?.currentWorkplace);
+        if (nextWorkplace !== undefined) updates.currentWorkplace = nextWorkplace;
+        const nextJob = applyIfValid(customerData.job, sData?.currentJobDescription);
+        if (nextJob !== undefined) updates.currentJobDescription = nextJob;
         if (jobSeekExpDate) {
-          updates.jobSeekExpiryDate = jobSeekExpDate;
+          updates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, sData?.jobSeekExpiryDate);
           updates.jobSearchInfo = {
             ...(sData?.jobSearchInfo || {}),
             jobSeekExpiryDate: jobSeekExpDate,
           };
         }
-        batch.update(sRef, updates);
+        batch.update(sRef, removeUndefinedDeep(updates));
       }
       await batch.commit();
     }
 
-    // 2. Sync to tasks
-    const tasksToUpdate = new Map<string, boolean>();
+    // 2. Sync to tasks (all 14 shared fields, skip completed tasks)
+    const tasksToUpdate = new Map<string, any>();
     if (customerId) {
       const qT1 = query(collection(db, 'tasks'), where('customerId', '==', customerId));
       const snapT1 = await getDocs(qT1);
-      snapT1.forEach(d => tasksToUpdate.set(d.id, true));
+      snapT1.forEach(d => tasksToUpdate.set(d.id, d.data()));
     }
-    if (tasksToUpdate.size === 0 && name) {
+    if (tasksToUpdate.size === 0 && name && hasIdentityGuard) {
       const qT2 = query(collection(db, 'tasks'), where('customerName', '==', name));
       const snapT2 = await getDocs(qT2);
-      snapT2.forEach(d => tasksToUpdate.set(d.id, true));
+      snapT2.forEach(d => {
+        const data = d.data();
+        if (matchesSamePersonByIdentity(data?.customerBirthDate, data?.registrationNumber)) {
+          tasksToUpdate.set(d.id, data);
+        }
+      });
     }
 
     if (tasksToUpdate.size > 0) {
       const batchT = writeBatch(db);
-      for (const tId of tasksToUpdate.keys()) {
+      let hasActiveTaskUpdate = false;
+      for (const [tId, tData] of tasksToUpdate.entries()) {
+        // Skip completed tasks to preserve history
+        if (tData && isTaskCompleted(tData.status)) {
+          continue;
+        }
         const tRef = doc(db, 'tasks', tId);
         const tUpdates: any = {
-          customerName: customerData.name || '',
-          customerContact: customerData.contact || '',
-          registrationNumber: customerData.registrationNumber || '',
-          visaType: normalizeVisaType(customerData.visaType) || '',
-          stayEndDate: customerData.visaExpiryDate || '',
+          ...pickShared('customer', 'task', customerData, tData),
           updatedAt: new Date().toISOString(),
         };
         if (customerData.isJobSeeker !== undefined) tUpdates.isJobSeeker = customerData.isJobSeeker;
         if (jobSeekExpDate) {
-          tUpdates.jobSeekExpiryDate = jobSeekExpDate;
+          tUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, tData?.jobSeekExpiryDate);
         }
         batchT.update(tRef, removeUndefinedDeep(tUpdates));
+        hasActiveTaskUpdate = true;
       }
-      await batchT.commit();
+      if (hasActiveTaskUpdate) {
+        await batchT.commit();
+      }
     }
   } catch (err) {
     console.error('Error syncing from customer to job seeker/tasks:', err);

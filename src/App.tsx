@@ -1440,6 +1440,7 @@ export default function App() {
               {(activeNav === 'tasks' || activeNav === 'task-list') && canAccessNavItem(profile, 'task-list', rolePermissionsMap) && (
                 <TaskList 
                   profile={profile!} 
+                  rolePermissionsMap={rolePermissionsMap}
                   taskToOpen={taskToOpen} 
                   taskToOpenOptions={taskToOpenOptions}
                   onTaskOpened={() => {
@@ -1476,6 +1477,7 @@ export default function App() {
               {(activeNav === 'immigration-tasks' || activeNav === 'immigration-tasks-requirements') && canAccessNavItem(profile, 'immigration-tasks-requirements', rolePermissionsMap) && (
                 <ImmigrationTaskGuide 
                   profile={profile!} 
+                  rolePermissionsMap={rolePermissionsMap}
                   onRegisterTask={(draft) => {
                     if (handleNavigate('task-list')) {
                       setTaskToOpen(null);
@@ -1492,6 +1494,8 @@ export default function App() {
               )}
               {activeNav === 'immigration-tasks-foreigners' && canAccessNavItem(profile, 'immigration-tasks-foreigners', rolePermissionsMap) && (
                 <ImmigrationTasksForeigners
+                  profile={profile!}
+                  rolePermissionsMap={rolePermissionsMap}
                   onRegisterJobSeeker={() => {
                     if (!handleNavigate('task-list')) return false;
                     setTaskToOpen(null);

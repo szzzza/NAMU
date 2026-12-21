@@ -22,6 +22,7 @@ import {
   DEFAULT_TASK_STATUSES,
   DEFAULT_STATUS_MAPPINGS,
 } from './jobSeekerStatusMappingService';
+import { pickShared } from '../utils/sharedPersonFields';
 
 export { removeUndefinedDeep } from '../lib/utils';
 
@@ -329,25 +330,12 @@ export function getSharedJobSeekerTaskFields(
     compiledJobSearchInfo.hasDriverLicense = validDriverLicense;
   }
 
+  const sharedPersonTaskFields = pickShared('seeker', 'task', seekerData, existingTaskData);
   const sharedTaskUpdates: Partial<Task> = {
-    customerName: applyIfValid(seekerData.name?.trim(), existingTaskData?.customerName) || '',
-    customerNameKor: applyIfValid(seekerData.nameKor?.trim(), (existingTaskData as any)?.customerNameKor) || '',
-    customerContact: applyIfValid(seekerData.contact?.trim(), existingTaskData?.customerContact) || '',
-    customerBirthDate: applyIfValid(seekerData.birthDate, existingTaskData?.customerBirthDate) || '',
-    customerGender: (applyIfValid(
-      seekerData.gender === 'female' ? 'female' : seekerData.gender === 'male' ? 'male' : undefined,
-      existingTaskData?.customerGender
-    ) as any) || (existingTaskData?.customerGender || 'male'),
-    customerAddress: applyIfValid(seekerData.residence, existingTaskData?.customerAddress) || '',
-    customerAddressDetail: applyIfValid(seekerData.detailedResidence, existingTaskData?.customerAddressDetail) || '',
+    ...sharedPersonTaskFields,
     customerType: 'foreigner',
-    registrationNumber: applyIfValid(seekerData.registrationNumber?.trim(), existingTaskData?.registrationNumber) || '',
-    passportNumber: applyIfValid(seekerData.passportNumber?.trim(), existingTaskData?.passportNumber) || '',
-    visaType: applyIfValid(seekerData.visaType, existingTaskData?.visaType) || '',
     targetVisaType: applyIfValid(seekerData.desiredVisaType, existingTaskData?.targetVisaType) || '',
-    stayEndDate: applyIfValid(seekerData.visaExpiryDate, existingTaskData?.stayEndDate) || '',
     jobSeekExpiryDate: applyIfValid(seekerData.jobSeekExpiryDate, existingTaskData?.jobSeekExpiryDate) || '',
-    nationality: applyIfValid(seekerData.nationality, existingTaskData?.nationality) || '',
     workplace: applyIfValid(seekerData.currentWorkplace, existingTaskData?.workplace) || '',
     job: applyIfValid(seekerData.desiredJob1 || seekerData.currentJobDescription, existingTaskData?.job) || '',
     schoolName: applyIfValid(seekerData.schoolName, existingTaskData?.schoolName) || '',
@@ -407,69 +395,15 @@ export function extractCommonFieldsFromTask(
 
   const commonUpdates: Record<string, any> = {
     updatedAt: serverTimestamp(),
+    ...pickShared('task', 'seeker', taskData, existingSeekerData),
   };
 
-  // 1. 성명
-  if (taskData.customerName !== undefined) {
-    commonUpdates.name = applyIfValid(taskData.customerName?.trim(), existingSeekerData?.name);
-  }
-  if (taskData.customerNameKor !== undefined) {
-    commonUpdates.nameKor = applyIfValid(taskData.customerNameKor?.trim(), existingSeekerData?.nameKor);
-  }
-
-  // 2. 연락처
-  if (taskData.customerContact !== undefined) {
-    commonUpdates.contact = applyIfValid(taskData.customerContact?.trim(), existingSeekerData?.contact);
-  }
-
-  // 3. 생년월일
-  if (taskData.customerBirthDate !== undefined) {
-    commonUpdates.birthDate = applyIfValid(taskData.customerBirthDate, existingSeekerData?.birthDate);
-  }
-
-  // 4. 성별
-  if (taskData.customerGender !== undefined) {
-    commonUpdates.gender = applyIfValid(taskData.customerGender, existingSeekerData?.gender);
-  }
-
-  // 5. 국적
-  if (taskData.nationality !== undefined) {
-    commonUpdates.nationality = applyIfValid(taskData.nationality, existingSeekerData?.nationality);
-  }
-
-  // 6. 외국인등록번호
-  if (taskData.registrationNumber !== undefined) {
-    commonUpdates.registrationNumber = applyIfValid(taskData.registrationNumber?.trim(), existingSeekerData?.registrationNumber);
-  }
-
-  // 7. 여권번호
-  if (taskData.passportNumber !== undefined) {
-    commonUpdates.passportNumber = applyIfValid(taskData.passportNumber?.trim(), existingSeekerData?.passportNumber);
-  }
-
-  // 8. 체류자격 및 희망자격
-  if (taskData.visaType !== undefined) {
-    commonUpdates.visaType = applyIfValid(taskData.visaType, existingSeekerData?.visaType);
-  }
   if (taskData.targetVisaType !== undefined) {
     commonUpdates.desiredVisaType = applyIfValid(taskData.targetVisaType, existingSeekerData?.desiredVisaType);
-  }
-
-  // 9. 체류기간 만료일 및 구직만료일
-  if (taskData.stayEndDate !== undefined) {
-    commonUpdates.visaExpiryDate = applyIfValid(taskData.stayEndDate, existingSeekerData?.visaExpiryDate);
   }
   const jobSeekExp = taskData.jobSeekExpiryDate || taskJobSearchInfo.jobSeekExpiryDate;
   if (jobSeekExp !== undefined) {
     commonUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExp, existingSeekerData?.jobSeekExpiryDate);
-  }
-
-  // 10. 체류지
-  if (taskData.customerAddress !== undefined) {
-    commonUpdates.residence = applyIfValid(taskData.customerAddress, existingSeekerData?.residence);
-  }
-  if (taskData.customerAddressDetail !== undefined) {
-    commonUpdates.detailedResidence = applyIfValid(taskData.customerAddressDetail, existingSeekerData?.detailedResidence);
   }
 
   // 11. 현재 근무처
@@ -1247,26 +1181,16 @@ export async function syncJobSeekerToTasks(
         if (custSnap.exists()) {
           const custData = custSnap.data();
           const custUpdates: Record<string, any> = {
+            ...pickShared('seeker', 'customer', fullSeekerData, custData),
             isJobSeeker: true,
             updatedAt: new Date().toISOString(),
           };
-          if (fullSeekerData.name) custUpdates.name = applyIfValid(fullSeekerData.name.trim(), custData.name);
-          if (fullSeekerData.nameKor) custUpdates.nameKor = applyIfValid(fullSeekerData.nameKor.trim(), custData.nameKor);
-          if (fullSeekerData.contact) custUpdates.contact = applyIfValid(fullSeekerData.contact.trim(), custData.contact);
-          if (fullSeekerData.registrationNumber) custUpdates.registrationNumber = applyIfValid(fullSeekerData.registrationNumber.trim(), custData.registrationNumber);
-          if (fullSeekerData.birthDate) custUpdates.birthDate = applyIfValid(fullSeekerData.birthDate, custData.birthDate);
-          if (fullSeekerData.gender) custUpdates.gender = applyIfValid(fullSeekerData.gender, custData.gender);
-          if (fullSeekerData.residence) custUpdates.address = applyIfValid(fullSeekerData.residence, custData.address);
-          if (fullSeekerData.detailedResidence) custUpdates.detailedAddress = applyIfValid(fullSeekerData.detailedResidence, custData.detailedAddress);
-          if (fullSeekerData.visaType) custUpdates.visaType = applyIfValid(fullSeekerData.visaType, custData.visaType);
-          if (fullSeekerData.visaExpiryDate) custUpdates.visaExpiryDate = applyIfValid(fullSeekerData.visaExpiryDate, custData.visaExpiryDate);
-          if (fullSeekerData.nationality) custUpdates.nationality = applyIfValid(fullSeekerData.nationality, custData.nationality);
           if (fullSeekerData.currentWorkplace) custUpdates.workplace = applyIfValid(fullSeekerData.currentWorkplace, custData.workplace);
           if (fullSeekerData.desiredJob1) custUpdates.job = applyIfValid(fullSeekerData.desiredJob1, custData.job);
           if (fullSeekerData.jobSeekExpiryDate) custUpdates.jobSeekExpiryDate = applyIfValid(fullSeekerData.jobSeekExpiryDate, custData.jobSeekExpiryDate);
           if (fullSeekerData.photoUrl) custUpdates.photoUrl = applyIfValid(fullSeekerData.photoUrl, custData.photoUrl);
 
-          await updateDoc(custRef, custUpdates);
+          await updateDoc(custRef, removeUndefinedDeep(custUpdates));
         }
       } catch (custErr) {
         console.warn('Failed to update customer document from job seeker sync:', custErr);
@@ -1438,26 +1362,16 @@ export async function syncTaskToJobSeeker(taskData: {
           if (custSnap.exists()) {
             const custData = custSnap.data();
             const custUpdates: Record<string, any> = {
+              ...pickShared('task', 'customer', taskData, custData),
               updatedAt: new Date().toISOString(),
             };
-            if (taskData.customerName) custUpdates.name = applyIfValid(taskData.customerName.trim(), custData.name);
-            if (taskData.customerNameKor) custUpdates.nameKor = applyIfValid(taskData.customerNameKor.trim(), custData.nameKor);
-            if (taskData.customerContact) custUpdates.contact = applyIfValid(taskData.customerContact.trim(), custData.contact);
-            if (taskData.registrationNumber) custUpdates.registrationNumber = applyIfValid(taskData.registrationNumber.trim(), custData.registrationNumber);
-            if (taskData.customerBirthDate) custUpdates.birthDate = applyIfValid(taskData.customerBirthDate, custData.birthDate);
-            if (taskData.customerGender) custUpdates.gender = applyIfValid(taskData.customerGender, custData.gender);
-            if (taskData.customerAddress) custUpdates.address = applyIfValid(taskData.customerAddress, custData.address);
-            if (taskData.customerAddressDetail) custUpdates.detailedAddress = applyIfValid(taskData.customerAddressDetail, custData.detailedAddress);
-            if (taskData.visaType) custUpdates.visaType = applyIfValid(taskData.visaType, custData.visaType);
-            if (taskData.stayEndDate) custUpdates.visaExpiryDate = applyIfValid(taskData.stayEndDate, custData.visaExpiryDate);
-            if (taskData.nationality) custUpdates.nationality = applyIfValid(taskData.nationality, custData.nationality);
             if (taskData.workplace) custUpdates.workplace = applyIfValid(taskData.workplace, custData.workplace);
             if (taskData.job) custUpdates.job = applyIfValid(taskData.job, custData.job);
             const jExp = taskData.jobSeekExpiryDate || taskData.jobSearchInfo?.jobSeekExpiryDate;
             if (jExp) custUpdates.jobSeekExpiryDate = applyIfValid(jExp, custData.jobSeekExpiryDate);
             if (taskData.photoUrl || taskData.customerPhotoUrl) custUpdates.photoUrl = applyIfValid(taskData.photoUrl || taskData.customerPhotoUrl, custData.photoUrl);
 
-            await updateDoc(custRef, custUpdates);
+            await updateDoc(custRef, removeUndefinedDeep(custUpdates));
           }
         } catch (cErr) {
           console.warn('Failed to update customer from task sync:', cErr);

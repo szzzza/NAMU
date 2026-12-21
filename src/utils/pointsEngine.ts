@@ -342,3 +342,66 @@ export function calculatePoints(
     selectedEstimatedItems,
   };
 }
+
+export interface PointsCalculatorMatch {
+  calculator: PointsCalculatorV2;
+  switchOn: string[];
+}
+
+function normalizeExactVisaCode(code: string | undefined | null): string {
+  return String(code || '').trim().toUpperCase().replace(/\s+/g, '');
+}
+
+/**
+ * Finds enabled points calculators linked to the given taskContent and visaCode.
+ * Matches visaCode strictly (case/whitespace-insensitive) with NO parent visa fallback.
+ * If taskContent or visaCode is empty, returns [].
+ */
+export function findPointsCalculatorsForTask(
+  calculators: PointsCalculatorV2[],
+  taskContent: string,
+  visaCode: string
+): PointsCalculatorMatch[] {
+  const trimmedTask = (taskContent || '').trim();
+  const targetVisa = normalizeExactVisaCode(visaCode);
+  if (!trimmedTask || !targetVisa || !Array.isArray(calculators) || calculators.length === 0) {
+    return [];
+  }
+
+  const matchedById = new Map<string, { calculator: PointsCalculatorV2; switches: Set<string> }>();
+
+  for (const calc of calculators) {
+    if (!calc || calc.enabled === false) continue;
+    const links = calc.links || [];
+    if (links.length === 0) continue;
+
+    for (const link of links) {
+      const linkVisa = normalizeExactVisaCode(link.visaCode);
+      if (!linkVisa || linkVisa !== targetVisa) continue;
+
+      const keyword = (link.taskKeyword || '').trim();
+      if (keyword && !trimmedTask.includes(keyword)) continue;
+
+      let entry = matchedById.get(calc.id);
+      if (!entry) {
+        entry = { calculator: calc, switches: new Set<string>() };
+        matchedById.set(calc.id, entry);
+      }
+      const sw = (link.switchOn || '').trim();
+      if (sw) {
+        entry.switches.add(sw);
+      }
+    }
+  }
+
+  return Array.from(matchedById.values())
+    .sort(
+      (a, b) =>
+        a.calculator.order - b.calculator.order ||
+        a.calculator.title.localeCompare(b.calculator.title, 'ko-KR')
+    )
+    .map(({ calculator, switches }) => ({
+      calculator,
+      switchOn: Array.from(switches),
+    }));
+}

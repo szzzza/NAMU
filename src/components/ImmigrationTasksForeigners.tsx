@@ -5,7 +5,8 @@ import { cn, parseDate, formatDate, formatPhoneNumber, formatRegistrationNumber,
 import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, where, doc, updateDoc, deleteDoc, runTransaction, onSnapshot } from 'firebase/firestore';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import SearchableSelect from './SearchableSelect';
-import { Customer, JobSearchInfo, TaskSchedule } from '../types';
+import { Customer, JobSearchInfo, TaskSchedule, UserProfile } from '../types';
+import { RolePermissionsMap } from '../utils/menuPermissionUtils';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import DaumPostcodeEmbed from 'react-daum-postcode';
 import { format } from 'date-fns';
@@ -399,6 +400,8 @@ export const getSeekerStatusBadgeStyle = (status: string, customTypes?: JobSeeke
 };
 
 interface ImmigrationTasksForeignersProps {
+  profile?: UserProfile;
+  rolePermissionsMap?: RolePermissionsMap;
   onRegisterJobSeeker?: () => boolean | void;
   onEditLinkedTask?: (
     taskId: string,
@@ -407,6 +410,8 @@ interface ImmigrationTasksForeignersProps {
 }
 
 export default function ImmigrationTasksForeigners({
+  profile,
+  rolePermissionsMap,
   onRegisterJobSeeker,
   onEditLinkedTask,
 }: ImmigrationTasksForeignersProps = {}) {
@@ -1462,7 +1467,11 @@ export default function ImmigrationTasksForeigners({
     }
 
     if (!postcodeTarget || postcodeTarget.type === 'residence') {
-      setFormData(prev => ({ ...prev, residence: fullAddress }));
+      setFormData(prev => ({
+        ...prev,
+        residence: fullAddress,
+        postalCode: data.zonecode || (prev as any).postalCode || '',
+      }));
     } else if (postcodeTarget.type === 'currentWorkplace') {
       setFormData(prev => ({ ...prev, currentWorkplaceAddress: fullAddress }));
     } else if (postcodeTarget.type === 'prevWorkplace') {
@@ -3436,6 +3445,8 @@ export default function ImmigrationTasksForeigners({
                     </div>
                   }>
                     <ForeignJobSeekerFormFields
+                      profile={profile}
+                      rolePermissionsMap={rolePermissionsMap}
                       formData={formData}
                       setFormData={setFormData}
                       isViewMode={isViewMode || submitting}

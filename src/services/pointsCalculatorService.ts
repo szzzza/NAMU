@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDocs,
+  onSnapshot,
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
@@ -47,39 +48,67 @@ function formatBackupDocId(now: Date): string {
   )}${pad(now.getMinutes())}${pad(now.getSeconds())}_${pad(now.getMilliseconds(), 3)}`;
 }
 
+function mapCalculatorDoc(docId: string, rawData: unknown): PointsCalculatorV2 {
+  const data = (rawData || {}) as Partial<PointsCalculatorV2>;
+  return {
+    id: data.id || docId,
+    visaCode: data.visaCode || '',
+    title: data.title || '',
+    taskScope: data.taskScope || '',
+    maxScore: data.maxScore ?? null,
+    passSummary: data.passSummary || '',
+    notice: data.notice || '',
+    source: data.source || '',
+    order: typeof data.order === 'number' ? data.order : 999,
+    enabled: data.enabled !== false,
+    sections: Array.isArray(data.sections) ? data.sections : [],
+    rules: Array.isArray(data.rules) ? data.rules : [],
+    switches: Array.isArray(data.switches) ? data.switches : [],
+    periods: Array.isArray(data.periods) ? data.periods : [],
+    prereqs: Array.isArray(data.prereqs) ? data.prereqs : [],
+    links: Array.isArray(data.links) ? data.links : [],
+    autoRules: Array.isArray(data.autoRules) ? data.autoRules : [],
+    updatedAt: data.updatedAt || '',
+    updatedBy: data.updatedBy || '',
+  };
+}
+
+function sortCalculators(list: PointsCalculatorV2[]): PointsCalculatorV2[] {
+  return list.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title, 'ko-KR'));
+}
+
 /**
  * Fetches all PointsCalculatorV2 documents from Firestore, sorted by `order` ascending.
  */
 export async function fetchPointsCalculators(): Promise<PointsCalculatorV2[]> {
   try {
     const snap = await getDocs(getCalculatorsCollectionRef());
-    const list: PointsCalculatorV2[] = snap.docs.map((d) => {
-      const data = d.data() as Partial<PointsCalculatorV2>;
-      return {
-        id: data.id || d.id,
-        visaCode: data.visaCode || '',
-        title: data.title || '',
-        taskScope: data.taskScope || '',
-        maxScore: data.maxScore ?? null,
-        passSummary: data.passSummary || '',
-        notice: data.notice || '',
-        source: data.source || '',
-        order: typeof data.order === 'number' ? data.order : 999,
-        enabled: data.enabled !== false,
-        sections: Array.isArray(data.sections) ? data.sections : [],
-        rules: Array.isArray(data.rules) ? data.rules : [],
-        switches: Array.isArray(data.switches) ? data.switches : [],
-        periods: Array.isArray(data.periods) ? data.periods : [],
-        prereqs: Array.isArray(data.prereqs) ? data.prereqs : [],
-        updatedAt: data.updatedAt || '',
-        updatedBy: data.updatedBy || '',
-      };
-    });
-    return list.sort((a, b) => a.order - b.order || a.title.localeCompare(b.title, 'ko-KR'));
+    const list: PointsCalculatorV2[] = snap.docs.map((d) => mapCalculatorDoc(d.id, d.data()));
+    return sortCalculators(list);
   } catch (err) {
     handleFirestoreError(err, OperationType.LIST, CALCULATORS_COLLECTION_PATH);
     throw err;
   }
+}
+
+/**
+ * Subscribes to all PointsCalculatorV2 documents in Firestore with a single listener.
+ */
+export function subscribePointsCalculators(
+  onData: (calculators: PointsCalculatorV2[]) => void,
+  onError?: (err: unknown) => void
+): () => void {
+  return onSnapshot(
+    getCalculatorsCollectionRef(),
+    (snap) => {
+      const list = sortCalculators(snap.docs.map((d) => mapCalculatorDoc(d.id, d.data())));
+      onData(list);
+    },
+    (err) => {
+      if (onError) onError(err);
+      else console.warn('[pointsCalculatorService] onSnapshot error:', err);
+    }
+  );
 }
 
 /**
