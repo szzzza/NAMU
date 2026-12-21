@@ -207,6 +207,13 @@ export default function FinanceManagement({
     return '-';
   };
 
+  const getDisplayCounterpartyName = (tx: FinancialTransaction) => {
+    if (tx.counterpartyName?.trim()) {
+      return tx.counterpartyName.trim();
+    }
+    return getDisplayCustomerName(tx);
+  };
+
   // 재무관리는 정확한 전체 업무 및 고객 데이터가 필요함
   useEffect(() => {
     if (!hasFinanceAccess) return;
@@ -332,6 +339,7 @@ export default function FinanceManagement({
     customerId: '',
     customerName: '',
     customerNameKor: '',
+    counterpartyName: '',
     status: 'completed' as 'completed' | 'pending' | 'cancelled' | 'CANCELLED'
   });
 
@@ -583,6 +591,7 @@ export default function FinanceManagement({
         customerId: tx.customerId || '',
         customerName: tx.customerName || '',
         customerNameKor: tx.customerNameKor || '',
+        counterpartyName: tx.counterpartyName || '',
         status: tx.status || 'completed'
       });
 
@@ -643,6 +652,7 @@ export default function FinanceManagement({
         customerId: '',
         customerName: '',
         customerNameKor: '',
+        counterpartyName: '',
         status: 'completed'
       });
     }
@@ -687,6 +697,7 @@ export default function FinanceManagement({
         customerId: formData.customerId || null,
         customerName: formData.customerName || null,
         customerNameKor: formData.customerNameKor || null,
+        counterpartyName: formData.counterpartyName?.trim() || '',
         updatedAt: new Date().toISOString()
       };
 
@@ -983,7 +994,7 @@ export default function FinanceManagement({
             category,
             amount: amt,
             date: dateStr,
-            paymentMethod: 'bank_transfer',
+            paymentMethod: (it.paymentMethod as any) || 'bank_transfer',
             memo: `[${t.serialNumber || '업무'}] ${it.label || ''} ${it.memo || ''}`.trim(),
             status: 'completed',
             taskId: t.id,
@@ -993,6 +1004,7 @@ export default function FinanceManagement({
             customerId: t.customerId || '',
             customerName: custName,
             customerNameKor: t.customerNameKor || '',
+            counterpartyName: (it.counterparty || '').trim(),
             bankAccount: (it.bankAccount || it.payer || '').trim(),
             expensePayerType: it.expensePayerType || undefined,
             expensePayerId: it.expensePayerId || undefined,
@@ -1059,7 +1071,7 @@ export default function FinanceManagement({
             category,
             amount: amt,
             date: dateStr,
-            paymentMethod: 'bank_transfer',
+            paymentMethod: (it.paymentMethod as any) || 'bank_transfer',
             memo: `[구직자 ${s.serialNumber || ''}] ${it.label || ''} ${it.memo || ''}`.trim(),
             status: 'completed',
             jobSeekerId: s.id,
@@ -1067,6 +1079,7 @@ export default function FinanceManagement({
             customerId: s.customerId || '',
             customerName: seekerName,
             customerNameKor: s.nameKor || '',
+            counterpartyName: (it.counterparty || '').trim(),
             bankAccount: (it.bankAccount || it.payer || '').trim(),
             expensePayerType: it.expensePayerType || undefined,
             expensePayerId: it.expensePayerId || undefined,
@@ -1137,8 +1150,11 @@ export default function FinanceManagement({
       // Search term
       if (searchTerm.trim()) {
         const query = searchTerm.toLowerCase().trim();
-        const displayName = getDisplayCustomerName(t).toLowerCase();
-        const matchName = (t.customerName || '').toLowerCase().includes(query) || displayName.includes(query);
+        const displayName = getDisplayCounterpartyName(t).toLowerCase();
+        const matchName =
+          (t.counterpartyName || '').toLowerCase().includes(query) ||
+          (t.customerName || '').toLowerCase().includes(query) ||
+          displayName.includes(query);
         const matchContent = (t.taskContent || '').toLowerCase().includes(query);
         const matchMemo = (t.memo || '').toLowerCase().includes(query);
         const matchCat = (t.category || '').toLowerCase().includes(query);
@@ -1161,8 +1177,8 @@ export default function FinanceManagement({
       } else if (sortField === 'category') {
         comparison = (a.category || '').localeCompare(b.category || '', 'ko');
       } else if (sortField === 'customer') {
-        const nameA = (getDisplayCustomerName(a) || a.customerName || '').toLowerCase();
-        const nameB = (getDisplayCustomerName(b) || b.customerName || '').toLowerCase();
+        const nameA = (getDisplayCounterpartyName(a) || a.customerName || '').toLowerCase();
+        const nameB = (getDisplayCounterpartyName(b) || b.customerName || '').toLowerCase();
         comparison = nameA.localeCompare(nameB, 'ko');
       } else if (sortField === 'amount') {
         comparison = (a.amount || 0) - (b.amount || 0);
@@ -1516,7 +1532,7 @@ export default function FinanceManagement({
           date: t.date || '-',
           displayTypeLabel: '수입',
           badgeStyle: 'bg-blue-100 text-blue-700 dark:bg-blue-900/40 dark:text-blue-400 border border-blue-200 dark:border-blue-800/60',
-          customerOrTaskName: getDisplayCustomerName(t) || t.taskContent || '-',
+          customerOrTaskName: getDisplayCounterpartyName(t) || t.taskContent || '-',
           itemLabel: normalizeIncomeCategory(t.category) || '수임료',
           amount: Number(t.amount) || 0,
           status: t.status === 'completed' ? '완료' : t.status === 'pending' ? '예정' : t.status === 'cancelled' ? '취소' : '완료',
@@ -1544,7 +1560,7 @@ export default function FinanceManagement({
           badgeStyle: isRef
             ? 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300 border border-amber-200 dark:border-amber-800/60'
             : 'bg-rose-100 text-rose-700 dark:bg-rose-900/40 dark:text-rose-400 border border-rose-200 dark:border-rose-800/60',
-          customerOrTaskName: getDisplayCustomerName(t) || t.taskContent || '-',
+          customerOrTaskName: getDisplayCounterpartyName(t) || t.taskContent || '-',
           itemLabel: t.category || (isRef ? '환불/매출조정' : '지출'),
           amount: Number(t.amount) || 0,
           status: t.status === 'completed' ? '완료' : t.status === 'pending' ? '예정' : t.status === 'cancelled' ? '취소' : '완료',
@@ -1717,7 +1733,7 @@ export default function FinanceManagement({
         '카테고리': t.category,
         '금액(원)': t.amount,
         '결제수단': t.paymentMethod === 'bank_transfer' ? '계좌이체' : t.paymentMethod === 'card' ? '카드' : t.paymentMethod === 'cash' ? '현금' : '기타',
-        '고객명': t.type === 'income' ? getDisplayCustomerName(t) : (t.customerName || ''),
+        '고객명': t.type === 'income' ? getDisplayCounterpartyName(t) : (t.counterpartyName?.trim() || t.customerName || ''),
         '업무내용': t.taskContent || '',
         '업무번호': t.taskSerialNumber || '',
         '비고/메모': t.memo || '',
@@ -2314,7 +2330,7 @@ export default function FinanceManagement({
                       </span>
                     </td>
                     <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white">
-                      {getDisplayCustomerName(tx)}
+                      {getDisplayCounterpartyName(tx)}
                     </td>
                     <td className="py-3.5 px-4">
                       {tx.taskId ? (
@@ -2473,7 +2489,7 @@ export default function FinanceManagement({
                       </span>
                     </td>
                     <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white">
-                      {tx.customerName || '-'}
+                      {tx.counterpartyName?.trim() || tx.customerName || '-'}
                     </td>
                     <td className="py-3.5 px-4">
                       {tx.taskId ? (
@@ -3829,9 +3845,26 @@ export default function FinanceManagement({
                   </label>
                   <input
                     type="text"
-                    value={formData.customerName}
-                    onChange={(e) => setFormData({ ...formData, customerName: e.target.value })}
-                    placeholder={formData.type === 'income' ? '예: 홍길동, (주)나무' : '예: 다이소, 출입국관리사무소, 교보문고'}
+                    value={
+                      formData.taskId || formData.customerId || editingTransaction?.counterpartyName
+                        ? formData.counterpartyName
+                        : formData.customerName
+                    }
+                    onChange={(e) => {
+                      const nextVal = e.target.value;
+                      if (formData.taskId || formData.customerId || editingTransaction?.counterpartyName) {
+                        setFormData({ ...formData, counterpartyName: nextVal });
+                      } else {
+                        setFormData({ ...formData, customerName: nextVal, counterpartyName: '' });
+                      }
+                    }}
+                    placeholder={
+                      (formData.taskId || formData.customerId) && formData.customerName
+                        ? formData.customerName
+                        : formData.type === 'income'
+                          ? '예: 홍길동, (주)나무'
+                          : '예: 다이소, 출입국관리사무소, 교보문고'
+                    }
                     className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-xs dark:text-white"
                   />
                 </div>

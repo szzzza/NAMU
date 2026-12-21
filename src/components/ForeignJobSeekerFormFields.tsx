@@ -55,6 +55,7 @@ import { ExpensePayerSelect } from './ExpensePayerSelect';
 import { TaskSchedule, Customer } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 import { getTaskContentLabel } from '../utils/taskContentUtils';
+import { DEFAULT_SEEKER_TYPES } from '../services/jobSeekerStatusMappingService';
 import {
   findAllMatchingCustomers,
   CustomerMatchCandidate,
@@ -102,6 +103,9 @@ interface ForeignJobSeekerFormFieldsProps {
   isViewMode?: boolean;
   isReadOnly?: boolean;
   isEmbedded?: boolean;
+  hideSharedPersonFields?: boolean;
+  seekerTypes?: { id: string; name: string; color?: string }[];
+  onSeekerStatusChange?: (status: string) => void;
   customers?: any[];
   onCustomerSelect?: (customerId: string) => void;
 
@@ -228,6 +232,9 @@ export default function ForeignJobSeekerFormFields({
   isViewMode = false,
   isReadOnly = false,
   isEmbedded = false,
+  hideSharedPersonFields = false,
+  seekerTypes,
+  onSeekerStatusChange,
   customers = [],
   onCustomerSelect,
 
@@ -1246,14 +1253,51 @@ export default function ForeignJobSeekerFormFields({
             </button>
           )}
         </div>
-        <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-4">
+        <div className={cn("grid gap-4", hideSharedPersonFields ? "grid-cols-1 sm:grid-cols-2 md:grid-cols-5" : "grid-cols-1 sm:grid-cols-2 md:grid-cols-4")}>
+          {hideSharedPersonFields && (
+            <div>
+              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">구직 상태</label>
+              <select
+                name="status"
+                disabled={isFormDisabled}
+                value={formData.status || '등록'}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (onSeekerStatusChange) {
+                    onSeekerStatusChange(val);
+                  } else {
+                    setFormData((prev: any) => ({ ...prev, status: val }));
+                  }
+                }}
+                className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-purple-200 dark:border-purple-800 rounded-lg text-sm font-semibold text-purple-900 dark:text-purple-200 focus:ring-2 focus:ring-purple-500 outline-none"
+              >
+                {(seekerTypes && seekerTypes.length > 0 ? seekerTypes : DEFAULT_SEEKER_TYPES).map((st) => (
+                  <option key={st.id || st.name} value={st.name}>
+                    {st.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          )}
           <div>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">작성일자</label>
             <input type="text" name="fillDate" placeholder="2026.09.04" value={formData.fillDate || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm" />
           </div>
           <div>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">관리번호</label>
-            <input type="text" name="managementNo" placeholder="예: 260904-101" value={formData.managementNo || ''} onChange={handleInputChange} className="w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono font-medium" />
+            <input
+              type="text"
+              name="managementNo"
+              placeholder="예: 260904-101"
+              value={formData.managementNo || ''}
+              onChange={handleInputChange}
+              readOnly={Boolean(hideSharedPersonFields && formData.id)}
+              title={hideSharedPersonFields && formData.id ? '기존 구직자 관리번호는 변경되지 않습니다' : undefined}
+              className={cn(
+                "w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono font-medium",
+                hideSharedPersonFields && formData.id && "bg-neutral-100 dark:bg-neutral-800 text-neutral-500 cursor-not-allowed"
+              )}
+            />
           </div>
           <div>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">키 (cm)</label>
@@ -1270,7 +1314,7 @@ export default function ForeignJobSeekerFormFields({
       <section className="space-y-4">
         <div className="flex items-center justify-between border-b border-neutral-200 dark:border-neutral-700 pb-2">
           <h4 className="text-lg font-bold text-neutral-800 dark:text-white flex items-center gap-2">
-            <User className="text-blue-500" size={20} /> 인적사항
+            <User className="text-blue-500" size={20} /> {hideSharedPersonFields ? '구직 인적·자격 정보' : '인적사항'}
           </h4>
           {!isViewMode && (
             <button
@@ -1290,7 +1334,7 @@ export default function ForeignJobSeekerFormFields({
           )}
         </div>
 
-        {matchedCustomerInfo && (
+        {!hideSharedPersonFields && matchedCustomerInfo && (
           <div className="flex items-center justify-between p-3 bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl text-xs text-blue-800 dark:text-blue-200">
             <div className="flex items-center gap-2">
               <CheckCircle2 size={16} className="text-blue-600 dark:text-blue-400 shrink-0" />
@@ -1311,7 +1355,7 @@ export default function ForeignJobSeekerFormFields({
           </div>
         )}
 
-        {customerCandidates.length > 1 && !isNewCustomerSelected && (
+        {!hideSharedPersonFields && customerCandidates.length > 1 && !isNewCustomerSelected && (
           <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl space-y-2.5">
             <p className="text-xs font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
               <AlertCircle size={15} className="shrink-0 text-amber-600" />
@@ -1354,6 +1398,8 @@ export default function ForeignJobSeekerFormFields({
           </div>
         )}
         <div className="grid grid-cols-1 md:grid-cols-12 gap-x-5 gap-y-4">
+          {!hideSharedPersonFields && (
+          <>
           {/* 1행: 성명(영문), 성명(한글), 성별, 생년월일 */}
           <div className="md:col-span-3">
             <div className="flex items-center justify-between mb-1.5 flex-wrap gap-1 min-h-[22px]">
@@ -1556,6 +1602,8 @@ export default function ForeignJobSeekerFormFields({
               )}
             </div>
           </div>
+          </>
+          )}
 
           {checklistFile && (
             <div className="md:col-span-12 flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-emerald-200 dark:border-emerald-800/60 rounded-xl shadow-sm">
@@ -1588,7 +1636,7 @@ export default function ForeignJobSeekerFormFields({
           )}
 
           {/* 3행: 결혼여부, 현재 체류자격, 희망 체류자격 */}
-          <div className="md:col-span-4">
+          <div className={hideSharedPersonFields ? "md:col-span-6" : "md:col-span-4"}>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">결혼여부</label>
             <select name="maritalStatus" value={formData.maritalStatus || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm">
               <option value="">선택</option>
@@ -1597,6 +1645,7 @@ export default function ForeignJobSeekerFormFields({
             </select>
           </div>
 
+          {!hideSharedPersonFields && (
           <div className="md:col-span-4">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">현재 체류자격</label>
             <SearchableSelect
@@ -1614,8 +1663,9 @@ export default function ForeignJobSeekerFormFields({
               inputClassName="w-full px-3 py-2.5 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 shadow-sm text-sm"
             />
           </div>
+          )}
 
-          <div className="md:col-span-4">
+          <div className={hideSharedPersonFields ? "md:col-span-6" : "md:col-span-4"}>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">희망 체류자격</label>
             <SearchableSelect
               disabled={isFormDisabled}
@@ -1664,7 +1714,7 @@ export default function ForeignJobSeekerFormFields({
           </div>
 
           {/* 5행: 국내 체류기간, 체류기간 만료일, 구직기간 만료일 */}
-          <div className="md:col-span-4">
+          <div className={hideSharedPersonFields ? "md:col-span-6" : "md:col-span-4"}>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국내 체류기간</label>
             <PeriodPickerField
               id="field-residence-period"
@@ -1676,6 +1726,7 @@ export default function ForeignJobSeekerFormFields({
             />
           </div>
 
+          {!hideSharedPersonFields && (
           <div className="md:col-span-4">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">체류기간 만료일</label>
             <div className="relative">
@@ -1695,8 +1746,9 @@ export default function ForeignJobSeekerFormFields({
               />
             </div>
           </div>
+          )}
 
-          <div className="md:col-span-4">
+          <div className={hideSharedPersonFields ? "md:col-span-6" : "md:col-span-4"}>
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">구직기간 만료일</label>
             <div className="relative">
               <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
@@ -1786,6 +1838,7 @@ export default function ForeignJobSeekerFormFields({
           </div>
 
           {/* 8행: 거주지 주소 */}
+          {!hideSharedPersonFields && (
           <div className="md:col-span-12 border border-neutral-200 dark:border-neutral-700 rounded-xl p-4 space-y-4 bg-neutral-50/50 dark:bg-neutral-800/30">
             <div>
               <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">거주지 주소</label>
@@ -1806,6 +1859,7 @@ export default function ForeignJobSeekerFormFields({
               <input type="text" name="detailedResidence" value={formData.detailedResidence || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
             </div>
           </div>
+          )}
         </div>
       </section>
 
@@ -2721,6 +2775,7 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
+                {!(hideSharedPersonFields && isViewMode) && (
                 <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
                   <Upload size={13} className="text-neutral-400" />
                   <span>파일 선택</span>
@@ -2735,6 +2790,7 @@ export default function ForeignJobSeekerFormFields({
                     }}
                   />
                 </label>
+                )}
               </div>
             );
           })()}
@@ -2830,6 +2886,7 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
+                {!(hideSharedPersonFields && isViewMode) && (
                 <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
                   <Upload size={13} className="text-neutral-400" />
                   <span>파일 선택</span>
@@ -2844,12 +2901,13 @@ export default function ForeignJobSeekerFormFields({
                     }}
                   />
                 </label>
+                )}
               </div>
             );
           })()}
 
           {/* [2행-좌] 외국인등록증 */}
-          {(() => {
+          {!hideSharedPersonFields && (() => {
             const existing = existingFiles.find(f => ['외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면'].includes(f.category));
             return (
               <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
@@ -2958,7 +3016,7 @@ export default function ForeignJobSeekerFormFields({
           })()}
 
           {/* [2행-우] 여권 */}
-          {(() => {
+          {!hideSharedPersonFields && (() => {
             const existing = existingFiles.find(f => f.category === '여권' || f.name.includes('여권') || f.name.toLowerCase().includes('passport'));
             return (
               <div className="p-4 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl space-y-3">
@@ -3152,6 +3210,7 @@ export default function ForeignJobSeekerFormFields({
               </div>
             )}
 
+            {!(hideSharedPersonFields && isViewMode) && (
             <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
               <Plus size={13} />
               <span>파일 선택</span>
@@ -3172,6 +3231,7 @@ export default function ForeignJobSeekerFormFields({
                 }}
               />
             </label>
+            )}
           </div>
         </div>
       </section>

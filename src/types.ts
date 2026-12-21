@@ -156,6 +156,14 @@ export interface ImmigrationTaskDraft {
   requiredDocuments: ChecklistItem[];
   selectedRequirementIds: string[];
   createdAt: string;
+  customerType?: 'domestic' | 'foreigner';
+  isJobSeeker?: boolean;
+  initialTab?: 'task' | 'jobSeeker';
+}
+
+export interface TaskOpenOptions {
+  initialTab?: 'task' | 'jobSeeker';
+  readOnly?: boolean;
 }
 
 export type UserRole = 'admin' | 'manager' | 'employee';
@@ -622,7 +630,7 @@ export interface Task {
   downPaymentDate?: string;
   isBalancePaid: boolean;
   balanceDate?: string;
-  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; dueDate?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; paymentMethod?: string; bankAccount?: string; expensePayerType?: 'COMPANY' | 'EMPLOYEE' | 'EXCLUDED' | ''; expensePayerId?: string; expensePayerName?: string; memo?: string; excludeFromRevenue?: boolean; }[];
+  itemizedFees?: { id: string; label: string; amount: number; isPaid?: boolean; date?: string; dueDate?: string; feeType?: 'INCOME' | 'RECEIVABLE' | 'EXPENSE' | 'REFUND' | string; counterparty?: string; paymentMethod?: string; bankAccount?: string; expensePayerType?: 'COMPANY' | 'EMPLOYEE' | 'EXCLUDED' | ''; expensePayerId?: string; expensePayerName?: string; memo?: string; excludeFromRevenue?: boolean; }[];
   submissionDeadline?: string;
   completedAt?: string;
   assignedStaffId: string;

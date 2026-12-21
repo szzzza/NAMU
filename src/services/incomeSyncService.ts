@@ -22,6 +22,7 @@ export interface FeeItemPayload {
   depositDate?: string; // YYYY-MM-DD (입금일자)
   dueDate?: string; // YYYY-MM-DD (미수금 납부예정일)
   paymentMethod?: 'bank_transfer' | 'cash' | 'card' | 'other' | string;
+  counterparty?: string; // 거래처 / 사용처 / 입금자명
   bankAccount?: string; // 계좌 / 카드정보
   expensePayerType?: ExpensePayerType | '';
   expensePayerId?: string;
@@ -444,9 +445,14 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
           amount: absAmount,
           date: normDate,
           depositDate: normDate,
-          paymentMethod: normalizePaymentMethod(fee.paymentMethod),
+          paymentMethod: fee.paymentMethod
+            ? normalizePaymentMethod(fee.paymentMethod)
+            : (matchingTx?.data.paymentMethod || 'bank_transfer'),
           bankAccount: (fee.bankAccount && fee.bankAccount.trim()) ? fee.bankAccount.trim() : (matchingTx?.data.bankAccount || ''),
-          memo: fee.memo || (isExpense ? `[정산 지출] ${defaultCategory}` : isRefund ? `[환불] ${defaultCategory}` : ''),
+          counterpartyName: (fee.counterparty || '').trim(),
+          memo: (fee.memo && fee.memo.trim())
+            ? fee.memo.trim()
+            : (matchingTx?.data.memo || (isExpense ? `[정산 지출] ${defaultCategory}` : isRefund ? `[환불] ${defaultCategory}` : (fee.label || ''))),
           customerId: context.customerId || matchingTx?.data.customerId || '',
           customerName: context.customerName || matchingTx?.data.customerName || '',
           managementNo: context.managementNo || matchingTx?.data.managementNo || '',
@@ -624,12 +630,13 @@ export async function syncTaskFeesToIncome(
         amount: absAmount,
         depositDate: item.date || '',
         dueDate: item.dueDate || '',
-        paymentMethod: item.paymentMethod || task.paymentMethod || 'bank_transfer',
+        paymentMethod: item.paymentMethod || task.paymentMethod || '',
+        counterparty: item.counterparty || '',
         bankAccount: item.bankAccount || '',
         expensePayerType: item.expensePayerType || '',
         expensePayerId: item.expensePayerId || '',
         expensePayerName: item.expensePayerName || '',
-        memo: item.memo || item.label || '',
+        memo: item.memo || '',
         isReceivable: isReceivable,
       });
     });
@@ -746,12 +753,13 @@ export async function syncJobSeekerFeesToIncome(
         amount: absAmount,
         depositDate: item.date || '',
         dueDate: item.dueDate || '',
-        paymentMethod: item.paymentMethod || seeker.paymentMethod || 'bank_transfer',
+        paymentMethod: item.paymentMethod || seeker.paymentMethod || '',
+        counterparty: item.counterparty || '',
         bankAccount: item.bankAccount || '',
         expensePayerType: item.expensePayerType || '',
         expensePayerId: item.expensePayerId || '',
         expensePayerName: item.expensePayerName || '',
-        memo: item.memo || item.label || '',
+        memo: item.memo || '',
         isReceivable: isReceivable,
       });
     });

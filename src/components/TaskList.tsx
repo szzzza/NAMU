@@ -2,14 +2,14 @@ import React, { useState, useEffect, useRef } from "react";
 import { firestoreReadManager } from "../services/firestoreReadManager";
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
-import { subscribeUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder } from "../services/unifiedFileService";
+import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder } from "../services/unifiedFileService";
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
 import { findExistingCustomer, findAllMatchingCustomers, mergeCustomerPayload, cleanDigits, cleanAlphaNum, compactName, CustomerMatchCandidate } from "../utils/customerMatcher";
 import { parseBilingualName, mapDormitory } from "../utils/checklistOcrMapper";
-import { saveOrUpdateJobSeeker } from "../services/jobSeekerRegistrationService";
+import { saveOrUpdateJobSeeker, generateJobSeekerManagementNo } from "../services/jobSeekerRegistrationService";
 import { isFileDirty } from "../utils/fileDirtyUtils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
@@ -96,7 +96,6 @@ import Toast from "./Toast";
 import ImageViewerModal from "./ImageViewerModal";
 import ResidenceProviderModal from "./ResidenceProviderModal";
 import IdentityGuarantorModal from "./IdentityGuarantorModal";
-import { JobSearchInfoSection } from "./JobSearchInfoSection";
 import SearchableSelect from "./SearchableSelect";
 import DelegationContractModal from "./DelegationContractModal";
 import IntegratedApplicationModal from "./IntegratedApplicationModal";
@@ -124,6 +123,7 @@ import {
   OcrNationalityCandidate,
   OcrNationalitySelectionState,
   ImmigrationTaskDraft,
+  TaskOpenOptions,
 } from "../types";
 import {
   calculateActiveGroupIds,
@@ -154,11 +154,24 @@ import {
 import { syncFromTask } from "../utils/entitySync";
 import { 
   syncTaskToJobSeeker, 
+  syncJobSeekerToTasks,
   loadJobSeekerCommonFieldsForTask, 
   getSharedJobSeekerTaskFields 
 } from "../services/jobSeekerTaskSyncService";
-import { normalizeTaskStatus } from "../services/jobSeekerStatusMappingService";
-import { ExpensePayerSelect } from "./ExpensePayerSelect";
+import {
+  normalizeTaskStatus,
+  getFullStatusConfig,
+  getMatchedTaskStatus,
+  getMatchedSeekerStatus,
+  DEFAULT_SEEKER_TYPES,
+  type FullStatusConfig,
+} from "../services/jobSeekerStatusMappingService";
+import { FeeItemDetailModal, FeeItemDetailValue } from "./FeeItemDetailModal";
+import {
+  subscribeFinanceCategories,
+  getFinanceCategoriesSync,
+  type FinanceCategoriesConfig,
+} from "../services/financeCategoryService";
 import {
   formatDate,
   parseDate,
@@ -178,6 +191,7 @@ import {
   findNationalitiesByMrzCode,
   resolveGenderFromMrz,
   getTaskCustomerDisplayName,
+  removeUndefinedDeep,
 } from "../lib/utils";
 
 registerLocale("ko", ko);
@@ -188,6 +202,7 @@ const WorkChecklistUploadOcrModal = React.lazy(() => import("./document-ocr/Work
 interface TaskListProps {
   profile: UserProfile;
   taskToOpen?: string | null;
+  taskToOpenOptions?: TaskOpenOptions | null;
   onTaskOpened?: () => void;
   taskDraft?: ImmigrationTaskDraft | null;
   onTaskDraftConsumed?: () => void;
@@ -333,6 +348,7 @@ const calculateProgress = (
 export default function TaskList({
   profile,
   taskToOpen,
+  taskToOpenOptions,
   onTaskOpened,
   taskDraft,
   onTaskDraftConsumed,
@@ -352,20 +368,24 @@ export default function TaskList({
     taskChecklists,
     templates,
     tasks,
+    jobSeekers,
     badgeDescriptions,
     customers,
     loading,
     subscribeTasks,
+    subscribeJobSeekers,
   } = useData();
 
-  // 업무관리 진입 -> tasks 세션 Lazy Persistent 구독 및 화면 설정
+  // 업무관리 진입 -> tasks 및 jobSeekers(구직자 배지/상태 표시용) 세션 Lazy Persistent 구독 및 화면 설정
   useEffect(() => {
     firestoreReadManager.setScreen('TaskList');
     const unsubTasks = subscribeTasks();
+    const unsubSeekers = subscribeJobSeekers();
     return () => {
       unsubTasks();
+      unsubSeekers();
     };
-  }, [subscribeTasks]);
+  }, [subscribeTasks, subscribeJobSeekers]);
 
   const getWritableTemplateKey = (item: any, resolvedTemplateId?: string): string | null => {
     const matchedTemplate = resolvedTemplateId
@@ -423,7 +443,157 @@ export default function TaskList({
   } | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [filterType, setFilterType] = useState<string>("all");
+  const [filterJobSeekerOnly, setFilterJobSeekerOnly] = useState<boolean>(false);
+  const [activeFormTab, setActiveFormTab] = useState<"task" | "jobSeeker">("task");
+  const [isJobSeekerNewlyAdded, setIsJobSeekerNewlyAdded] = useState<boolean>(false);
+  const [isUnlinkSeekerConfirmOpen, setIsUnlinkSeekerConfirmOpen] = useState<boolean>(false);
+  const [seekerExistingFiles, setSeekerExistingFiles] = useState<any[]>([]);
+  const [deletingSeekerFileId, setDeletingSeekerFileId] = useState<string | null>(null);
+  const [seekerStatusConfig, setSeekerStatusConfig] = useState<FullStatusConfig>({
+    mappings: [],
+    taskStatuses: [],
+    seekerTypes: DEFAULT_SEEKER_TYPES,
+  });
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
+
+  // Modal collapsible section states (UI state only, never persisted)
+  const [openSections, setOpenSections] = useState<{
+    customer: boolean;
+    task: boolean;
+    files: boolean;
+    fee: boolean;
+    schedule: boolean;
+  }>({
+    customer: true,
+    task: true,
+    files: false,
+    fee: false,
+    schedule: false,
+  });
+  const [showMoreCustomerInfo, setShowMoreCustomerInfo] = useState(false);
+  const [requiredFieldErrors, setRequiredFieldErrors] = useState<Record<string, boolean>>({});
+  const prevHasMoreCustomerRef = useRef<boolean>(false);
+  const filesAutoOpenedForTaskRef = useRef<string | null>(null);
+  const [financeCategories, setFinanceCategories] = useState<FinanceCategoriesConfig>(() =>
+    getFinanceCategoriesSync(),
+  );
+  const [detailFeeItemId, setDetailFeeItemId] = useState<string | null>(null);
+  const [isSavingFeeDetail, setIsSavingFeeDetail] = useState(false);
+
+  useEffect(() => {
+    const unsubscribe = subscribeFinanceCategories((config) => {
+      setFinanceCategories(config);
+    });
+    return () => unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!isModalOpen) {
+      setDetailFeeItemId(null);
+    }
+  }, [isModalOpen]);
+
+  const getAllowedFeeCategories = (feeType?: string): string[] => {
+    const typeUpper = (feeType || "INCOME").toUpperCase();
+    if (typeUpper === "EXPENSE" || typeUpper === "REFUND") {
+      return financeCategories.expenseCategories || [];
+    }
+    return (financeCategories.incomeCategories || []).filter(
+      (cat) => cat !== "계약금" && cat !== "잔금",
+    );
+  };
+
+  const isExpensePayerMissing = (item: any): boolean =>
+    item?.feeType === "EXPENSE" &&
+    (!item.expensePayerType ||
+      (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId));
+
+  const hasFeeItemDetail = (item: any): boolean => {
+    if (!item) return false;
+    const isExpense = item.feeType === "EXPENSE";
+    const hasPayer = isExpense && Boolean(item.expensePayerType);
+    const hasNonDefaultPayment = Boolean(
+      item.paymentMethod && item.paymentMethod !== "bank_transfer",
+    );
+    return Boolean(
+      (item.counterparty || "").trim() ||
+        (item.bankAccount || "").trim() ||
+        (item.memo || "").trim() ||
+        hasPayer ||
+        hasNonDefaultPayment,
+    );
+  };
+
+  const hasMoreCustomerFields = (data: Partial<Task> | null | undefined): boolean => {
+    if (!data) return false;
+    const commonMore = Boolean(
+      (data.customerEmail || "").trim() ||
+        (data.bankName || "").trim() ||
+        (data.accountNumber || "").trim() ||
+        (data.customerPostalCode || "").trim() ||
+        (data.customerAddress || "").trim() ||
+        (data.customerAddressDetail || "").trim(),
+    );
+    if (commonMore) return true;
+    if (data.customerType === "foreigner") {
+      return Boolean(
+        (data.job || "").trim() ||
+          (data.workplace || "").trim() ||
+          String(data.annualIncome || "").trim() ||
+          (data.schoolStatus && data.schoolStatus !== "none") ||
+          (data.schoolName || "").trim() ||
+          (data.schoolPhoneNumber || "").trim() ||
+          (data.passportIssueDate || "").trim() ||
+          (data.passportExpiryDate || "").trim() ||
+          (data.stayStartDate || "").trim(),
+      );
+    }
+    return false;
+  };
+
+  const toggleSection = (key: keyof typeof openSections) => {
+    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
+  };
+
+  const clearRequiredError = (fieldKey: string) => {
+    setRequiredFieldErrors((prev) => {
+      if (!prev[fieldKey]) return prev;
+      const next = { ...prev };
+      delete next[fieldKey];
+      return next;
+    });
+  };
+
+  const focusRequiredField = (
+    fieldKey: string,
+    sectionKey: keyof typeof openSections,
+    tab: "task" | "jobSeeker" = "task",
+  ) => {
+    setRequiredFieldErrors((prev) => ({ ...prev, [fieldKey]: true }));
+    setActiveFormTab(tab);
+    setOpenSections((prev) => ({ ...prev, [sectionKey]: true }));
+    window.setTimeout(() => {
+      const el = document.getElementById(`task-field-${fieldKey}`);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        const focusable =
+          el.matches("input, select, textarea, button")
+            ? (el as HTMLElement)
+            : (el.querySelector("input, select, textarea, button") as HTMLElement | null);
+        if (focusable && typeof focusable.focus === "function") {
+          focusable.focus({ preventScroll: true });
+        }
+      }
+    }, 80);
+  };
+
+  useEffect(() => {
+    getFullStatusConfig()
+      .then((cfg) => {
+        if (cfg) setSeekerStatusConfig(cfg);
+      })
+      .catch((err) => console.warn("[TaskList] Failed to load status config:", err));
+  }, []);
   const [selectedDescriptionModal, setSelectedDescriptionModal] = useState<{
     title: string;
     content: string;
@@ -512,11 +682,10 @@ export default function TaskList({
     feeDelta: number;
   } | null>(null);
 
-  // Simultaneous Job Seeker Registration states
-  const [seekerFormData, setSeekerFormData] = useState<any>({
+  const createDefaultSeekerFormData = () => ({
     customerId: '',
     status: '등록',
-    fillDate: '',
+    fillDate: format(new Date(), 'yyyy.MM.dd'),
     height: '',
     weight: '',
     managementNo: '',
@@ -601,6 +770,84 @@ export default function TaskList({
     balance: 0,
     balanceDate: "",
   });
+
+  // Simultaneous / Unified Job Seeker Registration & Edit states
+  const [seekerFormData, setSeekerFormData] = useState<any>(() => createDefaultSeekerFormData());
+
+  const populateSeekerFormFromDoc = (seekerData: any) => {
+    const base = createDefaultSeekerFormData();
+    const prevWorkplaces = Array.isArray(seekerData.prevWorkplaces) && seekerData.prevWorkplaces.length > 0
+      ? seekerData.prevWorkplaces
+      : base.prevWorkplaces;
+    const accounts = Array.isArray(seekerData.accounts) && seekerData.accounts.length > 0
+      ? seekerData.accounts
+      : base.accounts;
+    return {
+      ...base,
+      ...seekerData,
+      id: seekerData.id,
+      status: seekerData.status || '등록',
+      prevWorkplaces,
+      accounts,
+      experience: Array.isArray(seekerData.experience) ? seekerData.experience : [],
+      manualExperience: Array.isArray(seekerData.manualExperience) ? seekerData.manualExperience : [],
+    };
+  };
+
+  const loadSeekerExistingFiles = async (seekerData: any) => {
+    if (!seekerData?.id) {
+      setSeekerExistingFiles([]);
+      return;
+    }
+    try {
+      const files = await getUnifiedFiles({
+        jobSeekerId: seekerData.id,
+        customerId: seekerData.customerId || undefined,
+        managementNo: seekerData.managementNo || undefined,
+      });
+      setSeekerExistingFiles(files || []);
+    } catch (err) {
+      console.warn('[TaskList] Failed to load seeker existing files:', err);
+      setSeekerExistingFiles([]);
+    }
+  };
+
+  const handleDeleteSeekerFile = async (fileRecord: any) => {
+    const targetId = fileRecord?.id || fileRecord?.driveFileId;
+    if (!targetId || deletingSeekerFileId) return;
+    setDeletingSeekerFileId(targetId);
+    try {
+      if (fileRecord.id) {
+        await removeUnifiedFile(fileRecord.id);
+      }
+      setSeekerExistingFiles((prev) =>
+        prev.filter((f) => (f.id || f.driveFileId) !== targetId),
+      );
+      setToast({ message: "구직자 첨부파일이 삭제되었습니다.", type: "success" });
+    } catch (err) {
+      console.error("[TaskList] Failed to delete seeker file:", err);
+      setToast({ message: "첨부파일 삭제 중 오류가 발생했습니다.", type: "error" });
+    } finally {
+      setDeletingSeekerFileId(null);
+    }
+  };
+
+  const findLinkedJobSeekerForTask = (task: Task) => {
+    const seekerId = (task as any).foreignJobSeekerId || (task as any).jobSeekerId;
+    if (seekerId) {
+      const byId = jobSeekers.find((s: any) => s.id === seekerId);
+      if (byId) return byId;
+    }
+    if (task.managementNo) {
+      const byMgmt = jobSeekers.find((s: any) => s.managementNo === task.managementNo);
+      if (byMgmt) return byMgmt;
+    }
+    if (task.customerId) {
+      const byCust = jobSeekers.find((s: any) => s.customerId === task.customerId);
+      if (byCust) return byCust;
+    }
+    return null;
+  };
 
   const [isChecklistOcrModalOpen, setIsChecklistOcrModalOpen] = useState(false);
   const [postcodeTarget, setPostcodeTarget] = useState<any>(null);
@@ -1503,11 +1750,15 @@ export default function TaskList({
     if (taskToOpen && tasks.length > 0) {
       const task = tasks.find((t) => t.id === taskToOpen);
       if (task) {
-        handleOpenModal(task, true);
+        const openReadOnly =
+          taskToOpenOptions?.readOnly !== undefined
+            ? taskToOpenOptions.readOnly
+            : true;
+        handleOpenModal(task, openReadOnly, null, taskToOpenOptions?.initialTab);
         if (onTaskOpened) onTaskOpened();
       }
     }
-  }, [taskToOpen, tasks]);
+  }, [taskToOpen, taskToOpenOptions, tasks]);
 
   // Handle one-time ImmigrationTaskDraft handoff for New Task Registration only
   useEffect(() => {
@@ -2252,6 +2503,10 @@ export default function TaskList({
           };
         });
 
+        // Also hydrate seekerFormData so the [구직 정보] tab reflects the linked job seeker record
+        setSeekerFormData(populateSeekerFormFromDoc(seekerData));
+        loadSeekerExistingFiles(seekerData);
+
         if (hasSeekerVisaMismatch && incomingSeekerVisa) {
           openCustomerVisaMismatchDialog({
             sourceLabel: "구직자 정보",
@@ -2370,6 +2625,45 @@ export default function TaskList({
       setTaskFiles([]);
     }
   }, [selectedTask?.id]);
+
+  // Auto-expand "추가 정보 더보기" whenever extra customer fields become populated (e.g. customer connect / OCR / seeker load)
+  useEffect(() => {
+    if (!isModalOpen) return;
+    const hasMore = hasMoreCustomerFields(formData);
+    if (hasMore && !prevHasMoreCustomerRef.current) {
+      setShowMoreCustomerInfo(true);
+    }
+    prevHasMoreCustomerRef.current = hasMore;
+  }, [
+    isModalOpen,
+    formData.customerType,
+    formData.customerEmail,
+    formData.bankName,
+    formData.accountNumber,
+    formData.customerPostalCode,
+    formData.customerAddress,
+    formData.customerAddressDetail,
+    formData.job,
+    formData.workplace,
+    formData.annualIncome,
+    formData.schoolStatus,
+    formData.schoolName,
+    formData.schoolPhoneNumber,
+    formData.passportIssueDate,
+    formData.passportExpiryDate,
+    formData.stayStartDate,
+  ]);
+
+  // Auto-expand ③ 첨부파일 on edit/detail once async taskFiles/commonCustomerFiles load with any files
+  useEffect(() => {
+    if (!isModalOpen || !selectedTask?.id) return;
+    if (filesAutoOpenedForTaskRef.current === selectedTask.id) return;
+    const totalFiles = taskFiles.length + commonCustomerFiles.length + pendingFiles.length;
+    if (totalFiles > 0) {
+      filesAutoOpenedForTaskRef.current = selectedTask.id;
+      setOpenSections((prev) => (prev.files ? prev : { ...prev, files: true }));
+    }
+  }, [isModalOpen, selectedTask?.id, taskFiles.length, commonCustomerFiles.length, pendingFiles.length]);
 
   useEffect(() => {
     const fetchLinkedDocs = async () => {
@@ -2644,6 +2938,7 @@ export default function TaskList({
     task?: Task,
     readOnly: boolean = false,
     draft?: ImmigrationTaskDraft | null,
+    initialTab?: "task" | "jobSeeker",
   ) => {
     setPendingFiles([]);
     setIsReadOnly(readOnly);
@@ -2651,8 +2946,21 @@ export default function TaskList({
     setPendingVisaChange(null);
     setVisaMismatchDialog(null);
     setOtherTaskContentErrors({});
+    setRequiredFieldErrors({});
+    setIsJobSeekerNewlyAdded(false);
+    setIsUnlinkSeekerConfirmOpen(false);
+    setSeekerExistingFiles([]);
+    setProfilePhotoFile(null);
+    setArcFrontFile(null);
+    setArcBackFile(null);
+    setArcFile(null);
+    setCommonFiles([]);
+    setAdditionalFiles([]);
+    setSeekerFormData(createDefaultSeekerFormData());
     resolvedVisaMismatchKeyRef.current = null;
+    filesAutoOpenedForTaskRef.current = null;
     clearOcrTemporaryState();
+
     if (task) {
       isDraftOriginRef.current = false;
       const normalizedTask = {
@@ -2661,15 +2969,77 @@ export default function TaskList({
       };
       setSelectedTask(normalizedTask);
       setFormData(normalizedTask);
+
+      // Edit/Detail mode: open cards that have any value, collapse empty ones
+      const hasCustomerVal = Boolean(
+        normalizedTask.customerName ||
+          normalizedTask.customerNameKor ||
+          normalizedTask.customerContact ||
+          normalizedTask.customerId ||
+          normalizedTask.nationality ||
+          normalizedTask.visaType,
+      );
+      const hasTaskVal = Boolean(
+        normalizedTask.type ||
+          normalizedTask.taskContent ||
+          normalizedTask.description ||
+          (normalizedTask.additionalTasks && normalizedTask.additionalTasks.length > 0) ||
+          (normalizedTask.requirements && normalizedTask.requirements.length > 0) ||
+          (normalizedTask.requiredDocuments && normalizedTask.requiredDocuments.length > 0),
+      );
+      const hasFilesVal = Boolean(
+        normalizedTask.linkedDocuments &&
+          Object.values(normalizedTask.linkedDocuments).some(Boolean),
+      );
+      const hasFeeVal = Boolean(
+        (normalizedTask.totalFee && normalizedTask.totalFee > 0) ||
+          (normalizedTask.downPayment && normalizedTask.downPayment > 0) ||
+          (normalizedTask.balance && normalizedTask.balance > 0) ||
+          normalizedTask.downPaymentDate ||
+          normalizedTask.balanceDate ||
+          (normalizedTask.itemizedFees && normalizedTask.itemizedFees.length > 0),
+      );
+      const hasScheduleVal = Boolean(
+        normalizedTask.lastContactAt ||
+          normalizedTask.nextContactDate ||
+          normalizedTask.isContactRequired ||
+          (normalizedTask.schedules && normalizedTask.schedules.length > 0),
+      );
+      setOpenSections({
+        customer: hasCustomerVal,
+        task: hasTaskVal,
+        files: hasFilesVal,
+        fee: hasFeeVal,
+        schedule: hasScheduleVal,
+      });
+      const initialHasMore = hasMoreCustomerFields(normalizedTask);
+      prevHasMoreCustomerRef.current = initialHasMore;
+      setShowMoreCustomerInfo(initialHasMore);
+
       const seekerId = (task as any).foreignJobSeekerId || (task as any).jobSeekerId;
-      if (task.isJobSeeker || seekerId || task.customerId) {
-        // Auto-load and merge common fields from foreign_job_seekers (Single source of truth)
+      const shouldLoadSeeker =
+        task.isJobSeeker === true || (task.isJobSeeker === undefined && Boolean(seekerId));
+      setActiveFormTab(
+        initialTab === "jobSeeker" &&
+          normalizedTask.customerType === "foreigner" &&
+          shouldLoadSeeker
+          ? "jobSeeker"
+          : "task",
+      );
+
+      if (shouldLoadSeeker) {
+        // Load linked foreign_job_seekers document for both shared person fields and [구직 정보] tab
         (async () => {
           try {
             let seekerData: any = null;
             if (seekerId) {
               const sDoc = await getDoc(doc(db, "foreign_job_seekers", seekerId));
               if (sDoc.exists()) seekerData = { id: sDoc.id, ...sDoc.data() };
+            }
+            if (!seekerData && task.managementNo) {
+              const qMgmt = query(collection(db, "foreign_job_seekers"), where("managementNo", "==", task.managementNo));
+              const snapMgmt = await getDocs(qMgmt);
+              if (!snapMgmt.empty) seekerData = { id: snapMgmt.docs[0].id, ...snapMgmt.docs[0].data() };
             }
             if (!seekerData && task.customerId) {
               const q = query(collection(db, "foreign_job_seekers"), where("customerId", "==", task.customerId));
@@ -2687,6 +3057,9 @@ export default function TaskList({
               if (!snap.empty) seekerData = { id: snap.docs[0].id, ...snap.docs[0].data() };
             }
             if (seekerData) {
+              setSeekerFormData(populateSeekerFormFromDoc(seekerData));
+              loadSeekerExistingFiles(seekerData);
+
               const shared = getSharedJobSeekerTaskFields(seekerData, task);
               setFormData((prev) => ({
                 ...prev,
@@ -2709,6 +3082,17 @@ export default function TaskList({
                 managementNo: seekerData.managementNo || prev.managementNo,
                 isJobSeeker: true,
               }));
+              if (initialTab === "jobSeeker") {
+                setActiveFormTab("jobSeeker");
+              }
+            } else if (task.isJobSeeker) {
+              // Task marked as isJobSeeker but no seeker doc found yet: prefill default seeker form with peeked managementNo
+              const peekedNo = await generateJobSeekerManagementNo(true);
+              setSeekerFormData({
+                ...createDefaultSeekerFormData(),
+                managementNo: task.managementNo || peekedNo,
+                desiredVisaType: task.targetVisaType || "",
+              });
             }
           } catch (loadErr) {
             console.warn("Failed to auto-load shared fields from foreign_job_seekers:", loadErr);
@@ -2720,13 +3104,27 @@ export default function TaskList({
       setPassportFile(null);
       setChecklistFile(null);
       setAlienRegistrationCardFile(null);
+      // New registration: open only ① 고객 and ② 업무; collapse ③ ④ ⑤ and "더보기"
+      setOpenSections({
+        customer: true,
+        task: true,
+        files: false,
+        fee: false,
+        schedule: false,
+      });
+      prevHasMoreCustomerRef.current = false;
+      setShowMoreCustomerInfo(false);
       const defaultType = draft?.type || "출입국(VISA)";
       const serialNumber = await generateSerialNumber(defaultType, true);
 
       if (draft) {
-        isDraftOriginRef.current = true;
-        const draftRequirements = cloneChecklistItems(draft.requirements);
-        const draftDocuments = cloneChecklistItems(draft.requiredDocuments);
+        const isJobSeekerDraft = Boolean(draft.isJobSeeker);
+        const isLookupDraft = Boolean(
+          draft.sourceChecklistId || draft.taskContent || draft.visaType || draft.targetVisaType,
+        );
+        isDraftOriginRef.current = isLookupDraft;
+        const draftRequirements = cloneChecklistItems(draft.requirements || []);
+        const draftDocuments = cloneChecklistItems(draft.requiredDocuments || []);
         const validReqIds = new Set(draftRequirements.map((r) => r.id));
         const selectedReqIds = Array.from(
           new Set(
@@ -2735,12 +3133,14 @@ export default function TaskList({
             ),
           ),
         );
-        const autoFee = getAutoFeeForState(
-          draft.taskContent,
-          draft.visaType,
-          draft.targetVisaType,
-          [],
-        );
+        const autoFee = isLookupDraft
+          ? getAutoFeeForState(
+              draft.taskContent,
+              draft.visaType,
+              draft.targetVisaType,
+              [],
+            )
+          : 0;
 
         setFormData({
           serialNumber,
@@ -2750,7 +3150,7 @@ export default function TaskList({
           customerBirthDate: "",
           customerGender: "male",
           customerAddress: "",
-          customerType: "foreigner",
+          customerType: draft.customerType || "foreigner",
           registrationNumber: "",
           passportNumber: "",
           passportIssueDate: "",
@@ -2764,7 +3164,7 @@ export default function TaskList({
           nationality: "",
           job: "",
           annualIncome: "",
-          isJobSeeker: false,
+          isJobSeeker: isJobSeekerDraft,
           schoolStatus: "none",
           schoolType: "accredited",
           workplace: "",
@@ -2797,13 +3197,29 @@ export default function TaskList({
           isContactCompleted: false,
           description: "",
         });
-        setToast({
-          message:
-            "출입국 업무 조회에서 선택한 내용을 신규 업무등록 창에 반영했습니다.",
-          type: "info",
-        });
+
+        if (isJobSeekerDraft) {
+          const peekedNo = await generateJobSeekerManagementNo(true);
+          setSeekerFormData({
+            ...createDefaultSeekerFormData(),
+            managementNo: peekedNo,
+            desiredVisaType: draft.targetVisaType || "",
+          });
+        }
+        setActiveFormTab(
+          draft.initialTab || (isJobSeekerDraft ? "jobSeeker" : "task"),
+        );
+
+        if (isLookupDraft) {
+          setToast({
+            message:
+              "출입국 업무 조회에서 선택한 내용을 신규 업무등록 창에 반영했습니다.",
+            type: "info",
+          });
+        }
       } else {
         isDraftOriginRef.current = false;
+        setActiveFormTab(initialTab || "task");
         setFormData({
           serialNumber,
           customerName: "",
@@ -2858,11 +3274,135 @@ export default function TaskList({
     setIsModalOpen(true);
   };
 
+  const handleToggleJobSeeker = async (nextChecked: boolean) => {
+    if (formData.isDeleted || isReadOnly) return;
+
+    if (nextChecked) {
+      setFormData((prev) => ({ ...prev, isJobSeeker: true }));
+      setIsJobSeekerNewlyAdded(true);
+
+      // Hydrate existing seeker if task already had a linked seekerId, otherwise peek a new managementNo
+      const existingSeekerId =
+        seekerFormData?.id ||
+        (formData as any).foreignJobSeekerId ||
+        (formData as any).jobSeekerId ||
+        (selectedTask as any)?.foreignJobSeekerId ||
+        (selectedTask as any)?.jobSeekerId;
+
+      if (existingSeekerId && !seekerFormData?.id) {
+        try {
+          const sDoc = await getDoc(doc(db, "foreign_job_seekers", existingSeekerId));
+          if (sDoc.exists()) {
+            const sData = { id: sDoc.id, ...sDoc.data() };
+            setSeekerFormData(populateSeekerFormFromDoc(sData));
+            loadSeekerExistingFiles(sData);
+            return;
+          }
+        } catch (err) {
+          console.warn("[TaskList] Failed to reload existing seeker on toggle ON:", err);
+        }
+      }
+
+      if (!seekerFormData?.managementNo) {
+        try {
+          const peekedNo = await generateJobSeekerManagementNo(true);
+          const matchedSeekerStatus = getMatchedSeekerStatus(
+            normalizeTaskStatus(formData.status, "consultation"),
+            seekerStatusConfig.mappings,
+            seekerFormData?.status || null,
+          );
+          setSeekerFormData((prev: any) => ({
+            ...prev,
+            fillDate: prev.fillDate || format(new Date(), "yyyy.MM.dd"),
+            managementNo: prev.managementNo || peekedNo,
+            desiredVisaType: prev.desiredVisaType || formData.targetVisaType || "",
+            status: prev.status || matchedSeekerStatus || "등록",
+          }));
+        } catch (err) {
+          console.warn("[TaskList] Failed to peek managementNo:", err);
+        }
+      }
+      return;
+    }
+
+    // Turning OFF
+    const wasLinkedSeeker = Boolean(
+      selectedTask &&
+        (selectedTask.isJobSeeker ||
+          seekerFormData?.id ||
+          (selectedTask as any).foreignJobSeekerId ||
+          (selectedTask as any).jobSeekerId),
+    );
+    if (wasLinkedSeeker) {
+      setIsUnlinkSeekerConfirmOpen(true);
+      return;
+    }
+
+    setFormData((prev) => ({ ...prev, isJobSeeker: false }));
+    setIsJobSeekerNewlyAdded(false);
+    if (activeFormTab === "jobSeeker") {
+      setActiveFormTab("task");
+    }
+  };
+
+  const handleConfirmUnlinkJobSeeker = () => {
+    setFormData((prev) => ({ ...prev, isJobSeeker: false }));
+    setIsJobSeekerNewlyAdded(false);
+    if (activeFormTab === "jobSeeker") {
+      setActiveFormTab("task");
+    }
+    setIsUnlinkSeekerConfirmOpen(false);
+  };
+
+  const handleTaskStatusChange = (rawStatus: string) => {
+    const nextTaskStatus = normalizeTaskStatus(rawStatus, "consultation");
+    setFormData((prev) => ({
+      ...prev,
+      status: nextTaskStatus,
+    }));
+    if (formData.customerType === "foreigner" && formData.isJobSeeker) {
+      const matchedSeeker = getMatchedSeekerStatus(
+        nextTaskStatus,
+        seekerStatusConfig.mappings,
+        seekerFormData?.status || "등록",
+      );
+      if (matchedSeeker) {
+        setSeekerFormData((prev: any) => ({ ...prev, status: matchedSeeker }));
+      }
+    }
+  };
+
+  const handleSeekerStatusChange = (nextSeekerStatus: string) => {
+    setSeekerFormData((prev: any) => ({ ...prev, status: nextSeekerStatus }));
+    const matchedTask = getMatchedTaskStatus(
+      nextSeekerStatus,
+      seekerStatusConfig.mappings,
+      seekerStatusConfig.taskStatuses,
+    );
+    if (matchedTask) {
+      setFormData((prev) => ({
+        ...prev,
+        status: normalizeTaskStatus(matchedTask, prev.status || "consultation"),
+      }));
+    }
+  };
+
   const handleCloseModal = () => {
     setPendingFiles([]);
     setPassportFile(null);
     setChecklistFile(null);
     setAlienRegistrationCardFile(null);
+    setProfilePhotoFile(null);
+    setArcFrontFile(null);
+    setArcBackFile(null);
+    setArcFile(null);
+    setCommonFiles([]);
+    setAdditionalFiles([]);
+    setSeekerExistingFiles([]);
+    setSeekerFormData(createDefaultSeekerFormData());
+    setActiveFormTab("task");
+    setIsJobSeekerNewlyAdded(false);
+    setIsUnlinkSeekerConfirmOpen(false);
     setCurrentDriveFolderId(null);
     setSaveConfirm(false);
     setIsModalOpen(false);
@@ -2882,10 +3422,15 @@ export default function TaskList({
     if (selectedTask && !isReadOnly) {
       setIsReadOnly(true);
       setIsFeeEditing(false);
+      setIsJobSeekerNewlyAdded(false);
+      setIsUnlinkSeekerConfirmOpen(false);
       setFormData({
         ...selectedTask,
         status: normalizeTaskStatus(selectedTask.status, "consultation"),
       }); // Reset form data to original task values
+      if (!selectedTask.isJobSeeker && activeFormTab === "jobSeeker") {
+        setActiveFormTab("task");
+      }
       return;
     }
 
@@ -3841,7 +4386,140 @@ export default function TaskList({
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
 
-    // 신규 지출/정산 항목의 비용 부담자 필수 선택 검증
+    const isForeignerJobSeeker =
+      formData.customerType === "foreigner" && Boolean(formData.isJobSeeker);
+
+    // 1. Validate person info & both tabs before saving (expand card + scroll + focus + red border)
+    const nextFieldErrors: Record<string, boolean> = {};
+    let firstMissing: {
+      key: string;
+      section: keyof typeof openSections;
+      tab?: "task" | "jobSeeker";
+      message: string;
+    } | null = null;
+
+    if (!formData.customerType) {
+      nextFieldErrors.customerType = true;
+      if (!firstMissing) {
+        firstMissing = {
+          key: "customerType",
+          section: "customer",
+          message: "고객 유형을 선택해주세요.",
+        };
+      }
+    }
+
+    if (!(formData.customerName || "").trim()) {
+      nextFieldErrors.customerName = true;
+      if (!firstMissing) {
+        firstMissing = {
+          key: "customerName",
+          section: "customer",
+          message: "고객 성명을 입력해주세요.",
+        };
+      }
+    }
+
+    if (!formData.isJobSeeker && !(formData.customerContact || "").trim()) {
+      nextFieldErrors.customerContact = true;
+      if (!firstMissing) {
+        firstMissing = {
+          key: "customerContact",
+          section: "customer",
+          message: "고객 연락처를 입력해주세요.",
+        };
+      }
+    }
+
+    if (!(formData.assignedStaffId || "").trim()) {
+      nextFieldErrors.assignedStaffId = true;
+      if (!firstMissing) {
+        firstMissing = {
+          key: "assignedStaffId",
+          section: "task",
+          tab: "task",
+          message: "담당자를 선택해주세요.",
+        };
+      }
+    }
+
+    if (!(formData.type || "").trim()) {
+      nextFieldErrors.type = true;
+      if (!firstMissing) {
+        firstMissing = {
+          key: "type",
+          section: "task",
+          tab: "task",
+          message: "업무 유형을 선택해주세요.",
+        };
+      }
+    }
+
+    // Validation for submissionDeadline (업무 탭)
+    if (formData.status === "preparation" && !formData.submissionDeadline) {
+      nextFieldErrors.submissionDeadline = true;
+      if (!firstMissing) {
+        firstMissing = {
+          key: "submissionDeadline",
+          section: "task",
+          tab: "task",
+          message: "서류준비 단계에서는 제출마감일을 반드시 설정해야 합니다.",
+        };
+      }
+    }
+
+    // Validation for "기타" customTaskContent (main & subtasks, 업무 탭)
+    const mainOtherMissing =
+      isOtherTaskContent(formData.taskContent) &&
+      !(formData.customTaskContent || "").trim();
+    const subOtherMissingIndices: Record<number, boolean> = {};
+    (formData.additionalTasks || []).forEach((st, idx) => {
+      if (
+        isOtherTaskContent(st.taskContent) &&
+        !(st.customTaskContent || "").trim()
+      ) {
+        subOtherMissingIndices[idx] = true;
+        nextFieldErrors[`subTaskCustomContent-${idx}`] = true;
+      }
+    });
+    if (mainOtherMissing) {
+      nextFieldErrors.customTaskContent = true;
+      if (!firstMissing) {
+        firstMissing = {
+          key: "customTaskContent",
+          section: "task",
+          tab: "task",
+          message: "기타 업무 내용을 입력해 주세요.",
+        };
+      }
+    } else if (Object.keys(subOtherMissingIndices).length > 0) {
+      const firstSubIdx = Number(Object.keys(subOtherMissingIndices)[0]);
+      if (!firstMissing) {
+        firstMissing = {
+          key: `subTaskCustomContent-${firstSubIdx}`,
+          section: "task",
+          tab: "task",
+          message: "기타 업무 내용을 입력해 주세요.",
+        };
+      }
+    }
+
+    // 항목별 수임료 항목명 필수 선택 검증 (업무 탭 -> ④ 수임료)
+    (formData.itemizedFees || []).forEach((item: any) => {
+      if (!(item.label || "").trim()) {
+        nextFieldErrors[`feeLabel-${item.id}`] = true;
+        if (!firstMissing) {
+          firstMissing = {
+            key: `feeLabel-${item.id}`,
+            section: "fee",
+            tab: "task",
+            message: "수임료 항목을 선택해주세요.",
+          };
+        }
+      }
+    });
+
+    // 신규 지출/정산 항목의 비용 부담자 필수 선택 검증 (업무 탭 -> ④ 수임료)
     const missingExpensePayer = (formData.itemizedFees || []).find(
       (item: any) =>
         item.feeType === "EXPENSE" &&
@@ -3849,11 +4527,36 @@ export default function TaskList({
         (!item.expensePayerType || (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId))
     );
     if (missingExpensePayer) {
-      setToast({ message: "신규 지출/정산 항목의 비용 부담자를 선택해주세요.", type: "error" });
+      nextFieldErrors[`expensePayer-${missingExpensePayer.id}`] = true;
+      if (!firstMissing) {
+        firstMissing = {
+          key: `expensePayer-${missingExpensePayer.id}`,
+          section: "fee",
+          tab: "task",
+          message: "신규 지출/정산 항목의 비용 부담자를 선택해주세요.",
+        };
+      }
+    }
+
+    if (firstMissing) {
+      setRequiredFieldErrors(nextFieldErrors);
+      if (mainOtherMissing || Object.keys(subOtherMissingIndices).length > 0) {
+        setOtherTaskContentErrors({
+          main: mainOtherMissing,
+          subIndices: subOtherMissingIndices,
+        });
+      }
+      focusRequiredField(
+        firstMissing.key,
+        firstMissing.section,
+        firstMissing.tab || activeFormTab,
+      );
+      setToast({ message: firstMissing.message, type: "error" });
       return;
     }
 
-    if (formData.isJobSeeker && !selectedTask) {
+    // 구직 정보 탭 지출 부담자 검증
+    if (isForeignerJobSeeker) {
       const missingSeekerExpensePayer = ((seekerFormData as any).itemizedFees || []).find(
         (item: any) =>
           item.feeType === "EXPENSE" &&
@@ -3861,43 +4564,147 @@ export default function TaskList({
           (!item.expensePayerType || (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId))
       );
       if (missingSeekerExpensePayer) {
+        setActiveFormTab("jobSeeker");
         setToast({ message: "신규 지출/정산 항목의 비용 부담자를 선택해주세요.", type: "error" });
         return;
       }
-      if (!saveConfirm) {
-        setSaveConfirm(true);
-        return;
-      }
-      if (isSaving) return;
-      setIsSaving(true);
+    }
+
+    // Block creating new customer while cache/loading is in progress
+    if (loading && !formData.customerId) {
+      setToast({
+        message: "고객 정보를 로딩하는 중입니다. 완료 후 다시 시도해주세요.",
+        type: "error",
+      });
+      return;
+    }
+
+    setRequiredFieldErrors({});
+    setOtherTaskContentErrors({});
+
+    if (!saveConfirm) {
+      setSaveConfirm(true);
+      return;
+    }
+
+    if (isSaving) return;
+    setIsSaving(true);
+
+    // Build shared linkedDocuments & normalized task fields
+    const linkedDocsObj: any = {};
+    if (customerDocs.passport) {
+      linkedDocsObj.passport = {
+        customerDocumentId: customerDocs.passport.id,
+        version: customerDocs.passport.version,
+        linkedAt: customerDocs.passport.uploadedAt || new Date().toISOString(),
+      };
+    }
+    if (customerDocs.profile_image) {
+      linkedDocsObj.profile_image = {
+        customerDocumentId: customerDocs.profile_image.id,
+        version: customerDocs.profile_image.version,
+        linkedAt: customerDocs.profile_image.uploadedAt || new Date().toISOString(),
+      };
+    }
+    const arcDoc = customerDocs.alien_registration_card || customerDocs.alien_registration_card_back;
+    if (arcDoc) {
+      linkedDocsObj.alien_registration_card = {
+        customerDocumentId: arcDoc.id,
+        version: arcDoc.version,
+        linkedAt: arcDoc.uploadedAt || new Date().toISOString(),
+      };
+    }
+
+    const updatedChecklistProgress = formData.checklistProgress || {
+      requirements: [],
+      requiredDocuments: [],
+    };
+
+    const normalizedCustomTaskContent = isOtherTaskContent(formData.taskContent)
+      ? (formData.customTaskContent || "").trim()
+      : "";
+    const normalizedAdditionalTasks = formData.additionalTasks
+      ? formData.additionalTasks.map((st) => ({
+          ...st,
+          customTaskContent: isOtherTaskContent(st.taskContent)
+            ? (st.customTaskContent || "").trim()
+            : "",
+        }))
+      : formData.additionalTasks;
+    const nextDriveTaskContent = getTaskDriveFolderContent(
+      formData.taskContent,
+      normalizedCustomTaskContent,
+    );
+    const cleanedTaskItemizedFees = (formData.itemizedFees || []).map((item: any) => {
+      const { _isNewExpense, ...rest } = item;
+      return rest;
+    });
+
+    // Helper: compile foreign_job_seekers payload with shared person fields ALWAYS from top formData
+    const buildCompiledSeekerPayload = (overrides?: {
+      id?: string;
+      customerId?: string;
+      taskId?: string;
+      taskSerialNumber?: string;
+      taskContent?: string;
+      forceBlankVisas?: boolean;
+    }) => {
+      const cleanedSeekerFees = Array.isArray((seekerFormData as any).itemizedFees)
+        ? (seekerFormData as any).itemizedFees.map((item: any) => {
+            const { _isNewExpense, ...rest } = item;
+            return rest;
+          })
+        : [];
+      const resolvedDesiredVisa =
+        (seekerFormData.desiredVisaType || "").trim() ||
+        (formData.targetVisaType || "").trim() ||
+        "";
+      const resolvedVisaType = (formData.visaType || "").trim();
+
+      return {
+        ...seekerFormData,
+        ...(overrides?.id !== undefined ? { id: overrides.id } : {}),
+        customerId: overrides?.customerId ?? formData.customerId ?? seekerFormData.customerId ?? "",
+        name: (formData.customerName || "").trim(),
+        nameKor: (formData.customerNameKor || "").trim(),
+        gender: formData.customerGender || seekerFormData.gender || "male",
+        birthDate: formData.customerBirthDate || "",
+        registrationNumber: formData.registrationNumber || "",
+        passportNumber: formData.passportNumber || "",
+        contact: formData.customerContact || "",
+        email: formData.customerEmail || "",
+        nationality: formData.nationality || "",
+        residence: formData.customerAddress || "",
+        detailedResidence: formData.customerAddressDetail || "",
+        visaType: overrides?.forceBlankVisas ? "" : resolvedVisaType,
+        desiredVisaType: overrides?.forceBlankVisas ? "" : resolvedDesiredVisa,
+        visaExpiryDate: formData.stayEndDate || "",
+        totalFee: formData.totalFee ?? seekerFormData.totalFee ?? 0,
+        downPayment: formData.downPayment ?? seekerFormData.downPayment ?? 0,
+        downPaymentDate: formData.downPaymentDate ?? seekerFormData.downPaymentDate ?? "",
+        balance: formData.balance ?? seekerFormData.balance ?? 0,
+        balanceDate: formData.balanceDate ?? seekerFormData.balanceDate ?? "",
+        itemizedFees:
+          cleanedTaskItemizedFees.length > 0
+            ? cleanedTaskItemizedFees
+            : cleanedSeekerFees,
+        ...(overrides?.taskId !== undefined ? { taskId: overrides.taskId } : {}),
+        ...(overrides?.taskSerialNumber !== undefined
+          ? { taskSerialNumber: overrides.taskSerialNumber }
+          : {}),
+        ...(overrides?.taskContent !== undefined
+          ? { taskContent: overrides.taskContent }
+          : {}),
+      };
+    };
+
+    // CASE A: New task + 외국인 + 구직자로도 등록 (1 task + 1 job seeker, NEVER 2 tasks)
+    if (isForeignerJobSeeker && !selectedTask) {
       try {
-        setToast({ message: "등록 중...", type: "info" });
+        setToast({ message: "업무 및 구직자 정보를 등록하는 중...", type: "info" });
 
-        const cleanedSeekerItemizedFees = Array.isArray((seekerFormData as any).itemizedFees)
-          ? (seekerFormData as any).itemizedFees.map((item: any) => {
-              const { _isNewExpense, ...rest } = item;
-              return rest;
-            })
-          : (seekerFormData as any).itemizedFees;
-        
-        const compiledSeekerFormData = {
-          ...seekerFormData,
-          ...(cleanedSeekerItemizedFees ? { itemizedFees: cleanedSeekerItemizedFees } : {}),
-          name: seekerFormData.name || formData.customerName || "",
-          nameKor: seekerFormData.nameKor || formData.customerNameKor || "",
-          registrationNumber: seekerFormData.registrationNumber || formData.registrationNumber || "",
-          passportNumber: seekerFormData.passportNumber || formData.passportNumber || "",
-          birthDate: seekerFormData.birthDate || formData.customerBirthDate || "",
-          contact: seekerFormData.contact || formData.customerContact || "",
-          email: seekerFormData.email || formData.customerEmail || "",
-          visaType: seekerFormData.visaType || formData.visaType || "",
-          desiredVisaType: seekerFormData.desiredVisaType || formData.targetVisaType || "",
-          residence: seekerFormData.residence || formData.customerAddress || "",
-          detailedResidence: seekerFormData.detailedResidence || formData.customerAddressDetail || "",
-          gender: seekerFormData.gender || formData.customerGender || "male",
-        };
-
-        const filesPayload = {
+        const compiledSeekerFormData = buildCompiledSeekerPayload();
+        const seekerFilesPayload = {
           profilePhotoFile,
           passportFile,
           arcFrontFile,
@@ -3905,123 +4712,262 @@ export default function TaskList({
           arcFile,
           checklistFile,
           commonFiles,
-          additionalFiles
+          additionalFiles,
         };
 
         const result = await saveOrUpdateJobSeeker(
           compiledSeekerFormData,
-          filesPayload,
-          [], // existingFiles
+          seekerFilesPayload,
+          [],
           profile.uid || "system",
           profile.displayName || "담당자",
           customers,
           profile.uid || "system",
           profile.displayName || "담당자",
-          (msg) => setToast({ message: msg, type: "info" })
+          (msg) => setToast({ message: msg, type: "info" }),
         );
 
-        setToast({
-          message: `구직 외국인이 등록되었으며, 연동 업무카드가 성공적으로 자동 생성되었습니다.`,
-          type: "success",
+        const sharedFieldsForTask = getSharedJobSeekerTaskFields({
+          ...compiledSeekerFormData,
+          id: result.savedSeekerId,
+          managementNo: result.managementNo,
+          visaType: normalizeVisaType(compiledSeekerFormData.visaType || ""),
+          desiredVisaType: normalizeVisaType(compiledSeekerFormData.desiredVisaType || ""),
         });
 
-        // Reset all states
-        setIsModalOpen(false);
-        setSeekerFormData({
-          customerId: '',
-          status: '등록',
-          fillDate: '',
-          height: '',
-          weight: '',
-          managementNo: '',
-          checklistNo: '',
-          name: '',
-          nameKor: '',
-          registrationNumber: '',
-          birthDate: '',
-          gender: 'male',
-          nationality: '',
-          contact: '',
-          maritalStatus: '',
-          residence: '',
-          detailedResidence: '',
-          visaType: '',
-          desiredVisaType: '',
-          visaExpiryDate: '',
-          jobSeekExpiryDate: '',
-          residencePeriod: '',
-          educationLevel: '',
-          schoolName: '',
-          hasDriverLicense: '',
-          certifications: '',
-          topikLevel: '',
-          kiipLevel: '',
-          koreanEvaluation: '',
-          reasonForLeaving: '',
-          experience: [],
-          manualExperience: [],
-          currentWorkplace: '',
-          currentManager: '',
-          currentWorkplaceContact: '',
-          currentJobDescription: '',
-          currentSalary: '',
-          currentWorkplaceAddress: '',
-          currentWorkplaceDetailAddress: '',
-          fourMajorInsurances: 'N',
-          mealsProvided: '',
-          dormitoryProvided: '',
-          workDaysPerWeek: '',
-          workHoursPerWeek: '',
-          shiftWork: '',
-          daysOff: '',
-          workPeriod: '',
-          totalExperienceInSameIndustry: '',
-          prevWorkplaces: [
-            {
-              id: 'prev-1',
-              companyName: '',
-              ceo: '',
-              job: '',
-              contact: '',
-              period: '',
-              salary: '',
-              address: '',
-              detailAddress: ''
-            }
-          ],
-          desiredJobNotes: '',
-          desiredLocation: '',
-          availableStartDate: '',
-          desiredSalary: '',
-          desiredBonus: '',
-          desiredWorkDaysPerWeek: '',
-          dayNightShift: '',
-          shiftWorkPossible: 'Y',
-          holidays: '',
-          consultant: '',
-          notes: '',
-          accounts: [
-            {
-              id: 'acc-1',
-              title: '',
-              username: '',
-              password: '',
-            }
-          ],
-          consent: false,
-          totalFee: 0,
-          downPayment: 0,
-          downPaymentDate: "",
-          balance: 0,
-          balanceDate: "",
-        });
+        let finalTaskId = "";
+        let finalSerialNumber = "";
+        let finalSavedTaskData: any = null;
+
+        if (result.createdTasks && result.createdTasks.length > 0) {
+          // Reuse the single auto-created task and merge all [업무] tab & Person Info fields into it
+          const autoTask = result.createdTasks[0];
+          finalTaskId = autoTask.id;
+          finalSerialNumber = autoTask.serialNumber || "";
+
+          const userTaskContent = (formData.taskContent || "").trim();
+          const finalTaskContent = userTaskContent || autoTask.content || "";
+          const finalCustomTaskContent = userTaskContent ? normalizedCustomTaskContent : "";
+          const hasUserAdditionalTasks =
+            Array.isArray(normalizedAdditionalTasks) && normalizedAdditionalTasks.length > 0;
+
+          finalSavedTaskData = JSON.parse(
+            JSON.stringify(
+              removeUndefinedDeep({
+                ...formData,
+                customerType: "foreigner",
+                customerId: result.customerId || formData.customerId || "",
+                jobSeekerId: result.savedSeekerId,
+                foreignJobSeekerId: result.savedSeekerId,
+                managementNo: result.managementNo,
+                isJobSeeker: true,
+                serialNumber: finalSerialNumber,
+                taskContent: finalTaskContent,
+                customTaskContent: finalCustomTaskContent,
+                ...(hasUserAdditionalTasks
+                  ? { additionalTasks: normalizedAdditionalTasks }
+                  : {}),
+                itemizedFees: cleanedTaskItemizedFees,
+                status: normalizeTaskStatus(formData.status, "consultation"),
+                checklistProgress: updatedChecklistProgress,
+                jobSearchInfo: sharedFieldsForTask.jobSearchInfo,
+                linkedDocuments:
+                  Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
+              }),
+            ),
+          );
+
+          await updateDoc(doc(db, "tasks", finalTaskId), finalSavedTaskData);
+
+          // Reflect user-chosen taskContent back onto seeker doc
+          if (userTaskContent) {
+            await updateDoc(doc(db, "foreign_job_seekers", result.savedSeekerId), {
+              taskId: finalTaskId,
+              taskSerialNumber: finalSerialNumber,
+              taskContent: getTaskContentLabel(finalTaskContent, finalCustomTaskContent),
+            });
+          }
+        } else {
+          // Neither current visa nor desired visa was filled -> create exactly 1 linked task
+          finalSerialNumber = await generateSerialNumber(formData.type || "출입국(VISA)");
+          const finalTaskPayload = JSON.parse(
+            JSON.stringify(
+              removeUndefinedDeep({
+                ...formData,
+                customerType: "foreigner",
+                customerId: result.customerId || formData.customerId || "",
+                jobSeekerId: result.savedSeekerId,
+                foreignJobSeekerId: result.savedSeekerId,
+                managementNo: result.managementNo,
+                isJobSeeker: true,
+                serialNumber: finalSerialNumber,
+                customTaskContent: normalizedCustomTaskContent,
+                ...(normalizedAdditionalTasks !== undefined
+                  ? { additionalTasks: normalizedAdditionalTasks }
+                  : {}),
+                itemizedFees: cleanedTaskItemizedFees,
+                status: normalizeTaskStatus(formData.status, "consultation"),
+                checklistProgress: updatedChecklistProgress,
+                jobSearchInfo: sharedFieldsForTask.jobSearchInfo,
+                driveFolderId: null,
+                driveFolderWebViewLink: "",
+                driveFolderName: "",
+                createdAt: new Date().toISOString(),
+                linkedDocuments:
+                  Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
+              }),
+            ),
+          );
+
+          const docRef = await addDoc(collection(db, "tasks"), finalTaskPayload);
+          finalTaskId = docRef.id;
+          finalSavedTaskData = finalTaskPayload;
+
+          await updateDoc(doc(db, "foreign_job_seekers", result.savedSeekerId), {
+            taskId: finalTaskId,
+            taskSerialNumber: finalSerialNumber,
+            taskContent: getTaskContentLabel(formData.taskContent, normalizedCustomTaskContent),
+          });
+
+          try {
+            await addDoc(collection(db, "notifications"), {
+              userId: formData.assignedStaffId,
+              taskId: finalTaskId,
+              title: "신규 업무 배정",
+              message: `[${formData.customerName}] 고객님의 신규 업무가 배정되었습니다.`,
+              type: "success",
+              isRead: false,
+              createdAt: new Date().toISOString(),
+            });
+          } catch (notifErr) {
+            console.error("Failed to send assignment notification:", notifErr);
+          }
+        }
+
+        // Merge extra top Person Info fields into customers doc if created/matched
+        if (result.customerId) {
+          try {
+            const custSnap = await getDoc(doc(db, "customers", result.customerId));
+            const existingCust = custSnap.exists() ? { id: custSnap.id, ...custSnap.data() } : null;
+            const mergedExtraCust = mergeCustomerPayload(existingCust, {
+              name: (formData.customerName || "").trim(),
+              nameKor: formData.customerNameKor,
+              contact: formData.customerContact,
+              email: formData.customerEmail,
+              birthDate: formData.customerBirthDate,
+              gender: formData.customerGender,
+              type: "foreigner",
+              registrationNumber: formData.registrationNumber,
+              visaType: formData.visaType,
+              visaExpiryDate: formData.stayEndDate,
+              jobSeekExpiryDate: seekerFormData.jobSeekExpiryDate || "",
+              stayStartDate: formData.stayStartDate,
+              address: formData.customerAddress,
+              zipCode: formData.customerPostalCode,
+              detailedAddress: formData.customerAddressDetail,
+              passportNumber: formData.passportNumber,
+              passportIssueDate: formData.passportIssueDate,
+              passportExpiryDate: formData.passportExpiryDate,
+              bankName: formData.bankName,
+              accountNumber: formData.accountNumber,
+              nationality: formData.nationality,
+              job: formData.job,
+              annualIncome: formData.annualIncome,
+              isJobSeeker: true,
+              schoolStatus: formData.schoolStatus || "none",
+              schoolType: formData.schoolType || "accredited",
+              workplace: formData.workplace,
+              residenceProvider: formData.residenceProvider || null,
+              identityGuarantor: formData.identityGuarantor || null,
+            });
+            await updateDoc(doc(db, "customers", result.customerId), mergedExtraCust);
+          } catch (custMergeErr) {
+            console.warn("Failed to merge extra person info into customer:", custMergeErr);
+          }
+        }
+
+        // Attach any task-tab pending files to the final task
+        for (const file of pendingFiles) {
+          try {
+            const categoryVal = (file as any).category || "기타";
+            const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+              categoryVal,
+              file.name,
+              {
+                customerId: result.customerId || "",
+                jobSeekerId: result.savedSeekerId,
+                taskId: finalTaskId,
+              },
+            );
+            await addUnifiedFile(
+              {
+                taskId: finalTaskId,
+                customerId: result.customerId || "",
+                jobSeekerId: result.savedSeekerId,
+                managementNo: result.managementNo || "",
+                name: file.name,
+                size: file.size,
+                type: file.type,
+                data: file.webViewLink || file.data,
+                driveFileId: file.driveFileId,
+                driveFolderId: file.driveFolderId || "",
+                webViewLink: file.webViewLink || "",
+                category: categoryVal,
+                uploadedById: profile.uid,
+                uploadedByName: profile.displayName,
+                uploadedAt: new Date().toISOString(),
+                fileScope,
+                scopeKey,
+              },
+              {
+                uid: profile.uid,
+                displayName: profile.displayName,
+              },
+            );
+          } catch (fileErr) {
+            console.error("Failed to attach pending task file:", fileErr);
+          }
+        }
+
+        // Final cross-entity sync
+        try {
+          const syncPayload = {
+            id: finalTaskId,
+            ...finalSavedTaskData,
+            jobSeekerId: result.savedSeekerId,
+            foreignJobSeekerId: result.savedSeekerId,
+            managementNo: result.managementNo,
+            customerId: result.customerId || formData.customerId,
+          };
+          await syncTaskToJobSeeker(syncPayload);
+          await syncFromTask(syncPayload);
+        } catch (syncErr) {
+          console.error("Failed to sync unified registration:", syncErr);
+        }
+
+        setPendingFiles([]);
+        setPassportFile(null);
+        setChecklistFile(null);
+        setAlienRegistrationCardFile(null);
         setProfilePhotoFile(null);
         setArcFrontFile(null);
         setArcBackFile(null);
         setArcFile(null);
         setCommonFiles([]);
         setAdditionalFiles([]);
-        handleCancel(); // resets default form states as well
+        setSeekerExistingFiles([]);
+        setCurrentDriveFolderId(null);
+        setSaveConfirm(false);
+        clearOcrTemporaryState();
+        setSeekerFormData(createDefaultSeekerFormData());
+        setActiveFormTab("task");
+        setIsJobSeekerNewlyAdded(false);
+        setIsModalOpen(false);
+
+        setToast({
+          message: "업무와 구직 외국인 정보가 함께 등록되었습니다.",
+          type: "success",
+        });
       } catch (error: any) {
         console.error("Failed to simultaneously register seeker & task:", error);
         setToast({
@@ -4035,89 +4981,7 @@ export default function TaskList({
       return;
     }
 
-    // Block creating new customer while cache/loading is in progress
-    if (loading && !formData.customerId) {
-      setToast({
-        message: "고객 정보를 로딩하는 중입니다. 완료 후 다시 시도해주세요.",
-        type: "error",
-      });
-      return;
-    }
-
-    // Validation for submissionDeadline
-    if (formData.status === "preparation" && !formData.submissionDeadline) {
-      setToast({
-        message: "서류준비 단계에서는 제출마감일을 반드시 설정해야 합니다.",
-        type: "error",
-      });
-      return;
-    }
-
-    // Validation for "기타" customTaskContent (main & subtasks)
-    const mainOtherMissing =
-      isOtherTaskContent(formData.taskContent) &&
-      !(formData.customTaskContent || "").trim();
-    const subOtherMissingIndices: Record<number, boolean> = {};
-    (formData.additionalTasks || []).forEach((st, idx) => {
-      if (
-        isOtherTaskContent(st.taskContent) &&
-        !(st.customTaskContent || "").trim()
-      ) {
-        subOtherMissingIndices[idx] = true;
-      }
-    });
-    if (mainOtherMissing || Object.keys(subOtherMissingIndices).length > 0) {
-      setOtherTaskContentErrors({
-        main: mainOtherMissing,
-        subIndices: subOtherMissingIndices,
-      });
-      setToast({
-        message: "기타 업무 내용을 입력해 주세요.",
-        type: "error",
-      });
-      return;
-    }
-    setOtherTaskContentErrors({});
-
-    if (!saveConfirm) {
-      setSaveConfirm(true);
-      return;
-    }
-
-    if (isSaving) return;
-    setIsSaving(true);
-
     try {
-      // Build linkedDocuments
-      const linkedDocsObj: any = {};
-      if (customerDocs.passport) {
-        linkedDocsObj.passport = {
-          customerDocumentId: customerDocs.passport.id,
-          version: customerDocs.passport.version,
-          linkedAt: customerDocs.passport.uploadedAt || new Date().toISOString(),
-        };
-      }
-      if (customerDocs.profile_image) {
-        linkedDocsObj.profile_image = {
-          customerDocumentId: customerDocs.profile_image.id,
-          version: customerDocs.profile_image.version,
-          linkedAt: customerDocs.profile_image.uploadedAt || new Date().toISOString(),
-        };
-      }
-      const arcDoc = customerDocs.alien_registration_card || customerDocs.alien_registration_card_back;
-      if (arcDoc) {
-        linkedDocsObj.alien_registration_card = {
-          customerDocumentId: arcDoc.id,
-          version: arcDoc.version,
-          linkedAt: arcDoc.uploadedAt || new Date().toISOString(),
-        };
-      }
-
-      const updatedChecklistProgress = formData.checklistProgress || {
-        requirements: [],
-        requiredDocuments: [],
-      };
-
       // Check if any file modifications exist
       const taskHasFileChanges = isFileDirty({
         pendingFiles,
@@ -4127,26 +4991,17 @@ export default function TaskList({
         additionalFiles,
       });
 
+      const isUnlinkingSeeker = Boolean(
+        selectedTask &&
+          !formData.isJobSeeker &&
+          (selectedTask.isJobSeeker ||
+            (selectedTask as any).foreignJobSeekerId ||
+            (selectedTask as any).jobSeekerId),
+      );
+
       // 1. Save or Update Task
       let taskId = selectedTask?.id;
       let savedData: any;
-
-      // Normalize customTaskContent for main & subtasks
-      const normalizedCustomTaskContent = isOtherTaskContent(formData.taskContent)
-        ? (formData.customTaskContent || "").trim()
-        : "";
-      const normalizedAdditionalTasks = formData.additionalTasks
-        ? formData.additionalTasks.map((st) => ({
-            ...st,
-            customTaskContent: isOtherTaskContent(st.taskContent)
-              ? (st.customTaskContent || "").trim()
-              : "",
-          }))
-        : formData.additionalTasks;
-      const nextDriveTaskContent = getTaskDriveFolderContent(
-        formData.taskContent,
-        normalizedCustomTaskContent,
-      );
 
       if (selectedTask) {
         // Check if folder rename is needed
@@ -4168,11 +5023,6 @@ export default function TaskList({
           }
         }
 
-        const cleanedSubmitItemizedFees = (formData.itemizedFees || []).map((item: any) => {
-          const { _isNewExpense, ...rest } = item;
-          return rest;
-        });
-
         // Sanitize data to remove undefined values before sending to Firestore
         savedData = JSON.parse(
           JSON.stringify({
@@ -4181,7 +5031,7 @@ export default function TaskList({
             ...(normalizedAdditionalTasks !== undefined
               ? { additionalTasks: normalizedAdditionalTasks }
               : {}),
-            itemizedFees: cleanedSubmitItemizedFees,
+            itemizedFees: cleanedTaskItemizedFees,
             status: normalizeTaskStatus(formData.status, "consultation"),
             checklistProgress: updatedChecklistProgress,
             linkedDocuments: Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
@@ -4219,18 +5069,13 @@ export default function TaskList({
           formData.type || "출입국(VISA)",
         );
 
-        const cleanedNewItemizedFees = (formData.itemizedFees || []).map((item: any) => {
-          const { _isNewExpense, ...rest } = item;
-          return rest;
-        });
-
         const finalFormData = {
           ...formData,
           customTaskContent: normalizedCustomTaskContent,
           ...(normalizedAdditionalTasks !== undefined
             ? { additionalTasks: normalizedAdditionalTasks }
             : {}),
-          itemizedFees: cleanedNewItemizedFees,
+          itemizedFees: cleanedTaskItemizedFees,
           status: normalizeTaskStatus(formData.status, "consultation"),
           serialNumber: actualSerialNumber,
           driveFolderId: null,
@@ -4268,7 +5113,6 @@ export default function TaskList({
             taskDriveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
             taskDriveFolderName = taskFolderRes.driveFolderName;
 
-            // Update the task doc with the newly created drive folder info
             await updateDoc(doc(db, "tasks", taskId), {
               driveFolderId: taskDriveFolderId,
               driveFolderWebViewLink: taskDriveFolderWebViewLink,
@@ -4280,7 +5124,6 @@ export default function TaskList({
         }
 
         // Upload pending files metadata to Firestore
-        console.log("DEBUG: taskId=", taskId, "pendingFiles=", pendingFiles);
         for (const file of pendingFiles) {
           try {
             const customerIdVal = formData.customerId || "";
@@ -4295,7 +5138,6 @@ export default function TaskList({
             let finalFileDriveFolderId = file.driveFolderId || "";
             let finalFileWebViewLink = file.webViewLink || "";
 
-            // If the file is TASK scope, move it to the task folder!
             if (fileScope === "TASK" && taskDriveFolderId && file.driveFileId) {
               try {
                 const moveRes = await moveDriveFile(
@@ -4322,7 +5164,7 @@ export default function TaskList({
               name: file.name,
               size: file.size,
               type: file.type,
-              data: finalFileWebViewLink || file.data, // Prefer webViewLink if available
+              data: finalFileWebViewLink || file.data,
               driveFileId: file.driveFileId,
               driveFolderId: finalFileDriveFolderId,
               webViewLink: finalFileWebViewLink || "",
@@ -4336,7 +5178,6 @@ export default function TaskList({
               uid: profile.uid,
               displayName: profile.displayName
             });
-            console.log("DEBUG: File saved success:", file.name);
           } catch (err) {
             console.error("Failed to save file metadata:", err);
           }
@@ -4361,12 +5202,26 @@ export default function TaskList({
       // 2. Automate Customer Registration/Update with Smart Duplicate Prevention
       const customerName = savedData.customerName?.trim();
       const customerBirthDate = savedData.customerBirthDate;
+      let matchedCustomerId: string | null = formData.customerId || selectedTask?.customerId || null;
+      let resolvedSeekerId =
+        seekerFormData?.id ||
+        formData.jobSeekerId ||
+        (formData as any).foreignJobSeekerId ||
+        (selectedTask as any)?.foreignJobSeekerId ||
+        (selectedTask as any)?.jobSeekerId ||
+        "";
+      let resolvedManagementNo =
+        formData.managementNo ||
+        selectedTask?.managementNo ||
+        seekerFormData?.managementNo ||
+        "";
+      let seekerSavedInThisSubmit = false;
+      let updatedTaskExtraFields: Partial<Task> = {};
 
       if (customerName) {
         try {
           const now = new Date().toISOString();
-          
-          // Match existing customer comprehensively using findExistingCustomer
+
           const candidate = {
             customerId: formData.customerId || (selectedTask ? selectedTask.customerId : null),
             name: customerName,
@@ -4379,9 +5234,8 @@ export default function TaskList({
           };
 
           const matchedCustomer = findExistingCustomer(candidate, customers || []);
-          let matchedCustomerId = matchedCustomer ? matchedCustomer.id : null;
+          matchedCustomerId = matchedCustomer ? matchedCustomer.id : null;
 
-          // See if we have a photo in pendingFiles or existing task
           let currentPhotoUrl = (formData as any).customerPhotoUrl || (formData as any).photoUrl || "";
           const photoFile = pendingFiles.find(
             (f: any) =>
@@ -4400,7 +5254,6 @@ export default function TaskList({
             currentPhotoUrl = photoFile.webViewLink;
           }
 
-          // Build customerData with non-empty/non-blank field merging
           let existingData: any = matchedCustomer || null;
           if (matchedCustomerId && !existingData) {
             const custDoc = await getDoc(doc(db, "customers", matchedCustomerId));
@@ -4433,7 +5286,10 @@ export default function TaskList({
             nationality: savedData.nationality,
             job: savedData.job,
             annualIncome: savedData.annualIncome,
-            isJobSeeker: savedData.isJobSeeker || false,
+            // Preserve existing isJobSeeker=true on customer when only unlinking from this task
+            isJobSeeker: isUnlinkingSeeker
+              ? Boolean(existingData?.isJobSeeker)
+              : savedData.isJobSeeker || false,
             schoolStatus: savedData.schoolStatus || "none",
             schoolType: savedData.schoolType || "accredited",
             workplace: savedData.workplace,
@@ -4448,13 +5304,11 @@ export default function TaskList({
           }
 
           if (matchedCustomerId) {
-            // Update existing customer
             if (existingData && !existingData.createdAt) {
               customerData.createdAt = now;
             }
             await updateDoc(doc(db, "customers", matchedCustomerId), customerData);
           } else {
-            // Create new customer only if no duplicate matched
             const newCustDoc = await addDoc(collection(db, "customers"), {
               ...customerData,
               createdAt: now,
@@ -4462,23 +5316,20 @@ export default function TaskList({
             matchedCustomerId = newCustDoc.id;
           }
 
-           // Crucial: Update the newly created or matched customerId in the Task itself!
           if (taskId && matchedCustomerId) {
             await updateDoc(doc(db, "tasks", taskId), {
               customerId: matchedCustomerId,
             });
-            // Update local state
-            setFormData(prev => ({ ...prev, customerId: matchedCustomerId }));
+            updatedTaskExtraFields.customerId = matchedCustomerId;
+            setFormData(prev => ({ ...prev, customerId: matchedCustomerId! }));
             if (selectedTask) {
-              setSelectedTask(prev => prev ? { ...prev, customerId: matchedCustomerId } : null);
+              setSelectedTask(prev => prev ? { ...prev, customerId: matchedCustomerId! } : null);
             }
           }
 
-          // Ensure Google Drive customer folder structure exists under "고객문서" (only if files have changed)
           if (matchedCustomerId && taskHasFileChanges) {
             try {
               const custName = customerData.nameKor || customerData.name || "고객";
-              console.log(`Ensuring Google Drive folder structure for customer ${custName} (${matchedCustomerId})`);
               const folderResult = await ensureCustomerFolder(matchedCustomerId, custName);
               if (folderResult && folderResult.folderId) {
                 await updateDoc(doc(db, "customers", matchedCustomerId), {
@@ -4491,7 +5342,6 @@ export default function TaskList({
             }
           }
 
-          // Retroactively archive any newly uploaded files as Customer Documents
           for (const pFile of pendingFiles) {
             const isPassport = pFile.name.includes("여권") && !pFile.name.includes("사진");
             const isArc = pFile.name.includes("외국인등록증");
@@ -4509,53 +5359,158 @@ export default function TaskList({
             }
           }
 
-          // Cross-entity synchronization across tasks, customers, and foreign_job_seekers
-          try {
-            const finalTaskId = selectedTask ? selectedTask.id : (taskId || '');
-            const syncPayload = {
-              id: finalTaskId,
-              ...savedData,
-              jobSeekerId: formData.jobSeekerId || (formData as any).foreignJobSeekerId || (selectedTask as any)?.jobSeekerId,
-              foreignJobSeekerId: formData.jobSeekerId || (formData as any).foreignJobSeekerId || (selectedTask as any)?.foreignJobSeekerId,
-              managementNo: formData.managementNo || selectedTask?.managementNo,
-              customerId: matchedCustomerId || formData.customerId || selectedTask?.customerId,
+          // CASE B & C: Existing task with 외국인 + 구직자로도 등록 ON
+          // Save or create linked foreign_job_seekers doc via saveOrUpdateJobSeeker WITHOUT creating a duplicate task
+          if (selectedTask && isForeignerJobSeeker) {
+            const existingSeekerId =
+              seekerFormData?.id ||
+              (selectedTask as any).foreignJobSeekerId ||
+              (selectedTask as any).jobSeekerId ||
+              (formData as any).foreignJobSeekerId ||
+              (formData as any).jobSeekerId ||
+              undefined;
+
+            const compiledForSave = buildCompiledSeekerPayload({
+              id: existingSeekerId,
+              customerId: matchedCustomerId || "",
+              taskId: selectedTask.id,
+              taskSerialNumber: selectedTask.serialNumber || "",
+              taskContent: getTaskContentLabel(formData.taskContent, normalizedCustomTaskContent),
+              // Prevent saveOrUpdateJobSeeker from auto-creating a duplicate second task
+              forceBlankVisas: true,
+            });
+
+            const seekerFilesPayload = {
+              profilePhotoFile,
+              passportFile: null, // passport/ARC already handled on task/customer
+              arcFrontFile,
+              arcBackFile,
+              arcFile: null,
+              checklistFile,
+              commonFiles,
+              additionalFiles,
             };
-            await syncTaskToJobSeeker(syncPayload);
-            await syncFromTask(syncPayload);
-          } catch (syncErr) {
-            console.error("Failed to sync task data to customer and job seekers:", syncErr);
+
+            const seekerResult = await saveOrUpdateJobSeeker(
+              compiledForSave,
+              seekerFilesPayload,
+              seekerExistingFiles,
+              profile.uid || "system",
+              profile.displayName || "담당자",
+              customers,
+              profile.uid || "system",
+              profile.displayName || "담당자",
+              (msg) => setToast({ message: msg, type: "info" }),
+            );
+
+            resolvedSeekerId = seekerResult.savedSeekerId;
+            resolvedManagementNo = seekerResult.managementNo;
+            seekerSavedInThisSubmit = true;
+
+            const normalizedCurrentVisa = normalizeVisaType(formData.visaType || "");
+            const normalizedDesiredVisa = normalizeVisaType(
+              (seekerFormData.desiredVisaType || "").trim() ||
+                (formData.targetVisaType || "").trim(),
+            );
+            const taskContentLabel = getTaskContentLabel(
+              formData.taskContent,
+              normalizedCustomTaskContent,
+            );
+
+            // Restore visas & task linkage onto the saved foreign_job_seekers doc
+            await updateDoc(
+              doc(db, "foreign_job_seekers", resolvedSeekerId),
+              removeUndefinedDeep({
+                visaType: normalizedCurrentVisa,
+                desiredVisaType: normalizedDesiredVisa,
+                taskId: selectedTask.id,
+                taskSerialNumber: selectedTask.serialNumber || "",
+                taskContent: taskContentLabel,
+              }),
+            );
+
+            const sharedFieldsForTask = getSharedJobSeekerTaskFields({
+              ...compiledForSave,
+              id: resolvedSeekerId,
+              managementNo: resolvedManagementNo,
+              visaType: normalizedCurrentVisa,
+              desiredVisaType: normalizedDesiredVisa,
+            });
+
+            const taskLinkUpdate = removeUndefinedDeep({
+              jobSeekerId: resolvedSeekerId,
+              foreignJobSeekerId: resolvedSeekerId,
+              managementNo: resolvedManagementNo,
+              isJobSeeker: true,
+              jobSearchInfo: sharedFieldsForTask.jobSearchInfo,
+            });
+
+            await updateDoc(doc(db, "tasks", selectedTask.id), taskLinkUpdate);
+            updatedTaskExtraFields = { ...updatedTaskExtraFields, ...taskLinkUpdate };
+
+            const updatedSeekerState = {
+              ...compiledForSave,
+              id: resolvedSeekerId,
+              managementNo: resolvedManagementNo,
+              visaType: normalizedCurrentVisa,
+              desiredVisaType: normalizedDesiredVisa,
+              customerId: matchedCustomerId || seekerResult.customerId || "",
+            };
+            setSeekerFormData(updatedSeekerState);
+            setFormData((prev) => ({ ...prev, ...taskLinkUpdate }));
+            await loadSeekerExistingFiles(updatedSeekerState);
           }
 
-          // Checklist file upload handling
-          if (checklistFile) {
+          // Cross-entity synchronization across tasks, customers, and foreign_job_seekers
+          // Skip syncing to foreign_job_seekers when user explicitly unlinked this task from job seeker (Case D)
+          if (!isUnlinkingSeeker) {
+            try {
+              const finalTaskId = selectedTask ? selectedTask.id : (taskId || '');
+              const syncPayload = {
+                id: finalTaskId,
+                ...savedData,
+                ...updatedTaskExtraFields,
+                jobSeekerId: resolvedSeekerId || undefined,
+                foreignJobSeekerId: resolvedSeekerId || undefined,
+                managementNo: resolvedManagementNo || undefined,
+                customerId: matchedCustomerId || formData.customerId || selectedTask?.customerId,
+              };
+              await syncTaskToJobSeeker(syncPayload);
+              await syncFromTask(syncPayload);
+            } catch (syncErr) {
+              console.error("Failed to sync task data to customer and job seekers:", syncErr);
+            }
+          }
+
+          // Standalone checklist file upload (skip if saveOrUpdateJobSeeker already uploaded it)
+          if (checklistFile && !seekerSavedInThisSubmit) {
             try {
               const today = format(new Date(), "yyMMdd");
-              const customerName = formData.customerName || "알수없음";
+              const cName = formData.customerName || "알수없음";
               const lastDotIndex = checklistFile.name.lastIndexOf(".");
               const ext = lastDotIndex !== -1 ? checklistFile.name.substring(lastDotIndex) : "";
-              const finalFileName = `${today}_${customerName}_체크리스트${ext}`;
-              
+              const finalFileName = `${today}_${cName}_체크리스트${ext}`;
+
               const uploadFileObj = new File([checklistFile], finalFileName, { type: checklistFile.type });
-              
+
               const driveFile = await uploadFileToDrive(
                 uploadFileObj,
                 "업무 제출서류",
-                customerName,
+                cName,
                 undefined,
                 undefined,
                 `${today}_신규업무`
               );
-              
+
               if (driveFile.id && taskId) {
-                // Save to task_files
-                const customerIdVal = formData.customerId || "";
-                const jobSeekerIdVal = formData.jobSeekerId || (formData as any).foreignJobSeekerId || "";
+                const customerIdVal = matchedCustomerId || formData.customerId || "";
+                const jobSeekerIdVal = resolvedSeekerId || "";
 
                 await addUnifiedFile({
                   taskId,
                   customerId: customerIdVal,
                   jobSeekerId: jobSeekerIdVal,
-                  managementNo: formData.managementNo || "",
+                  managementNo: resolvedManagementNo || "",
                   name: uploadFileObj.name,
                   size: uploadFileObj.size,
                   type: uploadFileObj.type,
@@ -4577,7 +5532,7 @@ export default function TaskList({
             }
           }
         } catch (err) {
-          console.error("Failed to register/update customer:", err);
+          console.error("Failed to register/update customer or linked job seeker:", err);
         }
       }
 
@@ -4585,26 +5540,34 @@ export default function TaskList({
       setPassportFile(null);
       setChecklistFile(null);
       setAlienRegistrationCardFile(null);
+      setProfilePhotoFile(null);
+      setArcFrontFile(null);
+      setArcBackFile(null);
+      setArcFile(null);
+      setCommonFiles([]);
+      setAdditionalFiles([]);
       setCurrentDriveFolderId(null);
       setSaveConfirm(false);
+      setIsJobSeekerNewlyAdded(false);
       clearOcrTemporaryState();
 
       if (selectedTask) {
         setIsReadOnly(true);
-        setSelectedTask({ ...selectedTask, ...formData } as Task);
+        setSelectedTask({ ...selectedTask, ...formData, ...updatedTaskExtraFields } as Task);
       } else {
         setIsModalOpen(false);
       }
 
       setToast({
         message: selectedTask
-          ? "업무가 성공적으로 수정되었습니다."
+          ? seekerSavedInThisSubmit
+            ? "업무 및 구직자 정보가 성공적으로 수정되었습니다."
+            : "업무가 성공적으로 수정되었습니다."
           : "새로운 업무가 등록되었습니다.",
         type: "success",
       });
     } catch (error: any) {
       console.error("Error saving task:", error);
-      // If it's our JSON error, it will be handled by the catch block
       let message = "업무 저장 중 오류가 발생했습니다.";
       try {
         const errorData = JSON.parse(error.message);
@@ -4891,6 +5854,32 @@ export default function TaskList({
         notes: rawOcrData.specialNotes || prev.notes,
       };
     });
+
+    // Mirror extracted shared person fields into the top Person Info (formData)
+    const rawNameVal = customerUpdates.name || rawOcrData.customerName || '';
+    const parsedOcrName = parseBilingualName(rawNameVal);
+    const ocrEngName = customerUpdates.name || parsedOcrName.nameEng || rawNameVal;
+    const ocrKorName = customerUpdates.nameKor || parsedOcrName.nameKor || '';
+    const ocrVisa = normalizeVisaType(customerUpdates.visaType || rawOcrData.currentVisa || '');
+    const ocrDesiredVisa = normalizeVisaType(jobSearchInfoUpdates.desiredVisaType || rawOcrData.desiredVisa || rawOcrData.targetVisa || '');
+    setFormData((prev) => ({
+      ...prev,
+      customerName: ocrEngName || prev.customerName,
+      customerNameKor: ocrKorName || prev.customerNameKor,
+      registrationNumber: regNum ? formatRegistrationNumber(regNum) : prev.registrationNumber,
+      customerBirthDate: extractedBirthDate || prev.customerBirthDate,
+      customerGender:
+        customerUpdates.gender ||
+        (customerUpdates.customerGender === 'female' ? 'female' : customerUpdates.customerGender === 'male' ? 'male' : prev.customerGender),
+      customerContact: (customerUpdates.contact || rawOcrData.customerContact)
+        ? formatPhoneNumber(customerUpdates.contact || rawOcrData.customerContact)
+        : prev.customerContact,
+      nationality: customerUpdates.nationality || rawOcrData.nationality || prev.nationality,
+      customerAddress: customerUpdates.address || rawOcrData.customerAddress || prev.customerAddress,
+      visaType: ocrVisa || prev.visaType,
+      targetVisaType: prev.targetVisaType || ocrDesiredVisa,
+      stayEndDate: extractedVisaExpiryDate || prev.stayEndDate,
+    }));
   };
 
   const rawOcrShiftWork = (shift: string | undefined): string => {
@@ -5025,13 +6014,18 @@ export default function TaskList({
   };
 
   const addReceivableFee = () => {
+    const allowed = getAllowedFeeCategories("RECEIVABLE");
     const newItem = {
       id: crypto.randomUUID(),
-      label: "미수금",
+      label: allowed.includes("미수금") ? "미수금" : "",
       amount: 0,
       isPaid: false,
       date: "",
       feeType: "RECEIVABLE" as const,
+      counterparty: "",
+      paymentMethod: "bank_transfer",
+      bankAccount: "",
+      memo: "",
     };
     const currentItemized = [...(formData.itemizedFees || []), newItem];
     const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc, item) => acc + (item.amount || 0), 0);
@@ -5045,13 +6039,16 @@ export default function TaskList({
   };
 
   const addExpenseFee = () => {
+    const allowed = getAllowedFeeCategories("EXPENSE");
     const newItem: any = {
       id: crypto.randomUUID(),
-      label: "지출/정산",
+      label: allowed.includes("지출/정산") ? "지출/정산" : "",
       amount: 0,
       isPaid: false,
       date: "",
       feeType: "EXPENSE" as const,
+      counterparty: "",
+      paymentMethod: "bank_transfer",
       bankAccount: "",
       expensePayerType: "",
       expensePayerId: "",
@@ -5067,13 +6064,17 @@ export default function TaskList({
   };
 
   const addRefundFee = () => {
+    const allowed = getAllowedFeeCategories("REFUND");
     const newItem = {
       id: crypto.randomUUID(),
-      label: "환불/매출조정",
+      label: allowed.includes("환불/매출조정") ? "환불/매출조정" : "",
       amount: 0,
       isPaid: false,
       date: "",
       feeType: "REFUND" as const,
+      counterparty: "",
+      paymentMethod: "bank_transfer",
+      bankAccount: "",
       memo: "",
     };
     const currentItemized = [...(formData.itemizedFees || []), newItem];
@@ -5091,6 +6092,10 @@ export default function TaskList({
       isPaid: false,
       date: "",
       feeType: "INCOME" as const,
+      counterparty: "",
+      paymentMethod: "bank_transfer",
+      bankAccount: "",
+      memo: "",
     };
     const currentItemized = [...(formData.itemizedFees || []), newItem];
     const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc, item) => acc + (item.amount || 0), 0);
@@ -5108,6 +6113,8 @@ export default function TaskList({
     const sumItemized = currentItemized.filter(item => item.feeType !== 'EXPENSE' && item.feeType !== 'REFUND' && item.feeType !== 'RECEIVABLE').reduce((acc, item) => acc + (item.amount || 0), 0);
     const balanceVal = Math.max(0, (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized);
 
+    clearRequiredError(`feeLabel-${id}`);
+    clearRequiredError(`expensePayer-${id}`);
     setFormData({
       ...formData,
       itemizedFees: currentItemized,
@@ -5123,6 +6130,8 @@ export default function TaskList({
       isPaid: boolean;
       date: string;
       feeType?: string;
+      counterparty?: string;
+      paymentMethod?: string;
       bankAccount?: string;
       expensePayerType?: 'COMPANY' | 'EMPLOYEE' | 'EXCLUDED' | '';
       expensePayerId?: string;
@@ -5162,31 +6171,66 @@ export default function TaskList({
     });
   };
 
-  const handleSaveFee = async () => {
-    if (!selectedTask) return;
-    const missingExpensePayer = (formData.itemizedFees || []).find(
+  const handleSaveFee = async (
+    overrideItemizedFees?: any[],
+    options?: { successMessage?: string; exitFeeEditing?: boolean }
+  ): Promise<boolean> => {
+    if (!selectedTask) return false;
+    const targetFees = Array.isArray(overrideItemizedFees)
+      ? overrideItemizedFees
+      : (formData.itemizedFees || []);
+
+    const missingLabelItem = targetFees.find((item: any) => !(item.label || "").trim());
+    if (missingLabelItem) {
+      setRequiredFieldErrors((prev) => ({
+        ...prev,
+        [`feeLabel-${missingLabelItem.id}`]: true,
+      }));
+      focusRequiredField(`feeLabel-${missingLabelItem.id}`, "fee", "task");
+      setToast({ message: "수임료 항목을 선택해주세요.", type: "error" });
+      return false;
+    }
+
+    const missingExpensePayer = targetFees.find(
       (item: any) =>
         item.feeType === "EXPENSE" &&
         item._isNewExpense &&
         (!item.expensePayerType || (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId))
     );
     if (missingExpensePayer) {
+      setRequiredFieldErrors((prev) => ({
+        ...prev,
+        [`expensePayer-${missingExpensePayer.id}`]: true,
+      }));
+      focusRequiredField(`expensePayer-${missingExpensePayer.id}`, "fee", "task");
       setToast({ message: "신규 지출/정산 항목의 비용 부담자를 선택해주세요.", type: "error" });
-      return;
+      return false;
     }
 
     try {
-      const cleanedItemizedFees = (formData.itemizedFees || []).map((item: any) => {
+      const cleanedItemizedFees = targetFees.map((item: any) => {
         const { _isNewExpense, ...rest } = item;
         return rest;
       });
+      const sumItemized = cleanedItemizedFees
+        .filter(
+          (item: any) =>
+            item.feeType !== "EXPENSE" &&
+            item.feeType !== "REFUND" &&
+            item.feeType !== "RECEIVABLE",
+        )
+        .reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
+      const nextBalance = Math.max(
+        0,
+        (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized,
+      );
       const feeUpdates: any = {
         totalFee: formData.totalFee || 0,
         downPayment: formData.downPayment || 0,
         downPaymentDate: formData.downPaymentDate || "",
         isDownPaymentPaid: !!formData.downPaymentDate,
         itemizedFees: cleanedItemizedFees,
-        balance: formData.balance || 0,
+        balance: nextBalance,
         balanceDate: formData.balanceDate || "",
         isBalancePaid: !!formData.balanceDate,
       };
@@ -5220,18 +6264,92 @@ export default function TaskList({
         ...prev,
         ...feeUpdates,
       } as Task) : null);
-      if (formData.downPaymentDate) {
-        setFormData((prev) => ({
-          ...prev,
-          status: "contract",
-          contractDate: formData.downPaymentDate,
-        }));
+      setFormData((prev) => ({
+        ...prev,
+        itemizedFees: cleanedItemizedFees,
+        balance: nextBalance,
+        ...(formData.downPaymentDate
+          ? { status: "contract" as TaskStatus, contractDate: formData.downPaymentDate }
+          : {}),
+      }));
+      if (options?.exitFeeEditing !== false) {
+        setIsFeeEditing(false);
       }
-      setIsFeeEditing(false);
-      setToast({ message: "수임료 정보가 저장되었습니다.", type: "success" });
+      setToast({
+        message: options?.successMessage || "수임료 정보가 저장되었습니다.",
+        type: "success",
+      });
+      return true;
     } catch (err) {
       console.error("Failed to save fee information:", err);
       setToast({ message: "수임료 정보 저장에 실패했습니다.", type: "error" });
+      return false;
+    }
+  };
+
+  const handleSaveFeeDetail = async (values: FeeItemDetailValue) => {
+    if (!detailFeeItemId) return;
+    const targetId = detailFeeItemId;
+    const nextItemized = (formData.itemizedFees || []).map((item: any) =>
+      item.id === targetId
+        ? {
+            ...item,
+            counterparty: values.counterparty,
+            expensePayerType: values.expensePayerType,
+            expensePayerId: values.expensePayerId,
+            expensePayerName: values.expensePayerName,
+            paymentMethod: values.paymentMethod,
+            bankAccount: values.bankAccount,
+            memo: values.memo,
+          }
+        : item,
+    );
+    const sumItemized = nextItemized
+      .filter(
+        (item: any) =>
+          item.feeType !== "EXPENSE" &&
+          item.feeType !== "REFUND" &&
+          item.feeType !== "RECEIVABLE",
+      )
+      .reduce((acc: number, item: any) => acc + (item.amount || 0), 0);
+    const balanceVal = Math.max(
+      0,
+      (formData.totalFee || 0) - (formData.downPayment || 0) - sumItemized,
+    );
+
+    clearRequiredError(`expensePayer-${targetId}`);
+    setFormData((prev) => ({
+      ...prev,
+      itemizedFees: nextItemized,
+      balance: balanceVal,
+    }));
+
+    if (!selectedTask) {
+      setDetailFeeItemId(null);
+      return;
+    }
+
+    const hasEmptyLabel = nextItemized.some((it: any) => !(it.label || "").trim());
+    if (hasEmptyLabel) {
+      setDetailFeeItemId(null);
+      setToast({
+        message: "상세 정보가 반영되었습니다. 항목명을 선택한 뒤 저장해주세요.",
+        type: "success",
+      });
+      return;
+    }
+
+    setIsSavingFeeDetail(true);
+    try {
+      const ok = await handleSaveFee(nextItemized, {
+        successMessage: "상세 정보를 저장했습니다.",
+        exitFeeEditing: false,
+      });
+      if (ok) {
+        setDetailFeeItemId(null);
+      }
+    } finally {
+      setIsSavingFeeDetail(false);
     }
   };
 
@@ -5348,7 +6466,8 @@ export default function TaskList({
     const normalizedTaskStatus = normalizeTaskStatus(t.status);
     const matchesStatus = filterStatus === "all" || normalizedTaskStatus === filterStatus;
     const matchesType = filterType === "all" || t.type === filterType;
-    return matchesSearch && matchesStatus && matchesType;
+    const matchesJobSeeker = !filterJobSeekerOnly || Boolean(t.isJobSeeker);
+    return matchesSearch && matchesStatus && matchesType && matchesJobSeeker;
   });
 
   const getProgressWidth = (status: TaskStatus) => {
@@ -6966,6 +8085,20 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               ))}
             </select>
           </div>
+          <button
+            type="button"
+            onClick={() => setFilterJobSeekerOnly((prev) => !prev)}
+            className={cn(
+              "px-3.5 py-2 rounded-xl text-sm font-semibold border transition-colors whitespace-nowrap shrink-0 flex items-center gap-1.5",
+              filterJobSeekerOnly
+                ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800",
+            )}
+            aria-pressed={filterJobSeekerOnly}
+          >
+            <UserSearch size={15} />
+            구직자만
+          </button>
           <div className="relative flex-1">
             <Search
               className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
@@ -7063,6 +8196,15 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       외국인 {task.visaType && `(${task.visaType})`}
                     </span>
                   )}
+                  {task.isJobSeeker && (() => {
+                    const linkedSeeker = findLinkedJobSeekerForTask(task);
+                    const seekerStatus = linkedSeeker?.status?.trim();
+                    return (
+                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
+                        {seekerStatus ? `구직 · ${seekerStatus}` : "구직"}
+                      </span>
+                    );
+                  })()}
                   <span className="text-xs text-neutral-400 dark:text-neutral-500 font-medium">
                     {normalizeTaskStatus(task.status) === "contract" ? "계약일" : "접수일"}:{" "}
                     {formatDate(
@@ -7302,7 +8444,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white dark:bg-neutral-900 w-full max-w-4xl rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 relative"
+              className="bg-white dark:bg-neutral-900 w-full max-w-4xl max-h-[90vh] flex flex-col rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 relative"
             >
               {isSaving && (
                 <div className="absolute inset-0 z-50 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-xs flex flex-col items-center justify-center gap-4 select-none pointer-events-auto">
@@ -7319,7 +8461,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   </div>
                 </div>
               )}
-              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+              <div className="shrink-0 p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
                 <h3 className="text-xl font-bold dark:text-white flex items-center gap-3">
                   {isReadOnly
                     ? "업무 정보 상세"
@@ -7387,13 +8529,13 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                 </div>
               </div>
               <form
+                noValidate
                 onSubmit={handleSubmit}
                 onDragOver={handleDragOver}
                 onDragLeave={handleDragLeave}
                 onDrop={handleDrop}
-                className="p-6 space-y-6 max-h-[80vh] overflow-y-auto relative"
+                className="flex flex-col flex-1 min-h-0 overflow-hidden relative"
               >
-                <fieldset disabled={isSaving || isReadOnly || formData.isDeleted} className={cn("space-y-6", isSaving && "pointer-events-none select-none")}>
                 {isDragging && !isReadOnly && (
                   <div className="absolute inset-0 z-50 bg-blue-500/10 backdrop-blur-[2px] border-2 border-dashed border-blue-500 m-2 rounded-3xl flex flex-col items-center justify-center pointer-events-none">
                     <div className="bg-white dark:bg-neutral-900 p-4 rounded-full shadow-xl mb-4">
@@ -7410,6 +8552,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     </p>
                   </div>
                 )}
+
+                <div className="flex-1 overflow-y-auto p-6 space-y-5">
                 {formData.isDeleted && (
                   <div className="bg-rose-50 dark:bg-rose-900/20 border border-rose-100 dark:border-rose-800 p-4 rounded-2xl flex items-center gap-3 text-rose-600 dark:text-rose-400">
                     <AlertCircle size={20} />
@@ -7419,1346 +8563,1642 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   </div>
                 )}
 
-                {formData.customerId && (customerNewerDocAlerts.passport || customerNewerDocAlerts.alien_registration_card) && (
-                  <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 p-4 rounded-2xl space-y-3 text-amber-800 dark:text-amber-400">
-                    <div className="flex items-start gap-3">
-                      <AlertCircle size={20} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-500" />
-                      <div className="space-y-1">
-                        <p className="text-sm font-bold">
-                          고객 최신 서류 업데이트 알림
-                        </p>
-                        <p className="text-xs text-amber-700/90 dark:text-amber-400/90 leading-relaxed">
-                          현재 업무에 연결된 서류보다 더 최신의 고객 공통서류가 등록되어 있습니다. 업무에 반영하거나 최신 상태를 확인하십시오.
-                        </p>
-                      </div>
-                    </div>
+                {/* ① 고객 (Collapsible Accordion Card) */}
+                {(() => {
+                  const customerSummary = [
+                    formData.customerType === "foreigner" ? "외국인" : "내국인",
+                    formData.customerName?.trim(),
+                    formData.customerContact?.trim(),
+                    formData.customerType === "foreigner" ? formData.visaType?.trim() : "",
+                  ]
+                    .filter(Boolean)
+                    .join(" · ");
+                  const linkedCust = formData.customerId
+                    ? customers.find((c) => c.id === formData.customerId)
+                    : undefined;
+                  const hasSignature = !!(
+                    linkedCust?.activeSignature?.fileId ||
+                    (formData as any).activeSignature?.fileId
+                  );
+                  const sigVersion =
+                    linkedCust?.activeSignature?.version ||
+                    (formData as any).activeSignature?.version;
+                  const linkedInputBg = formData.customerId
+                    ? "bg-blue-50/40 dark:bg-blue-950/20"
+                    : "bg-neutral-50 dark:bg-neutral-800";
+                  const linkedForeignerInputBg = formData.customerId
+                    ? "bg-blue-50/40 dark:bg-blue-950/20"
+                    : "bg-white dark:bg-neutral-800";
 
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                      {customerNewerDocAlerts.passport && (
-                        <div className="p-3 bg-white dark:bg-neutral-900/60 rounded-xl border border-amber-100 dark:border-neutral-800/80 flex flex-col justify-between gap-2.5">
-                          <div>
-                            <span className="px-2 py-0.5 text-[9px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 rounded">여권</span>
-                            <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 mt-1.5 break-all">
-                              {customerNewerDocAlerts.passport.fileName}
-                            </p>
-                            <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
-                              버전: {customerNewerDocAlerts.passport.version} (현재 연결: v{formData.linkedDocuments?.passport?.version || "없음"})
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateTaskDocumentLink("passport", customerNewerDocAlerts.passport!.id, customerNewerDocAlerts.passport!.version)}
-                            className="w-full py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600 text-white rounded-lg transition-colors text-center"
-                          >
-                            최신 버전으로 업데이트
-                          </button>
+                  return (
+                    <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
+                      <button
+                        type="button"
+                        onClick={() => toggleSection("customer")}
+                        className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50/80 dark:hover:bg-neutral-800/50 transition-colors text-left"
+                      >
+                        <div className="flex items-center gap-3 min-w-0">
+                          <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 shrink-0">
+                            <User size={18} /> 고객
+                          </h4>
+                          <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                            {customerSummary || "미입력"}
+                          </span>
                         </div>
-                      )}
-
-                      {customerNewerDocAlerts.alien_registration_card && (
-                        <div className="p-3 bg-white dark:bg-neutral-900/60 rounded-xl border border-amber-100 dark:border-neutral-800/80 flex flex-col justify-between gap-2.5">
-                          <div>
-                            <span className="px-2 py-0.5 text-[9px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 rounded">외국인등록증</span>
-                            <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 mt-1.5 break-all">
-                              {customerNewerDocAlerts.alien_registration_card.fileName}
-                            </p>
-                            <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
-                              버전: {customerNewerDocAlerts.alien_registration_card.version} (현재 연결: v{formData.linkedDocuments?.alien_registration_card?.version || "없음"})
-                            </p>
-                          </div>
-                          <button
-                            type="button"
-                            onClick={() => handleUpdateTaskDocumentLink("alien_registration_card", customerNewerDocAlerts.alien_registration_card!.id, customerNewerDocAlerts.alien_registration_card!.version)}
-                            className="w-full py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600 text-white rounded-lg transition-colors text-center"
-                          >
-                            최신 버전으로 업데이트
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  </div>
-                )}
-
-                <div
-                  className={cn(
-                    "space-y-6",
-                    (formData.isDeleted || isReadOnly) && "opacity-90",
-                  )}
-                >
-                  {/* Customer Details Section */}
-                  <div className="space-y-6">
-                    <div className="flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800 pb-3">
-                      <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
-                        <User size={18} /> 고객 기본정보
-                      </h4>
-                      <div className="flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl">
-                        <button
-                          type="button"
-                          disabled={formData.isDeleted || isReadOnly}
-                          onClick={() =>
-                            setFormData({
-                              ...formData,
-                              customerType: "domestic",
-                            })
-                          }
+                        <ChevronDown
+                          size={18}
                           className={cn(
-                            "px-4 py-1.5 text-xs font-bold rounded-lg transition-all",
-                            formData.customerType === "domestic"
-                              ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                              : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200",
+                            "text-neutral-400 transition-transform shrink-0",
+                            openSections.customer && "rotate-180",
                           )}
-                        >
-                          내국인
-                        </button>
-                        <button
-                          type="button"
-                          disabled={formData.isDeleted || isReadOnly}
-                          onClick={() =>
-                            setFormData({
-                              ...formData,
-                              customerType: "foreigner",
-                            })
-                          }
-                          className={cn(
-                            "px-4 py-1.5 text-xs font-bold rounded-lg transition-all",
-                            formData.customerType === "foreigner"
-                              ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                              : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200",
-                          )}
-                        >
-                          외국인
-                        </button>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-x-8 gap-y-5">
-                      <div className="space-y-1.5 relative">
-                        <div className="relative text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center gap-1.5 flex-wrap w-full min-h-[24px]">
-                          <label>{formData.customerType === "foreigner" ? "성명(영문)" : "고객명"}</label>
-                          {formData.customerType === "foreigner" && !isReadOnly && (
-                            <div className="absolute right-0 top-0 bottom-0 flex items-center gap-1">
-                              <button
-                                type="button"
-                                onClick={() => document.getElementById("passport-upload-input")?.click()}
-                                className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium transition-all cursor-pointer ${passportFile || formData.linkedDocuments?.passport ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-900/20 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800" : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
-                                aria-pressed={!!passportFile || !!formData.linkedDocuments?.passport}
-                                title={passportFile || formData.linkedDocuments?.passport ? "여권 연결됨" : "여권 선택"}
-                              >
-                                <Plus size={12} /> {passportFile || formData.linkedDocuments?.passport ? "여권 연결됨" : "여권"}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setShowResidenceCardModal(true)}
-                                className={`flex items-center gap-1 px-1.5 py-1 rounded text-[10px] font-medium transition-all cursor-pointer ${formData.linkedDocuments?.alien_registration_card ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-900/20 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800" : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800"}`}
-                                title={formData.linkedDocuments?.alien_registration_card ? "등록증 연결됨" : "등록증 추가"}
-                              >
-                                <Plus size={12} /> {formData.linkedDocuments?.alien_registration_card ? "등록증 연결됨" : "등록증"}
-                              </button>
-                            </div>
-                          )}
-                          {formData.customerId && (() => {
-                            const linkedCust = customers.find(c => c.id === formData.customerId);
-                            const hasSignature = !!(linkedCust?.activeSignature?.fileId || (formData as any).activeSignature?.fileId);
-                            const sigVersion = linkedCust?.activeSignature?.version || (formData as any).activeSignature?.version;
-                            return (
-                              <div className="inline-flex items-center gap-1 shrink-0">
-                                <span
-                                  title="기존 고객 연결됨"
-                                  aria-label="기존 고객 연결됨"
-                                  className="inline-flex items-center justify-center p-1 rounded-md text-emerald-600 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-950/40 border border-emerald-200 dark:border-emerald-800 shrink-0 cursor-default"
-                                >
-                                  <UserCheck size={12} />
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setFormData(prev => ({
-                                      ...prev,
-                                      customerId: undefined,
-                                    }));
-                                    setIsNewCustomerSelected(false);
-                                    setCustomerCandidates([]);
-                                    setToast({ message: "고객 연결이 해제되었습니다. 새로운 검색이 가능합니다.", type: "info" });
-                                  }}
-                                  title="고객 연결 해제"
-                                  aria-label="고객 연결 해제"
-                                  className="inline-flex items-center justify-center p-1 rounded-md text-red-600 bg-red-50 dark:text-red-400 dark:bg-red-950/40 border border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors shrink-0 cursor-pointer"
-                                >
-                                  <Unlink size={12} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setFormData(prev => ({
-                                      ...prev,
-                                      customerId: undefined,
-                                    }));
-                                    setIsNewCustomerSelected(false);
-                                    setCustomerCandidates([]);
-                                    setToast({ message: "다른 고객을 찾기 위해 검색을 재시작합니다.", type: "info" });
-                                  }}
-                                  title="다른 고객 찾기"
-                                  aria-label="다른 고객 찾기"
-                                  className="inline-flex items-center justify-center p-1 rounded-md text-blue-600 bg-blue-50 dark:text-blue-400 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors shrink-0 cursor-pointer"
-                                >
-                                  <UserSearch size={12} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => {
-                                    setIsCustomerSignatureModalOpen(true);
-                                  }}
-                                  title={
-                                    hasSignature
-                                      ? `전자서명 등록됨 (v${sigVersion || 1}) - 클릭하여 QR 서명 새로받기/확인`
-                                      : "전자서명 없음 - 클릭하여 QR 서명 요청"
-                                  }
-                                  aria-label={
-                                    hasSignature
-                                      ? `전자서명 등록됨 (v${sigVersion || 1})`
-                                      : "전자서명 요청"
-                                  }
-                                  className={`inline-flex items-center justify-center p-1 rounded-md border transition-colors shrink-0 cursor-pointer ${
-                                    hasSignature
-                                      ? "text-purple-600 bg-purple-50 dark:text-purple-400 dark:bg-purple-950/40 border-purple-200 dark:border-purple-800 hover:bg-purple-100 dark:hover:bg-purple-900/50"
-                                      : "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 hover:text-neutral-700 dark:hover:text-neutral-300 hover:bg-neutral-200/70 dark:hover:bg-neutral-700/70"
-                                  }`}
-                                >
-                                  <PenTool size={12} />
-                                </button>
-                              </div>
-                            );
-                          })()}
-                        </div>
-                        <div className="relative">
-                          <User
-                            className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
-                            size={16}
-                          />
-                          <input
-                            required
-                            type="text"
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
-                            placeholder=""
-                            value={formData.customerName || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                customerName: e.target.value,
-                              })
-                            }
-                          />
-                        </div>
-
-                        {loading && formData.customerName && formData.customerBirthDate && (
-                          <div className="absolute z-50 left-0 right-0 mt-2 p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-xl flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 font-medium">
-                            <div className="w-3.5 h-3.5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-                            <span>고객정보를 불러오는 중입니다.</span>
-                          </div>
-                        )}
-
-                        {customerCandidates.length > 1 && !isNewCustomerSelected && (
-                          <div className="absolute z-50 left-0 right-0 mt-2 p-4 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-xl space-y-3">
-                            <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5 leading-snug">
-                              <AlertCircle size={14} className="shrink-0" />
-                              일치하는 고객이 {customerCandidates.length}명 검색되었습니다. 대상을 선택해 주세요:
-                            </p>
-                            <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
-                              {customerCandidates.map((cand, candIdx) => (
-                                <button
-                                  key={cand.id ? `cand-${cand.id}-${candIdx}` : `cand-${candIdx}`}
-                                  type="button"
-                                  onClick={() => handleSelectCandidate(cand)}
-                                  className="w-full flex items-center justify-between p-2.5 text-left text-xs rounded-xl bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-900/60 dark:hover:bg-neutral-900 border border-neutral-100 dark:border-neutral-800 transition-colors"
-                                >
-                                  <div>
-                                    <span className="font-bold text-neutral-800 dark:text-neutral-200">{cand.name}</span>
-                                    <span className="ml-2 text-neutral-400">{cand.birthDate}</span>
-                                    {cand.nationality && (
-                                      <span className="ml-2 px-1.5 py-0.5 bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400 rounded-md font-medium text-[10px]">
-                                        {cand.nationality}
-                                      </span>
-                                    )}
-                                    {cand.contact && (
-                                      <span className="ml-2 px-1.5 py-0.5 bg-neutral-100 dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 rounded-md font-medium text-[10px] border border-neutral-200 dark:border-neutral-800">
-                                        {maskContact(cand.contact)}
-                                      </span>
-                                    )}
-                                  </div>
-                                  <span className="text-[10px] text-blue-600 dark:text-blue-400 font-bold hover:underline">
-                                    연결하기 →
-                                  </span>
-                                </button>
-                              ))}
-                            </div>
-                            <div className="flex justify-end pt-1">
-                              <button
-                                type="button"
-                                onClick={handleSelectNewCustomer}
-                                className="px-3 py-1.5 text-xs font-bold text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors"
-                              >
-                                새로운 고객으로 등록
-                              </button>
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Hidden inputs */}
-                        <input
-                          type="file"
-                          id="passport-upload-input"
-                          accept="image/jpeg, image/png, image/webp"
-                          className="hidden"
-                          onChange={(e) => {
-                            if (e.target.files && e.target.files[0]) {
-                              setPassportFile(e.target.files[0]);
-                              setOcrResult(null);
-                              setShowOcrReview(false);
-                              clearOcrTemporaryState();
-                            }
-                            e.target.value = "";
-                          }}
                         />
+                      </button>
 
-                        {passportFile && (
-                          <div className="mt-2 flex flex-col gap-2">
-                            <div className="flex flex-col gap-1.5">
-                              <div className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-sm">
-                                <div className="flex items-center gap-2 overflow-hidden">
-                                  <FileText size={14} className="text-blue-500 shrink-0" />
-                                  <span className="text-xs text-neutral-700 dark:text-neutral-200 truncate max-w-[200px] font-medium">
-                                    여권: {passportFile.name}
-                                  </span>
-                                  <span className="px-1.5 py-0.5 text-[9px] font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded shrink-0">
-                                    보안 규격 엔진 (ICAO MRZ)
-                                  </span>
+                      {openSections.customer && (
+                        <div
+                          className={cn(
+                            "px-5 pb-5 pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-5",
+                            (formData.isDeleted || isReadOnly) && "opacity-95",
+                          )}
+                        >
+                          {/* 고객 최신 서류 업데이트 알림 */}
+                          {formData.customerId &&
+                            (customerNewerDocAlerts.passport ||
+                              customerNewerDocAlerts.alien_registration_card) && (
+                              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 p-4 rounded-2xl space-y-3 text-amber-800 dark:text-amber-400">
+                                <div className="flex items-start gap-3">
+                                  <AlertCircle size={20} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-500" />
+                                  <div className="space-y-1">
+                                    <p className="text-sm font-bold">
+                                      고객 최신 서류 업데이트 알림
+                                    </p>
+                                    <p className="text-xs text-amber-700/90 dark:text-amber-400/90 leading-relaxed">
+                                      현재 업무에 연결된 서류보다 더 최신의 고객 공통서류가 등록되어 있습니다. 업무에 반영하거나 최신 상태를 확인하십시오.
+                                    </p>
+                                  </div>
                                 </div>
-                                <div className="flex items-center gap-2 shrink-0">
+
+                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+                                  {customerNewerDocAlerts.passport && (
+                                    <div className="p-3 bg-white dark:bg-neutral-900/60 rounded-xl border border-amber-100 dark:border-neutral-800/80 flex flex-col justify-between gap-2.5">
+                                      <div>
+                                        <span className="px-2 py-0.5 text-[9px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 rounded">여권</span>
+                                        <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 mt-1.5 break-all">
+                                          {customerNewerDocAlerts.passport.fileName}
+                                        </p>
+                                        <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
+                                          버전: {customerNewerDocAlerts.passport.version} (현재 연결: v{formData.linkedDocuments?.passport?.version || "없음"})
+                                        </p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={isSaving || isReadOnly || formData.isDeleted}
+                                        onClick={() => handleUpdateTaskDocumentLink("passport", customerNewerDocAlerts.passport!.id, customerNewerDocAlerts.passport!.version)}
+                                        className="w-full py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600 text-white rounded-lg transition-colors text-center disabled:opacity-50"
+                                      >
+                                        최신 버전으로 업데이트
+                                      </button>
+                                    </div>
+                                  )}
+
+                                  {customerNewerDocAlerts.alien_registration_card && (
+                                    <div className="p-3 bg-white dark:bg-neutral-900/60 rounded-xl border border-amber-100 dark:border-neutral-800/80 flex flex-col justify-between gap-2.5">
+                                      <div>
+                                        <span className="px-2 py-0.5 text-[9px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 rounded">외국인등록증</span>
+                                        <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 mt-1.5 break-all">
+                                          {customerNewerDocAlerts.alien_registration_card.fileName}
+                                        </p>
+                                        <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
+                                          버전: {customerNewerDocAlerts.alien_registration_card.version} (현재 연결: v{formData.linkedDocuments?.alien_registration_card?.version || "없음"})
+                                        </p>
+                                      </div>
+                                      <button
+                                        type="button"
+                                        disabled={isSaving || isReadOnly || formData.isDeleted}
+                                        onClick={() => handleUpdateTaskDocumentLink("alien_registration_card", customerNewerDocAlerts.alien_registration_card!.id, customerNewerDocAlerts.alien_registration_card!.version)}
+                                        className="w-full py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600 text-white rounded-lg transition-colors text-center disabled:opacity-50"
+                                      >
+                                        최신 버전으로 업데이트
+                                      </button>
+                                    </div>
+                                  )}
+                                </div>
+                              </div>
+                            )}
+
+                          {/* 기존 고객 연결됨 상태 바 */}
+                          {formData.customerId && (
+                            <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-800/60">
+                              <div className="flex items-center gap-2 text-xs font-bold text-blue-700 dark:text-blue-300 min-w-0">
+                                <span className="inline-flex items-center justify-center p-1 rounded-md text-emerald-600 bg-emerald-50 dark:text-emerald-400 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-800 shrink-0">
+                                  <UserCheck size={13} />
+                                </span>
+                                <span className="truncate">
+                                  기존 고객 연결됨{linkedCust?.name ? ` · ${linkedCust.name}` : ""}
+                                </span>
+                                <span className="hidden sm:inline text-[11px] font-medium text-blue-600/70 dark:text-blue-400/70">
+                                  (불러온 고객 정보가 표시됩니다)
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                {formData.customerType !== "foreigner" && (
                                   <button
                                     type="button"
-                                    disabled={isOcrAnalyzing}
-                                    onClick={handleStartPassportOcr}
-                                    className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
-                                      isOcrAnalyzing
-                                        ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
-                                        : "text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30"
+                                    disabled={isSaving || isReadOnly || formData.isDeleted}
+                                    onClick={() => setIsCustomerSignatureModalOpen(true)}
+                                    title={
+                                      hasSignature
+                                        ? `전자서명 등록됨 (v${sigVersion || 1}) - 클릭하여 QR 서명 새로받기/확인`
+                                        : "전자서명 없음 - 클릭하여 QR 서명 요청"
+                                    }
+                                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold border transition-colors cursor-pointer disabled:opacity-50 ${
+                                      hasSignature
+                                        ? "text-purple-600 bg-purple-50 dark:text-purple-400 dark:bg-purple-950/40 border-purple-200 dark:border-purple-800 hover:bg-purple-100 dark:hover:bg-purple-900/50"
+                                        : "text-neutral-600 bg-white dark:text-neutral-300 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-700"
                                     }`}
                                   >
-                                    {isOcrAnalyzing ? "분석 중" : ocrResult ? "다시 분석" : "여권 분석"}
+                                    <PenTool size={12} /> 전자서명
                                   </button>
-                                  {ocrResult && (
-                                    <button
-                                      type="button"
-                                      disabled={isOcrAnalyzing}
-                                      onClick={() => setShowOcrReview(true)}
-                                      className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
-                                        isOcrAnalyzing
-                                          ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
-                                          : "text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 bg-blue-50 dark:bg-blue-950/30"
-                                      }`}
-                                    >
-                                      결과 보기
-                                    </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={isSaving || isReadOnly || formData.isDeleted}
+                                  onClick={() => {
+                                    setFormData((prev) => ({
+                                      ...prev,
+                                      customerId: undefined,
+                                    }));
+                                    setIsNewCustomerSelected(false);
+                                    setCustomerCandidates([]);
+                                    setToast({
+                                      message: "고객 연결이 해제되었습니다. 새로운 검색이 가능합니다.",
+                                      type: "info",
+                                    });
+                                  }}
+                                  title="고객 연결 해제"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-red-600 bg-red-50 dark:text-red-400 dark:bg-red-950/40 border border-red-200 dark:border-red-800 hover:bg-red-100 dark:hover:bg-red-900/50 transition-colors cursor-pointer disabled:opacity-50"
+                                >
+                                  <Unlink size={12} /> 연결 해제
+                                </button>
+                                <button
+                                  type="button"
+                                  disabled={isSaving || isReadOnly || formData.isDeleted}
+                                  onClick={() => {
+                                    setFormData((prev) => ({
+                                      ...prev,
+                                      customerId: undefined,
+                                    }));
+                                    setIsNewCustomerSelected(false);
+                                    setCustomerCandidates([]);
+                                    setToast({
+                                      message: "다른 고객을 찾기 위해 검색을 재시작합니다.",
+                                      type: "info",
+                                    });
+                                  }}
+                                  title="다른 고객 찾기"
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-bold text-blue-600 bg-white dark:text-blue-400 dark:bg-neutral-800 border border-blue-200 dark:border-blue-800 hover:bg-blue-50 dark:hover:bg-blue-900/40 transition-colors cursor-pointer disabled:opacity-50"
+                                >
+                                  <UserSearch size={12} /> 다른 고객 찾기
+                                </button>
+                              </div>
+                            </div>
+                          )}
+
+                          {/* 항상 표시되는 고객 기본/핵심 항목 */}
+                          <fieldset
+                            disabled={isSaving || isReadOnly || formData.isDeleted}
+                            className={cn(
+                              "space-y-5",
+                              isSaving && "pointer-events-none select-none",
+                            )}
+                          >
+                            {/* 고객 유형 + 구직자로도 등록 */}
+                            <div className="flex flex-wrap items-center justify-between gap-3">
+                              <div className="flex items-center gap-3">
+                                <span className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+                                  고객 유형 <span className="text-red-500">*</span>
+                                </span>
+                                <div
+                                  id="task-field-customerType"
+                                  className={cn(
+                                    "flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl",
+                                    requiredFieldErrors.customerType && "ring-2 ring-red-500",
                                   )}
+                                >
                                   <button
                                     type="button"
-                                    onClick={() => document.getElementById("passport-upload-input")?.click()}
-                                    className="text-[11px] font-bold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
+                                    disabled={formData.isDeleted || isReadOnly}
+                                    onClick={() => {
+                                      clearRequiredError("customerType");
+                                      setFormData({
+                                        ...formData,
+                                        customerType: "domestic",
+                                        ...(!selectedTask ? { isJobSeeker: false } : {}),
+                                      });
+                                      setActiveFormTab("task");
+                                      setIsJobSeekerNewlyAdded(false);
+                                    }}
+                                    className={cn(
+                                      "px-4 py-1.5 text-xs font-bold rounded-lg transition-all",
+                                      formData.customerType === "domestic"
+                                        ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                                        : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200",
+                                    )}
                                   >
-                                    변경
+                                    내국인
                                   </button>
                                   <button
                                     type="button"
+                                    disabled={formData.isDeleted || isReadOnly}
                                     onClick={() => {
-                                      setPassportFile(null);
+                                      clearRequiredError("customerType");
+                                      setFormData({
+                                        ...formData,
+                                        customerType: "foreigner",
+                                      });
+                                    }}
+                                    className={cn(
+                                      "px-4 py-1.5 text-xs font-bold rounded-lg transition-all",
+                                      formData.customerType === "foreigner"
+                                        ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                                        : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200",
+                                    )}
+                                  >
+                                    외국인
+                                  </button>
+                                </div>
+                              </div>
+
+                              {formData.customerType === "foreigner" && (
+                                <button
+                                  type="button"
+                                  role="switch"
+                                  aria-checked={Boolean(formData.isJobSeeker)}
+                                  disabled={formData.isDeleted || isReadOnly}
+                                  onClick={() => handleToggleJobSeeker(!formData.isJobSeeker)}
+                                  className={cn(
+                                    "flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all disabled:opacity-60 disabled:cursor-not-allowed",
+                                    formData.isJobSeeker
+                                      ? "bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300"
+                                      : "bg-neutral-50 dark:bg-neutral-800/70 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800",
+                                  )}
+                                >
+                                  <span
+                                    className={cn(
+                                      "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
+                                      formData.isJobSeeker
+                                        ? "bg-indigo-600 dark:bg-indigo-500"
+                                        : "bg-neutral-300 dark:bg-neutral-600",
+                                    )}
+                                  >
+                                    <span
+                                      className={cn(
+                                        "inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform",
+                                        formData.isJobSeeker ? "translate-x-3.5" : "translate-x-0.5",
+                                      )}
+                                    />
+                                  </span>
+                                  <span>구직자로도 등록</span>
+                                </button>
+                              )}
+                            </div>
+
+                            <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
+                              {/* 성명(영문) / 고객명 - 넓게 배치, 라벨에 버튼 없음 */}
+                              <div className="space-y-1.5 relative md:col-span-2">
+                                <label
+                                  htmlFor="task-field-customerName"
+                                  className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center gap-1 min-h-[20px]"
+                                >
+                                  {formData.customerType === "foreigner" ? "성명(영문)" : "고객명"}{" "}
+                                  <span className="text-red-500">*</span>
+                                </label>
+                                <div className="relative">
+                                  <User
+                                    className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
+                                    size={16}
+                                  />
+                                  <input
+                                    id="task-field-customerName"
+                                    required
+                                    type="text"
+                                    disabled={formData.isDeleted || isReadOnly}
+                                    className={cn(
+                                      "w-full pl-10 pr-4 py-3 border rounded-2xl focus:ring-2 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70",
+                                      linkedInputBg,
+                                      requiredFieldErrors.customerName
+                                        ? "border-red-400 dark:border-red-500 focus:ring-red-500"
+                                        : "border-neutral-100 dark:border-neutral-700 focus:ring-blue-500",
+                                    )}
+                                    placeholder=""
+                                    value={formData.customerName || ""}
+                                    onChange={(e) => {
+                                      if (e.target.value.trim()) clearRequiredError("customerName");
+                                      setFormData({
+                                        ...formData,
+                                        customerName: e.target.value,
+                                      });
+                                    }}
+                                  />
+                                </div>
+
+                                {loading && formData.customerName && formData.customerBirthDate && (
+                                  <div className="absolute z-50 left-0 right-0 mt-2 p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-xl flex items-center gap-2 text-xs text-neutral-500 dark:text-neutral-400 font-medium">
+                                    <div className="w-3.5 h-3.5 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
+                                    <span>고객정보를 불러오는 중입니다.</span>
+                                  </div>
+                                )}
+
+                                {customerCandidates.length > 1 && !isNewCustomerSelected && (
+                                  <div className="absolute z-50 left-0 right-0 mt-2 p-4 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-2xl shadow-xl space-y-3">
+                                    <p className="text-[11px] font-bold text-amber-600 dark:text-amber-400 flex items-center gap-1.5 leading-snug">
+                                      <AlertCircle size={14} className="shrink-0" />
+                                      일치하는 고객이 {customerCandidates.length}명 검색되었습니다. 대상을 선택해 주세요:
+                                    </p>
+                                    <div className="max-h-48 overflow-y-auto space-y-2 pr-1">
+                                      {customerCandidates.map((cand, candIdx) => (
+                                        <button
+                                          key={cand.id ? `cand-${cand.id}-${candIdx}` : `cand-${candIdx}`}
+                                          type="button"
+                                          onClick={() => handleSelectCandidate(cand)}
+                                          className="w-full flex items-center justify-between p-2.5 text-left text-xs rounded-xl bg-neutral-50 hover:bg-neutral-100 dark:bg-neutral-900/60 dark:hover:bg-neutral-900 border border-neutral-100 dark:border-neutral-800 transition-colors"
+                                        >
+                                          <div>
+                                            <span className="font-bold text-neutral-800 dark:text-neutral-200">{cand.name}</span>
+                                            <span className="ml-2 text-neutral-400">{cand.birthDate}</span>
+                                            {cand.nationality && (
+                                              <span className="ml-2 px-1.5 py-0.5 bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-400 rounded-md font-medium text-[10px]">
+                                                {cand.nationality}
+                                              </span>
+                                            )}
+                                            {cand.contact && (
+                                              <span className="ml-2 px-1.5 py-0.5 bg-neutral-100 dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 rounded-md font-medium text-[10px] border border-neutral-200 dark:border-neutral-800">
+                                                {maskContact(cand.contact)}
+                                              </span>
+                                            )}
+                                          </div>
+                                          <span className="text-[10px] text-blue-600 dark:text-blue-400 font-bold hover:underline">
+                                            연결하기 →
+                                          </span>
+                                        </button>
+                                      ))}
+                                    </div>
+                                    <div className="flex justify-end pt-1">
+                                      <button
+                                        type="button"
+                                        onClick={handleSelectNewCustomer}
+                                        className="px-3 py-1.5 text-xs font-bold text-neutral-500 hover:text-neutral-700 dark:text-neutral-400 dark:hover:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg transition-colors"
+                                      >
+                                        새로운 고객으로 등록
+                                      </button>
+                                    </div>
+                                  </div>
+                                )}
+
+                                {/* Hidden passport upload input */}
+                                <input
+                                  type="file"
+                                  id="passport-upload-input"
+                                  accept="image/jpeg, image/png, image/webp"
+                                  className="hidden"
+                                  onChange={(e) => {
+                                    if (e.target.files && e.target.files[0]) {
+                                      setPassportFile(e.target.files[0]);
                                       setOcrResult(null);
                                       setShowOcrReview(false);
                                       clearOcrTemporaryState();
-                                    }}
-                                    className="text-[11px] font-bold text-red-500 hover:text-red-600 dark:text-red-400 dark:hover:text-red-300 transition-colors"
-                                  >
-                                    삭제
-                                  </button>
-                                </div>
-                              </div>
-                              <div className="flex items-center justify-between text-[10px] text-neutral-500 ml-1">
-                                <span>인식 엔진: 로컬 보안 OCR (Tesseract + ICAO Doc 9303 규격 TD3 MRZ 파서)</span>
-                                <span className="text-emerald-600 dark:text-emerald-400 font-medium">외부 전송 없는 로컬 즉시 판독</span>
-                              </div>
-                            </div>
-                          </div>
-                        )}
-                      </div>
-
-                      {formData.customerType === "foreigner" ? (
-                        <div className="space-y-1.5">
-                          <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
-                            성명(한글)
-                          </label>
-                          <div className="relative">
-                            <User
-                              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
-                              size={16}
-                            />
-                            <input
-                              type="text"
-                              disabled={formData.isDeleted || isReadOnly}
-                              className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
-                              placeholder=""
-                              value={formData.customerNameKor || ""}
-                              onChange={(e) =>
-                                setFormData({
-                                  ...formData,
-                                  customerNameKor: e.target.value,
-                                })
-                              }
-                            />
-                          </div>
-                        </div>
-                      ) : (
-                        <div />
-                      )}
-
-                      <div className="space-y-1.5">
-                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
-                          고객 연락처
-                        </label>
-                        <div className="relative">
-                          <Phone
-                            className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
-                            size={16}
-                          />
-                          <input
-                            required
-                            type="text"
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
-                            placeholder=""
-                            value={formData.customerContact || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                customerContact: formatPhoneNumber(
-                                  e.target.value,
-                                ),
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
-                          고객 이메일
-                        </label>
-                        <div className="relative">
-                          <Mail
-                            className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
-                            size={16}
-                          />
-                          <input
-                            type="email"
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
-                            placeholder=""
-                            value={formData.customerEmail || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                customerEmail: e.target.value,
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-
-                      <div className="grid grid-cols-2 gap-4">
-                        <div className="space-y-1.5">
-                          <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
-                            생년월일
-                          </label>
-                          <div className="relative">
-                            <Baby
-                              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
-                              size={16}
-                            />
-                            <DatePicker
-                              selected={parseDate(formData.customerBirthDate)}
-                              onChange={(date) =>
-                                setFormData({
-                                  ...formData,
-                                  customerBirthDate: date
-                                    ? format(date, "yyyy-MM-dd")
-                                    : "",
-                                })
-                              }
-                              disabled={formData.isDeleted || isReadOnly}
-                              dateFormat="yyyy-MM-dd"
-                              locale="ko"
-                              placeholderText="날짜 선택"
-                              showYearDropdown
-                              showMonthDropdown
-                              dropdownMode="select"
-                              yearDropdownItemNumber={100}
-                              scrollableYearDropdown
-                              className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
-                            />
-                          </div>
-                        </div>
-
-                        <div className="space-y-1.5">
-                          <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
-                            성별
-                          </label>
-                          <div
-                            className={cn(
-                              "flex gap-2 p-1 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl h-[50px]",
-                              (formData.isDeleted || isReadOnly) &&
-                                "pointer-events-none opacity-80",
-                            )}
-                          >
-                            <button
-                              type="button"
-                              disabled={formData.isDeleted || isReadOnly}
-                              onClick={() =>
-                                setFormData({
-                                  ...formData,
-                                  customerGender: "male",
-                                })
-                              }
-                              className={cn(
-                                "flex-1 text-sm font-bold rounded-xl transition-all",
-                                formData.customerGender === "male"
-                                  ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                                  : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
-                              )}
-                            >
-                              남성
-                            </button>
-                            <button
-                              type="button"
-                              disabled={formData.isDeleted || isReadOnly}
-                              onClick={() =>
-                                setFormData({
-                                  ...formData,
-                                  customerGender: "female",
-                                })
-                              }
-                              className={cn(
-                                "flex-1 text-sm font-bold rounded-xl transition-all",
-                                formData.customerGender === "female"
-                                  ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                                  : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
-                              )}
-                            >
-                              여성
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
-                          계좌정보 (은행 / 계좌번호)
-                        </label>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="w-1/3 py-3 px-4 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
-                            value={formData.bankName || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                bankName: e.target.value,
-                              })
-                            }
-                            placeholder="은행"
-                          />
-                          <input
-                            type="text"
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="flex-1 py-3 px-4 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
-                            value={formData.accountNumber || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                accountNumber: e.target.value,
-                              })
-                            }
-                            placeholder="계좌번호"
-                          />
-                        </div>
-                      </div>
-
-                      <div className="space-y-1.5 md:col-span-2">
-                        <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">
-                          주소
-                        </label>
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            className="w-24 p-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none transition-all dark:text-white"
-                            placeholder="우편번호"
-                            value={formData.customerPostalCode || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                customerPostalCode: e.target.value,
-                              })
-                            }
-                            readOnly
-                          />
-                          <div className="relative flex-1">
-                            <MapPin
-                              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
-                              size={16}
-                            />
-                            <input
-                              type="text"
-                              disabled={formData.isDeleted || isReadOnly}
-                              className="w-full pl-10 pr-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
-                              placeholder="도로명 주소 또는 지번 주소"
-                              value={formData.customerAddress || ""}
-                              onChange={(e) =>
-                                setFormData({
-                                  ...formData,
-                                  customerAddress: e.target.value,
-                                })
-                              }
-                            />
-                          </div>
-                          <button
-                            type="button"
-                            disabled={formData.isDeleted || isReadOnly}
-                            onClick={() => setIsPostcodeOpen(true)}
-                            className="px-4 py-3 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-all text-sm whitespace-nowrap disabled:opacity-50"
-                          >
-                            주소 검색
-                          </button>
-                        </div>
-                        <div className="relative mt-2">
-                          <input
-                            type="text"
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="w-full px-4 py-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70"
-                            placeholder="상세 주소 입력"
-                            value={formData.customerAddressDetail || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                customerAddressDetail: e.target.value,
-                              })
-                            }
-                          />
-                        </div>
-                      </div>
-
-                      {formData.customerType === "foreigner" && (
-                        <motion.div
-                          initial={{ opacity: 0, height: 0 }}
-                          animate={{ opacity: 1, height: "auto" }}
-                          className="md:col-span-2 foreigner-stay-info-container grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-5"
-                        >
-                          <div className="md:col-span-2 flex items-center justify-between mb-2">
-                            <div className="foreigner-stay-info-title">
-                              <span className="foreigner-stay-info-bullet">●</span>
-                              외국인 체류 정보
-                            </div>
-                            <label className="foreigner-stay-info-checkbox">
-                              <input
-                                disabled={formData.isDeleted || isReadOnly}
-                                type="checkbox"
-                                checked={formData.isJobSeeker || false}
-                                onChange={(e) =>
-                                  setFormData((prev) => ({
-                                    ...prev,
-                                    isJobSeeker: e.target.checked,
-                                  }))
-                                }
-                              />
-                              구직자 등록
-                            </label>
-                          </div>
-
-                          <div
-                            className={cn(
-                              "grid gap-3",
-                              !nationalities.some(
-                                (n) => n.name === (formData.nationality || ""),
-                              ) && formData.nationality !== ""
-                                ? "grid-cols-2"
-                                : "grid-cols-1",
-                            )}
-                          >
-                            <div className="space-y-1.5">
-                              <div className="flex items-center gap-2 mb-1">
-                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                                  국적
-                                </label>
-                                {nationalities.find(
-                                  (n) =>
-                                    n.name === (formData.nationality || ""),
-                                )?.isTuberculosisRisk && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (badgeDescriptions['tuberculosisDescription']) {
-                                        setSelectedDescriptionModal({
-                                          title: '결핵진단서',
-                                          content: badgeDescriptions['tuberculosisDescription']
-                                        });
-                                      }
-                                    }}
-                                    className="cursor-pointer bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-normal inline-block transition-colors hover:bg-emerald-200 dark:hover:bg-emerald-900/50"
-                                  >
-                                    결핵진단서
-                                  </button>
-                                )}
-                                {nationalities.find(
-                                  (n) =>
-                                    n.name === (formData.nationality || ""),
-                                )?.isHighRisk && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (badgeDescriptions['highRiskDescription']) {
-                                        setSelectedDescriptionModal({
-                                          title: '불법체류 다발국가',
-                                          content: badgeDescriptions['highRiskDescription']
-                                        });
-                                      }
-                                    }}
-                                    className="cursor-pointer bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-normal inline-block transition-colors hover:bg-red-200 dark:hover:bg-red-900/50"
-                                  >
-                                    불법체류 다발국가
-                                  </button>
-                                )}
-                                {nationalities.find(
-                                  (n) =>
-                                    n.name === (formData.nationality || ""),
-                                )?.isApostille && (
-                                  <button
-                                    type="button"
-                                    onClick={() => {
-                                      if (badgeDescriptions['apostilleDescription']) {
-                                        setSelectedDescriptionModal({
-                                          title: '아포스티유',
-                                          content: badgeDescriptions['apostilleDescription']
-                                        });
-                                      }
-                                    }}
-                                    className="cursor-pointer bg-purple-100 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-normal inline-block transition-colors hover:bg-purple-200 dark:hover:bg-purple-900/50"
-                                  >
-                                    아포스티유 국가
-                                  </button>
-                                )}
-                              </div>
-                              <SearchableSelect
-                                options={[
-                                  ...nationalities.map((n) => ({
-                                    value: n.name,
-                                    label: n.englishName
-                                      ? `${n.name}(${n.englishName})`
-                                      : n.name,
-                                    id: n.id,
-                                  })),
-                                  { value: "기타", label: "기타" },
-                                ]}
-                                value={
-                                  nationalities.some(
-                                    (n) =>
-                                      n.name === (formData.nationality || ""),
-                                  )
-                                    ? formData.nationality || ""
-                                    : formData.nationality
-                                      ? "기타"
-                                      : ""
-                                }
-                                onChange={(val, selectedOption) => {
-                                  handleNationalityChange(val, selectedOption);
-                                }}
-                                disabled={formData.isDeleted || isReadOnly}
-                                placeholder="국적 검색 또는 선택"
-                              />
-                            </div>
-                            {!nationalities.some(
-                              (n) => n.name === (formData.nationality || ""),
-                            ) &&
-                              formData.nationality !== "" && (
-                                <div className="space-y-1.5">
-                                  <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1 opacity-0 hidden md:block">
-                                    국적 입력
-                                  </label>
-                                  <input
-                                    type="text"
-                                    disabled={formData.isDeleted || isReadOnly}
-                                    className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
-                                    value={
-                                      formData.nationality === "기타"
-                                        ? ""
-                                        : formData.nationality || ""
                                     }
-                                    onChange={(e) =>
-                                      setFormData((prev) => ({
-                                        ...prev,
-                                        nationality: e.target.value,
-                                        nationalityId: undefined,
-                                      }))
-                                    }
-                                    placeholder="국적 입력"
-                                  />
-                                </div>
-                              )}
-                          </div>
-                          <div className="space-y-1.5">
-                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                              직업
-                            </label>
-                            <input
-                              type="text"
-                              disabled={formData.isDeleted || isReadOnly}
-                              className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
-                              value={formData.job || ""}
-                              onChange={(e) =>
-                                setFormData({
-                                  ...formData,
-                                  job: e.target.value,
-                                })
-                              }
-                              placeholder="예: 회사원, 학생 등"
-                            />
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                              근무처
-                            </label>
-                            <input
-                              type="text"
-                              disabled={formData.isDeleted || isReadOnly}
-                              className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
-                              value={formData.workplace || ""}
-                              onChange={(e) =>
-                                setFormData({
-                                  ...formData,
-                                  workplace: e.target.value,
-                                })
-                              }
-                              placeholder="회사명"
-                            />
-                          </div>
-                          <div className="space-y-1.5">
-                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                              연 소득금액
-                            </label>
-                            <div className="relative">
-                              <input
-                                type="text"
-                                disabled={formData.isDeleted || isReadOnly}
-                                className="w-full p-3 pr-12 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
-                                value={
-                                  formData.annualIncome
-                                    ? Number(
-                                        formData.annualIncome,
-                                      ).toLocaleString()
-                                    : ""
-                                }
-                                onChange={(e) => {
-                                  const val = e.target.value.replace(
-                                    /[^\d]/g,
-                                    "",
-                                  );
-                                  setFormData({
-                                    ...formData,
-                                    annualIncome: val,
-                                  });
-                                }}
-                                placeholder="금액 입력"
-                              />
-                              <span className="absolute right-4 top-1/2 -translate-y-1/2 text-neutral-500 pointer-events-none">
-                                만원
-                              </span>
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-2 gap-3">
-                            <div className="space-y-1.5">
-                              <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                                재학 여부
-                              </label>
-                              <div className="relative">
-                                <select
-                                  disabled={formData.isDeleted || isReadOnly}
-                                  className="w-full p-3 pr-10 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70 appearance-none"
-                                  value={formData.schoolStatus || "none"}
-                                  onChange={(e) =>
-                                    setFormData({
-                                      ...formData,
-                                      schoolStatus: e.target.value as any,
-                                    })
-                                  }
-                                >
-                                  <option value="none">재학 아님</option>
-                                  <option value="preschool">미취학</option>
-                                  <option value="elementary">초등학교</option>
-                                  <option value="middle">중학교</option>
-                                  <option value="high">고등학교</option>
-                                </select>
-                                <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400">
-                                  <ChevronDown className="w-4 h-4" />
-                                </div>
-                              </div>
-                            </div>
-                            {["elementary", "middle", "high"].includes(
-                              formData.schoolStatus || "none",
-                            ) ? (
-                              <div className="space-y-1.5">
-                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                                  학교 종류
-                                </label>
-                                <div
-                                  className={cn(
-                                    "flex gap-2 p-1 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl h-[50px]",
-                                    (formData.isDeleted || isReadOnly) &&
-                                      "pointer-events-none opacity-50 bg-neutral-100 dark:bg-neutral-900",
-                                  )}
-                                >
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setFormData({
-                                        ...formData,
-                                        schoolType: "accredited",
-                                      })
-                                    }
-                                    className={cn(
-                                      "flex-1 text-[10px] font-bold rounded-lg transition-all",
-                                      formData.schoolType === "accredited"
-                                        ? "bg-amber-100 text-amber-700 shadow-sm"
-                                        : "text-neutral-400 hover:text-neutral-600",
-                                    )}
-                                  >
-                                    인가
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() =>
-                                      setFormData({
-                                        ...formData,
-                                        schoolType: "non-accredited",
-                                      })
-                                    }
-                                    className={cn(
-                                      "flex-1 text-[10px] font-bold rounded-lg transition-all text-center leading-tight",
-                                      formData.schoolType === "non-accredited"
-                                        ? "bg-amber-100 text-amber-700 shadow-sm"
-                                        : "text-neutral-400 hover:text-neutral-600",
-                                    )}
-                                  >
-                                    비인가,
-                                    <br />
-                                    대안학교
-                                  </button>
-                                </div>
-                              </div>
-                            ) : (
-                              <div className="hidden md:block"></div>
-                            )}
-                          </div>
-                          {["elementary", "middle", "high"].includes(
-                            formData.schoolStatus || "none",
-                          ) ? (
-                            <div className="grid grid-cols-2 gap-3">
-                              <div className="space-y-1.5">
-                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                                  학교명
-                                </label>
-                                <input
-                                  type="text"
-                                  disabled={
-                                    formData.isDeleted ||
-                                    isReadOnly ||
-                                    formData.schoolStatus === "none"
-                                  }
-                                  className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-50 disabled:bg-neutral-100 dark:disabled:bg-neutral-900"
-                                  value={
-                                    formData.schoolStatus === "none"
-                                      ? ""
-                                      : formData.schoolName || ""
-                                  }
-                                  onChange={(e) =>
-                                    setFormData({
-                                      ...formData,
-                                      schoolName: e.target.value,
-                                    })
-                                  }
-                                  placeholder="학교명"
+                                    e.target.value = "";
+                                  }}
                                 />
-                              </div>
-                              <div className="space-y-1.5">
-                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                                  학교 전화번호
-                                </label>
-                                <input
-                                  type="text"
-                                  disabled={
-                                    formData.isDeleted ||
-                                    isReadOnly ||
-                                    formData.schoolStatus === "none"
-                                  }
-                                  className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-50 disabled:bg-neutral-100 dark:disabled:bg-neutral-900"
-                                  value={
-                                    formData.schoolStatus === "none"
-                                      ? ""
-                                      : formData.schoolPhoneNumber || ""
-                                  }
-                                  onChange={(e) =>
-                                    setFormData({
-                                      ...formData,
-                                      schoolPhoneNumber: e.target.value,
-                                    })
-                                  }
-                                  placeholder="숫자만 입력"
-                                />
-                              </div>
-                            </div>
-                          ) : (
-                            <div className="hidden md:block"></div>
-                          )}
 
-                          <div className="space-y-1.5">
-                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                              여권번호
-                            </label>
-                            <input
-                              type="text"
-                              disabled={formData.isDeleted || isReadOnly}
-                              className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
-                              value={formData.passportNumber || ""}
-                              onChange={(e) =>
-                                setFormData({
-                                  ...formData,
-                                  passportNumber: e.target.value,
-                                })
-                              }
-                            />
-                          </div>
-                          <div className="space-y-1.5">
-                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                              외국인등록번호
-                            </label>
-                            <input
-                              type="text"
-                              disabled={formData.isDeleted || isReadOnly}
-                              className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
-                              value={formData.registrationNumber || ""}
-                              onChange={(e) =>
-                                setFormData({
-                                  ...formData,
-                                  registrationNumber: formatRegistrationNumber(
-                                    e.target.value,
-                                  ),
-                                })
-                              }
-                            />
-                          </div>
-
-                          {/* 여권 및 체류기간 정보 */}
-                          <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-5">
-                            <div className="grid grid-cols-2 gap-3">
-                              <div className="space-y-1.5">
-                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                                  여권 발급일자
-                                </label>
-                                <div className="w-full">
-                                  <DatePicker
-                                    selected={parseDate(
-                                      formData.passportIssueDate,
-                                    )}
-                                    onChange={(date) =>
-                                      setFormData({
-                                        ...formData,
-                                        passportIssueDate: date
-                                          ? format(date, "yyyy-MM-dd")
-                                          : "",
-                                      })
-                                    }
-                                    disabled={formData.isDeleted || isReadOnly}
-                                    dateFormat="yyyy-MM-dd"
-                                    locale="ko"
-                                    showYearDropdown
-                                    showMonthDropdown
-                                    dropdownMode="select"
-                                    yearDropdownItemNumber={100}
-                                    scrollableYearDropdown
-                                    className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
-                                    placeholderText="발급일자"
-                                  />
-                                </div>
-                              </div>
-                              <div className="space-y-1.5">
-                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                                  여권 유효기간
-                                </label>
-                                <div className="w-full">
-                                  <DatePicker
-                                    selected={parseDate(
-                                      formData.passportExpiryDate,
-                                    )}
-                                    onChange={(date) =>
-                                      setFormData({
-                                        ...formData,
-                                        passportExpiryDate: date
-                                          ? format(date, "yyyy-MM-dd")
-                                          : "",
-                                      })
-                                    }
-                                    disabled={formData.isDeleted || isReadOnly}
-                                    dateFormat="yyyy-MM-dd"
-                                    locale="ko"
-                                    showYearDropdown
-                                    showMonthDropdown
-                                    dropdownMode="select"
-                                    yearDropdownItemNumber={100}
-                                    scrollableYearDropdown
-                                    className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
-                                    placeholderText="만료일자"
-                                  />
-                                </div>
-                              </div>
-                            </div>
-
-                             <div className="grid grid-cols-2 gap-3">
-                              <div className="space-y-1.5">
-                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                                  체류기간 시작일
-                                </label>
-                                <div className="w-full">
-                                  <DatePicker
-                                    selected={parseDate(formData.stayStartDate)}
-                                    onChange={(date) =>
-                                      setFormData({
-                                        ...formData,
-                                        stayStartDate: date
-                                          ? format(date, "yyyy-MM-dd")
-                                          : "",
-                                      })
-                                    }
-                                    disabled={formData.isDeleted || isReadOnly}
-                                    dateFormat="yyyy-MM-dd"
-                                    locale="ko"
-                                    showYearDropdown
-                                    showMonthDropdown
-                                    dropdownMode="select"
-                                    yearDropdownItemNumber={100}
-                                    scrollableYearDropdown
-                                    className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
-                                    placeholderText="시작일자"
-                                  />
-                                </div>
-                              </div>
-                              <div className="space-y-1.5">
-                                <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                                  체류기간 만료일
-                                </label>
-                                <div className="w-full">
-                                  <DatePicker
-                                    selected={parseDate(formData.stayEndDate)}
-                                    onChange={(date) =>
-                                      setFormData({
-                                        ...formData,
-                                        stayEndDate: date
-                                          ? format(date, "yyyy-MM-dd")
-                                          : "",
-                                      })
-                                    }
-                                    disabled={formData.isDeleted || isReadOnly}
-                                    dateFormat="yyyy-MM-dd"
-                                    locale="ko"
-                                    showYearDropdown
-                                    showMonthDropdown
-                                    dropdownMode="select"
-                                    yearDropdownItemNumber={100}
-                                    scrollableYearDropdown
-                                    className="w-full p-3 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70"
-                                    placeholderText="만료일자"
-                                  />
-                                </div>
-                              </div>
-                            </div>
-                          </div>
-                          <div className="space-y-1.5 md:col-span-2">
-                            <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
-                              체류자격 (VISA)
-                            </label>
-                            <SearchableSelect
-                              prioritizeMatches
-                              commitOnSelect
-                              options={visaTypes.map((v) => ({
-                                value: v.code,
-                                label: v.name,
-                                description: v.description,
-                              }))}
-                              value={formData.visaType || ""}
-                              onChange={(val) => requestVisaChange("current", val)}
-                              disabled={formData.isDeleted || isReadOnly}
-                              placeholder="체류자격 검색 또는 입력"
-                            />
-                            {formData.visaType &&
-                              (() => {
-                                const selectedVisa = visaTypes.find(
-                                  (v) => v.code === formData.visaType,
-                                );
-                                return (
-                                  <div className="mt-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800/50">
-                                    <div className="flex items-center justify-between gap-2">
-                                      <div className="flex items-center gap-2">
-                                        <p className="text-xs font-bold text-amber-800 dark:text-amber-400">
-                                          {selectedVisa?.name ||
-                                            "직접 입력한 체류자격"}
-                                        </p>
-                                        {(selectedVisa?.activityScope ||
-                                          selectedVisa?.applicablePersons ||
-                                          selectedVisa?.description) && (
-                                          <span title="설명 보기">
-                                            <Info
-                                              size={14}
-                                              className="text-amber-600 dark:text-amber-500 cursor-pointer hover:opacity-80 transition-opacity"
-                                              onClick={() =>
-                                                setSelectedDescriptionModal({
-                                                  title: selectedVisa.name,
-                                                  content:
-                                                    formatVisaInfoModal(
-                                                      selectedVisa,
-                                                    ),
-                                                })
-                                              }
-                                            />
+                                {passportFile && (
+                                  <div className="mt-2 flex flex-col gap-2">
+                                    <div className="flex flex-col gap-1.5">
+                                      <div className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-sm">
+                                        <div className="flex items-center gap-2 overflow-hidden">
+                                          <FileText size={14} className="text-blue-500 shrink-0" />
+                                          <span className="text-xs text-neutral-700 dark:text-neutral-200 truncate max-w-[200px] font-medium">
+                                            여권: {passportFile.name}
                                           </span>
-                                        )}
-                                      </div>
-                                      {selectedVisa && (
-                                        <div className="flex items-center gap-2">
-                                          {selectedVisa.stayPeriod && (
-                                            <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
-                                              {selectedVisa.stayPeriod}
-                                            </span>
-                                          )}
-                                          <span
-                                            className={cn(
-                                              "text-[10px] font-bold px-2 py-0.5 rounded-full",
-                                              selectedVisa.stayType === "short"
-                                                ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
-                                                : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
-                                            )}
-                                          >
-                                            {selectedVisa.stayType === "short"
-                                              ? "단기"
-                                              : "장기"}
+                                          <span className="px-1.5 py-0.5 text-[9px] font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded shrink-0">
+                                            보안 규격 엔진 (ICAO MRZ)
                                           </span>
                                         </div>
+                                        <div className="flex items-center gap-2 shrink-0">
+                                          <button
+                                            type="button"
+                                            disabled={isOcrAnalyzing}
+                                            onClick={handleStartPassportOcr}
+                                            className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
+                                              isOcrAnalyzing
+                                                ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
+                                                : "text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30"
+                                            }`}
+                                          >
+                                            {isOcrAnalyzing ? "분석 중" : ocrResult ? "다시 분석" : "여권 분석"}
+                                          </button>
+                                          {ocrResult && (
+                                            <button
+                                              type="button"
+                                              disabled={isOcrAnalyzing}
+                                              onClick={() => setShowOcrReview(true)}
+                                              className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
+                                                isOcrAnalyzing
+                                                  ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
+                                                  : "text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 bg-blue-50 dark:bg-blue-950/30"
+                                              }`}
+                                            >
+                                              결과 보기
+                                            </button>
+                                          )}
+                                          <button
+                                            type="button"
+                                            onClick={() => document.getElementById("passport-upload-input")?.click()}
+                                            className="text-[11px] font-bold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
+                                          >
+                                            변경
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              setPassportFile(null);
+                                              setOcrResult(null);
+                                              setShowOcrReview(false);
+                                              clearOcrTemporaryState();
+                                            }}
+                                            className="text-[11px] font-bold text-red-500 hover:text-red-600 dark:text-red-400 dark:hover:text-red-300 transition-colors"
+                                          >
+                                            삭제
+                                          </button>
+                                        </div>
+                                      </div>
+                                      <div className="flex items-center justify-between text-[10px] text-neutral-500 ml-1">
+                                        <span>인식 엔진: 로컬 보안 OCR (Tesseract + ICAO Doc 9303 규격 TD3 MRZ 파서)</span>
+                                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">외부 전송 없는 로컬 즉시 판독</span>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* 성명(한글) + 우측 여권/등록증/전자서명 버튼 (외국인일 때) */}
+                              {formData.customerType === "foreigner" && (
+                                <div className="space-y-1.5">
+                                  <div className="flex items-center justify-between gap-2 min-h-[24px] ml-1">
+                                    <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
+                                      성명(한글)
+                                    </label>
+                                    <div className="flex items-center gap-1 shrink-0">
+                                      {!isReadOnly && (
+                                        <>
+                                          <button
+                                            type="button"
+                                            onClick={() => document.getElementById("passport-upload-input")?.click()}
+                                            className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium transition-all cursor-pointer ${passportFile || formData.linkedDocuments?.passport ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-900/20 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800" : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700"}`}
+                                            aria-pressed={!!passportFile || !!formData.linkedDocuments?.passport}
+                                            title={passportFile || formData.linkedDocuments?.passport ? "여권 연결됨" : "여권 선택"}
+                                          >
+                                            <Plus size={11} /> {passportFile || formData.linkedDocuments?.passport ? "여권 연결됨" : "여권"}
+                                          </button>
+                                          <button
+                                            type="button"
+                                            onClick={() => setShowResidenceCardModal(true)}
+                                            className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium transition-all cursor-pointer ${formData.linkedDocuments?.alien_registration_card ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-900/20 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800" : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700"}`}
+                                            title={formData.linkedDocuments?.alien_registration_card ? "등록증 연결됨" : "등록증 추가"}
+                                          >
+                                            <Plus size={11} /> {formData.linkedDocuments?.alien_registration_card ? "등록증 연결됨" : "등록증"}
+                                          </button>
+                                        </>
+                                      )}
+                                      {formData.customerId && (
+                                        <button
+                                          type="button"
+                                          onClick={() => setIsCustomerSignatureModalOpen(true)}
+                                          title={
+                                            hasSignature
+                                              ? `전자서명 등록됨 (v${sigVersion || 1}) - 클릭하여 QR 서명 새로받기/확인`
+                                              : "전자서명 없음 - 클릭하여 QR 서명 요청"
+                                          }
+                                          aria-label={
+                                            hasSignature
+                                              ? `전자서명 등록됨 (v${sigVersion || 1})`
+                                              : "전자서명 요청"
+                                          }
+                                          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium border transition-colors shrink-0 cursor-pointer ${
+                                            hasSignature
+                                              ? "text-purple-600 bg-purple-50 dark:text-purple-400 dark:bg-purple-950/40 border-purple-200 dark:border-purple-800 hover:bg-purple-100 dark:hover:bg-purple-900/50"
+                                              : "text-neutral-500 bg-neutral-100 dark:text-neutral-400 dark:bg-neutral-800 border-neutral-200 dark:border-neutral-700 hover:text-neutral-700 dark:hover:text-neutral-200"
+                                          }`}
+                                        >
+                                          <PenTool size={11} /> 전자서명
+                                        </button>
                                       )}
                                     </div>
-                                    {selectedVisa &&
-                                      formatVisaCardContent(selectedVisa) && (
-                                        <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50">
-                                          <DetailDescriptionRenderer
-                                            content={formatVisaCardContent(
-                                              selectedVisa,
+                                  </div>
+                                  <div className="relative">
+                                    <User
+                                      className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
+                                      size={16}
+                                    />
+                                    <input
+                                      type="text"
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      className={cn(
+                                        "w-full pl-10 pr-4 py-3 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70",
+                                        linkedInputBg,
+                                      )}
+                                      placeholder=""
+                                      value={formData.customerNameKor || ""}
+                                      onChange={(e) =>
+                                        setFormData({
+                                          ...formData,
+                                          customerNameKor: e.target.value,
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                </div>
+                              )}
+
+                              {/* 고객 연락처 */}
+                              <div className="space-y-1.5">
+                                <label
+                                  htmlFor="task-field-customerContact"
+                                  className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center gap-1 min-h-[24px]"
+                                >
+                                  고객 연락처
+                                  {!formData.isJobSeeker && <span className="text-red-500">*</span>}
+                                </label>
+                                <div className="relative">
+                                  <Phone
+                                    className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
+                                    size={16}
+                                  />
+                                  <input
+                                    id="task-field-customerContact"
+                                    required={!formData.isJobSeeker}
+                                    type="text"
+                                    disabled={formData.isDeleted || isReadOnly}
+                                    className={cn(
+                                      "w-full pl-10 pr-4 py-3 border rounded-2xl focus:ring-2 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70",
+                                      linkedInputBg,
+                                      requiredFieldErrors.customerContact
+                                        ? "border-red-400 dark:border-red-500 focus:ring-red-500"
+                                        : "border-neutral-100 dark:border-neutral-700 focus:ring-blue-500",
+                                    )}
+                                    placeholder=""
+                                    value={formData.customerContact || ""}
+                                    onChange={(e) => {
+                                      if (e.target.value.trim()) clearRequiredError("customerContact");
+                                      setFormData({
+                                        ...formData,
+                                        customerContact: formatPhoneNumber(
+                                          e.target.value,
+                                        ),
+                                      });
+                                    }}
+                                  />
+                                </div>
+                              </div>
+
+                              {/* 생년월일 + 성별 */}
+                              <div className={cn("grid grid-cols-2 gap-4", formData.customerType === "foreigner" && "md:col-span-2")}>
+                                <div className="space-y-1.5">
+                                  <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                                    생년월일
+                                  </label>
+                                  <div className="relative">
+                                    <Baby
+                                      className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
+                                      size={16}
+                                    />
+                                    <DatePicker
+                                      selected={parseDate(formData.customerBirthDate)}
+                                      onChange={(date) =>
+                                        setFormData({
+                                          ...formData,
+                                          customerBirthDate: date
+                                            ? format(date, "yyyy-MM-dd")
+                                            : "",
+                                        })
+                                      }
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      dateFormat="yyyy-MM-dd"
+                                      locale="ko"
+                                      placeholderText="날짜 선택"
+                                      showYearDropdown
+                                      showMonthDropdown
+                                      dropdownMode="select"
+                                      yearDropdownItemNumber={100}
+                                      scrollableYearDropdown
+                                      className={cn(
+                                        "w-full pl-10 pr-4 py-3 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70",
+                                        linkedInputBg,
+                                      )}
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                                    성별
+                                  </label>
+                                  <div
+                                    className={cn(
+                                      "flex gap-2 p-1 border border-neutral-100 dark:border-neutral-700 rounded-2xl h-[50px]",
+                                      linkedInputBg,
+                                      (formData.isDeleted || isReadOnly) &&
+                                        "pointer-events-none opacity-80",
+                                    )}
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      onClick={() =>
+                                        setFormData({
+                                          ...formData,
+                                          customerGender: "male",
+                                        })
+                                      }
+                                      className={cn(
+                                        "flex-1 text-sm font-bold rounded-xl transition-all",
+                                        formData.customerGender === "male"
+                                          ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                                          : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                                      )}
+                                    >
+                                      남성
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      onClick={() =>
+                                        setFormData({
+                                          ...formData,
+                                          customerGender: "female",
+                                        })
+                                      }
+                                      className={cn(
+                                        "flex-1 text-sm font-bold rounded-xl transition-all",
+                                        formData.customerGender === "female"
+                                          ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                                          : "text-neutral-400 dark:text-neutral-500 hover:text-neutral-600 dark:hover:text-neutral-300",
+                                      )}
+                                    >
+                                      여성
+                                    </button>
+                                  </div>
+                                </div>
+                              </div>
+
+                              {/* 외국인 핵심 체류 정보 (항상 표시) */}
+                              {formData.customerType === "foreigner" && (
+                                <motion.div
+                                  initial={{ opacity: 0, height: 0 }}
+                                  animate={{ opacity: 1, height: "auto" }}
+                                  className="md:col-span-2 foreigner-stay-info-container grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4"
+                                >
+                                  <div className="md:col-span-2 flex items-center justify-between">
+                                    <div className="foreigner-stay-info-title">
+                                      <span className="foreigner-stay-info-bullet">●</span>
+                                      외국인 체류 정보
+                                    </div>
+                                  </div>
+
+                                  <div
+                                    className={cn(
+                                      "grid gap-3",
+                                      !nationalities.some(
+                                        (n) => n.name === (formData.nationality || ""),
+                                      ) && formData.nationality !== ""
+                                        ? "grid-cols-2"
+                                        : "grid-cols-1",
+                                    )}
+                                  >
+                                    <div className="space-y-1.5">
+                                      <div className="flex items-center gap-2 mb-1 flex-wrap">
+                                        <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                          국적
+                                        </label>
+                                        {nationalities.find(
+                                          (n) =>
+                                            n.name === (formData.nationality || ""),
+                                        )?.isTuberculosisRisk && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              if (badgeDescriptions['tuberculosisDescription']) {
+                                                setSelectedDescriptionModal({
+                                                  title: '결핵진단서',
+                                                  content: badgeDescriptions['tuberculosisDescription']
+                                                });
+                                              }
+                                            }}
+                                            className="cursor-pointer bg-emerald-100 text-emerald-600 dark:bg-emerald-900/30 dark:text-emerald-400 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-normal inline-block transition-colors hover:bg-emerald-200 dark:hover:bg-emerald-900/50"
+                                          >
+                                            결핵진단서
+                                          </button>
+                                        )}
+                                        {nationalities.find(
+                                          (n) =>
+                                            n.name === (formData.nationality || ""),
+                                        )?.isHighRisk && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              if (badgeDescriptions['highRiskDescription']) {
+                                                setSelectedDescriptionModal({
+                                                  title: '불법체류 다발국가',
+                                                  content: badgeDescriptions['highRiskDescription']
+                                                });
+                                              }
+                                            }}
+                                            className="cursor-pointer bg-red-100 text-red-600 dark:bg-red-900/30 dark:text-red-400 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-normal inline-block transition-colors hover:bg-red-200 dark:hover:bg-red-900/50"
+                                          >
+                                            불법체류 다발국가
+                                          </button>
+                                        )}
+                                        {nationalities.find(
+                                          (n) =>
+                                            n.name === (formData.nationality || ""),
+                                        )?.isApostille && (
+                                          <button
+                                            type="button"
+                                            onClick={() => {
+                                              if (badgeDescriptions['apostilleDescription']) {
+                                                setSelectedDescriptionModal({
+                                                  title: '아포스티유',
+                                                  content: badgeDescriptions['apostilleDescription']
+                                                });
+                                              }
+                                            }}
+                                            className="cursor-pointer bg-purple-100 text-purple-600 dark:bg-purple-900/30 dark:text-purple-400 text-[10px] px-2 py-0.5 rounded-full font-bold tracking-normal inline-block transition-colors hover:bg-purple-200 dark:hover:bg-purple-900/50"
+                                          >
+                                            아포스티유 국가
+                                          </button>
+                                        )}
+                                      </div>
+                                      <SearchableSelect
+                                        options={[
+                                          ...nationalities.map((n) => ({
+                                            value: n.name,
+                                            label: n.englishName
+                                              ? `${n.name}(${n.englishName})`
+                                              : n.name,
+                                            id: n.id,
+                                          })),
+                                          { value: "기타", label: "기타" },
+                                        ]}
+                                        value={
+                                          nationalities.some(
+                                            (n) =>
+                                              n.name === (formData.nationality || ""),
+                                          )
+                                            ? formData.nationality || ""
+                                            : formData.nationality
+                                              ? "기타"
+                                              : ""
+                                        }
+                                        onChange={(val, selectedOption) => {
+                                          handleNationalityChange(val, selectedOption);
+                                        }}
+                                        disabled={formData.isDeleted || isReadOnly}
+                                        placeholder="국적 검색 또는 선택"
+                                      />
+                                    </div>
+                                    {!nationalities.some(
+                                      (n) => n.name === (formData.nationality || ""),
+                                    ) &&
+                                      formData.nationality !== "" && (
+                                        <div className="space-y-1.5">
+                                          <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1 opacity-0 hidden md:block">
+                                            국적 입력
+                                          </label>
+                                          <input
+                                            type="text"
+                                            disabled={formData.isDeleted || isReadOnly}
+                                            className={cn(
+                                              "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70",
+                                              linkedForeignerInputBg,
                                             )}
-                                            compact
-                                            className="text-amber-700 dark:text-amber-400 prose-strong:text-current"
+                                            value={
+                                              formData.nationality === "기타"
+                                                ? ""
+                                                : formData.nationality || ""
+                                            }
+                                            onChange={(e) =>
+                                              setFormData((prev) => ({
+                                                ...prev,
+                                                nationality: e.target.value,
+                                                nationalityId: undefined,
+                                              }))
+                                            }
+                                            placeholder="국적 입력"
                                           />
                                         </div>
                                       )}
                                   </div>
-                                );
-                              })()}
-                          </div>
 
-                          <div className="md:col-span-2 flex gap-3 mt-2">
-                            <button
-                              type="button"
-                              disabled={formData.isDeleted}
-                              onClick={() =>
-                                setIsIdentityGuarantorModalOpen(true)
-                              }
-                              className="flex-1 py-2.5 bg-amber-100 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 rounded-xl text-sm font-bold hover:bg-amber-200 dark:hover:bg-amber-900/50 transition-colors disabled:opacity-50"
+                                  <div className="space-y-1.5">
+                                    <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                      외국인등록번호
+                                    </label>
+                                    <input
+                                      type="text"
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      className={cn(
+                                        "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70",
+                                        linkedForeignerInputBg,
+                                      )}
+                                      value={formData.registrationNumber || ""}
+                                      onChange={(e) =>
+                                        setFormData({
+                                          ...formData,
+                                          registrationNumber: formatRegistrationNumber(
+                                            e.target.value,
+                                          ),
+                                        })
+                                      }
+                                    />
+                                  </div>
+
+                                  <div className="space-y-1.5">
+                                    <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                      여권번호
+                                    </label>
+                                    <input
+                                      type="text"
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      className={cn(
+                                        "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70",
+                                        linkedForeignerInputBg,
+                                      )}
+                                      value={formData.passportNumber || ""}
+                                      onChange={(e) =>
+                                        setFormData({
+                                          ...formData,
+                                          passportNumber: e.target.value,
+                                        })
+                                      }
+                                    />
+                                  </div>
+
+                                  <div className="space-y-1.5">
+                                    <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                      체류기간 만료일
+                                    </label>
+                                    <div className="w-full">
+                                      <DatePicker
+                                        selected={parseDate(formData.stayEndDate)}
+                                        onChange={(date) =>
+                                          setFormData({
+                                            ...formData,
+                                            stayEndDate: date
+                                              ? format(date, "yyyy-MM-dd")
+                                              : "",
+                                          })
+                                        }
+                                        disabled={formData.isDeleted || isReadOnly}
+                                        dateFormat="yyyy-MM-dd"
+                                        locale="ko"
+                                        showYearDropdown
+                                        showMonthDropdown
+                                        dropdownMode="select"
+                                        yearDropdownItemNumber={100}
+                                        scrollableYearDropdown
+                                        className={cn(
+                                          "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70",
+                                          linkedForeignerInputBg,
+                                        )}
+                                        placeholderText="만료일자"
+                                      />
+                                    </div>
+                                  </div>
+
+                                  <div className="space-y-1.5 md:col-span-2">
+                                    <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                      체류자격 (VISA)
+                                    </label>
+                                    <SearchableSelect
+                                      prioritizeMatches
+                                      commitOnSelect
+                                      options={visaTypes.map((v) => ({
+                                        value: v.code,
+                                        label: v.name,
+                                        description: v.description,
+                                      }))}
+                                      value={formData.visaType || ""}
+                                      onChange={(val) => requestVisaChange("current", val)}
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      placeholder="체류자격 검색 또는 입력"
+                                    />
+                                    {formData.visaType &&
+                                      (() => {
+                                        const selectedVisa = visaTypes.find(
+                                          (v) => v.code === formData.visaType,
+                                        );
+                                        return (
+                                          <div className="mt-2 p-3 bg-amber-50 dark:bg-amber-900/20 rounded-xl border border-amber-100 dark:border-amber-800/50">
+                                            <div className="flex items-center justify-between gap-2">
+                                              <div className="flex items-center gap-2">
+                                                <p className="text-xs font-bold text-amber-800 dark:text-amber-400">
+                                                  {selectedVisa?.name ||
+                                                    "직접 입력한 체류자격"}
+                                                </p>
+                                                {(selectedVisa?.activityScope ||
+                                                  selectedVisa?.applicablePersons ||
+                                                  selectedVisa?.description) && (
+                                                  <span title="설명 보기">
+                                                    <Info
+                                                      size={14}
+                                                      className="text-amber-600 dark:text-amber-500 cursor-pointer hover:opacity-80 transition-opacity"
+                                                      onClick={() =>
+                                                        setSelectedDescriptionModal({
+                                                          title: selectedVisa.name,
+                                                          content:
+                                                            formatVisaInfoModal(
+                                                              selectedVisa,
+                                                            ),
+                                                        })
+                                                      }
+                                                    />
+                                                  </span>
+                                                )}
+                                              </div>
+                                              {selectedVisa && (
+                                                <div className="flex items-center gap-2">
+                                                  {selectedVisa.stayPeriod && (
+                                                    <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-neutral-100 text-neutral-600 dark:bg-neutral-800 dark:text-neutral-400">
+                                                      {selectedVisa.stayPeriod}
+                                                    </span>
+                                                  )}
+                                                  <span
+                                                    className={cn(
+                                                      "text-[10px] font-bold px-2 py-0.5 rounded-full",
+                                                      selectedVisa.stayType === "short"
+                                                        ? "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400"
+                                                        : "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
+                                                    )}
+                                                  >
+                                                    {selectedVisa.stayType === "short"
+                                                      ? "단기"
+                                                      : "장기"}
+                                                  </span>
+                                                </div>
+                                              )}
+                                            </div>
+                                            {selectedVisa &&
+                                              formatVisaCardContent(selectedVisa) && (
+                                                <div className="text-[11px] text-amber-700 dark:text-amber-400 mt-2 pt-2 border-t border-amber-200/50 dark:border-amber-700/50">
+                                                  <DetailDescriptionRenderer
+                                                    content={formatVisaCardContent(
+                                                      selectedVisa,
+                                                    )}
+                                                    compact
+                                                    className="text-amber-700 dark:text-amber-400 prose-strong:text-current"
+                                                  />
+                                                </div>
+                                              )}
+                                          </div>
+                                        );
+                                      })()}
+                                  </div>
+                                </motion.div>
+                              )}
+                            </div>
+                          </fieldset>
+
+                          {/* 신원보증인 버튼 (읽기 전용 상세에서도 조회 가능하도록 fieldset 밖 배치) */}
+                          {formData.customerType === "foreigner" && (
+                            <div className="flex gap-3">
+                              <button
+                                type="button"
+                                disabled={isSaving || formData.isDeleted}
+                                onClick={() => setIsIdentityGuarantorModalOpen(true)}
+                                className="flex-1 py-2.5 bg-amber-100 dark:bg-amber-900/30 text-amber-800 dark:text-amber-300 rounded-xl text-sm font-bold hover:bg-amber-200 dark:hover:bg-amber-900/50 transition-colors disabled:opacity-50"
+                              >
+                                신원보증인 {isReadOnly ? "조회" : "입력"}
+                              </button>
+                            </div>
+                          )}
+
+                          {/* 추가 정보 더보기 토글 버튼 (읽기 전용에서도 클릭 가능) */}
+                          <button
+                            type="button"
+                            onClick={() => setShowMoreCustomerInfo((prev) => !prev)}
+                            className="w-full py-2.5 border-2 border-dashed border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-500 dark:text-neutral-400 text-xs font-bold hover:border-blue-400 hover:text-blue-600 dark:hover:border-blue-500 dark:hover:text-blue-400 hover:bg-blue-50/40 dark:hover:bg-blue-900/10 transition-colors flex items-center justify-center gap-1.5"
+                          >
+                            <span>
+                              {showMoreCustomerInfo ? "추가 정보 접기" : "추가 정보 더보기"}
+                            </span>
+                            <ChevronDown
+                              size={15}
+                              className={cn(
+                                "transition-transform",
+                                showMoreCustomerInfo && "rotate-180",
+                              )}
+                            />
+                          </button>
+
+                          {/* 추가 정보 영역 (이메일, 계좌, 주소, 외국인 부가항목) */}
+                          {showMoreCustomerInfo && (
+                            <fieldset
+                              disabled={isSaving || isReadOnly || formData.isDeleted}
+                              className={cn(
+                                "space-y-4 pt-2 border-t border-neutral-100 dark:border-neutral-800",
+                                isSaving && "pointer-events-none select-none",
+                              )}
                             >
-                              신원보증인 {isReadOnly ? "조회" : "입력"}
-                            </button>
-                          </div>
-                        </motion.div>
-                      )}
-                      {formData.customerType === "foreigner" && formData.isJobSeeker && selectedTask && (
-                        <JobSearchInfoSection
-                          jobSearchInfo={formData.jobSearchInfo}
-                          onChange={(info) =>
-                            setFormData((prev) => ({
-                              ...prev,
-                              jobSearchInfo: info,
-                            }))
-                          }
-                          isReadOnly={isReadOnly}
-                          customerName={formData.customerName}
-                          checklistFile={checklistFile}
-                          onChecklistFileChange={setChecklistFile}
-                          customerData={formData}
-                          onApplyCustomerFields={(fields) => {
-                            const incomingVisa = (fields.visaType || "").trim();
-                            const hasVisaMismatch = hasDraftCustomerVisaMismatch({
-                              isDraftOrigin: isDraftOriginRef.current,
-                              isExistingTask: Boolean(selectedTask),
-                              currentVisaType: formData.visaType,
-                              incomingVisaType: incomingVisa,
-                            });
-                            setFormData((prev) => {
-                              const next: Partial<Task> = { ...prev };
-                              if (fields.customerName || fields.name) next.customerName = fields.customerName || fields.name;
-                              if (fields.customerNameKor || fields.nameKor) (next as any).customerNameKor = fields.customerNameKor || fields.nameKor;
-                              if (fields.customerContact || fields.contact) next.customerContact = fields.customerContact || fields.contact;
-                              if (fields.customerAddress || fields.address) next.customerAddress = fields.customerAddress || fields.address;
-                              if (fields.registrationNumber) next.registrationNumber = fields.registrationNumber;
-                              if (fields.nationality) next.nationality = fields.nationality;
-                              if (incomingVisa && !hasVisaMismatch) next.visaType = incomingVisa;
-                              if (fields.customerGender || fields.gender) next.customerGender = (fields.customerGender || fields.gender) as any;
-                              return next;
-                            });
-                            if (hasVisaMismatch && incomingVisa) {
-                              openCustomerVisaMismatchDialog({
-                                sourceLabel: "문서 고객정보",
-                                customerId: formData.customerId,
-                                customerName:
-                                  fields.customerName ||
-                                  fields.name ||
-                                  formData.customerName ||
-                                  "",
-                                currentForm: formData,
-                                incomingVisaType: incomingVisa,
-                              });
-                            }
-                          }}
-                        />
+                              <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
+                                <div className="space-y-1.5">
+                                  <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                                    고객 이메일
+                                  </label>
+                                  <div className="relative">
+                                    <Mail
+                                      className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
+                                      size={16}
+                                    />
+                                    <input
+                                      type="email"
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      className={cn(
+                                        "w-full pl-10 pr-4 py-3 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70",
+                                        linkedInputBg,
+                                      )}
+                                      placeholder=""
+                                      value={formData.customerEmail || ""}
+                                      onChange={(e) =>
+                                        setFormData({
+                                          ...formData,
+                                          customerEmail: e.target.value,
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1.5">
+                                  <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1 flex items-center min-h-[24px]">
+                                    계좌정보 (은행 / 계좌번호)
+                                  </label>
+                                  <div className="flex gap-2">
+                                    <input
+                                      type="text"
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      className={cn(
+                                        "w-1/3 py-3 px-4 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70",
+                                        linkedInputBg,
+                                      )}
+                                      value={formData.bankName || ""}
+                                      onChange={(e) =>
+                                        setFormData({
+                                          ...formData,
+                                          bankName: e.target.value,
+                                        })
+                                      }
+                                      placeholder="은행"
+                                    />
+                                    <input
+                                      type="text"
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      className={cn(
+                                        "flex-1 py-3 px-4 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70",
+                                        linkedInputBg,
+                                      )}
+                                      value={formData.accountNumber || ""}
+                                      onChange={(e) =>
+                                        setFormData({
+                                          ...formData,
+                                          accountNumber: e.target.value,
+                                        })
+                                      }
+                                      placeholder="계좌번호"
+                                    />
+                                  </div>
+                                </div>
+
+                                <div className="space-y-1.5 md:col-span-2">
+                                  <label className="text-[11px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider ml-1">
+                                    주소
+                                  </label>
+                                  <div className="flex gap-2">
+                                    <input
+                                      type="text"
+                                      className={cn(
+                                        "w-24 p-3 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none transition-all dark:text-white",
+                                        linkedInputBg,
+                                      )}
+                                      placeholder="우편번호"
+                                      value={formData.customerPostalCode || ""}
+                                      onChange={(e) =>
+                                        setFormData({
+                                          ...formData,
+                                          customerPostalCode: e.target.value,
+                                        })
+                                      }
+                                      readOnly
+                                    />
+                                    <div className="relative flex-1">
+                                      <MapPin
+                                        className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600"
+                                        size={16}
+                                      />
+                                      <input
+                                        type="text"
+                                        disabled={formData.isDeleted || isReadOnly}
+                                        className={cn(
+                                          "w-full pl-10 pr-4 py-3 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70",
+                                          linkedInputBg,
+                                        )}
+                                        placeholder="도로명 주소 또는 지번 주소"
+                                        value={formData.customerAddress || ""}
+                                        onChange={(e) =>
+                                          setFormData({
+                                            ...formData,
+                                            customerAddress: e.target.value,
+                                          })
+                                        }
+                                      />
+                                    </div>
+                                    <button
+                                      type="button"
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      onClick={() => setIsPostcodeOpen(true)}
+                                      className="px-4 py-3 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-all text-sm whitespace-nowrap disabled:opacity-50"
+                                    >
+                                      주소 검색
+                                    </button>
+                                  </div>
+                                  <div className="relative mt-2">
+                                    <input
+                                      type="text"
+                                      disabled={formData.isDeleted || isReadOnly}
+                                      className={cn(
+                                        "w-full px-4 py-3 border border-neutral-100 dark:border-neutral-700 rounded-2xl focus:ring-2 focus:ring-blue-500 focus:bg-white dark:focus:bg-neutral-800 outline-none transition-all dark:text-white disabled:opacity-70",
+                                        linkedInputBg,
+                                      )}
+                                      placeholder="상세 주소 입력"
+                                      value={formData.customerAddressDetail || ""}
+                                      onChange={(e) =>
+                                        setFormData({
+                                          ...formData,
+                                          customerAddressDetail: e.target.value,
+                                        })
+                                      }
+                                    />
+                                  </div>
+                                </div>
+
+                                {formData.customerType === "foreigner" && (
+                                  <div className="md:col-span-2 foreigner-stay-info-container grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
+                                    <div className="space-y-1.5">
+                                      <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                        직업
+                                      </label>
+                                      <input
+                                        type="text"
+                                        disabled={formData.isDeleted || isReadOnly}
+                                        className={cn(
+                                          "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70",
+                                          linkedForeignerInputBg,
+                                        )}
+                                        value={formData.job || ""}
+                                        onChange={(e) =>
+                                          setFormData({
+                                            ...formData,
+                                            job: e.target.value,
+                                          })
+                                        }
+                                        placeholder="예: 회사원, 학생 등"
+                                      />
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                      <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                        근무처
+                                      </label>
+                                      <input
+                                        type="text"
+                                        disabled={formData.isDeleted || isReadOnly}
+                                        className={cn(
+                                          "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70",
+                                          linkedForeignerInputBg,
+                                        )}
+                                        value={formData.workplace || ""}
+                                        onChange={(e) =>
+                                          setFormData({
+                                            ...formData,
+                                            workplace: e.target.value,
+                                          })
+                                        }
+                                        placeholder="회사명"
+                                      />
+                                    </div>
+
+                                    <div className="space-y-1.5">
+                                      <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                        연 소득금액
+                                      </label>
+                                      <div className="relative">
+                                        <input
+                                          type="text"
+                                          disabled={formData.isDeleted || isReadOnly}
+                                          className={cn(
+                                            "w-full p-3 pr-12 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70",
+                                            linkedForeignerInputBg,
+                                          )}
+                                          value={
+                                            formData.annualIncome
+                                              ? Number(
+                                                  formData.annualIncome,
+                                                ).toLocaleString()
+                                              : ""
+                                          }
+                                          onChange={(e) => {
+                                            const val = e.target.value.replace(
+                                              /[^\d]/g,
+                                              "",
+                                            );
+                                            setFormData({
+                                              ...formData,
+                                              annualIncome: val,
+                                            });
+                                          }}
+                                          placeholder="금액 입력"
+                                        />
+                                        <span className="absolute right-4 top-1/2 -translate-y-1/2 text-neutral-500 pointer-events-none">
+                                          만원
+                                        </span>
+                                      </div>
+                                    </div>
+
+                                    <div className="grid grid-cols-2 gap-3">
+                                      <div className="space-y-1.5">
+                                        <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                          재학 여부
+                                        </label>
+                                        <div className="relative">
+                                          <select
+                                            disabled={formData.isDeleted || isReadOnly}
+                                            className={cn(
+                                              "w-full p-3 pr-10 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70 appearance-none",
+                                              linkedForeignerInputBg,
+                                            )}
+                                            value={formData.schoolStatus || "none"}
+                                            onChange={(e) =>
+                                              setFormData({
+                                                ...formData,
+                                                schoolStatus: e.target.value as any,
+                                              })
+                                            }
+                                          >
+                                            <option value="none">재학 아님</option>
+                                            <option value="preschool">미취학</option>
+                                            <option value="elementary">초등학교</option>
+                                            <option value="middle">중학교</option>
+                                            <option value="high">고등학교</option>
+                                          </select>
+                                          <div className="absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none text-neutral-400">
+                                            <ChevronDown className="w-4 h-4" />
+                                          </div>
+                                        </div>
+                                      </div>
+                                      {["elementary", "middle", "high"].includes(
+                                        formData.schoolStatus || "none",
+                                      ) ? (
+                                        <div className="space-y-1.5">
+                                          <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                            학교 종류
+                                          </label>
+                                          <div
+                                            className={cn(
+                                              "flex gap-2 p-1 bg-white dark:bg-neutral-800 border border-amber-200 dark:border-amber-800 rounded-xl h-[50px]",
+                                              (formData.isDeleted || isReadOnly) &&
+                                                "pointer-events-none opacity-50 bg-neutral-100 dark:bg-neutral-900",
+                                            )}
+                                          >
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setFormData({
+                                                  ...formData,
+                                                  schoolType: "accredited",
+                                                })
+                                              }
+                                              className={cn(
+                                                "flex-1 text-[10px] font-bold rounded-lg transition-all",
+                                                formData.schoolType === "accredited"
+                                                  ? "bg-amber-100 text-amber-700 shadow-sm"
+                                                  : "text-neutral-400 hover:text-neutral-600",
+                                              )}
+                                            >
+                                              인가
+                                            </button>
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                setFormData({
+                                                  ...formData,
+                                                  schoolType: "non-accredited",
+                                                })
+                                              }
+                                              className={cn(
+                                                "flex-1 text-[10px] font-bold rounded-lg transition-all text-center leading-tight",
+                                                formData.schoolType === "non-accredited"
+                                                  ? "bg-amber-100 text-amber-700 shadow-sm"
+                                                  : "text-neutral-400 hover:text-neutral-600",
+                                              )}
+                                            >
+                                              비인가,
+                                              <br />
+                                              대안학교
+                                            </button>
+                                          </div>
+                                        </div>
+                                      ) : (
+                                        <div className="hidden md:block"></div>
+                                      )}
+                                    </div>
+
+                                    {["elementary", "middle", "high"].includes(
+                                      formData.schoolStatus || "none",
+                                    ) && (
+                                      <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-2 gap-4">
+                                        <div className="space-y-1.5">
+                                          <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                            학교명
+                                          </label>
+                                          <input
+                                            type="text"
+                                            disabled={
+                                              formData.isDeleted ||
+                                              isReadOnly ||
+                                              formData.schoolStatus === "none"
+                                            }
+                                            className={cn(
+                                              "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-50 disabled:bg-neutral-100 dark:disabled:bg-neutral-900",
+                                              linkedForeignerInputBg,
+                                            )}
+                                            value={
+                                              formData.schoolStatus === "none"
+                                                ? ""
+                                                : formData.schoolName || ""
+                                            }
+                                            onChange={(e) =>
+                                              setFormData({
+                                                ...formData,
+                                                schoolName: e.target.value,
+                                              })
+                                            }
+                                            placeholder="학교명"
+                                          />
+                                        </div>
+                                        <div className="space-y-1.5">
+                                          <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                            학교 전화번호
+                                          </label>
+                                          <input
+                                            type="text"
+                                            disabled={
+                                              formData.isDeleted ||
+                                              isReadOnly ||
+                                              formData.schoolStatus === "none"
+                                            }
+                                            className={cn(
+                                              "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-50 disabled:bg-neutral-100 dark:disabled:bg-neutral-900",
+                                              linkedForeignerInputBg,
+                                            )}
+                                            value={
+                                              formData.schoolStatus === "none"
+                                                ? ""
+                                                : formData.schoolPhoneNumber || ""
+                                            }
+                                            onChange={(e) =>
+                                              setFormData({
+                                                ...formData,
+                                                schoolPhoneNumber: e.target.value,
+                                              })
+                                            }
+                                            placeholder="숫자만 입력"
+                                          />
+                                        </div>
+                                      </div>
+                                    )}
+
+                                    <div className="md:col-span-2 grid grid-cols-1 md:grid-cols-3 gap-4">
+                                      <div className="space-y-1.5">
+                                        <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                          여권 발급일자
+                                        </label>
+                                        <div className="w-full">
+                                          <DatePicker
+                                            selected={parseDate(
+                                              formData.passportIssueDate,
+                                            )}
+                                            onChange={(date) =>
+                                              setFormData({
+                                                ...formData,
+                                                passportIssueDate: date
+                                                  ? format(date, "yyyy-MM-dd")
+                                                  : "",
+                                              })
+                                            }
+                                            disabled={formData.isDeleted || isReadOnly}
+                                            dateFormat="yyyy-MM-dd"
+                                            locale="ko"
+                                            showYearDropdown
+                                            showMonthDropdown
+                                            dropdownMode="select"
+                                            yearDropdownItemNumber={100}
+                                            scrollableYearDropdown
+                                            className={cn(
+                                              "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70",
+                                              linkedForeignerInputBg,
+                                            )}
+                                            placeholderText="발급일자"
+                                          />
+                                        </div>
+                                      </div>
+                                      <div className="space-y-1.5">
+                                        <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                          여권 유효기간
+                                        </label>
+                                        <div className="w-full">
+                                          <DatePicker
+                                            selected={parseDate(
+                                              formData.passportExpiryDate,
+                                            )}
+                                            onChange={(date) =>
+                                              setFormData({
+                                                ...formData,
+                                                passportExpiryDate: date
+                                                  ? format(date, "yyyy-MM-dd")
+                                                  : "",
+                                              })
+                                            }
+                                            disabled={formData.isDeleted || isReadOnly}
+                                            dateFormat="yyyy-MM-dd"
+                                            locale="ko"
+                                            showYearDropdown
+                                            showMonthDropdown
+                                            dropdownMode="select"
+                                            yearDropdownItemNumber={100}
+                                            scrollableYearDropdown
+                                            className={cn(
+                                              "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70",
+                                              linkedForeignerInputBg,
+                                            )}
+                                            placeholderText="만료일자"
+                                          />
+                                        </div>
+                                      </div>
+                                      <div className="space-y-1.5">
+                                        <label className="text-[11px] font-bold text-amber-600 dark:text-amber-500 uppercase ml-1">
+                                          체류기간 시작일
+                                        </label>
+                                        <div className="w-full">
+                                          <DatePicker
+                                            selected={parseDate(formData.stayStartDate)}
+                                            onChange={(date) =>
+                                              setFormData({
+                                                ...formData,
+                                                stayStartDate: date
+                                                  ? format(date, "yyyy-MM-dd")
+                                                  : "",
+                                              })
+                                            }
+                                            disabled={formData.isDeleted || isReadOnly}
+                                            dateFormat="yyyy-MM-dd"
+                                            locale="ko"
+                                            showYearDropdown
+                                            showMonthDropdown
+                                            dropdownMode="select"
+                                            yearDropdownItemNumber={100}
+                                            scrollableYearDropdown
+                                            className={cn(
+                                              "w-full p-3 border border-amber-200 dark:border-amber-800 rounded-xl focus:ring-2 focus:ring-amber-500 outline-none transition-all shadow-sm dark:text-white disabled:opacity-70",
+                                              linkedForeignerInputBg,
+                                            )}
+                                            placeholderText="시작일자"
+                                          />
+                                        </div>
+                                      </div>
+                                    </div>
+                                  </div>
+                                )}
+                              </div>
+                            </fieldset>
+                          )}
+                        </div>
                       )}
                     </div>
-                  </div>
+                  );
+                })()}
 
-                  {formData.isJobSeeker && !selectedTask && (
-                    <div className="foreigner-stay-info-container-block space-y-6 animate-fadeIn relative overflow-hidden">
-                      <div className="flex items-center justify-between border-b border-neutral-100/60 dark:border-neutral-800 pb-3">
-                        <div className="foreigner-stay-info-title">
-                          <span className="foreigner-stay-info-bullet">●</span>
-                          신규 구직 외국인 등록 정보
-                        </div>
-                      </div>
+                {/* Unified Section Tab Bar (Always clickable even in read-only detail view) */}
+                {(() => {
+                  const showJobSeekerTab =
+                    formData.customerType === "foreigner" && Boolean(formData.isJobSeeker);
+                  const canShowValidationDot = !isReadOnly && !formData.isDeleted;
+                  const hasTaskMissingRequired =
+                    canShowValidationDot &&
+                    ((formData.status === "preparation" && !formData.submissionDeadline) ||
+                      (isOtherTaskContent(formData.taskContent) &&
+                        !(formData.customTaskContent || "").trim()) ||
+                      (formData.additionalTasks || []).some(
+                        (st) =>
+                          isOtherTaskContent(st.taskContent) &&
+                          !(st.customTaskContent || "").trim(),
+                      ) ||
+                      (formData.itemizedFees || []).some(
+                        (item: any) =>
+                          item.feeType === "EXPENSE" &&
+                          item._isNewExpense &&
+                          (!item.expensePayerType ||
+                            (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId)),
+                      ));
+                  const hasSeekerMissingRequired =
+                    canShowValidationDot &&
+                    showJobSeekerTab &&
+                    ((seekerFormData as any).itemizedFees || []).some(
+                      (item: any) =>
+                        item.feeType === "EXPENSE" &&
+                        item._isNewExpense &&
+                        (!item.expensePayerType ||
+                          (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId)),
+                    );
 
+                  return (
+                    <div className="border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-2 pt-2">
+                      <button
+                        type="button"
+                        onClick={() => setActiveFormTab("task")}
+                        className={cn(
+                          "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2",
+                          activeFormTab === "task"
+                            ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-950/30"
+                            : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
+                        )}
+                      >
+                        <Briefcase size={15} />
+                        <span>업무</span>
+                        {hasTaskMissingRequired && (
+                          <span
+                            className="w-2 h-2 rounded-full bg-red-500 inline-block"
+                            title="필수 입력 항목을 확인해주세요"
+                          />
+                        )}
+                      </button>
+
+                      {showJobSeekerTab && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveFormTab("jobSeeker");
+                            setIsJobSeekerNewlyAdded(false);
+                          }}
+                          className={cn(
+                            "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2",
+                            activeFormTab === "jobSeeker"
+                              ? "border-indigo-600 text-indigo-600 dark:text-indigo-400 bg-indigo-50/60 dark:bg-indigo-950/30"
+                              : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
+                          )}
+                        >
+                          <UserSearch size={15} />
+                          <span>구직 정보</span>
+                          {hasSeekerMissingRequired && (
+                            <span
+                              className="w-2 h-2 rounded-full bg-red-500 inline-block"
+                              title="필수 입력 항목을 확인해주세요"
+                            />
+                          )}
+                          {isJobSeekerNewlyAdded && activeFormTab !== "jobSeeker" && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-indigo-600 text-white leading-none">
+                              새로 추가됨
+                            </span>
+                          )}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })()}
+
+                {/* [구직 정보] Tab Panel */}
+                {activeFormTab === "jobSeeker" &&
+                  formData.customerType === "foreigner" &&
+                  formData.isJobSeeker && (
+                    <div className="space-y-6 animate-fadeIn">
                       <ForeignJobSeekerFormFields
                         formData={seekerFormData}
                         setFormData={setSeekerFormData}
-                        isViewMode={isReadOnly || isSaving}
-                        isReadOnly={isReadOnly || isSaving}
+                        isViewMode={isReadOnly || isSaving || Boolean(formData.isDeleted)}
+                        isReadOnly={isReadOnly || isSaving || Boolean(formData.isDeleted)}
                         isEmbedded={true}
+                        hideSharedPersonFields={true}
+                        seekerTypes={seekerStatusConfig.seekerTypes}
+                        onSeekerStatusChange={handleSeekerStatusChange}
                         customers={customers}
                         onCustomerSelect={() => {}}
                         profilePhotoFile={profilePhotoFile}
@@ -8771,11 +10211,12 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         setChecklistFile={setChecklistFile}
                         additionalFiles={additionalFiles}
                         setAdditionalFiles={setAdditionalFiles}
-                        existingFiles={[]}
-                        handleDeleteSingleFile={() => {}}
+                        existingFiles={seekerExistingFiles}
+                        deletingFileId={deletingSeekerFileId}
+                        handleDeleteSingleFile={handleDeleteSeekerFile}
                         isDriveConnected={true}
-                        isSyncingDrive={false}
-                        handleDriveSync={() => {}}
+                        isSyncingDrive={isSyncingDrive}
+                        handleDriveSync={handleDriveSync}
                         uploadStatusMsg=""
                         onOpenPostcode={(target: any) => {
                           setPostcodeTarget(target);
@@ -8786,417 +10227,491 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     </div>
                   )}
 
-                  <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
-
-                  {/* Task General Info Section */}
+                {/* [업무] Tab Panel */}
+                {activeFormTab === "task" && (
                   <div className="space-y-4">
-                    <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
-                      <Briefcase size={16} /> 업무 기본정보
-                    </h4>
-                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                      <div className="space-y-1">
-                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                          현재 상태
-                        </label>
-                        <div className="flex gap-2">
-                          <select
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="flex-1 p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white disabled:opacity-70"
-                            value={normalizeTaskStatus(formData.status, "consultation")}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                status: normalizeTaskStatus(e.target.value, "consultation"),
-                              })
-                            }
+                    {/* ② 업무 (Collapsible Accordion Card) */}
+                    {(() => {
+                      const assignedStaffName =
+                        staff.find((s) => s.uid === formData.assignedStaffId)?.displayName || "";
+                      const taskSummary = [
+                        STATUS_LABELS[normalizeTaskStatus(formData.status, "consultation")],
+                        formData.type,
+                        formData.taskContent
+                          ? getTaskContentLabel(formData.taskContent, formData.customTaskContent)
+                          : "",
+                        assignedStaffName,
+                      ]
+                        .filter(Boolean)
+                        .join(" · ");
+
+                      return (
+                        <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => toggleSection("task")}
+                            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50/80 dark:hover:bg-neutral-800/50 transition-colors text-left"
                           >
-                            {STATUS_STEPS.map((s, sIdx) => (
-                              <option key={`form-status-${s}-${sIdx}`} value={s}>
-                                {STATUS_LABELS[s]}
-                              </option>
-                            ))}
-                          </select>
-                          {formData.status !== "consultation" && (
-                            <div className="relative flex-1">
-                              <Calendar
-                                className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
-                                size={14}
-                              />
-                              <DatePicker
-                                selected={parseDate(formData.contractDate)}
-                                onChange={(date) =>
-                                  setFormData({
-                                    ...formData,
-                                    contractDate: date
-                                      ? format(date, "yyyy-MM-dd")
-                                      : "",
-                                  })
-                                }
-                                disabled={
-                                  formData.isDeleted ||
-                                  isReadOnly ||
-                                  [
-                                    "preparation",
-                                    "submission",
-                                    "supplement",
-                                    "completion",
-                                  ].includes(formData.status || "consultation")
-                                }
-                                dateFormat="yyyy-MM-dd"
-                                locale="ko"
-                                showYearDropdown
-                                showMonthDropdown
-                                dropdownMode="select"
-                                yearDropdownItemNumber={100}
-                                scrollableYearDropdown
-                                className={cn(
-                                  "w-full pl-9 pr-3 py-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-sm dark:text-white",
-                                  (formData.isDeleted ||
-                                    isReadOnly ||
-                                    [
-                                      "preparation",
-                                      "submission",
-                                      "supplement",
-                                      "completion",
-                                    ].includes(
-                                      formData.status || "consultation",
-                                    )) &&
-                                    "opacity-60 cursor-not-allowed",
-                                )}
-                              />
-                              <div className="absolute -top-2 left-2 bg-white dark:bg-neutral-900 px-1 text-[9px] font-bold text-blue-500 dark:text-blue-400 uppercase tracking-tighter z-10">
-                                계약일
-                              </div>
+                            <div className="flex items-center gap-3 min-w-0">
+                              <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 shrink-0">
+                                <Briefcase size={16} /> 업무
+                              </h4>
+                              <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                                {taskSummary || "미입력"}
+                              </span>
                             </div>
-                          )}
-                          {formData.status === "preparation" && (
-                            <div className="relative flex-1">
-                              <Calendar
-                                className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
-                                size={14}
-                              />
-                              <DatePicker
-                                selected={parseDate(
-                                  formData.submissionDeadline,
-                                )}
-                                onChange={(date) =>
-                                  setFormData({
-                                    ...formData,
-                                    submissionDeadline: date
-                                      ? format(date, "yyyy-MM-dd")
-                                      : "",
-                                  })
-                                }
-                                disabled={formData.isDeleted || isReadOnly}
-                                dateFormat="yyyy-MM-dd"
-                                locale="ko"
-                                placeholderText="제출마감일 선택"
-                                showYearDropdown
-                                showMonthDropdown
-                                dropdownMode="select"
-                                yearDropdownItemNumber={100}
-                                scrollableYearDropdown
-                                className="w-full pl-9 pr-3 py-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-sm dark:text-white disabled:opacity-70"
-                              />
-                              <div className="absolute -top-2 left-2 bg-white dark:bg-neutral-900 px-1 text-[9px] font-bold text-rose-500 dark:text-rose-400 uppercase tracking-tighter z-10">
-                                제출마감일 *
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="space-y-1 md:col-span-1">
-                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                          담당자 및 이관
-                        </label>
-                        <div className="flex flex-col gap-2">
-                          <select
-                            disabled={
-                              (profile.role !== "admin" &&
-                                profile.role !== "manager") ||
-                              isReadOnly
-                            }
-                            className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white disabled:opacity-70"
-                            value={formData.assignedStaffId || ""}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                assignedStaffId: e.target.value,
-                              })
-                            }
-                          >
-                            {staff.map((s, sIdx) => (
-                              <option key={`staff-${s.uid || sIdx}-${sIdx}`} value={s.uid}>
-                                {s.displayName}
-                              </option>
-                            ))}
-                          </select>
-
-                          {selectedTask &&
-                            !["admin", "manager"].includes(profile.role) &&
-                            formData.assignedStaffId === profile.uid &&
-                            !isReadOnly && (
-                              <div className="flex flex-col gap-2 w-full p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl mt-2">
-                                <span className="text-[10px] font-bold text-neutral-400 uppercase">
-                                  이관 요청
-                                </span>
-                                <select
-                                  className="w-full bg-white dark:bg-neutral-700 border border-neutral-200 dark:border-neutral-600 rounded-lg px-2 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-500 dark:text-white"
-                                  value={selectedTransferStaffId}
-                                  onChange={(e) =>
-                                    setSelectedTransferStaffId(e.target.value)
-                                  }
-                                >
-                                  <option value="">이관할 직원 선택</option>
-                                  {staff
-                                    .filter((s) => s.uid !== profile.uid)
-                                    .map((s, sIdx) => (
-                                      <option key={`trans-staff-${s.uid || sIdx}-${sIdx}`} value={s.uid}>
-                                        {s.displayName}
-                                      </option>
-                                    ))}
-                                </select>
-                                <div className="flex gap-2">
-                                  <input
-                                    type="text"
-                                    placeholder="이관 사유"
-                                    className="flex-1 bg-white dark:bg-neutral-700 border border-neutral-200 dark:border-neutral-600 rounded-lg px-2 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-500 dark:text-white"
-                                    value={transferMessage}
-                                    onChange={(e) =>
-                                      setTransferMessage(e.target.value)
-                                    }
-                                  />
-                                  <button
-                                    type="button"
-                                    onClick={handleTransferRequest}
-                                    disabled={!selectedTransferStaffId}
-                                    className="px-3 py-2 bg-indigo-600 text-white rounded-lg font-bold text-[10px] hover:bg-indigo-700 transition-colors disabled:opacity-50 whitespace-nowrap"
-                                  >
-                                    요청
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                        </div>
-                      </div>
-                    </div>
-                    <div className="bg-white dark:bg-neutral-900 rounded-3xl border-2 border-indigo-100 dark:border-indigo-900/40 p-6 shadow-sm space-y-6 relative mt-6">
-                      <h4 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
-                        <Briefcase size={18} />{" "}
-                        {formData.type && formData.taskContent
-                          ? `[${formData.type}] ${getTaskContentLabel(formData.taskContent, formData.customTaskContent)}`
-                          : "본 업무"}
-                      </h4>
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-1">
-                          <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                            업무 유형
-                          </label>
-                          <select
-                            required
-                            disabled={formData.isDeleted || isReadOnly}
-                            className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-indigo-500 outline-none dark:text-white disabled:opacity-70"
-                            value={formData.type || "출입국(VISA)"}
-                            onChange={(e) => {
-                              const newType = e.target.value as any;
-                              let newSerial = formData.serialNumber;
-                              if (!selectedTask && newSerial) {
-                                const typeMap: Record<string, string> = {
-                                  "출입국(VISA)": "0",
-                                  인허가: "1",
-                                  기업인증: "2",
-                                  토지보상: "3",
-                                  기타: "4",
-                                };
-                                const typeChar = typeMap[newType] || "4";
-                                newSerial =
-                                  newSerial.substring(0, 6) +
-                                  typeChar +
-                                  newSerial.substring(7);
-                              }
-                              setOtherTaskContentErrors((prev) => ({
-                                ...prev,
-                                main: false,
-                              }));
-                              setFormData({
-                                ...formData,
-                                type: newType,
-                                taskContent: "",
-                                customTaskContent: "",
-                                serialNumber: newSerial,
-                              });
-                            }}
-                          >
-                            {TASK_TYPES.map((type, tIdx) => (
-                              <option key={`form-type-${type}-${tIdx}`} value={type}>
-                                {type}
-                              </option>
-                            ))}
-                          </select>
-                        </div>
-                      </div>
-
-                      {formData.type === "출입국(VISA)" && (
-                        <motion.div
-                          initial={{ opacity: 0, y: -10 }}
-                          animate={{ opacity: 1, y: 0 }}
-                          className={cn(
-                            "md:col-span-2 grid gap-4",
-                            formData.taskContent?.includes("체류자격 부여") ||
-                              formData.taskContent?.includes("체류자격 변경") ||
-                              formData.taskContent?.includes("체류자격 외 활동")
-                              ? "grid-cols-1 md:grid-cols-2"
-                              : "grid-cols-1",
-                          )}
-                        >
-                          <div className="space-y-1">
-                            <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                              업무 내용
-                            </label>
-                            <SearchableSelect
-                              options={allTaskContents
-                                .filter((content) => {
-                                  if (isOtherTaskContent(content)) return true;
-                                  if (
-                                    content?.includes("체류자격 부여") ||
-                                    content?.includes("체류자격 변경") ||
-                                    content?.includes("체류자격 외 활동")
-                                  ) {
-                                    return taskChecklists.some(
-                                      (c) => c.taskContent === content,
-                                    );
-                                  }
-                                  const checklist = findChecklistWithFallback(
-                                    content,
-                                    formData.visaType,
-                                  );
-                                  return !!checklist;
-                                })
-                                .map((content) => ({
-                                  value: content,
-                                  label: content,
-                                }))}
-                              value={formData.taskContent || ""}
-                              onChange={(val) => {
-                                const content = val;
-                                setOtherTaskContentErrors((prev) => ({
-                                  ...prev,
-                                  main: false,
-                                }));
-
-                                if (isOtherTaskContent(content)) {
-                                  setFormData({
-                                    ...formData,
-                                    taskContent: OTHER_TASK_CONTENT,
-                                    customTaskContent: isOtherTaskContent(formData.taskContent)
-                                      ? formData.customTaskContent || ""
-                                      : "",
-                                    requirements: [],
-                                    requiredDocuments: [],
-                                    checklistProgress: {
-                                      requirements: [],
-                                      requiredDocuments: [],
-                                    },
-                                  });
-                                  return;
-                                }
-
-                                // 체류자격 부여/변경/외활동인 경우, 선택된 비자 코드와 일치하는 체크리스트를 찾음
-                                const visaCode =
-                                  content?.includes("체류자격 부여") ||
-                                  content?.includes("체류자격 변경") ||
-                                  content?.includes("체류자격 외 활동")
-                                    ? formData.targetVisaType
-                                    : formData.visaType;
-
-                                const checklist = findChecklistWithFallback(
-                                  content,
-                                  visaCode,
-                                );
-
-                                const feeUpdate = calculateFeeUpdate(
-                                  formData.taskContent,
-                                  formData.visaType,
-                                  formData.targetVisaType,
-                                  formData.additionalTasks,
-                                  content,
-                                  formData.visaType,
-                                  formData.targetVisaType,
-                                  formData.additionalTasks,
-                                  formData.totalFee,
-                                  formData.downPayment
-                                );
-
-                                setFormData({
-                                  ...formData,
-                                  taskContent: content,
-                                  customTaskContent: "",
-                                  requirements: checklist
-                                    ? normalizeChecklistItems(
-                                        checklist.requirements,
-                                      )
-                                    : [],
-                                  requiredDocuments: checklist
-                                    ? normalizeChecklistItems(
-                                        checklist.requiredDocuments,
-                                      )
-                                    : [],
-                                  checklistProgress: {
-                                    requirements: [],
-                                    requiredDocuments: [],
-                                  },
-                                  ...feeUpdate,
-                                });
-                              }}
-                              disabled={formData.isDeleted || isReadOnly}
-                              placeholder="업무 내용 검색 또는 선택"
+                            <ChevronDown
+                              size={18}
+                              className={cn(
+                                "text-neutral-400 transition-transform shrink-0",
+                                openSections.task && "rotate-180",
+                              )}
                             />
-                            {isOtherTaskContent(formData.taskContent) && (
-                              <div className="pt-2 space-y-1">
-                                <div className="flex items-center justify-between">
-                                  <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                                    업무 내용 직접 입력{" "}
-                                    <span className="text-red-500">*</span>
-                                  </label>
-                                  <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
-                                    {(formData.customTaskContent || "").length}/100
-                                  </span>
-                                </div>
-                                <input
-                                  type="text"
-                                  maxLength={100}
-                                  disabled={formData.isDeleted || isReadOnly}
-                                  value={formData.customTaskContent || ""}
-                                  onChange={(e) => {
-                                    const nextVal = e.target.value;
-                                    setFormData({
-                                      ...formData,
-                                      customTaskContent: nextVal,
-                                    });
-                                    if (nextVal.trim() && otherTaskContentErrors.main) {
-                                      setOtherTaskContentErrors((prev) => ({
-                                        ...prev,
-                                        main: false,
-                                      }));
-                                    }
-                                  }}
-                                  placeholder="예: 출입국 사실증명 발급 대행"
-                                  className={cn(
-                                    "w-full p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl focus:ring-2 outline-none dark:text-white disabled:opacity-70 text-sm",
-                                    otherTaskContentErrors.main
-                                      ? "border border-red-400 dark:border-red-500 focus:ring-red-500"
-                                      : "border border-transparent focus:ring-indigo-500",
-                                  )}
-                                />
-                                {otherTaskContentErrors.main && (
-                                  <p className="text-xs font-medium text-red-500 dark:text-red-400">
-                                    기타 업무 내용을 입력해 주세요
-                                  </p>
+                          </button>
+
+                          {openSections.task && (
+                            <div className="px-5 pb-5 pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-4">
+                              <fieldset
+                                disabled={isSaving || isReadOnly || formData.isDeleted}
+                                className={cn(
+                                  "space-y-4",
+                                  isSaving && "pointer-events-none select-none",
+                                  (formData.isDeleted || isReadOnly) && "opacity-90",
                                 )}
-                              </div>
-                            )}
-                          </div>
+                              >
+                                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                  <div className="space-y-1">
+                                    <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                      현재 상태
+                                    </label>
+                                    <div className="flex gap-2">
+                                      <select
+                                        disabled={formData.isDeleted || isReadOnly}
+                                        className="flex-1 p-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white disabled:opacity-70"
+                                        value={normalizeTaskStatus(formData.status, "consultation")}
+                                        onChange={(e) => handleTaskStatusChange(e.target.value)}
+                                      >
+                                        {STATUS_STEPS.map((s, sIdx) => (
+                                          <option key={`form-status-${s}-${sIdx}`} value={s}>
+                                            {STATUS_LABELS[s]}
+                                          </option>
+                                        ))}
+                                      </select>
+                                      {formData.status !== "consultation" && (
+                                        <div className="relative flex-1">
+                                          <Calendar
+                                            className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
+                                            size={14}
+                                          />
+                                          <DatePicker
+                                            selected={parseDate(formData.contractDate)}
+                                            onChange={(date) =>
+                                              setFormData({
+                                                ...formData,
+                                                contractDate: date
+                                                  ? format(date, "yyyy-MM-dd")
+                                                  : "",
+                                              })
+                                            }
+                                            disabled={
+                                              formData.isDeleted ||
+                                              isReadOnly ||
+                                              [
+                                                "preparation",
+                                                "submission",
+                                                "supplement",
+                                                "completion",
+                                              ].includes(formData.status || "consultation")
+                                            }
+                                            dateFormat="yyyy-MM-dd"
+                                            locale="ko"
+                                            showYearDropdown
+                                            showMonthDropdown
+                                            dropdownMode="select"
+                                            yearDropdownItemNumber={100}
+                                            scrollableYearDropdown
+                                            className={cn(
+                                              "w-full pl-9 pr-3 py-3 bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none text-sm dark:text-white",
+                                              (formData.isDeleted ||
+                                                isReadOnly ||
+                                                [
+                                                  "preparation",
+                                                  "submission",
+                                                  "supplement",
+                                                  "completion",
+                                                ].includes(
+                                                  formData.status || "consultation",
+                                                )) &&
+                                                "opacity-60 cursor-not-allowed",
+                                            )}
+                                          />
+                                          <div className="absolute -top-2 left-2 bg-white dark:bg-neutral-900 px-1 text-[9px] font-bold text-blue-500 dark:text-blue-400 uppercase tracking-tighter z-10">
+                                            계약일
+                                          </div>
+                                        </div>
+                                      )}
+                                      {formData.status === "preparation" && (
+                                        <div id="task-field-submissionDeadline" className="relative flex-1">
+                                          <Calendar
+                                            className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 z-10"
+                                            size={14}
+                                          />
+                                          <DatePicker
+                                            selected={parseDate(
+                                              formData.submissionDeadline,
+                                            )}
+                                            onChange={(date) => {
+                                              if (date) clearRequiredError("submissionDeadline");
+                                              setFormData({
+                                                ...formData,
+                                                submissionDeadline: date
+                                                  ? format(date, "yyyy-MM-dd")
+                                                  : "",
+                                              });
+                                            }}
+                                            disabled={formData.isDeleted || isReadOnly}
+                                            dateFormat="yyyy-MM-dd"
+                                            locale="ko"
+                                            placeholderText="제출마감일 선택"
+                                            showYearDropdown
+                                            showMonthDropdown
+                                            dropdownMode="select"
+                                            yearDropdownItemNumber={100}
+                                            scrollableYearDropdown
+                                            className={cn(
+                                              "w-full pl-9 pr-3 py-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl focus:ring-2 outline-none text-sm dark:text-white disabled:opacity-70",
+                                              requiredFieldErrors.submissionDeadline
+                                                ? "border border-red-400 dark:border-red-500 focus:ring-red-500"
+                                                : "border border-transparent focus:ring-blue-500",
+                                            )}
+                                          />
+                                          <div className="absolute -top-2 left-2 bg-white dark:bg-neutral-900 px-1 text-[9px] font-bold text-rose-500 dark:text-rose-400 uppercase tracking-tighter z-10">
+                                            제출마감일 <span className="text-red-500">*</span>
+                                          </div>
+                                        </div>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="space-y-1 md:col-span-1">
+                                    <label
+                                      htmlFor="task-field-assignedStaffId"
+                                      className="text-xs font-bold text-neutral-500 dark:text-neutral-400"
+                                    >
+                                      담당자 및 이관 <span className="text-red-500">*</span>
+                                    </label>
+                                    <div className="flex flex-col gap-2">
+                                      <select
+                                        id="task-field-assignedStaffId"
+                                        disabled={
+                                          (profile.role !== "admin" &&
+                                            profile.role !== "manager") ||
+                                          isReadOnly
+                                        }
+                                        className={cn(
+                                          "w-full p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl focus:ring-2 outline-none dark:text-white disabled:opacity-70",
+                                          requiredFieldErrors.assignedStaffId
+                                            ? "border border-red-400 dark:border-red-500 focus:ring-red-500"
+                                            : "border border-transparent focus:ring-blue-500",
+                                        )}
+                                        value={formData.assignedStaffId || ""}
+                                        onChange={(e) => {
+                                          if (e.target.value) clearRequiredError("assignedStaffId");
+                                          setFormData({
+                                            ...formData,
+                                            assignedStaffId: e.target.value,
+                                          });
+                                        }}
+                                      >
+                                        {staff.map((s, sIdx) => (
+                                          <option key={`staff-${s.uid || sIdx}-${sIdx}`} value={s.uid}>
+                                            {s.displayName}
+                                          </option>
+                                        ))}
+                                      </select>
+
+                                      {selectedTask &&
+                                        !["admin", "manager"].includes(profile.role) &&
+                                        formData.assignedStaffId === profile.uid &&
+                                        !isReadOnly && (
+                                          <div className="flex flex-col gap-2 w-full p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl mt-2">
+                                            <span className="text-[10px] font-bold text-neutral-400 uppercase">
+                                              이관 요청
+                                            </span>
+                                            <select
+                                              className="w-full bg-white dark:bg-neutral-700 border border-neutral-200 dark:border-neutral-600 rounded-lg px-2 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-500 dark:text-white"
+                                              value={selectedTransferStaffId}
+                                              onChange={(e) =>
+                                                setSelectedTransferStaffId(e.target.value)
+                                              }
+                                            >
+                                              <option value="">이관할 직원 선택</option>
+                                              {staff
+                                                .filter((s) => s.uid !== profile.uid)
+                                                .map((s, sIdx) => (
+                                                  <option key={`trans-staff-${s.uid || sIdx}-${sIdx}`} value={s.uid}>
+                                                    {s.displayName}
+                                                  </option>
+                                                ))}
+                                            </select>
+                                            <div className="flex gap-2">
+                                              <input
+                                                type="text"
+                                                placeholder="이관 사유"
+                                                className="flex-1 bg-white dark:bg-neutral-700 border border-neutral-200 dark:border-neutral-600 rounded-lg px-2 py-2 text-xs outline-none focus:ring-2 focus:ring-indigo-500 dark:text-white"
+                                                value={transferMessage}
+                                                onChange={(e) =>
+                                                  setTransferMessage(e.target.value)
+                                                }
+                                              />
+                                              <button
+                                                type="button"
+                                                onClick={handleTransferRequest}
+                                                disabled={!selectedTransferStaffId}
+                                                className="px-3 py-2 bg-indigo-600 text-white rounded-lg font-bold text-[10px] hover:bg-indigo-700 transition-colors disabled:opacity-50 whitespace-nowrap"
+                                              >
+                                                요청
+                                              </button>
+                                            </div>
+                                          </div>
+                                        )}
+                                    </div>
+                                  </div>
+                                </div>
+                                <div className="bg-white dark:bg-neutral-900 rounded-3xl border-2 border-indigo-100 dark:border-indigo-900/40 p-6 shadow-sm space-y-6 relative mt-6">
+                                  <h4 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
+                                    <Briefcase size={18} />{" "}
+                                    {formData.type && formData.taskContent
+                                      ? `[${formData.type}] ${getTaskContentLabel(formData.taskContent, formData.customTaskContent)}`
+                                      : "본 업무"}
+                                  </h4>
+                                  <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                                    <div className="space-y-1">
+                                      <label
+                                        htmlFor="task-field-type"
+                                        className="text-xs font-bold text-neutral-500 dark:text-neutral-400"
+                                      >
+                                        업무 유형 <span className="text-red-500">*</span>
+                                      </label>
+                                      <select
+                                        id="task-field-type"
+                                        required
+                                        disabled={formData.isDeleted || isReadOnly}
+                                        className={cn(
+                                          "w-full p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl focus:ring-2 outline-none dark:text-white disabled:opacity-70",
+                                          requiredFieldErrors.type
+                                            ? "border border-red-400 dark:border-red-500 focus:ring-red-500"
+                                            : "border border-transparent focus:ring-indigo-500",
+                                        )}
+                                        value={formData.type || "출입국(VISA)"}
+                                        onChange={(e) => {
+                                          const newType = e.target.value as any;
+                                          if (newType) clearRequiredError("type");
+                                          let newSerial = formData.serialNumber;
+                                          if (!selectedTask && newSerial) {
+                                            const typeMap: Record<string, string> = {
+                                              "출입국(VISA)": "0",
+                                              인허가: "1",
+                                              기업인증: "2",
+                                              토지보상: "3",
+                                              기타: "4",
+                                            };
+                                            const typeChar = typeMap[newType] || "4";
+                                            newSerial =
+                                              newSerial.substring(0, 6) +
+                                              typeChar +
+                                              newSerial.substring(7);
+                                          }
+                                          setOtherTaskContentErrors((prev) => ({
+                                            ...prev,
+                                            main: false,
+                                          }));
+                                          setFormData({
+                                            ...formData,
+                                            type: newType,
+                                            taskContent: "",
+                                            customTaskContent: "",
+                                            serialNumber: newSerial,
+                                          });
+                                        }}
+                                      >
+                                        {TASK_TYPES.map((type, tIdx) => (
+                                          <option key={`form-type-${type}-${tIdx}`} value={type}>
+                                            {type}
+                                          </option>
+                                        ))}
+                                      </select>
+                                    </div>
+                                  </div>
+
+                                  {formData.type === "출입국(VISA)" && (
+                                    <motion.div
+                                      initial={{ opacity: 0, y: -10 }}
+                                      animate={{ opacity: 1, y: 0 }}
+                                      className={cn(
+                                        "md:col-span-2 grid gap-4",
+                                        formData.taskContent?.includes("체류자격 부여") ||
+                                          formData.taskContent?.includes("체류자격 변경") ||
+                                          formData.taskContent?.includes("체류자격 외 활동")
+                                          ? "grid-cols-1 md:grid-cols-2"
+                                          : "grid-cols-1",
+                                      )}
+                                    >
+                                      <div className="space-y-1">
+                                        <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                          업무 내용
+                                        </label>
+                                        <SearchableSelect
+                                          options={allTaskContents
+                                            .filter((content) => {
+                                              if (isOtherTaskContent(content)) return true;
+                                              if (
+                                                content?.includes("체류자격 부여") ||
+                                                content?.includes("체류자격 변경") ||
+                                                content?.includes("체류자격 외 활동")
+                                              ) {
+                                                return taskChecklists.some(
+                                                  (c) => c.taskContent === content,
+                                                );
+                                              }
+                                              const checklist = findChecklistWithFallback(
+                                                content,
+                                                formData.visaType,
+                                              );
+                                              return !!checklist;
+                                            })
+                                            .map((content) => ({
+                                              value: content,
+                                              label: content,
+                                            }))}
+                                          value={formData.taskContent || ""}
+                                          onChange={(val) => {
+                                            const content = val;
+                                            setOtherTaskContentErrors((prev) => ({
+                                              ...prev,
+                                              main: false,
+                                            }));
+                                            clearRequiredError("customTaskContent");
+
+                                            if (isOtherTaskContent(content)) {
+                                              setFormData({
+                                                ...formData,
+                                                taskContent: OTHER_TASK_CONTENT,
+                                                customTaskContent: isOtherTaskContent(formData.taskContent)
+                                                  ? formData.customTaskContent || ""
+                                                  : "",
+                                                requirements: [],
+                                                requiredDocuments: [],
+                                                checklistProgress: {
+                                                  requirements: [],
+                                                  requiredDocuments: [],
+                                                },
+                                              });
+                                              return;
+                                            }
+
+                                            // 체류자격 부여/변경/외활동인 경우, 선택된 비자 코드와 일치하는 체크리스트를 찾음
+                                            const visaCode =
+                                              content?.includes("체류자격 부여") ||
+                                              content?.includes("체류자격 변경") ||
+                                              content?.includes("체류자격 외 활동")
+                                                ? formData.targetVisaType
+                                                : formData.visaType;
+
+                                            const checklist = findChecklistWithFallback(
+                                              content,
+                                              visaCode,
+                                            );
+
+                                            const feeUpdate = calculateFeeUpdate(
+                                              formData.taskContent,
+                                              formData.visaType,
+                                              formData.targetVisaType,
+                                              formData.additionalTasks,
+                                              content,
+                                              formData.visaType,
+                                              formData.targetVisaType,
+                                              formData.additionalTasks,
+                                              formData.totalFee,
+                                              formData.downPayment
+                                            );
+
+                                            setFormData({
+                                              ...formData,
+                                              taskContent: content,
+                                              customTaskContent: "",
+                                              requirements: checklist
+                                                ? normalizeChecklistItems(
+                                                    checklist.requirements,
+                                                  )
+                                                : [],
+                                              requiredDocuments: checklist
+                                                ? normalizeChecklistItems(
+                                                    checklist.requiredDocuments,
+                                                  )
+                                                : [],
+                                              checklistProgress: {
+                                                requirements: [],
+                                                requiredDocuments: [],
+                                              },
+                                              ...feeUpdate,
+                                            });
+                                          }}
+                                          disabled={formData.isDeleted || isReadOnly}
+                                          placeholder="업무 내용 검색 또는 선택"
+                                        />
+                                        {isOtherTaskContent(formData.taskContent) && (
+                                          <div className="pt-2 space-y-1">
+                                            <div className="flex items-center justify-between">
+                                              <label
+                                                htmlFor="task-field-customTaskContent"
+                                                className="text-xs font-bold text-neutral-500 dark:text-neutral-400"
+                                              >
+                                                업무 내용 직접 입력{" "}
+                                                <span className="text-red-500">*</span>
+                                              </label>
+                                              <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                                                {(formData.customTaskContent || "").length}/100
+                                              </span>
+                                            </div>
+                                            <input
+                                              id="task-field-customTaskContent"
+                                              type="text"
+                                              maxLength={100}
+                                              disabled={formData.isDeleted || isReadOnly}
+                                              value={formData.customTaskContent || ""}
+                                              onChange={(e) => {
+                                                const nextVal = e.target.value;
+                                                setFormData({
+                                                  ...formData,
+                                                  customTaskContent: nextVal,
+                                                });
+                                                if (nextVal.trim()) {
+                                                  clearRequiredError("customTaskContent");
+                                                  if (otherTaskContentErrors.main) {
+                                                    setOtherTaskContentErrors((prev) => ({
+                                                      ...prev,
+                                                      main: false,
+                                                    }));
+                                                  }
+                                                }
+                                              }}
+                                              placeholder="예: 출입국 사실증명 발급 대행"
+                                              className={cn(
+                                                "w-full p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl focus:ring-2 outline-none dark:text-white disabled:opacity-70 text-sm",
+                                                otherTaskContentErrors.main || requiredFieldErrors.customTaskContent
+                                                  ? "border border-red-400 dark:border-red-500 focus:ring-red-500"
+                                                  : "border border-transparent focus:ring-indigo-500",
+                                              )}
+                                            />
+                                            {(otherTaskContentErrors.main || requiredFieldErrors.customTaskContent) && (
+                                              <p className="text-xs font-medium text-red-500 dark:text-red-400">
+                                                기타 업무 내용을 입력해 주세요
+                                              </p>
+                                            )}
+                                          </div>
+                                        )}
+                                      </div>
 
                           {(formData.taskContent?.includes("체류자격 부여") ||
                             formData.taskContent?.includes("체류자격 변경") ||
@@ -9683,6 +11198,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       </span>
                                     </div>
                                     <input
+                                      id={`task-field-subTaskCustomContent-${idx}`}
                                       type="text"
                                       maxLength={100}
                                       disabled={formData.isDeleted || isReadOnly}
@@ -9700,28 +11216,30 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           ...formData,
                                           additionalTasks: newAdd,
                                         });
-                                        if (
-                                          nextVal.trim() &&
-                                          otherTaskContentErrors.subIndices?.[idx]
-                                        ) {
-                                          setOtherTaskContentErrors((prev) => ({
-                                            ...prev,
-                                            subIndices: {
-                                              ...(prev.subIndices || {}),
-                                              [idx]: false,
-                                            },
-                                          }));
+                                        if (nextVal.trim()) {
+                                          clearRequiredError(`subTaskCustomContent-${idx}`);
+                                          if (otherTaskContentErrors.subIndices?.[idx]) {
+                                            setOtherTaskContentErrors((prev) => ({
+                                              ...prev,
+                                              subIndices: {
+                                                ...(prev.subIndices || {}),
+                                                [idx]: false,
+                                              },
+                                            }));
+                                          }
                                         }
                                       }}
                                       placeholder="예: 출입국 사실증명 발급 대행"
                                       className={cn(
                                         "w-full p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl focus:ring-2 outline-none dark:text-white disabled:opacity-70 text-sm",
-                                        otherTaskContentErrors.subIndices?.[idx]
+                                        otherTaskContentErrors.subIndices?.[idx] ||
+                                          requiredFieldErrors[`subTaskCustomContent-${idx}`]
                                           ? "border border-red-400 dark:border-red-500 focus:ring-red-500"
                                           : "border border-transparent focus:ring-indigo-500",
                                       )}
                                     />
-                                    {otherTaskContentErrors.subIndices?.[idx] && (
+                                    {(otherTaskContentErrors.subIndices?.[idx] ||
+                                      requiredFieldErrors[`subTaskCustomContent-${idx}`]) && (
                                       <p className="text-xs font-medium text-red-500 dark:text-red-400">
                                         기타 업무 내용을 입력해 주세요
                                       </p>
@@ -10028,39 +11546,96 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         <Plus size={18} /> 업무 추가
                       </button>
                     )}
-                    {selectedTask && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setCurrentApplicationTask(selectedTask);
-                          setIsAgencyReceiptLedgerModalOpen(true);
-                        }}
-                        className="w-full py-3 mt-6 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 text-sm font-bold rounded-xl hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors flex items-center justify-center gap-2"
-                      >
-                        <FileText size={18} /> 출입국민원 대행 접수대장 작성
-                      </button>
-                    )}
-                    {/* File Attachments Section */}
-                    <div className="space-y-4 pt-6 border-t border-neutral-100 dark:border-neutral-800">
-                      <div className="flex items-center justify-between">
-                        <div className="flex items-center gap-3">
-                          <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
-                            <FileText size={18} /> 첨부파일
-                          </h4>
-                          <div
-                            className={cn(
-                              "flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold",
-                              "bg-green-50 text-green-600 dark:bg-green-900/20 dark:text-green-400",
-                            )}
+                              </fieldset>
+                              {selectedTask && (
+                                <button
+                                  type="button"
+                                  disabled={isSaving || formData.isDeleted}
+                                  onClick={() => {
+                                    setCurrentApplicationTask(selectedTask);
+                                    setIsAgencyReceiptLedgerModalOpen(true);
+                                  }}
+                                  className="w-full py-3 mt-4 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 text-sm font-bold rounded-xl hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                                >
+                                  <FileText size={18} /> 출입국민원 대행 접수대장 작성
+                                </button>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* ③ 첨부파일 (Collapsible Accordion Card) */}
+                    {(() => {
+                      const seenIds = new Set<string>();
+                      let uploadedCount = 0;
+                      [...taskFiles, ...commonCustomerFiles].forEach((f: any) => {
+                        if (f?.driveFileId) {
+                          if (!seenIds.has(f.driveFileId)) {
+                            seenIds.add(f.driveFileId);
+                            uploadedCount += 1;
+                          }
+                        } else {
+                          uploadedCount += 1;
+                        }
+                      });
+                      const totalFileCount = uploadedCount + pendingFiles.length;
+
+                      return (
+                        <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => toggleSection("files")}
+                            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50/80 dark:hover:bg-neutral-800/50 transition-colors text-left"
                           >
-                            <div
+                            <div className="flex items-center gap-3 min-w-0">
+                              <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 shrink-0">
+                                <FileText size={18} /> 첨부파일
+                              </h4>
+                              {!selectedTask && !openSections.files && totalFileCount === 0 ? (
+                                <span className="text-xs text-neutral-400 dark:text-neutral-500 truncate">
+                                  (선택) 등록 후에도 입력 가능
+                                </span>
+                              ) : (
+                                <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                                  {totalFileCount > 0 ? `파일 ${totalFileCount}개` : "첨부된 파일 없음"}
+                                </span>
+                              )}
+                            </div>
+                            <ChevronDown
+                              size={18}
                               className={cn(
-                                "w-1.5 h-1.5 rounded-full bg-green-500",
+                                "text-neutral-400 transition-transform shrink-0",
+                                openSections.files && "rotate-180",
                               )}
                             />
-                            구글 드라이브 연결됨
-                          </div>
-                        </div>
+                          </button>
+
+                          {openSections.files && (
+                            <fieldset
+                              disabled={isSaving || formData.isDeleted}
+                              className={cn(
+                                "px-5 pb-5 pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-4",
+                                isSaving && "pointer-events-none select-none",
+                              )}
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="flex items-center gap-3">
+                                  <div
+                                    className={cn(
+                                      "flex items-center gap-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold",
+                                      "bg-green-50 text-green-600 dark:bg-green-900/20 dark:text-green-400",
+                                    )}
+                                  >
+                                    <div
+                                      className={cn(
+                                        "w-1.5 h-1.5 rounded-full bg-green-500",
+                                      )}
+                                    />
+                                    구글 드라이브 연결됨
+                                  </div>
+                                </div>
                         <div className="flex items-center gap-2">
                           <DriveSyncStatusBadge />
                           {selectedTask && (selectedTask.driveFolderId || selectedTask.customerId) && (
@@ -10438,23 +12013,71 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             </p>
                           )}
                       </div>
-                    </div>
-                  </div>
+                            </fieldset>
+                          )}
+                        </div>
+                      );
+                    })()}
 
-                  <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
+                    {/* ④ 수임료 (Collapsible Accordion Card) */}
+                    {(() => {
+                      const isFeeManager = canManageTaskFeeForProfile(profile);
+                      const canEditFee = !formData.isDeleted && (!isReadOnly || isFeeEditing) && isFeeManager;
+                      const hasAnyFeeData = Boolean(
+                        (formData.totalFee || 0) > 0 ||
+                          (formData.downPayment || 0) > 0 ||
+                          (formData.balance || 0) > 0 ||
+                          (formData.itemizedFees?.length || 0) > 0,
+                      );
+                      const feeSummary = hasAnyFeeData
+                        ? `총 ${formatWithCommas(formData.totalFee || 0)}원 / 잔금 ${formatWithCommas(formData.balance || 0)}원`
+                        : "미입력";
 
-                  {/* Payment Info Section */}
-                  {(() => {
-                    const isFeeManager = canManageTaskFeeForProfile(profile);
-                    const canEditFee = !formData.isDeleted && (!isReadOnly || isFeeEditing) && isFeeManager;
-                    return (
-                      <div className="space-y-4">
-                        <div className="flex items-center justify-between">
-                          <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2">
-                            <Coins size={16} /> 수임료 정보
-                          </h4>
-                          {!formData.isDeleted && isFeeManager && (
-                            <div className="flex items-center gap-2">
+                      return (
+                        <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => toggleSection("fee")}
+                            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50/80 dark:hover:bg-neutral-800/50 transition-colors text-left"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 shrink-0">
+                                <Coins size={16} /> 수임료
+                              </h4>
+                              {!selectedTask && !openSections.fee && !hasAnyFeeData ? (
+                                <span className="text-xs text-neutral-400 dark:text-neutral-500 truncate">
+                                  (선택) 등록 후에도 입력 가능
+                                </span>
+                              ) : (
+                                <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                                  {feeSummary}
+                                </span>
+                              )}
+                            </div>
+                            <ChevronDown
+                              size={18}
+                              className={cn(
+                                "text-neutral-400 transition-transform shrink-0",
+                                openSections.fee && "rotate-180",
+                              )}
+                            />
+                          </button>
+
+                          {openSections.fee && (
+                            <fieldset
+                              disabled={isSaving || formData.isDeleted}
+                              className={cn(
+                                "px-5 pb-5 pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-4",
+                                isSaving && "pointer-events-none select-none",
+                              )}
+                            >
+                              <div className="space-y-4">
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                                    수임료 내역
+                                  </span>
+                                  {!formData.isDeleted && isFeeManager && (
+                                    <div className="flex flex-wrap items-center gap-2">
                               {isReadOnly ? (
                                 !isFeeEditing ? (
                                   <button
@@ -10496,7 +12119,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     </button>
                                     <button
                                       type="button"
-                                      onClick={handleSaveFee}
+                                      onClick={() => {
+                                        void handleSaveFee();
+                                      }}
                                       className="text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 dark:bg-blue-500 dark:hover:bg-blue-600 px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-sm"
                                     >
                                       저장
@@ -10663,6 +12288,16 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             const isExpense = item.feeType === 'EXPENSE';
                             const isReceivable = item.feeType === 'RECEIVABLE';
                             const isRefund = item.feeType === 'REFUND';
+                            const allowedCategories = getAllowedFeeCategories(item.feeType);
+                            const currentLabel = item.label || "";
+                            const isLegacyLabel =
+                              Boolean(currentLabel.trim()) &&
+                              !allowedCategories.includes(currentLabel);
+                            const hasLabelError = Boolean(
+                              requiredFieldErrors[`feeLabel-${item.id}`],
+                            );
+                            const hasDetail = hasFeeItemDetail(item);
+                            const needsExpensePayer = isExpensePayerMissing(item);
                             return (
                               <div key={item.id ? `${item.id}-${feeIdx}` : `fee-${feeIdx}`} className="space-y-4">
                                 <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
@@ -10688,34 +12323,45 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     }`}>
                                       {isExpense ? '지출/정산' : isReceivable ? '미수금' : isRefund ? '환불' : '수임료'}
                                     </span>
-                                    <input
-                                      type="text"
+                                    <select
+                                      id={`task-field-feeLabel-${item.id}`}
                                       disabled={!canEditFee}
-                                      placeholder={
-                                        isExpense
-                                          ? "지출 항목명"
-                                          : isReceivable
-                                          ? "미수금 항목명"
-                                          : isRefund
-                                          ? "환불 항목명"
-                                          : "수임료 항목명"
-                                      }
-                                      className={`flex-1 min-w-0 text-xs font-bold px-2.5 py-2 bg-white dark:bg-neutral-800 border rounded-xl outline-none focus:ring-2 transition-all disabled:opacity-70 ${
-                                        isExpense
-                                          ? 'border-rose-200 dark:border-rose-900/60 focus:ring-rose-500 text-rose-700 dark:text-rose-300'
-                                          : isReceivable
-                                          ? 'border-red-200 dark:border-red-900/60 focus:ring-red-500 text-red-700 dark:text-red-300'
-                                          : isRefund
-                                          ? 'border-amber-200 dark:border-amber-900/60 focus:ring-amber-500 text-amber-700 dark:text-amber-300'
-                                          : 'border-neutral-200 dark:border-neutral-700 focus:ring-blue-500 text-neutral-800 dark:text-neutral-200'
-                                      }`}
-                                      value={item.label || ""}
-                                      onChange={(e) =>
+                                      value={currentLabel}
+                                      onChange={(e) => {
+                                        const nextVal = e.target.value;
+                                        if (nextVal.trim()) {
+                                          clearRequiredError(`feeLabel-${item.id}`);
+                                        }
                                         updateItemizedFeeItem(item.id, {
-                                          label: e.target.value,
-                                        })
-                                      }
-                                    />
+                                          label: nextVal,
+                                        });
+                                      }}
+                                      className={cn(
+                                        "flex-1 min-w-0 text-xs font-bold px-2.5 py-2 bg-white dark:bg-neutral-800 border rounded-xl outline-none focus:ring-2 transition-all disabled:opacity-70",
+                                        hasLabelError
+                                          ? "border-red-500 ring-2 ring-red-500/40 focus:ring-red-500 text-red-700 dark:text-red-300"
+                                          : isExpense
+                                            ? "border-rose-200 dark:border-rose-900/60 focus:ring-rose-500 text-rose-700 dark:text-rose-300"
+                                            : isReceivable
+                                              ? "border-red-200 dark:border-red-900/60 focus:ring-red-500 text-red-700 dark:text-red-300"
+                                              : isRefund
+                                                ? "border-amber-200 dark:border-amber-900/60 focus:ring-amber-500 text-amber-700 dark:text-amber-300"
+                                                : "border-neutral-200 dark:border-neutral-700 focus:ring-blue-500 text-neutral-800 dark:text-neutral-200",
+                                        !currentLabel && "text-neutral-400 dark:text-neutral-500",
+                                      )}
+                                    >
+                                      <option value="">항목 선택</option>
+                                      {isLegacyLabel && (
+                                        <option value={currentLabel}>
+                                          (기존) {currentLabel}
+                                        </option>
+                                      )}
+                                      {allowedCategories.map((cat) => (
+                                        <option key={cat} value={cat}>
+                                          {cat}
+                                        </option>
+                                      ))}
+                                    </select>
                                   </div>
 
                                   <div className="flex-1 max-w-md">
@@ -10761,8 +12407,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   {/* Divider */}
                                   <div className="hidden sm:block h-8 w-px bg-neutral-200 dark:bg-neutral-700 mx-2 shrink-0" />
 
-                                  {/* Right slot - DatePicker & Delete button */}
-                                  <div className="flex-1 max-w-xs flex items-center gap-2">
+                                  {/* Right slot - DatePicker, Detail Modal Icon & Delete button */}
+                                  <div className="flex-1 max-w-xs flex items-center gap-1.5">
                                     <div className="relative flex-1">
                                       <DatePicker
                                         selected={parseDate(item.date)}
@@ -10785,60 +12431,44 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         />
                                       )}
                                     </div>
-                                      {canEditFee && (
-                                        <button
-                                          type="button"
-                                          onClick={() => removeItemizedFee(item.id)}
-                                          className="text-neutral-400 hover:text-red-500 p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all shrink-0"
-                                          title="항목 삭제"
-                                        >
-                                          <Trash2 size={16} />
-                                        </button>
+                                    <button
+                                      id={`task-field-expensePayer-${item.id}`}
+                                      type="button"
+                                      onClick={() => setDetailFeeItemId(item.id)}
+                                      className={cn(
+                                        "relative p-1.5 rounded-lg hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors shrink-0",
+                                        hasDetail
+                                          ? "text-blue-600 dark:text-blue-400"
+                                          : "text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-200",
+                                        requiredFieldErrors[`expensePayer-${item.id}`] &&
+                                          "ring-2 ring-red-500",
                                       )}
-                                    </div>
+                                      title="상세 정보"
+                                      aria-label="상세 정보"
+                                    >
+                                      <FileText size={16} />
+                                      {needsExpensePayer && (
+                                        <span
+                                          className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-red-500"
+                                          title="비용 부담자 미선택"
+                                        />
+                                      )}
+                                    </button>
+                                    {canEditFee && (
+                                      <button
+                                        type="button"
+                                        onClick={() => removeItemizedFee(item.id)}
+                                        className="text-neutral-400 hover:text-red-500 p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-all shrink-0"
+                                        title="항목 삭제"
+                                      >
+                                        <Trash2 size={16} />
+                                      </button>
+                                    )}
                                   </div>
-                                  {isExpense && (
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pb-2 pl-0 sm:pl-4">
-                                      <div>
-                                        <label className="block text-[11px] font-bold text-rose-600 dark:text-rose-400 mb-1">
-                                          비용 부담자 <span className="text-rose-500">*</span>
-                                        </label>
-                                        <ExpensePayerSelect
-                                          users={staff}
-                                          compact
-                                          disabled={!canEditFee}
-                                          expensePayerType={item.expensePayerType}
-                                          expensePayerId={item.expensePayerId}
-                                          expensePayerName={item.expensePayerName}
-                                          onChange={(next) =>
-                                            updateItemizedFeeItem(item.id, {
-                                              expensePayerType: next.expensePayerType,
-                                              expensePayerId: next.expensePayerId,
-                                              expensePayerName: next.expensePayerName,
-                                            })
-                                          }
-                                        />
-                                      </div>
-                                      <div>
-                                        <label className="block text-[11px] font-bold text-neutral-500 dark:text-neutral-400 mb-1">
-                                          계좌 / 카드정보 <span className="font-normal">(선택)</span>
-                                        </label>
-                                        <input
-                                          type="text"
-                                          disabled={!canEditFee}
-                                          value={item.bankAccount || ""}
-                                          onChange={(e) =>
-                                            updateItemizedFeeItem(item.id, { bankAccount: e.target.value })
-                                          }
-                                          placeholder="예: 신한은행, 법인카드"
-                                          className="w-full text-xs px-2.5 py-2 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl outline-none focus:ring-2 focus:ring-rose-500 dark:text-white disabled:opacity-70"
-                                        />
-                                      </div>
-                                    </div>
-                                  )}
                                 </div>
-                              );
-                            })}
+                              </div>
+                            );
+                          })}
 
                           <div className="h-px bg-neutral-200/60 dark:bg-neutral-700/60" />
 
@@ -10905,272 +12535,436 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             </div>
                           </div>
                         </div>
+                              </div>
+
+                              {/* Linked Expense Accordion */}
+                              <LinkedExpenseAccordion
+                                taskId={formData.id}
+                                taskSerialNumber={formData.serialNumber}
+                                jobSeekerId={formData.foreignJobSeekerId || formData.jobSeekerId}
+                                managementNo={formData.managementNo}
+                                customerId={formData.customerId}
+                                itemizedFees={formData.itemizedFees}
+                                totalFee={formData.totalFee}
+                                downPayment={formData.downPayment}
+                                downPaymentDate={formData.downPaymentDate}
+                                isDownPaymentPaid={formData.isDownPaymentPaid}
+                                balance={formData.balance}
+                                balanceDate={formData.balanceDate}
+                                isBalancePaid={formData.isBalancePaid}
+                              />
+                            </fieldset>
+                          )}
+                        </div>
+                      );
+                    })()}
+
+                    {/* ⑤ 주요 일정 (연락 관리 + 일정 관리 통합 Collapsible Accordion Card) */}
+                    {(() => {
+                      const scheduleCount = formData.schedules?.length || 0;
+                      const hasScheduleData = Boolean(
+                        formData.lastContactAt ||
+                          formData.nextContactDate ||
+                          formData.isContactRequired ||
+                          scheduleCount > 0,
+                      );
+                      const scheduleSummaryParts: string[] = [];
+                      if (formData.nextContactDate) {
+                        scheduleSummaryParts.push(
+                          `연락 예정 ${formData.nextContactDate.slice(5).replace("-", "/")}`,
+                        );
+                      } else if (formData.isContactRequired) {
+                        scheduleSummaryParts.push("연락 요망");
+                      }
+                      if (scheduleCount > 0) {
+                        scheduleSummaryParts.push(`일정 ${scheduleCount}건`);
+                      }
+
+                      return (
+                        <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
+                          <button
+                            type="button"
+                            onClick={() => toggleSection("schedule")}
+                            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50/80 dark:hover:bg-neutral-800/50 transition-colors text-left"
+                          >
+                            <div className="flex items-center gap-3 min-w-0">
+                              <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 shrink-0">
+                                <Calendar size={16} /> 주요 일정
+                              </h4>
+                              {!selectedTask && !openSections.schedule && !hasScheduleData ? (
+                                <span className="text-xs text-neutral-400 dark:text-neutral-500 truncate">
+                                  (선택) 등록 후에도 입력 가능
+                                </span>
+                              ) : (
+                                <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                                  {scheduleSummaryParts.join(" · ") || "등록된 일정 없음"}
+                                </span>
+                              )}
+                            </div>
+                            <ChevronDown
+                              size={18}
+                              className={cn(
+                                "text-neutral-400 transition-transform shrink-0",
+                                openSections.schedule && "rotate-180",
+                              )}
+                            />
+                          </button>
+
+                          {openSections.schedule && (
+                            <fieldset
+                              disabled={isSaving || isReadOnly || formData.isDeleted}
+                              className={cn(
+                                "px-5 pb-5 pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-5",
+                                isSaving && "pointer-events-none select-none",
+                                (formData.isDeleted || isReadOnly) && "opacity-90",
+                              )}
+                            >
+                              {/* 하위 영역 1: 연락 관리 */}
+                              <ContactScheduleSection
+                                asSubSection
+                                lastContactAt={formData.lastContactAt}
+                                nextContactDate={formData.nextContactDate}
+                                isContactRequired={formData.isContactRequired}
+                                onLastContactChange={(val) =>
+                                  setFormData((prev) => ({ ...prev, lastContactAt: val }))
+                                }
+                                onNextContactDateChange={(val) =>
+                                  setFormData((prev) => ({ ...prev, nextContactDate: val }))
+                                }
+                                onContactRequiredChange={(val) =>
+                                  setFormData((prev) => ({ ...prev, isContactRequired: val }))
+                                }
+                                isReadOnly={isReadOnly}
+                              />
+
+                              <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
+
+                              {/* 하위 영역 2: 일정 관리 */}
+                              <div className="space-y-4">
+                                <div className="flex items-center justify-between">
+                                  <h5 className="text-xs font-bold text-neutral-600 dark:text-neutral-300 flex items-center gap-1.5">
+                                    <Calendar size={14} className="text-blue-600 dark:text-blue-400" /> 일정 관리
+                                  </h5>
+                                  {!isReadOnly && (
+                                    <button
+                                      type="button"
+                                      onClick={addSchedule}
+                                      className="text-xs font-bold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 px-2 py-1 rounded-lg flex items-center gap-1"
+                                    >
+                                      <Plus size={14} /> 일정 추가
+                                    </button>
+                                  )}
+                                </div>
+
+                                <div className="space-y-3">
+                                  {formData.schedules?.map((schedule, index) => (
+                                    <div
+                                      key={`${schedule.id}-${index}`}
+                                      className={cn(
+                                        "bg-neutral-50 dark:bg-neutral-800/60 p-4 rounded-2xl border border-neutral-100 dark:border-neutral-800 space-y-3 transition-all",
+                                        schedule.completed && "opacity-60 grayscale-[0.5]",
+                                      )}
+                                    >
+                                      <div className="flex items-center gap-3">
+                                        <select
+                                          disabled={schedule.completed || isReadOnly}
+                                          className="w-32 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:text-white"
+                                          value={schedule.type || "meeting"}
+                                          onChange={(e) =>
+                                            updateSchedule(
+                                              schedule.id,
+                                              "type",
+                                              e.target.value,
+                                            )
+                                          }
+                                        >
+                                          {Object.entries(SCHEDULE_TYPES).map(
+                                            ([val, label], sIdx) => (
+                                              <option key={`sched-type-${val}-${sIdx}`} value={val}>
+                                                {label}
+                                              </option>
+                                            ),
+                                          )}
+                                        </select>
+                                        <input
+                                          disabled={schedule.completed || isReadOnly}
+                                          type="text"
+                                          placeholder="일정 제목"
+                                          className="flex-1 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:text-white"
+                                          value={schedule.label || ""}
+                                          onChange={(e) =>
+                                            updateSchedule(
+                                              schedule.id,
+                                              "label",
+                                              e.target.value,
+                                            )
+                                          }
+                                        />
+                                        {!isReadOnly && (
+                                          <button
+                                            type="button"
+                                            onClick={() => removeSchedule(schedule.id)}
+                                            className="p-2 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg"
+                                          >
+                                            <Trash2 size={16} />
+                                          </button>
+                                        )}
+                                      </div>
+
+                                      <div className="flex items-center justify-between gap-4">
+                                        <div className="flex items-center gap-4 flex-1">
+                                          <div className="flex items-center gap-2">
+                                            <DatePicker
+                                              selected={parseDate(schedule.date)}
+                                              onChange={(date) =>
+                                                updateSchedule(
+                                                  schedule.id,
+                                                  "date",
+                                                  date ? format(date, "yyyy-MM-dd") : "",
+                                                )
+                                              }
+                                              disabled={schedule.completed || isReadOnly}
+                                              dateFormat="yyyy-MM-dd"
+                                              locale="ko"
+                                              className="w-32 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:text-white"
+                                            />
+                                            {!schedule.isAllDay && (
+                                              <DatePicker
+                                                selected={parseDate(
+                                                  `2000-01-01T${schedule.time}`,
+                                                )}
+                                                onChange={(date) =>
+                                                  updateSchedule(
+                                                    schedule.id,
+                                                    "time",
+                                                    date
+                                                      ? date
+                                                          .toTimeString()
+                                                          .split(" ")[0]
+                                                          .substring(0, 5)
+                                                      : "",
+                                                  )
+                                                }
+                                                showTimeSelect
+                                                showTimeSelectOnly
+                                                timeIntervals={15}
+                                                timeCaption="시간"
+                                                dateFormat="HH:mm"
+                                                disabled={schedule.completed || isReadOnly}
+                                                locale="ko"
+                                                className="w-24 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100 dark:text-white"
+                                              />
+                                            )}
+                                          </div>
+                                          <label
+                                            className={cn(
+                                              "flex items-center gap-2 text-xs font-medium cursor-pointer text-neutral-500 dark:text-neutral-400",
+                                              schedule.completed && "pointer-events-none",
+                                            )}
+                                          >
+                                            <input
+                                              disabled={schedule.completed || isReadOnly}
+                                              type="checkbox"
+                                              checked={schedule.isAllDay}
+                                              onChange={(e) =>
+                                                updateSchedule(
+                                                  schedule.id,
+                                                  "isAllDay",
+                                                  e.target.checked,
+                                                )
+                                              }
+                                              className="w-4 h-4 rounded border-neutral-300 text-blue-600"
+                                            />
+                                            종일
+                                          </label>
+                                        </div>
+                                      </div>
+
+                                      <textarea
+                                        disabled={schedule.completed || isReadOnly}
+                                        placeholder="메모를 입력하세요..."
+                                        className={cn(
+                                          "w-full bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-blue-500 min-h-[60px] resize-none disabled:bg-neutral-100 dark:text-white",
+                                          schedule.completed &&
+                                            "line-through text-neutral-400 dark:text-neutral-600",
+                                        )}
+                                        value={schedule.memo || ""}
+                                        onChange={(e) =>
+                                          updateSchedule(
+                                            schedule.id,
+                                            "memo",
+                                            e.target.value,
+                                          )
+                                        }
+                                      />
+                                    </div>
+                                  ))}
+                                  {(!formData.schedules ||
+                                    formData.schedules.length === 0) && (
+                                    <p className="text-center py-4 text-sm text-neutral-400 italic">
+                                      추가된 일정이 없습니다.
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            </fieldset>
+                          )}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+                </div>
+
+                {/* Sticky Bottom Save Bar */}
+                {(() => {
+                  const isForeignerJobSeeker =
+                    formData.customerType === "foreigner" && Boolean(formData.isJobSeeker);
+                  let missingRequiredCount = 0;
+                  if (!formData.customerType) missingRequiredCount += 1;
+                  if (!(formData.customerName || "").trim()) missingRequiredCount += 1;
+                  if (!formData.isJobSeeker && !(formData.customerContact || "").trim())
+                    missingRequiredCount += 1;
+                  if (!(formData.assignedStaffId || "").trim()) missingRequiredCount += 1;
+                  if (!(formData.type || "").trim()) missingRequiredCount += 1;
+                  if (formData.status === "preparation" && !formData.submissionDeadline)
+                    missingRequiredCount += 1;
+                  if (
+                    isOtherTaskContent(formData.taskContent) &&
+                    !(formData.customTaskContent || "").trim()
+                  )
+                    missingRequiredCount += 1;
+                  missingRequiredCount += (formData.additionalTasks || []).filter(
+                    (st) =>
+                      isOtherTaskContent(st.taskContent) &&
+                      !(st.customTaskContent || "").trim(),
+                  ).length;
+                  missingRequiredCount += (formData.itemizedFees || []).filter(
+                    (item: any) => !(item.label || "").trim(),
+                  ).length;
+                  missingRequiredCount += (formData.itemizedFees || []).filter(
+                    (item: any) =>
+                      item.feeType === "EXPENSE" &&
+                      item._isNewExpense &&
+                      (!item.expensePayerType ||
+                        (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId)),
+                  ).length;
+                  if (isForeignerJobSeeker) {
+                    missingRequiredCount += ((seekerFormData as any).itemizedFees || []).filter(
+                      (item: any) =>
+                        item.feeType === "EXPENSE" &&
+                        item._isNewExpense &&
+                        (!item.expensePayerType ||
+                          (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId)),
+                    ).length;
+                  }
+
+                  return (
+                    <div className="shrink-0 sticky bottom-0 z-20 px-6 py-4 bg-white/95 dark:bg-neutral-900/95 backdrop-blur-sm border-t border-neutral-100 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                      <div className="flex items-center">
+                        {!formData.isDeleted && !isReadOnly && (
+                          missingRequiredCount > 0 ? (
+                            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-rose-600 dark:text-rose-400">
+                              <AlertCircle size={15} />
+                              필수 {missingRequiredCount}개 남음
+                            </span>
+                          ) : (
+                            <span className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-600 dark:text-emerald-400">
+                              <CheckCircle2 size={15} />
+                              등록 준비 완료
+                            </span>
+                          )
+                        )}
                       </div>
-                    );
-                  })()}
 
-                  {/* Linked Expense Accordion */}
-                  <LinkedExpenseAccordion
-                    taskId={formData.id}
-                    taskSerialNumber={formData.serialNumber}
-                    jobSeekerId={formData.foreignJobSeekerId || formData.jobSeekerId}
-                    managementNo={formData.managementNo}
-                    customerId={formData.customerId}
-                    itemizedFees={formData.itemizedFees}
-                    totalFee={formData.totalFee}
-                    downPayment={formData.downPayment}
-                    downPaymentDate={formData.downPaymentDate}
-                    isDownPaymentPaid={formData.isDownPaymentPaid}
-                    balance={formData.balance}
-                    balanceDate={formData.balanceDate}
-                    isBalancePaid={formData.isBalancePaid}
-                  />
-
-                  <div className="h-px bg-neutral-100 dark:bg-neutral-800" />
-
-                  {/* 연락 관리 및 연락 요망 일정 (주요 일정 위) */}
-                  <ContactScheduleSection
-                    lastContactAt={formData.lastContactAt}
-                    nextContactDate={formData.nextContactDate}
-                    isContactRequired={formData.isContactRequired}
-                    onLastContactChange={(val) => setFormData((prev) => ({ ...prev, lastContactAt: val }))}
-                    onNextContactDateChange={(val) => setFormData((prev) => ({ ...prev, nextContactDate: val }))}
-                    onContactRequiredChange={(val) => setFormData((prev) => ({ ...prev, isContactRequired: val }))}
-                    isReadOnly={isReadOnly}
-                  />
-
-                  {/* Schedules Section */}
-                  <div className="space-y-4">
-                    <div className="flex items-center justify-between">
-                      <h4 className="text-sm font-bold text-blue-600 flex items-center gap-2">
-                        <Calendar size={16} /> 주요 일정
-                      </h4>
-                      {!isReadOnly && (
+                      <div className="flex items-center gap-2.5 sm:min-w-[360px]">
                         <button
                           type="button"
-                          onClick={addSchedule}
-                          className="text-xs font-bold text-blue-600 hover:bg-blue-50 px-2 py-1 rounded-lg flex items-center gap-1"
+                          onClick={handleCancel}
+                          disabled={isSaving}
+                          className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-3 px-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed text-sm whitespace-nowrap"
                         >
-                          <Plus size={14} /> 일정 추가
+                          {formData.isDeleted || isReadOnly ? "닫기" : "취소"}
                         </button>
-                      )}
-                    </div>
-
-                    <div className="space-y-3">
-                      {formData.schedules?.map((schedule, index) => (
-                        <div
-                          key={`${schedule.id}-${index}`}
-                          className={cn(
-                            "bg-neutral-50 p-4 rounded-2xl border border-neutral-100 space-y-3 transition-all",
-                            schedule.completed && "opacity-60 grayscale-[0.5]",
-                          )}
-                        >
-                          <div className="flex items-center gap-3">
-                            <select
-                              disabled={schedule.completed || isReadOnly}
-                              className="w-32 bg-white border border-neutral-200 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100"
-                              value={schedule.type || "meeting"}
-                              onChange={(e) =>
-                                updateSchedule(
-                                  schedule.id,
-                                  "type",
-                                  e.target.value,
-                                )
-                              }
+                        {selectedTask && formData.isDeleted && !isReadOnly && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => handleRestore(selectedTask.id)}
+                              disabled={isSaving}
+                              className="flex-1 bg-emerald-50 dark:bg-emerald-900/10 text-emerald-500 dark:text-emerald-400 font-bold py-3 px-4 rounded-2xl hover:bg-emerald-100 dark:hover:bg-emerald-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed text-sm whitespace-nowrap"
                             >
-                              {Object.entries(SCHEDULE_TYPES).map(
-                                ([val, label], sIdx) => (
-                                  <option key={`sched-type-${val}-${sIdx}`} value={val}>
-                                    {label}
-                                  </option>
-                                ),
-                              )}
-                            </select>
-                            <input
-                              disabled={schedule.completed || isReadOnly}
-                              type="text"
-                              placeholder="일정 제목"
-                              className="flex-1 bg-white border border-neutral-200 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100"
-                              value={schedule.label || ""}
-                              onChange={(e) =>
-                                updateSchedule(
-                                  schedule.id,
-                                  "label",
-                                  e.target.value,
-                                )
-                              }
-                            />
-                            {!isReadOnly && (
+                              복구
+                            </button>
+                            {canDeleteTask(selectedTask) && (
                               <button
                                 type="button"
-                                onClick={() => removeSchedule(schedule.id)}
-                                className="p-2 text-red-500 hover:bg-red-50 rounded-lg"
+                                onClick={() => setDeleteConfirmId(selectedTask.id)}
+                                disabled={isSaving}
+                                className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-3 px-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed text-sm whitespace-nowrap"
                               >
-                                <Trash2 size={16} />
+                                영구 삭제
                               </button>
                             )}
-                          </div>
-
-                          <div className="flex items-center justify-between gap-4">
-                            <div className="flex items-center gap-4 flex-1">
-                              <div className="flex items-center gap-2">
-                                <DatePicker
-                                  selected={parseDate(schedule.date)}
-                                  onChange={(date) =>
-                                    updateSchedule(
-                                      schedule.id,
-                                      "date",
-                                      date ? format(date, "yyyy-MM-dd") : "",
-                                    )
-                                  }
-                                  disabled={schedule.completed || isReadOnly}
-                                  dateFormat="yyyy-MM-dd"
-                                  locale="ko"
-                                  className="w-32 bg-white border border-neutral-200 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100"
-                                />
-                                {!schedule.isAllDay && (
-                                  <DatePicker
-                                    selected={parseDate(
-                                      `2000-01-01T${schedule.time}`,
-                                    )}
-                                    onChange={(date) =>
-                                      updateSchedule(
-                                        schedule.id,
-                                        "time",
-                                        date
-                                          ? date
-                                              .toTimeString()
-                                              .split(" ")[0]
-                                              .substring(0, 5)
-                                          : "",
-                                      )
-                                    }
-                                    showTimeSelect
-                                    showTimeSelectOnly
-                                    timeIntervals={15}
-                                    timeCaption="시간"
-                                    dateFormat="HH:mm"
-                                    disabled={schedule.completed || isReadOnly}
-                                    locale="ko"
-                                    className="w-24 bg-white border border-neutral-200 rounded-xl p-2 text-sm outline-none focus:ring-2 focus:ring-blue-500 disabled:bg-neutral-100"
-                                  />
-                                )}
-                              </div>
-                              <label
-                                className={cn(
-                                  "flex items-center gap-2 text-xs font-medium cursor-pointer text-neutral-500",
-                                  schedule.completed && "pointer-events-none",
-                                )}
-                              >
-                                <input
-                                  disabled={schedule.completed || isReadOnly}
-                                  type="checkbox"
-                                  checked={schedule.isAllDay}
-                                  onChange={(e) =>
-                                    updateSchedule(
-                                      schedule.id,
-                                      "isAllDay",
-                                      e.target.checked,
-                                    )
-                                  }
-                                  className="w-4 h-4 rounded border-neutral-300 text-blue-600"
-                                />
-                                종일
-                              </label>
-                            </div>
-                          </div>
-
-                          <textarea
-                            disabled={schedule.completed || isReadOnly}
-                            placeholder="메모를 입력하세요..."
-                            className={cn(
-                              "w-full bg-white border border-neutral-200 rounded-xl p-3 text-sm outline-none focus:ring-2 focus:ring-blue-500 min-h-[60px] resize-none disabled:bg-neutral-100",
-                              schedule.completed &&
-                                "line-through text-neutral-400 dark:text-neutral-600",
+                          </>
+                        )}
+                        {selectedTask && !formData.isDeleted && !isReadOnly && canDeleteTask(selectedTask) && (
+                          <button
+                            type="button"
+                            onClick={() => setDeleteConfirmId(selectedTask.id)}
+                            disabled={isSaving}
+                            className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-3 px-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed text-sm whitespace-nowrap"
+                          >
+                            삭제
+                          </button>
+                        )}
+                        {!formData.isDeleted && !isReadOnly && (
+                          <button
+                            type="submit"
+                            disabled={isSaving}
+                            className="flex-[2] bg-blue-600 text-white font-bold py-3 px-5 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed text-sm whitespace-nowrap"
+                          >
+                            {isSaving ? (
+                              <Loader2 size={18} className="animate-spin" />
+                            ) : (
+                              <Save size={18} />
                             )}
-                            value={schedule.memo || ""}
-                            onChange={(e) =>
-                              updateSchedule(
-                                schedule.id,
-                                "memo",
-                                e.target.value,
-                              )
-                            }
-                          />
-                        </div>
-                      ))}
-                      {(!formData.schedules ||
-                        formData.schedules.length === 0) && (
-                        <p className="text-center py-4 text-sm text-neutral-400 italic">
-                          추가된 일정이 없습니다.
-                        </p>
-                      )}
+                            {isSaving ? "저장 중..." : "저장"}
+                          </button>
+                        )}
+                      </div>
                     </div>
-                  </div>
-                </div>
-                </fieldset>
-
-                <div className="pt-6 flex gap-3">
-                  <button
-                    type="button"
-                    onClick={handleCancel}
-                    disabled={isSaving}
-                    className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                  >
-                    {formData.isDeleted || isReadOnly ? "닫기" : "취소"}
-                  </button>
-                  {selectedTask && formData.isDeleted && !isReadOnly && (
-                    <>
-                      <button
-                        type="button"
-                        onClick={() => handleRestore(selectedTask.id)}
-                        disabled={isSaving}
-                        className="flex-1 bg-emerald-50 dark:bg-emerald-900/10 text-emerald-500 dark:text-emerald-400 font-bold py-4 rounded-2xl hover:bg-emerald-100 dark:hover:bg-emerald-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                      >
-                        복구
-                      </button>
-                      {canDeleteTask(selectedTask) && (
-                        <button
-                          type="button"
-                          onClick={() => setDeleteConfirmId(selectedTask.id)}
-                          disabled={isSaving}
-                          className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                        >
-                          영구 삭제
-                        </button>
-                      )}
-                    </>
-                  )}
-                  {selectedTask && !formData.isDeleted && !isReadOnly && canDeleteTask(selectedTask) && (
-                    <button
-                      type="button"
-                      onClick={() => setDeleteConfirmId(selectedTask.id)}
-                      disabled={isSaving}
-                      className="flex-1 bg-rose-50 dark:bg-rose-900/10 text-rose-600 dark:text-rose-400 font-bold py-4 rounded-2xl hover:bg-rose-100 dark:hover:bg-rose-900/20 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
-                    >
-                      삭제
-                    </button>
-                  )}
-                  {!formData.isDeleted && !isReadOnly && (
-                    <button
-                      type="submit"
-                      disabled={isSaving}
-                      className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                    >
-                      {isSaving ? (
-                        <Loader2 size={20} className="animate-spin" />
-                      ) : (
-                        <Save size={20} />
-                      )}
-                      {isSaving ? "저장 중..." : "저장"}
-                    </button>
-                  )}
-                </div>
+                  );
+                })()}
               </form>
             </motion.div>
           </div>
         )}
       </AnimatePresence>
+
+      {/* Itemized Fee Detail Modal */}
+      <FeeItemDetailModal
+        isOpen={Boolean(
+          isModalOpen &&
+            detailFeeItemId &&
+            (formData.itemizedFees || []).some((it: any) => it.id === detailFeeItemId),
+        )}
+        onClose={() => setDetailFeeItemId(null)}
+        item={
+          detailFeeItemId
+            ? ((formData.itemizedFees || []).find((it: any) => it.id === detailFeeItemId) ||
+                null)
+            : null
+        }
+        staff={staff}
+        canEditFee={
+          !formData.isDeleted &&
+          (!isReadOnly || isFeeEditing) &&
+          canManageTaskFeeForProfile(profile)
+        }
+        isSaving={isSavingFeeDetail}
+        onSave={handleSaveFeeDetail}
+      />
 
       {/* Daum Postcode Modal */}
       <AnimatePresence>
@@ -11221,6 +13015,16 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         onCancel={() => setIsCancelConfirmOpen(false)}
         type="danger"
         isLoading={isDeleting}
+      />
+      <ConfirmModal
+        isOpen={isUnlinkSeekerConfirmOpen}
+        title="구직 등록 해제"
+        message="구직 등록을 해제할까요? 구직자 정보는 구직외국인 메뉴에 남아 있습니다"
+        confirmText="해제"
+        cancelText="취소"
+        onConfirm={handleConfirmUnlinkJobSeeker}
+        onCancel={() => setIsUnlinkSeekerConfirmOpen(false)}
+        type="warning"
       />
 
       {/* Delete Confirmation Modal */}

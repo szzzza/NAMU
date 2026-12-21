@@ -398,7 +398,18 @@ export const getSeekerStatusBadgeStyle = (status: string, customTypes?: JobSeeke
   }
 };
 
-export default function ImmigrationTasksForeigners() {
+interface ImmigrationTasksForeignersProps {
+  onRegisterJobSeeker?: () => boolean | void;
+  onEditLinkedTask?: (
+    taskId: string,
+    options?: { initialTab?: 'task' | 'jobSeeker'; readOnly?: boolean }
+  ) => boolean | void;
+}
+
+export default function ImmigrationTasksForeigners({
+  onRegisterJobSeeker,
+  onEditLinkedTask,
+}: ImmigrationTasksForeignersProps = {}) {
   const { 
     nationalities, 
     visaTypes, 
@@ -409,6 +420,30 @@ export default function ImmigrationTasksForeigners() {
     jobSeekers: contextJobSeekers,
     templates
   } = useData();
+
+  const findLinkedTaskForSeeker = (seeker: Partial<JobSeeker> | null | undefined) => {
+    if (!seeker) return null;
+    const activeTasks = (allContextTasks || []).filter((t) => !t.isDeleted);
+    if (seeker.taskId) {
+      const byId = activeTasks.find((t) => t.id === seeker.taskId);
+      if (byId) return byId;
+    }
+    if (seeker.id) {
+      const bySeekerId = activeTasks.find(
+        (t) => t.foreignJobSeekerId === seeker.id || t.jobSeekerId === seeker.id
+      );
+      if (bySeekerId) return bySeekerId;
+    }
+    if (seeker.taskSerialNumber) {
+      const bySerial = activeTasks.find((t) => t.serialNumber === seeker.taskSerialNumber);
+      if (bySerial) return bySerial;
+    }
+    if (seeker.managementNo) {
+      const byMgmt = activeTasks.find((t) => t.managementNo === seeker.managementNo);
+      if (byMgmt) return byMgmt;
+    }
+    return null;
+  };
   const [seekers, setSeekers] = useState<JobSeeker[]>(() => (contextJobSeekers || []) as JobSeeker[]);
   const [customers, setCustomers] = useState<Customer[]>(() => allContextCustomers || []);
   const [loading, setLoading] = useState(false);
@@ -2842,7 +2877,12 @@ export default function ImmigrationTasksForeigners() {
         </div>
         <button
           type="button"
-          onClick={handleOpenRegistrationModal}
+          onClick={() => {
+            if (onRegisterJobSeeker && onRegisterJobSeeker() !== false) {
+              return;
+            }
+            handleOpenRegistrationModal();
+          }}
           className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm"
           title="구직 외국인 신규 등록"
         >
@@ -3334,7 +3374,21 @@ export default function ImmigrationTasksForeigners() {
                   {isViewMode && (
                     <button
                       type="button"
-                      onClick={() => setIsViewMode(false)}
+                      onClick={() => {
+                        const linkedTask = findLinkedTaskForSeeker(formData as any);
+                        if (
+                          linkedTask &&
+                          onEditLinkedTask &&
+                          onEditLinkedTask(linkedTask.id, {
+                            initialTab: 'jobSeeker',
+                            readOnly: false,
+                          }) !== false
+                        ) {
+                          setIsModalOpen(false);
+                          return;
+                        }
+                        setIsViewMode(false);
+                      }}
                       className="p-2 text-blue-600 bg-blue-50 dark:bg-blue-900/20 dark:text-blue-400 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors"
                       title="수정하기"
                     >

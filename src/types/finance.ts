@@ -14,6 +14,7 @@ export interface FinancialTransaction {
   customerId?: string; // 고객 연동 ID
   customerName?: string; // 고객/거래처명
   customerNameKor?: string; // 고객 한글명
+  counterpartyName?: string; // 거래처 / 사용처 또는 입금자명 (업무 수임료 상세 연동)
   
   // 상세 정보
   paymentMethod: 'cash' | 'bank_transfer' | 'card' | 'other'; // 결제수단 (현금, 계좌이체, 카드, 기타)

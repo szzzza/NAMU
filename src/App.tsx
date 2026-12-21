@@ -73,7 +73,8 @@ import {
   SNSChannel, 
   SNSPostStatus,
   Notification,
-  ImmigrationTaskDraft
+  ImmigrationTaskDraft,
+  TaskOpenOptions
 } from './types';
 
 // Components
@@ -252,6 +253,7 @@ export default function App() {
 
   const [theme, setTheme] = useState<'light' | 'dark'>('light');
   const [taskToOpen, setTaskToOpen] = useState<string | null>(null);
+  const [taskToOpenOptions, setTaskToOpenOptions] = useState<TaskOpenOptions | null>(null);
   const [pendingTaskDraft, setPendingTaskDraft] = useState<ImmigrationTaskDraft | null>(null);
   const [logTaskIdToOpen, setLogTaskIdToOpen] = useState<string | null>(null);
   const [selectedCustomerId, setSelectedCustomerId] = useState<string | null>(null);
@@ -1439,7 +1441,11 @@ export default function App() {
                 <TaskList 
                   profile={profile!} 
                   taskToOpen={taskToOpen} 
-                  onTaskOpened={() => setTaskToOpen(null)}
+                  taskToOpenOptions={taskToOpenOptions}
+                  onTaskOpened={() => {
+                    setTaskToOpen(null);
+                    setTaskToOpenOptions(null);
+                  }}
                   taskDraft={pendingTaskDraft}
                   onTaskDraftConsumed={() => setPendingTaskDraft(null)}
                   onNavigateToLogs={(taskId) => {
@@ -1485,7 +1491,36 @@ export default function App() {
                 <ImmigrationTasksJobs />
               )}
               {activeNav === 'immigration-tasks-foreigners' && canAccessNavItem(profile, 'immigration-tasks-foreigners', rolePermissionsMap) && (
-                <ImmigrationTasksForeigners />
+                <ImmigrationTasksForeigners
+                  onRegisterJobSeeker={() => {
+                    if (!handleNavigate('task-list')) return false;
+                    setTaskToOpen(null);
+                    setTaskToOpenOptions(null);
+                    setPendingTaskDraft({
+                      draftId: `job-seeker-${Date.now()}`,
+                      type: '출입국(VISA)',
+                      visaType: '',
+                      targetVisaType: '',
+                      taskContent: '',
+                      sourceChecklistId: '',
+                      requirements: [],
+                      requiredDocuments: [],
+                      selectedRequirementIds: [],
+                      createdAt: new Date().toISOString(),
+                      customerType: 'foreigner',
+                      isJobSeeker: true,
+                      initialTab: 'jobSeeker',
+                    });
+                    return true;
+                  }}
+                  onEditLinkedTask={(taskId, options) => {
+                    if (!handleNavigate('task-list')) return false;
+                    setPendingTaskDraft(null);
+                    setTaskToOpen(taskId);
+                    setTaskToOpenOptions(options || { initialTab: 'jobSeeker', readOnly: false });
+                    return true;
+                  }}
+                />
               )}
               {activeNav === 'task-guide' && canAccessNavItem(profile, 'task-guide', rolePermissionsMap) && <TaskGuide profile={profile!} />}
               {activeNav === 'sns' && canAccessNavItem(profile, 'sns', rolePermissionsMap) && <SNSCalendar profile={profile!} />}

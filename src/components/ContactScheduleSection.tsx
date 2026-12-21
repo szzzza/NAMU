@@ -19,6 +19,7 @@ export interface ContactScheduleSectionProps {
   onNextContactDateChange: (value: string) => void;
   onContactRequiredChange: (value: boolean) => void;
   isReadOnly?: boolean;
+  asSubSection?: boolean;
   className?: string;
 }
 
@@ -55,6 +56,7 @@ export const ContactScheduleSection: React.FC<ContactScheduleSectionProps> = ({
   onNextContactDateChange,
   onContactRequiredChange,
   isReadOnly = false,
+  asSubSection = false,
   className,
 }) => {
   const lastContactDateObj = parseDateTime(lastContactAt);
@@ -92,10 +94,16 @@ export const ContactScheduleSection: React.FC<ContactScheduleSectionProps> = ({
     >
       <div className="flex items-center justify-between mb-3 pb-2 border-b border-neutral-200/80 dark:border-neutral-700/60">
         <div className="flex items-center gap-2">
-          <PhoneCall size={17} className={isContactRequired ? "text-amber-600 dark:text-amber-400" : "text-neutral-500 dark:text-neutral-400"} />
-          <h4 className="text-sm font-bold text-neutral-800 dark:text-white flex items-center gap-1.5">
-            연락 관리
-          </h4>
+          <PhoneCall size={asSubSection ? 14 : 17} className={isContactRequired ? "text-amber-600 dark:text-amber-400" : "text-neutral-500 dark:text-neutral-400"} />
+          {asSubSection ? (
+            <h5 className="text-xs font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1.5">
+              연락 관리
+            </h5>
+          ) : (
+            <h4 className="text-sm font-bold text-neutral-800 dark:text-white flex items-center gap-1.5">
+              연락 관리
+            </h4>
+          )}
           <span className="text-[11px] text-neutral-400 dark:text-neutral-500 font-medium hidden sm:inline">
             (최근 연락 기록 및 다음 연락 예정일시)
           </span>
