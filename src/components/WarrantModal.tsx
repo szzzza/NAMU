@@ -124,35 +124,19 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
     }
 
     if (isOpen && task) {
-      const jobSearchDelegatorName = (task.jobSearchInfo?.delegatorName || '').trim();
-      const jobSearchDelegationDate = (task.jobSearchInfo?.delegationDate || '').trim();
-      const initKey = `${task.id}|${jobSearchDelegationDate}|${jobSearchDelegatorName}`;
-
-      if (lastInitializedTaskIdRef.current !== initKey) {
-        lastInitializedTaskIdRef.current = initKey;
+      if (lastInitializedTaskIdRef.current !== task.id) {
+        lastInitializedTaskIdRef.current = task.id;
         
         setStep(1);
         setPdfUrl(null);
         setPdfBlob(null);
 
         const today = new Date();
-        let parsedDelegationDate: Date | null = null;
-        if (jobSearchDelegationDate) {
-          const m = jobSearchDelegationDate.match(/^(\d{4})-(\d{2})-(\d{2})/);
-          if (m) {
-            parsedDelegationDate = new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]));
-          } else {
-            const d = new Date(jobSearchDelegationDate);
-            if (!isNaN(d.getTime())) parsedDelegationDate = d;
-          }
-        }
-        const effectiveWarrantDate = parsedDelegationDate || today;
-
         const assignedUser = users.find(u => u.uid === task.assignedStaffId);
         const defaultDelegateeName = task.assignedStaffName || (assignedUser ? assignedUser.displayName : '');
 
         const defaultData = {
-          delegatorName: jobSearchDelegatorName || task.customerName || '',
+          delegatorName: task.customerName || '',
           delegatorBirthYear: task.customerBirthDate ? task.customerBirthDate.substring(0, 4) : '',
           delegatorBirthMonth: task.customerBirthDate ? task.customerBirthDate.substring(5, 7) : '',
           delegatorBirthDay: task.customerBirthDate ? task.customerBirthDate.substring(8, 10) : '',
@@ -166,28 +150,19 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
           delegateePhone: '010-8224-8940',
           relationToDelegator: '행정사',
           delegatedMatters: [{ title: '', quantity: '0', usage: '' }],
-          warrantYear: effectiveWarrantDate.getFullYear().toString(),
-          warrantMonth: (effectiveWarrantDate.getMonth() + 1).toString().padStart(2, '0'),
-          warrantDay: effectiveWarrantDate.getDate().toString().padStart(2, '0'),
+          warrantYear: today.getFullYear().toString(),
+          warrantMonth: (today.getMonth() + 1).toString().padStart(2, '0'),
+          warrantDay: today.getDate().toString().padStart(2, '0'),
           alienRegNumber: task.registrationNumber || task.passportNumber || '',
           immigrationMatters: [] as string[],
-          warrantDate: effectiveWarrantDate as Date | null,
+          warrantDate: today as Date | null,
         };
 
         if (task.warrantFormData) {
-          const resolvedWarrantDate = (() => {
-            if (parsedDelegationDate) return parsedDelegationDate;
-            const wd = task.warrantFormData.warrantDate;
-            if (!wd) return today;
-            if (typeof wd.toDate === 'function') return wd.toDate();
-            const d = new Date(wd);
-            return isNaN(d.getTime()) ? today : d;
-          })();
-
           setFormData({
             ...defaultData,
             ...task.warrantFormData,
-            delegatorName: jobSearchDelegatorName || task.customerName || task.warrantFormData.delegatorName || '',
+            delegatorName: task.customerName || task.warrantFormData.delegatorName || '',
             delegatorBirthYear: task.customerBirthDate ? task.customerBirthDate.substring(0, 4) : task.warrantFormData.delegatorBirthYear || '',
             delegatorBirthMonth: task.customerBirthDate ? task.customerBirthDate.substring(5, 7) : task.warrantFormData.delegatorBirthMonth || '',
             delegatorBirthDay: task.customerBirthDate ? task.customerBirthDate.substring(8, 10) : task.warrantFormData.delegatorBirthDay || '',
@@ -202,16 +177,13 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
             relationToDelegator: task.warrantFormData.relationToDelegator || defaultData.relationToDelegator,
             alienRegNumber: task.warrantFormData.alienRegNumber || task.registrationNumber || task.passportNumber || '',
             immigrationMatters: task.warrantFormData.immigrationMatters || [],
-            warrantDate: resolvedWarrantDate,
-            warrantYear: parsedDelegationDate
-              ? parsedDelegationDate.getFullYear().toString()
-              : (task.warrantFormData.warrantYear || defaultData.warrantYear),
-            warrantMonth: parsedDelegationDate
-              ? (parsedDelegationDate.getMonth() + 1).toString().padStart(2, '0')
-              : (task.warrantFormData.warrantMonth || defaultData.warrantMonth),
-            warrantDay: parsedDelegationDate
-              ? parsedDelegationDate.getDate().toString().padStart(2, '0')
-              : (task.warrantFormData.warrantDay || defaultData.warrantDay),
+            warrantDate: (() => {
+              const wd = task.warrantFormData.warrantDate;
+              if (!wd) return today;
+              if (typeof wd.toDate === 'function') return wd.toDate();
+              const d = new Date(wd);
+              return isNaN(d.getTime()) ? today : d;
+            })(),
             delegatedMatters: Array.isArray(task.warrantFormData.delegatedMatters) 
               ? task.warrantFormData.delegatedMatters 
               : (typeof task.warrantFormData.delegatedMatters === 'string' 

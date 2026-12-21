@@ -33,6 +33,7 @@ import {
   UserSearch,
   PenTool,
   Save,
+  MapPin,
 } from 'lucide-react';
 import { CustomerSignatureModal } from './CustomerSignatureModal';
 import DatePicker from 'react-datepicker';
@@ -104,6 +105,10 @@ interface ForeignJobSeekerFormFieldsProps {
   isReadOnly?: boolean;
   isEmbedded?: boolean;
   hideSharedPersonFields?: boolean;
+  linkedFieldNames?: string[];
+  showCustomerSelect?: boolean;
+  onExternalCustomerSelect?: (customerId: string) => void;
+  linkedPostalCode?: string;
   seekerTypes?: { id: string; name: string; color?: string }[];
   onSeekerStatusChange?: (status: string) => void;
   customers?: any[];
@@ -233,6 +238,10 @@ export default function ForeignJobSeekerFormFields({
   isReadOnly = false,
   isEmbedded = false,
   hideSharedPersonFields = false,
+  linkedFieldNames,
+  showCustomerSelect,
+  onExternalCustomerSelect,
+  linkedPostalCode,
   seekerTypes,
   onSeekerStatusChange,
   customers = [],
@@ -448,6 +457,12 @@ export default function ForeignJobSeekerFormFields({
   };
 
   const handleUnlinkCustomer = () => {
+    if (onExternalCustomerSelect) {
+      onExternalCustomerSelect('');
+      setMatchedCustomerInfo(null);
+      setCustomerCandidates([]);
+      return;
+    }
     setFormData((prev: any) => ({
       ...prev,
       customerId: '',
@@ -462,6 +477,7 @@ export default function ForeignJobSeekerFormFields({
 
   // Auto-fill customer info when Name (English or Korean) + Contact match
   useEffect(() => {
+    if (onExternalCustomerSelect) return;
     if (isViewMode || isReadOnly) return;
     if (isNewCustomerSelected) return;
 
@@ -1200,19 +1216,45 @@ export default function ForeignJobSeekerFormFields({
     return list;
   }, [customers, formData.customerId, matchedCustomerInfo, formData.name, formData.nameKor, formData.contact]);
 
+  const linkedFieldSet = React.useMemo(
+    () => new Set(linkedFieldNames || []),
+    [linkedFieldNames]
+  );
+
+  const getFieldLabelProps = (fieldName: string, extraClass?: string) => {
+    const isLinked = linkedFieldSet.has(fieldName);
+    return {
+      title: isLinked ? '위 고객 정보와 연결된 칸이에요' : undefined,
+      className: cn(
+        'block text-[13px] mb-1.5',
+        isLinked
+          ? 'text-blue-600 dark:text-blue-400 font-bold'
+          : 'font-medium text-neutral-700 dark:text-neutral-300',
+        extraClass
+      ),
+    };
+  };
+
+  const shouldShowCustomerSelect = (showCustomerSelect ?? !isEmbedded) && Boolean(onExternalCustomerSelect || onCustomerSelect);
+  const showSeekerStatusField = hideSharedPersonFields || Boolean(onSeekerStatusChange);
+
   return (
     <div className="job-seeker-form-theme space-y-8">
       {/* 1~6 상단 섹션 (인적사항 ~ 계정): 수정 모드에서만 수정 가능하도록 fieldset 적용 */}
       <fieldset disabled={isFormDisabled} className={cn("space-y-8", isFormDisabled && "[&_input]:bg-neutral-100 dark:[&_input]:bg-neutral-800/50 [&_select]:bg-neutral-100 dark:[&_select]:bg-neutral-800/50 [&_textarea]:bg-neutral-100 dark:[&_textarea]:bg-neutral-800/50 [&_input]:opacity-70 [&_select]:opacity-70 [&_textarea]:opacity-70 [&_button]:opacity-70 [&_button]:pointer-events-none [&_input]:text-neutral-500 dark:[&_input]:text-neutral-400 [&_select]:text-neutral-500 dark:[&_select]:text-neutral-400 [&_textarea]:text-neutral-500 dark:[&_textarea]:text-neutral-400 [&_*]:cursor-default")}>
       
-      {/* 1. 고객 불러오기 - Embedded 상태가 아닐 때만 렌더링 */}
-      {!isEmbedded && onCustomerSelect && (
+      {/* 1. 고객 불러오기 */}
+      {shouldShowCustomerSelect && (
         <div className="mb-6 bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-xl border border-blue-100 dark:border-blue-800/30">
           <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">고객 불러오기 (선택)</label>
           <SearchableSelect disabled={isFormDisabled}
             options={customerSelectOptions}
             value={formData.customerId || ''}
             onChange={(val) => {
+              if (onExternalCustomerSelect) {
+                onExternalCustomerSelect(val || '');
+                return;
+              }
               if (val) {
                 const found = (customers || []).find(c => c.id === val) || (matchedCustomerInfo?.id === val ? matchedCustomerInfo : null);
                 if (found) {
@@ -1253,8 +1295,8 @@ export default function ForeignJobSeekerFormFields({
             </button>
           )}
         </div>
-        <div className={cn("grid gap-4", hideSharedPersonFields ? "grid-cols-1 sm:grid-cols-2 md:grid-cols-5" : "grid-cols-1 sm:grid-cols-2 md:grid-cols-4")}>
-          {hideSharedPersonFields && (
+        <div className={cn("grid gap-4", showSeekerStatusField ? "grid-cols-1 sm:grid-cols-2 md:grid-cols-5" : "grid-cols-1 sm:grid-cols-2 md:grid-cols-4")}>
+          {showSeekerStatusField && (
             <div>
               <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">구직 상태</label>
               <select
@@ -1291,11 +1333,11 @@ export default function ForeignJobSeekerFormFields({
               placeholder="예: 260904-101"
               value={formData.managementNo || ''}
               onChange={handleInputChange}
-              readOnly={Boolean(hideSharedPersonFields && formData.id)}
-              title={hideSharedPersonFields && formData.id ? '기존 구직자 관리번호는 변경되지 않습니다' : undefined}
+              readOnly={Boolean((hideSharedPersonFields || isEmbedded) && formData.id)}
+              title={(hideSharedPersonFields || isEmbedded) && formData.id ? '기존 구직자 관리번호는 변경되지 않습니다' : undefined}
               className={cn(
                 "w-full px-3 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm font-mono font-medium",
-                hideSharedPersonFields && formData.id && "bg-neutral-100 dark:bg-neutral-800 text-neutral-500 cursor-not-allowed"
+                (hideSharedPersonFields || isEmbedded) && formData.id && "bg-neutral-100 dark:bg-neutral-800 text-neutral-500 cursor-not-allowed"
               )}
             />
           </div>
@@ -1334,7 +1376,7 @@ export default function ForeignJobSeekerFormFields({
           )}
         </div>
 
-        {!hideSharedPersonFields && matchedCustomerInfo && (
+        {!hideSharedPersonFields && !onExternalCustomerSelect && matchedCustomerInfo && (
           <div className="flex items-center justify-between p-3 bg-blue-50/80 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 rounded-xl text-xs text-blue-800 dark:text-blue-200">
             <div className="flex items-center gap-2">
               <CheckCircle2 size={16} className="text-blue-600 dark:text-blue-400 shrink-0" />
@@ -1355,7 +1397,7 @@ export default function ForeignJobSeekerFormFields({
           </div>
         )}
 
-        {!hideSharedPersonFields && customerCandidates.length > 1 && !isNewCustomerSelected && (
+        {!hideSharedPersonFields && !onExternalCustomerSelect && customerCandidates.length > 1 && !isNewCustomerSelected && (
           <div className="p-3.5 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800 rounded-xl space-y-2.5">
             <p className="text-xs font-bold text-amber-700 dark:text-amber-300 flex items-center gap-1.5">
               <AlertCircle size={15} className="shrink-0 text-amber-600" />
@@ -1404,7 +1446,7 @@ export default function ForeignJobSeekerFormFields({
           <div className="md:col-span-3">
             <div className="flex items-center justify-between mb-1.5 flex-wrap gap-1 min-h-[22px]">
               <div className="flex items-center gap-1.5 flex-wrap">
-                <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">성명(영문)</label>
+                <label {...getFieldLabelProps('name', 'mb-0')}>성명(영문)</label>
                 {formData.customerId && (() => {
                   const linkedCust = (customers || []).find((c: Customer) => c.id === formData.customerId) || (matchedCustomerInfo?.id === formData.customerId ? matchedCustomerInfo : null);
                   const hasSignature = !!(linkedCust?.activeSignature?.fileId || (formData as any).activeSignature?.fileId);
@@ -1483,7 +1525,7 @@ export default function ForeignJobSeekerFormFields({
           </div>
 
           <div className="md:col-span-3">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">성명(한글)</label>
+            <label {...getFieldLabelProps('nameKor')}>성명(한글)</label>
             <input 
               type="text" 
               name="nameKor" 
@@ -1495,7 +1537,7 @@ export default function ForeignJobSeekerFormFields({
           </div>
           
           <div className="md:col-span-3">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">성별</label>
+            <label {...getFieldLabelProps('gender')}>성별</label>
             <div className={cn("flex gap-1 p-1 bg-neutral-100 dark:bg-neutral-800 border rounded-lg h-[42px]", isViewMode ? "border-transparent opacity-70" : "border-neutral-200 dark:border-neutral-700")}>
               <button
                 type="button"
@@ -1527,7 +1569,7 @@ export default function ForeignJobSeekerFormFields({
           </div>
 
           <div className="md:col-span-3">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">생년월일</label>
+            <label {...getFieldLabelProps('birthDate')}>생년월일</label>
             <div className="relative">
               <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
               <DatePicker disabled={isViewMode}
@@ -1548,7 +1590,7 @@ export default function ForeignJobSeekerFormFields({
 
           {/* 2행: 외국인등록번호, 연락처, 국적 */}
           <div className="md:col-span-4">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">외국인등록번호</label>
+            <label {...getFieldLabelProps('registrationNumber')}>외국인등록번호</label>
             <input
               type="text"
               name="registrationNumber"
@@ -1562,7 +1604,7 @@ export default function ForeignJobSeekerFormFields({
           </div>
 
           <div className="md:col-span-4">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">연락처(휴대폰)</label>
+            <label {...getFieldLabelProps('contact')}>연락처(휴대폰)</label>
             <input
               type="text"
               name="contact"
@@ -1576,7 +1618,7 @@ export default function ForeignJobSeekerFormFields({
           </div>
 
           <div className="md:col-span-4">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">국적</label>
+            <label {...getFieldLabelProps('nationality')}>국적</label>
             <div className={cn("grid gap-2", (!nationalities.some(n => n.name === (formData.nationality || '')) && formData.nationality !== '') ? "grid-cols-2" : "grid-cols-1")}>
               <SearchableSelect disabled={isFormDisabled}
                 options={[
@@ -1647,7 +1689,7 @@ export default function ForeignJobSeekerFormFields({
 
           {!hideSharedPersonFields && (
           <div className="md:col-span-4">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">현재 체류자격</label>
+            <label {...getFieldLabelProps('visaType')}>현재 체류자격</label>
             <SearchableSelect
               disabled={isFormDisabled}
               options={[
@@ -1728,7 +1770,7 @@ export default function ForeignJobSeekerFormFields({
 
           {!hideSharedPersonFields && (
           <div className="md:col-span-4">
-            <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">체류기간 만료일</label>
+            <label {...getFieldLabelProps('visaExpiryDate')}>체류기간 만료일</label>
             <div className="relative">
               <Calendar className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 z-10" size={16} />
               <DatePicker disabled={isViewMode}
@@ -1841,11 +1883,36 @@ export default function ForeignJobSeekerFormFields({
           {!hideSharedPersonFields && (
           <div className="md:col-span-12 border border-neutral-200 dark:border-neutral-700 rounded-xl p-4 space-y-4 bg-neutral-50/50 dark:bg-neutral-800/30">
             <div>
-              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">거주지 주소</label>
+              <label {...getFieldLabelProps('residence')}>거주지 주소</label>
               <div className="flex gap-2">
-                <input type="text" name="residence" value={formData.residence || ''} onChange={handleInputChange} className="flex-1 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+                {linkedPostalCode !== undefined && (
+                  <input
+                    type="text"
+                    placeholder="우편번호"
+                    value={linkedPostalCode || ''}
+                    readOnly
+                    className="w-24 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-neutral-100/70 dark:bg-neutral-900 dark:text-white text-sm outline-none shrink-0"
+                  />
+                )}
+                <div className="relative flex-1">
+                  {linkedPostalCode !== undefined && (
+                    <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600" size={16} />
+                  )}
+                  <input
+                    type="text"
+                    name="residence"
+                    placeholder={linkedPostalCode !== undefined ? "도로명 주소 또는 지번 주소" : undefined}
+                    value={formData.residence || ''}
+                    onChange={handleInputChange}
+                    className={cn(
+                      "w-full py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm",
+                      linkedPostalCode !== undefined ? "pl-9 pr-3" : "px-3"
+                    )}
+                  />
+                </div>
                 <button
                   type="button"
+                  disabled={isFormDisabled}
                   onClick={() => onOpenPostcode({ type: 'residence' })}
                   className="shrink-0 px-4 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors font-medium text-sm whitespace-nowrap h-[42px]"
                 >
@@ -1855,8 +1922,15 @@ export default function ForeignJobSeekerFormFields({
             </div>
 
             <div>
-              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">상세주소</label>
-              <input type="text" name="detailedResidence" value={formData.detailedResidence || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm" />
+              <label {...getFieldLabelProps('detailedResidence')}>상세주소</label>
+              <input
+                type="text"
+                name="detailedResidence"
+                placeholder={linkedPostalCode !== undefined ? "상세 주소 입력" : undefined}
+                value={formData.detailedResidence || ''}
+                onChange={handleInputChange}
+                className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white text-sm"
+              />
             </div>
           </div>
           )}
@@ -2775,7 +2849,7 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
-                {!(hideSharedPersonFields && isViewMode) && (
+                {!((hideSharedPersonFields || isEmbedded) && isViewMode) && (
                 <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
                   <Upload size={13} className="text-neutral-400" />
                   <span>파일 선택</span>
@@ -2886,7 +2960,7 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
-                {!(hideSharedPersonFields && isViewMode) && (
+                {!((hideSharedPersonFields || isEmbedded) && isViewMode) && (
                 <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
                   <Upload size={13} className="text-neutral-400" />
                   <span>파일 선택</span>
@@ -2997,6 +3071,7 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
+                {!((hideSharedPersonFields || isEmbedded) && isViewMode) && (
                 <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
                   <Upload size={13} className="text-neutral-400" />
                   <span>파일 선택</span>
@@ -3011,6 +3086,7 @@ export default function ForeignJobSeekerFormFields({
                     }}
                   />
                 </label>
+                )}
               </div>
             );
           })()}
@@ -3106,6 +3182,7 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
+                {!((hideSharedPersonFields || isEmbedded) && isViewMode) && (
                 <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
                   <Upload size={13} className="text-neutral-400" />
                   <span>파일 선택</span>
@@ -3120,6 +3197,7 @@ export default function ForeignJobSeekerFormFields({
                     }}
                   />
                 </label>
+                )}
               </div>
             );
           })()}
@@ -3210,7 +3288,7 @@ export default function ForeignJobSeekerFormFields({
               </div>
             )}
 
-            {!(hideSharedPersonFields && isViewMode) && (
+            {!((hideSharedPersonFields || isEmbedded) && isViewMode) && (
             <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
               <Plus size={13} />
               <span>파일 선택</span>

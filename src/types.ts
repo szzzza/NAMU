@@ -158,11 +158,11 @@ export interface ImmigrationTaskDraft {
   createdAt: string;
   customerType?: 'domestic' | 'foreigner';
   isJobSeeker?: boolean;
-  initialTab?: 'task' | 'jobSeeker';
+  initialTab?: 'task' | 'jobSeeker' | 'fee' | 'schedule';
 }
 
 export interface TaskOpenOptions {
-  initialTab?: 'task' | 'jobSeeker';
+  initialTab?: 'task' | 'jobSeeker' | 'fee' | 'schedule';
   readOnly?: boolean;
 }
 

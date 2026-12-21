@@ -249,6 +249,28 @@ const TASK_TYPES = [
   "기타",
 ] as const;
 
+type TaskFormTab = "jobSeeker" | "task" | "fee" | "schedule";
+
+const SHARED_PERSON_FIELD_MAP = [
+  { seekerKey: "name", taskKey: "customerName" },
+  { seekerKey: "nameKor", taskKey: "customerNameKor" },
+  { seekerKey: "gender", taskKey: "customerGender" },
+  { seekerKey: "birthDate", taskKey: "customerBirthDate" },
+  { seekerKey: "registrationNumber", taskKey: "registrationNumber" },
+  { seekerKey: "passportNumber", taskKey: "passportNumber" },
+  { seekerKey: "contact", taskKey: "customerContact" },
+  { seekerKey: "email", taskKey: "customerEmail" },
+  { seekerKey: "nationality", taskKey: "nationality" },
+  { seekerKey: "residence", taskKey: "customerAddress" },
+  { seekerKey: "detailedResidence", taskKey: "customerAddressDetail" },
+  { seekerKey: "visaType", taskKey: "visaType" },
+  { seekerKey: "visaExpiryDate", taskKey: "stayEndDate" },
+] as const;
+
+const LINKED_SEEKER_FIELD_NAMES: string[] = SHARED_PERSON_FIELD_MAP.map(
+  (entry) => entry.seekerKey,
+);
+
 export const isUploadedFileMatch = (fileName: string, targetText: string) => {
   if (
     targetText.includes("표준규격사진") &&
@@ -445,7 +467,7 @@ export default function TaskList({
   const [filterStatus, setFilterStatus] = useState<string>("all");
   const [filterType, setFilterType] = useState<string>("all");
   const [filterJobSeekerOnly, setFilterJobSeekerOnly] = useState<boolean>(false);
-  const [activeFormTab, setActiveFormTab] = useState<"task" | "jobSeeker">("task");
+  const [activeFormTab, setActiveFormTab] = useState<TaskFormTab>("task");
   const [isJobSeekerNewlyAdded, setIsJobSeekerNewlyAdded] = useState<boolean>(false);
   const [isUnlinkSeekerConfirmOpen, setIsUnlinkSeekerConfirmOpen] = useState<boolean>(false);
   const [seekerExistingFiles, setSeekerExistingFiles] = useState<any[]>([]);
@@ -457,24 +479,9 @@ export default function TaskList({
   });
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
 
-  // Modal collapsible section states (UI state only, never persisted)
-  const [openSections, setOpenSections] = useState<{
-    customer: boolean;
-    task: boolean;
-    files: boolean;
-    fee: boolean;
-    schedule: boolean;
-  }>({
-    customer: true,
-    task: true,
-    files: false,
-    fee: false,
-    schedule: false,
-  });
   const [showMoreCustomerInfo, setShowMoreCustomerInfo] = useState(false);
   const [requiredFieldErrors, setRequiredFieldErrors] = useState<Record<string, boolean>>({});
   const prevHasMoreCustomerRef = useRef<boolean>(false);
-  const filesAutoOpenedForTaskRef = useRef<string | null>(null);
   const [financeCategories, setFinanceCategories] = useState<FinanceCategoriesConfig>(() =>
     getFinanceCategoriesSync(),
   );
@@ -552,10 +559,6 @@ export default function TaskList({
     return false;
   };
 
-  const toggleSection = (key: keyof typeof openSections) => {
-    setOpenSections((prev) => ({ ...prev, [key]: !prev[key] }));
-  };
-
   const clearRequiredError = (fieldKey: string) => {
     setRequiredFieldErrors((prev) => {
       if (!prev[fieldKey]) return prev;
@@ -567,12 +570,12 @@ export default function TaskList({
 
   const focusRequiredField = (
     fieldKey: string,
-    sectionKey: keyof typeof openSections,
-    tab: "task" | "jobSeeker" = "task",
+    tab?: TaskFormTab,
   ) => {
     setRequiredFieldErrors((prev) => ({ ...prev, [fieldKey]: true }));
-    setActiveFormTab(tab);
-    setOpenSections((prev) => ({ ...prev, [sectionKey]: true }));
+    if (tab) {
+      setActiveFormTab(tab);
+    }
     window.setTimeout(() => {
       const el = document.getElementById(`task-field-${fieldKey}`);
       if (el) {
@@ -2764,16 +2767,127 @@ export default function TaskList({
     formData.stayStartDate,
   ]);
 
-  // Auto-expand ③ 첨부파일 on edit/detail once async taskFiles/commonCustomerFiles load with any files
+  // Bidirectional shared person sync: Top (formData) -> Bottom (seekerFormData)
+  const seekerFormDataRef = useRef<any>(seekerFormData);
+  seekerFormDataRef.current = seekerFormData;
+
   useEffect(() => {
-    if (!isModalOpen || !selectedTask?.id) return;
-    if (filesAutoOpenedForTaskRef.current === selectedTask.id) return;
-    const totalFiles = taskFiles.length + commonCustomerFiles.length + pendingFiles.length;
-    if (totalFiles > 0) {
-      filesAutoOpenedForTaskRef.current = selectedTask.id;
-      setOpenSections((prev) => (prev.files ? prev : { ...prev, files: true }));
+    if (!isModalOpen) return;
+    if (formData.customerType !== "foreigner" || !formData.isJobSeeker) return;
+
+    setSeekerFormData((prevSeeker: any) => {
+      let changed = false;
+      const updates: Record<string, any> = {};
+      for (const { seekerKey, taskKey } of SHARED_PERSON_FIELD_MAP) {
+        const taskVal = (formData as any)[taskKey] ?? "";
+        const seekerVal = prevSeeker?.[seekerKey] ?? "";
+        if (seekerVal !== taskVal) {
+          updates[seekerKey] = taskVal;
+          changed = true;
+        }
+      }
+      const taskCustomerId = formData.customerId || "";
+      if ((prevSeeker?.customerId || "") !== taskCustomerId) {
+        updates.customerId = taskCustomerId;
+        changed = true;
+      }
+      if (!changed) return prevSeeker;
+      const next = { ...prevSeeker, ...updates };
+      seekerFormDataRef.current = next;
+      return next;
+    });
+  }, [
+    isModalOpen,
+    formData.customerType,
+    formData.isJobSeeker,
+    formData.customerId,
+    formData.customerName,
+    formData.customerNameKor,
+    formData.customerGender,
+    formData.customerBirthDate,
+    formData.registrationNumber,
+    formData.passportNumber,
+    formData.customerContact,
+    formData.customerEmail,
+    formData.nationality,
+    formData.customerAddress,
+    formData.customerAddressDetail,
+    formData.visaType,
+    formData.stayEndDate,
+  ]);
+
+  // Bidirectional shared person sync: Bottom (seekerFormData) -> Top (formData)
+  const handleLinkedSeekerFormDataChange: React.Dispatch<React.SetStateAction<any>> = (
+    updater,
+  ) => {
+    const prevSeeker = seekerFormDataRef.current;
+    const nextSeeker = typeof updater === "function" ? updater(prevSeeker) : updater;
+    if (!nextSeeker || nextSeeker === prevSeeker) return;
+
+    seekerFormDataRef.current = nextSeeker;
+    setSeekerFormData(nextSeeker);
+
+    const taskUpdates: Record<string, any> = {};
+    let hasTaskUpdate = false;
+    for (const { seekerKey, taskKey } of SHARED_PERSON_FIELD_MAP) {
+      const prevVal = prevSeeker?.[seekerKey] ?? "";
+      const nextVal = nextSeeker?.[seekerKey] ?? "";
+      if (nextVal !== prevVal) {
+        taskUpdates[taskKey] = nextVal;
+        hasTaskUpdate = true;
+      }
     }
-  }, [isModalOpen, selectedTask?.id, taskFiles.length, commonCustomerFiles.length, pendingFiles.length]);
+
+    if (hasTaskUpdate) {
+      if (taskUpdates.customerName && String(taskUpdates.customerName).trim()) {
+        clearRequiredError("customerName");
+      }
+      if (taskUpdates.customerContact && String(taskUpdates.customerContact).trim()) {
+        clearRequiredError("customerContact");
+      }
+      setFormData((prevTask) => {
+        let changed = false;
+        const patched: Record<string, any> = {};
+        for (const [k, v] of Object.entries(taskUpdates)) {
+          if (((prevTask as any)[k] ?? "") !== (v ?? "")) {
+            patched[k] = v;
+            changed = true;
+          }
+        }
+        return changed ? { ...prevTask, ...patched } : prevTask;
+      });
+    }
+  };
+
+  // Unified customer selection from [구직 정보] tab (reuses top customer connection flow)
+  const handleSelectCustomerFromSeekerForm = (customerId: string) => {
+    if (!customerId) {
+      setFormData((prev) => ({
+        ...prev,
+        customerId: undefined,
+      }));
+      setIsNewCustomerSelected(false);
+      setCustomerCandidates([]);
+      setToast({
+        message: "고객 연결이 해제되었습니다. 새로운 검색이 가능합니다.",
+        type: "info",
+      });
+      return;
+    }
+
+    const found = customers.find((c) => c.id === customerId);
+    if (found) {
+      handleSelectCandidate(found);
+    } else {
+      getDoc(doc(db, "customers", customerId))
+        .then((snap) => {
+          if (snap.exists()) {
+            handleSelectCandidate({ id: snap.id, ...snap.data() });
+          }
+        })
+        .catch((err) => console.warn("[TaskList] Failed to load selected customer:", err));
+    }
+  };
 
   useEffect(() => {
     const fetchLinkedDocs = async () => {
@@ -3048,7 +3162,7 @@ export default function TaskList({
     task?: Task,
     readOnly: boolean = false,
     draft?: ImmigrationTaskDraft | null,
-    initialTab?: "task" | "jobSeeker",
+    initialTab?: TaskFormTab,
   ) => {
     setPendingFiles([]);
     setIsReadOnly(readOnly);
@@ -3068,7 +3182,6 @@ export default function TaskList({
     setAdditionalFiles([]);
     setSeekerFormData(createDefaultSeekerFormData());
     resolvedVisaMismatchKeyRef.current = null;
-    filesAutoOpenedForTaskRef.current = null;
     clearOcrTemporaryState();
 
     if (task) {
@@ -3080,48 +3193,6 @@ export default function TaskList({
       setSelectedTask(normalizedTask);
       setFormData(normalizedTask);
 
-      // Edit/Detail mode: open cards that have any value, collapse empty ones
-      const hasCustomerVal = Boolean(
-        normalizedTask.customerName ||
-          normalizedTask.customerNameKor ||
-          normalizedTask.customerContact ||
-          normalizedTask.customerId ||
-          normalizedTask.nationality ||
-          normalizedTask.visaType,
-      );
-      const hasTaskVal = Boolean(
-        normalizedTask.type ||
-          normalizedTask.taskContent ||
-          normalizedTask.description ||
-          (normalizedTask.additionalTasks && normalizedTask.additionalTasks.length > 0) ||
-          (normalizedTask.requirements && normalizedTask.requirements.length > 0) ||
-          (normalizedTask.requiredDocuments && normalizedTask.requiredDocuments.length > 0),
-      );
-      const hasFilesVal = Boolean(
-        normalizedTask.linkedDocuments &&
-          Object.values(normalizedTask.linkedDocuments).some(Boolean),
-      );
-      const hasFeeVal = Boolean(
-        (normalizedTask.totalFee && normalizedTask.totalFee > 0) ||
-          (normalizedTask.downPayment && normalizedTask.downPayment > 0) ||
-          (normalizedTask.balance && normalizedTask.balance > 0) ||
-          normalizedTask.downPaymentDate ||
-          normalizedTask.balanceDate ||
-          (normalizedTask.itemizedFees && normalizedTask.itemizedFees.length > 0),
-      );
-      const hasScheduleVal = Boolean(
-        normalizedTask.lastContactAt ||
-          normalizedTask.nextContactDate ||
-          normalizedTask.isContactRequired ||
-          (normalizedTask.schedules && normalizedTask.schedules.length > 0),
-      );
-      setOpenSections({
-        customer: hasCustomerVal,
-        task: hasTaskVal,
-        files: hasFilesVal,
-        fee: hasFeeVal,
-        schedule: hasScheduleVal,
-      });
       const initialHasMore = hasMoreCustomerFields(normalizedTask);
       prevHasMoreCustomerRef.current = initialHasMore;
       setShowMoreCustomerInfo(initialHasMore);
@@ -3129,13 +3200,15 @@ export default function TaskList({
       const seekerId = (task as any).foreignJobSeekerId || (task as any).jobSeekerId;
       const shouldLoadSeeker =
         task.isJobSeeker === true || (task.isJobSeeker === undefined && Boolean(seekerId));
-      setActiveFormTab(
-        initialTab === "jobSeeker" &&
-          normalizedTask.customerType === "foreigner" &&
-          shouldLoadSeeker
-          ? "jobSeeker"
-          : "task",
-      );
+      const isForeignerSeekerTask =
+        normalizedTask.customerType === "foreigner" && shouldLoadSeeker;
+      const resolvedInitialTab: TaskFormTab =
+        initialTab === "fee" || initialTab === "schedule" || initialTab === "task"
+          ? initialTab
+          : initialTab === "jobSeeker"
+            ? (isForeignerSeekerTask ? "jobSeeker" : "task")
+            : (isForeignerSeekerTask ? "jobSeeker" : "task");
+      setActiveFormTab(resolvedInitialTab);
 
       if (shouldLoadSeeker) {
         // Hydrate immediately from task.jobSearchInfo so saved legacy values show without flicker
@@ -3223,14 +3296,6 @@ export default function TaskList({
       setPassportFile(null);
       setChecklistFile(null);
       setAlienRegistrationCardFile(null);
-      // New registration: open only ① 고객 and ② 업무; collapse ③ ④ ⑤ and "더보기"
-      setOpenSections({
-        customer: true,
-        task: true,
-        files: false,
-        fee: false,
-        schedule: false,
-      });
       prevHasMoreCustomerRef.current = false;
       setShowMoreCustomerInfo(false);
       const defaultType = draft?.type || "출입국(VISA)";
@@ -3338,7 +3403,9 @@ export default function TaskList({
         }
       } else {
         isDraftOriginRef.current = false;
-        setActiveFormTab(initialTab || "task");
+        setActiveFormTab(
+          initialTab && initialTab !== "jobSeeker" ? initialTab : "task",
+        );
         setFormData({
           serialNumber,
           customerName: "",
@@ -4510,12 +4577,11 @@ export default function TaskList({
     const isForeignerJobSeeker =
       formData.customerType === "foreigner" && Boolean(formData.isJobSeeker);
 
-    // 1. Validate person info & both tabs before saving (expand card + scroll + focus + red border)
+    // 1. Validate person info & all 4 tabs before saving (switch tab only when needed + scroll + focus + red border)
     const nextFieldErrors: Record<string, boolean> = {};
     let firstMissing: {
       key: string;
-      section: keyof typeof openSections;
-      tab?: "task" | "jobSeeker";
+      tab?: TaskFormTab;
       message: string;
     } | null = null;
 
@@ -4524,7 +4590,6 @@ export default function TaskList({
       if (!firstMissing) {
         firstMissing = {
           key: "customerType",
-          section: "customer",
           message: "고객 유형을 선택해주세요.",
         };
       }
@@ -4535,7 +4600,6 @@ export default function TaskList({
       if (!firstMissing) {
         firstMissing = {
           key: "customerName",
-          section: "customer",
           message: "고객 성명을 입력해주세요.",
         };
       }
@@ -4546,7 +4610,6 @@ export default function TaskList({
       if (!firstMissing) {
         firstMissing = {
           key: "customerContact",
-          section: "customer",
           message: "고객 연락처를 입력해주세요.",
         };
       }
@@ -4557,7 +4620,6 @@ export default function TaskList({
       if (!firstMissing) {
         firstMissing = {
           key: "assignedStaffId",
-          section: "task",
           tab: "task",
           message: "담당자를 선택해주세요.",
         };
@@ -4569,7 +4631,6 @@ export default function TaskList({
       if (!firstMissing) {
         firstMissing = {
           key: "type",
-          section: "task",
           tab: "task",
           message: "업무 유형을 선택해주세요.",
         };
@@ -4582,7 +4643,6 @@ export default function TaskList({
       if (!firstMissing) {
         firstMissing = {
           key: "submissionDeadline",
-          section: "task",
           tab: "task",
           message: "서류준비 단계에서는 제출마감일을 반드시 설정해야 합니다.",
         };
@@ -4608,7 +4668,6 @@ export default function TaskList({
       if (!firstMissing) {
         firstMissing = {
           key: "customTaskContent",
-          section: "task",
           tab: "task",
           message: "기타 업무 내용을 입력해 주세요.",
         };
@@ -4618,29 +4677,27 @@ export default function TaskList({
       if (!firstMissing) {
         firstMissing = {
           key: `subTaskCustomContent-${firstSubIdx}`,
-          section: "task",
           tab: "task",
           message: "기타 업무 내용을 입력해 주세요.",
         };
       }
     }
 
-    // 항목별 수임료 항목명 필수 선택 검증 (업무 탭 -> ④ 수임료)
+    // 항목별 수임료 항목명 필수 선택 검증 ([수임료] 탭)
     (formData.itemizedFees || []).forEach((item: any) => {
       if (!(item.label || "").trim()) {
         nextFieldErrors[`feeLabel-${item.id}`] = true;
         if (!firstMissing) {
           firstMissing = {
             key: `feeLabel-${item.id}`,
-            section: "fee",
-            tab: "task",
+            tab: "fee",
             message: "수임료 항목을 선택해주세요.",
           };
         }
       }
     });
 
-    // 신규 지출/정산 항목의 비용 부담자 필수 선택 검증 (업무 탭 -> ④ 수임료)
+    // 신규 지출/정산 항목의 비용 부담자 필수 선택 검증 ([수임료] 탭)
     const missingExpensePayer = (formData.itemizedFees || []).find(
       (item: any) =>
         item.feeType === "EXPENSE" &&
@@ -4652,8 +4709,7 @@ export default function TaskList({
       if (!firstMissing) {
         firstMissing = {
           key: `expensePayer-${missingExpensePayer.id}`,
-          section: "fee",
-          tab: "task",
+          tab: "fee",
           message: "신규 지출/정산 항목의 비용 부담자를 선택해주세요.",
         };
       }
@@ -4669,8 +4725,7 @@ export default function TaskList({
       }
       focusRequiredField(
         firstMissing.key,
-        firstMissing.section,
-        firstMissing.tab || activeFormTab,
+        firstMissing.tab,
       );
       setToast({ message: firstMissing.message, type: "error" });
       return;
@@ -5740,9 +5795,15 @@ export default function TaskList({
 
     if (postcodeTarget) {
       if (postcodeTarget.type === 'residence') {
-        setSeekerFormData((prev: any) => ({
+        setSeekerFormData((prev: any) => {
+          const next = { ...prev, residence: fullAddress };
+          seekerFormDataRef.current = next;
+          return next;
+        });
+        setFormData((prev) => ({
           ...prev,
-          residence: fullAddress
+          customerPostalCode: data.zonecode || prev.customerPostalCode,
+          customerAddress: fullAddress,
         }));
       } else if (postcodeTarget.type === 'currentWorkplace') {
         setSeekerFormData((prev: any) => ({
@@ -5760,11 +5821,18 @@ export default function TaskList({
         });
       }
     } else {
-      setFormData({
-        ...formData,
+      setFormData((prev) => ({
+        ...prev,
         customerPostalCode: data.zonecode,
         customerAddress: fullAddress,
-      });
+      }));
+      if (formData.customerType === "foreigner" && formData.isJobSeeker) {
+        setSeekerFormData((prev: any) => {
+          const next = { ...prev, residence: fullAddress };
+          seekerFormDataRef.current = next;
+          return next;
+        });
+      }
     }
     setIsPostcodeOpen(false);
     setPostcodeTarget(null);
@@ -6324,7 +6392,7 @@ export default function TaskList({
         ...prev,
         [`feeLabel-${missingLabelItem.id}`]: true,
       }));
-      focusRequiredField(`feeLabel-${missingLabelItem.id}`, "fee", "task");
+      focusRequiredField(`feeLabel-${missingLabelItem.id}`, "fee");
       setToast({ message: "수임료 항목을 선택해주세요.", type: "error" });
       return false;
     }
@@ -6340,7 +6408,7 @@ export default function TaskList({
         ...prev,
         [`expensePayer-${missingExpensePayer.id}`]: true,
       }));
-      focusRequiredField(`expensePayer-${missingExpensePayer.id}`, "fee", "task");
+      focusRequiredField(`expensePayer-${missingExpensePayer.id}`, "fee");
       setToast({ message: "신규 지출/정산 항목의 비용 부담자를 선택해주세요.", type: "error" });
       return false;
     }
@@ -8701,7 +8769,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   </div>
                 )}
 
-                {/* ① 고객 (Collapsible Accordion Card) */}
+                {/* ① 고객 (항상 펼쳐짐) */}
                 {(() => {
                   const customerSummary = [
                     formData.customerType === "foreigner" ? "외국인" : "내국인",
@@ -8730,11 +8798,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                   return (
                     <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
-                      <button
-                        type="button"
-                        onClick={() => toggleSection("customer")}
-                        className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50/80 dark:hover:bg-neutral-800/50 transition-colors text-left"
-                      >
+                      <div className="w-full px-5 py-3.5 flex flex-wrap items-center justify-between gap-3 border-b border-neutral-100 dark:border-neutral-800">
                         <div className="flex items-center gap-3 min-w-0">
                           <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 shrink-0">
                             <User size={18} /> 고객
@@ -8743,22 +8807,101 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             {customerSummary || "미입력"}
                           </span>
                         </div>
-                        <ChevronDown
-                          size={18}
-                          className={cn(
-                            "text-neutral-400 transition-transform shrink-0",
-                            openSections.customer && "rotate-180",
-                          )}
-                        />
-                      </button>
 
-                      {openSections.customer && (
-                        <div
-                          className={cn(
-                            "px-5 pb-5 pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-5",
-                            (formData.isDeleted || isReadOnly) && "opacity-95",
+                        <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+                          {formData.customerType === "foreigner" && (
+                            <button
+                              type="button"
+                              role="switch"
+                              aria-checked={Boolean(formData.isJobSeeker)}
+                              disabled={isSaving || formData.isDeleted || isReadOnly}
+                              onClick={() => handleToggleJobSeeker(!formData.isJobSeeker)}
+                              className={cn(
+                                "flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all disabled:opacity-60 disabled:cursor-not-allowed",
+                                formData.isJobSeeker
+                                  ? "bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300"
+                                  : "bg-neutral-50 dark:bg-neutral-800/70 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800",
+                              )}
+                            >
+                              <span
+                                className={cn(
+                                  "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
+                                  formData.isJobSeeker
+                                    ? "bg-indigo-600 dark:bg-indigo-500"
+                                    : "bg-neutral-300 dark:bg-neutral-600",
+                                )}
+                              >
+                                <span
+                                  className={cn(
+                                    "inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform",
+                                    formData.isJobSeeker ? "translate-x-3.5" : "translate-x-0.5",
+                                  )}
+                                />
+                              </span>
+                              <span>구직자 등록</span>
+                            </button>
                           )}
-                        >
+
+                          <div
+                            id="task-field-customerType"
+                            className={cn(
+                              "flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl",
+                              requiredFieldErrors.customerType && "ring-2 ring-red-500",
+                            )}
+                          >
+                            <button
+                              type="button"
+                              disabled={isSaving || formData.isDeleted || isReadOnly}
+                              onClick={() => {
+                                clearRequiredError("customerType");
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  customerType: "domestic",
+                                  ...(!selectedTask ? { isJobSeeker: false } : {}),
+                                }));
+                                if (activeFormTab === "jobSeeker") {
+                                  setActiveFormTab("task");
+                                }
+                                setIsJobSeekerNewlyAdded(false);
+                              }}
+                              className={cn(
+                                "px-3.5 py-1 text-xs font-bold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed",
+                                formData.customerType === "domestic"
+                                  ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                                  : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200",
+                              )}
+                            >
+                              내국인
+                            </button>
+                            <button
+                              type="button"
+                              disabled={isSaving || formData.isDeleted || isReadOnly}
+                              onClick={() => {
+                                clearRequiredError("customerType");
+                                setFormData((prev) => ({
+                                  ...prev,
+                                  customerType: "foreigner",
+                                }));
+                              }}
+                              className={cn(
+                                "px-3.5 py-1 text-xs font-bold rounded-lg transition-all disabled:opacity-60 disabled:cursor-not-allowed",
+                                formData.customerType === "foreigner"
+                                  ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
+                                  : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200",
+                              )}
+                            >
+                              외국인
+                            </button>
+                          </div>
+                        </div>
+                      </div>
+
+                      <div
+                        className={cn(
+                          "px-5 pb-5 pt-4 space-y-5",
+                          (formData.isDeleted || isReadOnly) && "opacity-95",
+                        )}
+                      >
                           {/* 고객 최신 서류 업데이트 알림 */}
                           {formData.customerId &&
                             (customerNewerDocAlerts.passport ||
@@ -8910,97 +9053,6 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               isSaving && "pointer-events-none select-none",
                             )}
                           >
-                            {/* 고객 유형 + 구직자로도 등록 */}
-                            <div className="flex flex-wrap items-center justify-between gap-3">
-                              <div className="flex items-center gap-3">
-                                <span className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                                  고객 유형 <span className="text-red-500">*</span>
-                                </span>
-                                <div
-                                  id="task-field-customerType"
-                                  className={cn(
-                                    "flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl",
-                                    requiredFieldErrors.customerType && "ring-2 ring-red-500",
-                                  )}
-                                >
-                                  <button
-                                    type="button"
-                                    disabled={formData.isDeleted || isReadOnly}
-                                    onClick={() => {
-                                      clearRequiredError("customerType");
-                                      setFormData({
-                                        ...formData,
-                                        customerType: "domestic",
-                                        ...(!selectedTask ? { isJobSeeker: false } : {}),
-                                      });
-                                      setActiveFormTab("task");
-                                      setIsJobSeekerNewlyAdded(false);
-                                    }}
-                                    className={cn(
-                                      "px-4 py-1.5 text-xs font-bold rounded-lg transition-all",
-                                      formData.customerType === "domestic"
-                                        ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                                        : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200",
-                                    )}
-                                  >
-                                    내국인
-                                  </button>
-                                  <button
-                                    type="button"
-                                    disabled={formData.isDeleted || isReadOnly}
-                                    onClick={() => {
-                                      clearRequiredError("customerType");
-                                      setFormData({
-                                        ...formData,
-                                        customerType: "foreigner",
-                                      });
-                                    }}
-                                    className={cn(
-                                      "px-4 py-1.5 text-xs font-bold rounded-lg transition-all",
-                                      formData.customerType === "foreigner"
-                                        ? "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                                        : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200",
-                                    )}
-                                  >
-                                    외국인
-                                  </button>
-                                </div>
-                              </div>
-
-                              {formData.customerType === "foreigner" && (
-                                <button
-                                  type="button"
-                                  role="switch"
-                                  aria-checked={Boolean(formData.isJobSeeker)}
-                                  disabled={formData.isDeleted || isReadOnly}
-                                  onClick={() => handleToggleJobSeeker(!formData.isJobSeeker)}
-                                  className={cn(
-                                    "flex items-center gap-2 px-3 py-1.5 rounded-xl border text-xs font-bold transition-all disabled:opacity-60 disabled:cursor-not-allowed",
-                                    formData.isJobSeeker
-                                      ? "bg-indigo-50 dark:bg-indigo-950/40 border-indigo-200 dark:border-indigo-800 text-indigo-700 dark:text-indigo-300"
-                                      : "bg-neutral-50 dark:bg-neutral-800/70 border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-100 dark:hover:bg-neutral-800",
-                                  )}
-                                >
-                                  <span
-                                    className={cn(
-                                      "relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors",
-                                      formData.isJobSeeker
-                                        ? "bg-indigo-600 dark:bg-indigo-500"
-                                        : "bg-neutral-300 dark:bg-neutral-600",
-                                    )}
-                                  >
-                                    <span
-                                      className={cn(
-                                        "inline-block h-3 w-3 transform rounded-full bg-white shadow transition-transform",
-                                        formData.isJobSeeker ? "translate-x-3.5" : "translate-x-0.5",
-                                      )}
-                                    />
-                                  </span>
-                                  <span>구직자로도 등록</span>
-                                </button>
-                              )}
-                            </div>
-
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6 gap-y-4">
                               {/* 성명(영문) / 고객명 - 넓게 배치, 라벨에 버튼 없음 */}
                               <div className="space-y-1.5 relative md:col-span-2">
@@ -10229,34 +10281,16 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               </div>
                             </fieldset>
                           )}
-                        </div>
-                      )}
+                      </div>
                     </div>
                   );
                 })()}
 
-                {/* Unified Section Tab Bar (Always clickable even in read-only detail view) */}
+                {/* Unified 4-Tab Bar (Always clickable even in read-only detail view) */}
                 {(() => {
                   const showJobSeekerTab =
                     formData.customerType === "foreigner" && Boolean(formData.isJobSeeker);
                   const canShowValidationDot = !isReadOnly && !formData.isDeleted;
-                  const hasTaskMissingRequired =
-                    canShowValidationDot &&
-                    ((formData.status === "preparation" && !formData.submissionDeadline) ||
-                      (isOtherTaskContent(formData.taskContent) &&
-                        !(formData.customTaskContent || "").trim()) ||
-                      (formData.additionalTasks || []).some(
-                        (st) =>
-                          isOtherTaskContent(st.taskContent) &&
-                          !(st.customTaskContent || "").trim(),
-                      ) ||
-                      (formData.itemizedFees || []).some(
-                        (item: any) =>
-                          item.feeType === "EXPENSE" &&
-                          item._isNewExpense &&
-                          (!item.expensePayerType ||
-                            (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId)),
-                      ));
                   const hasSeekerMissingRequired =
                     canShowValidationDot &&
                     showJobSeekerTab &&
@@ -10267,14 +10301,81 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         (!item.expensePayerType ||
                           (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId)),
                     );
+                  const hasTaskMissingRequired =
+                    canShowValidationDot &&
+                    (!(formData.assignedStaffId || "").trim() ||
+                      !(formData.type || "").trim() ||
+                      (formData.status === "preparation" && !formData.submissionDeadline) ||
+                      (isOtherTaskContent(formData.taskContent) &&
+                        !(formData.customTaskContent || "").trim()) ||
+                      (formData.additionalTasks || []).some(
+                        (st) =>
+                          isOtherTaskContent(st.taskContent) &&
+                          !(st.customTaskContent || "").trim(),
+                      ));
+                  const hasFeeMissingRequired =
+                    canShowValidationDot &&
+                    ((formData.itemizedFees || []).some(
+                      (item: any) => !(item.label || "").trim(),
+                    ) ||
+                      (formData.itemizedFees || []).some(
+                        (item: any) =>
+                          item.feeType === "EXPENSE" &&
+                          item._isNewExpense &&
+                          (!item.expensePayerType ||
+                            (item.expensePayerType === "EMPLOYEE" && !item.expensePayerId)),
+                      ));
+                  const hasScheduleMissingRequired = false;
+
+                  const seekerPointsScore =
+                    typeof (seekerFormData as any).pointsScore === "number"
+                      ? (seekerFormData as any).pointsScore
+                      : null;
+                  const feeItemCount = (formData.itemizedFees || []).length;
+                  const scheduleItemCount = (formData.schedules || []).length;
 
                   return (
-                    <div className="border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-2 pt-2">
+                    <div className="border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-1.5 pt-2 overflow-x-auto">
+                      {showJobSeekerTab && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setActiveFormTab("jobSeeker");
+                            setIsJobSeekerNewlyAdded(false);
+                          }}
+                          className={cn(
+                            "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0",
+                            activeFormTab === "jobSeeker"
+                              ? "border-indigo-600 text-indigo-600 dark:text-indigo-400 bg-indigo-50/60 dark:bg-indigo-950/30"
+                              : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
+                          )}
+                        >
+                          <UserSearch size={15} />
+                          <span>구직 정보</span>
+                          {seekerPointsScore !== null && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300 leading-none">
+                              계산 {seekerPointsScore}점
+                            </span>
+                          )}
+                          {hasSeekerMissingRequired && (
+                            <span
+                              className="w-2 h-2 rounded-full bg-red-500 inline-block"
+                              title="필수 입력 항목을 확인해주세요"
+                            />
+                          )}
+                          {isJobSeekerNewlyAdded && activeFormTab !== "jobSeeker" && (
+                            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-indigo-600 text-white leading-none">
+                              새로 추가됨
+                            </span>
+                          )}
+                        </button>
+                      )}
+
                       <button
                         type="button"
                         onClick={() => setActiveFormTab("task")}
                         className={cn(
-                          "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2",
+                          "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0",
                           activeFormTab === "task"
                             ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-950/30"
                             : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
@@ -10290,51 +10391,79 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         )}
                       </button>
 
-                      {showJobSeekerTab && (
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setActiveFormTab("jobSeeker");
-                            setIsJobSeekerNewlyAdded(false);
-                          }}
-                          className={cn(
-                            "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2",
-                            activeFormTab === "jobSeeker"
-                              ? "border-indigo-600 text-indigo-600 dark:text-indigo-400 bg-indigo-50/60 dark:bg-indigo-950/30"
-                              : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
-                          )}
-                        >
-                          <UserSearch size={15} />
-                          <span>구직 정보</span>
-                          {hasSeekerMissingRequired && (
-                            <span
-                              className="w-2 h-2 rounded-full bg-red-500 inline-block"
-                              title="필수 입력 항목을 확인해주세요"
-                            />
-                          )}
-                          {isJobSeekerNewlyAdded && activeFormTab !== "jobSeeker" && (
-                            <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-indigo-600 text-white leading-none">
-                              새로 추가됨
-                            </span>
-                          )}
-                        </button>
-                      )}
+                      <button
+                        type="button"
+                        onClick={() => setActiveFormTab("fee")}
+                        className={cn(
+                          "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0",
+                          activeFormTab === "fee"
+                            ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-950/30"
+                            : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
+                        )}
+                      >
+                        <Coins size={15} />
+                        <span>수임료</span>
+                        {feeItemCount > 0 && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 leading-none">
+                            {feeItemCount}
+                          </span>
+                        )}
+                        {hasFeeMissingRequired && (
+                          <span
+                            className="w-2 h-2 rounded-full bg-red-500 inline-block"
+                            title="필수 입력 항목을 확인해주세요"
+                          />
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() => setActiveFormTab("schedule")}
+                        className={cn(
+                          "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0",
+                          activeFormTab === "schedule"
+                            ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-950/30"
+                            : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
+                        )}
+                      >
+                        <Calendar size={15} />
+                        <span>주요 일정</span>
+                        {scheduleItemCount > 0 && (
+                          <span className="px-1.5 py-0.5 text-[10px] font-bold rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 leading-none">
+                            {scheduleItemCount}
+                          </span>
+                        )}
+                        {hasScheduleMissingRequired && (
+                          <span
+                            className="w-2 h-2 rounded-full bg-red-500 inline-block"
+                            title="필수 입력 항목을 확인해주세요"
+                          />
+                        )}
+                      </button>
                     </div>
                   );
                 })()}
 
                 {/* [구직 정보] Tab Panel */}
-                {activeFormTab === "jobSeeker" &&
-                  formData.customerType === "foreigner" &&
+                {formData.customerType === "foreigner" &&
                   formData.isJobSeeker && (
-                    <div className="space-y-6 animate-fadeIn">
+                    <div
+                      className={cn(
+                        "space-y-6 animate-fadeIn",
+                        activeFormTab !== "jobSeeker" && "hidden",
+                      )}
+                    >
                       <ForeignJobSeekerFormFields
                         formData={seekerFormData}
-                        setFormData={setSeekerFormData}
+                        setFormData={handleLinkedSeekerFormDataChange}
                         isViewMode={isReadOnly || isSaving || Boolean(formData.isDeleted)}
                         isReadOnly={isReadOnly || isSaving || Boolean(formData.isDeleted)}
                         isEmbedded={true}
-                        hideSharedPersonFields={true}
+                        hideSharedPersonFields={false}
+                        linkedFieldNames={LINKED_SEEKER_FIELD_NAMES}
+                        showCustomerSelect={true}
+                        onExternalCustomerSelect={handleSelectCustomerFromSeekerForm}
+                        linkedPostalCode={formData.customerPostalCode || ""}
                         seekerTypes={seekerStatusConfig.seekerTypes}
                         onSeekerStatusChange={handleSeekerStatusChange}
                         customers={customers}
@@ -10495,9 +10624,13 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   )}
 
                 {/* [업무] Tab Panel */}
-                {activeFormTab === "task" && (
-                  <div className="space-y-4">
-                    {/* ② 업무 (Collapsible Accordion Card) */}
+                <div
+                  className={cn(
+                    "space-y-4",
+                    activeFormTab !== "task" && "hidden",
+                  )}
+                >
+                    {/* ② 업무 */}
                     {(() => {
                       const assignedStaffName =
                         staff.find((s) => s.uid === formData.assignedStaffId)?.displayName || "";
@@ -10514,11 +10647,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                       return (
                         <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => toggleSection("task")}
-                            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50/80 dark:hover:bg-neutral-800/50 transition-colors text-left"
-                          >
+                          <div className="w-full px-5 py-3.5 flex items-center justify-between gap-3 border-b border-neutral-100 dark:border-neutral-800">
                             <div className="flex items-center gap-3 min-w-0">
                               <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 shrink-0">
                                 <Briefcase size={16} /> 업무
@@ -10527,17 +10656,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 {taskSummary || "미입력"}
                               </span>
                             </div>
-                            <ChevronDown
-                              size={18}
-                              className={cn(
-                                "text-neutral-400 transition-transform shrink-0",
-                                openSections.task && "rotate-180",
-                              )}
-                            />
-                          </button>
+                          </div>
 
-                          {openSections.task && (
-                            <div className="px-5 pb-5 pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-4">
+                          <div className="px-5 pb-5 pt-4 space-y-4">
                               <fieldset
                                 disabled={isSaving || isReadOnly || formData.isDeleted}
                                 className={cn(
@@ -11827,13 +11948,12 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   <FileText size={18} /> 출입국민원 대행 접수대장 작성
                                 </button>
                               )}
-                            </div>
-                          )}
+                          </div>
                         </div>
                       );
                     })()}
 
-                    {/* ③ 첨부파일 (Collapsible Accordion Card) */}
+                    {/* ③ 첨부파일 */}
                     {(() => {
                       const seenIds = new Set<string>();
                       let uploadedCount = 0;
@@ -11851,42 +11971,24 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                       return (
                         <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => toggleSection("files")}
-                            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50/80 dark:hover:bg-neutral-800/50 transition-colors text-left"
-                          >
+                          <div className="w-full px-5 py-3.5 flex items-center justify-between gap-3 border-b border-neutral-100 dark:border-neutral-800">
                             <div className="flex items-center gap-3 min-w-0">
                               <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 shrink-0">
                                 <FileText size={18} /> 첨부파일
                               </h4>
-                              {!selectedTask && !openSections.files && totalFileCount === 0 ? (
-                                <span className="text-xs text-neutral-400 dark:text-neutral-500 truncate">
-                                  (선택) 등록 후에도 입력 가능
-                                </span>
-                              ) : (
-                                <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
-                                  {totalFileCount > 0 ? `파일 ${totalFileCount}개` : "첨부된 파일 없음"}
-                                </span>
-                              )}
+                              <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                                {totalFileCount > 0 ? `파일 ${totalFileCount}개` : "첨부된 파일 없음"}
+                              </span>
                             </div>
-                            <ChevronDown
-                              size={18}
-                              className={cn(
-                                "text-neutral-400 transition-transform shrink-0",
-                                openSections.files && "rotate-180",
-                              )}
-                            />
-                          </button>
+                          </div>
 
-                          {openSections.files && (
-                            <fieldset
-                              disabled={isSaving || formData.isDeleted}
-                              className={cn(
-                                "px-5 pb-5 pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-4",
-                                isSaving && "pointer-events-none select-none",
-                              )}
-                            >
+                          <fieldset
+                            disabled={isSaving || formData.isDeleted}
+                            className={cn(
+                              "px-5 pb-5 pt-4 space-y-4",
+                              isSaving && "pointer-events-none select-none",
+                            )}
+                          >
                               <div className="flex flex-wrap items-center justify-between gap-2">
                                 <div className="flex items-center gap-3">
                                   <div
@@ -12280,13 +12382,20 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             </p>
                           )}
                       </div>
-                            </fieldset>
-                          )}
+                          </fieldset>
                         </div>
                       );
                     })()}
+                </div>
 
-                    {/* ④ 수임료 (Collapsible Accordion Card) */}
+                {/* [수임료] Tab Panel */}
+                <div
+                  className={cn(
+                    "space-y-4",
+                    activeFormTab !== "fee" && "hidden",
+                  )}
+                >
+                    {/* ④ 수임료 */}
                     {(() => {
                       const isFeeManager = canManageTaskFeeForProfile(profile);
                       const canEditFee = !formData.isDeleted && (!isReadOnly || isFeeEditing) && isFeeManager;
@@ -12302,42 +12411,24 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                       return (
                         <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => toggleSection("fee")}
-                            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50/80 dark:hover:bg-neutral-800/50 transition-colors text-left"
-                          >
+                          <div className="w-full px-5 py-3.5 flex items-center justify-between gap-3 border-b border-neutral-100 dark:border-neutral-800">
                             <div className="flex items-center gap-3 min-w-0">
                               <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 shrink-0">
                                 <Coins size={16} /> 수임료
                               </h4>
-                              {!selectedTask && !openSections.fee && !hasAnyFeeData ? (
-                                <span className="text-xs text-neutral-400 dark:text-neutral-500 truncate">
-                                  (선택) 등록 후에도 입력 가능
-                                </span>
-                              ) : (
-                                <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
-                                  {feeSummary}
-                                </span>
-                              )}
+                              <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                                {feeSummary}
+                              </span>
                             </div>
-                            <ChevronDown
-                              size={18}
-                              className={cn(
-                                "text-neutral-400 transition-transform shrink-0",
-                                openSections.fee && "rotate-180",
-                              )}
-                            />
-                          </button>
+                          </div>
 
-                          {openSections.fee && (
-                            <fieldset
-                              disabled={isSaving || formData.isDeleted}
-                              className={cn(
-                                "px-5 pb-5 pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-4",
-                                isSaving && "pointer-events-none select-none",
-                              )}
-                            >
+                          <fieldset
+                            disabled={isSaving || formData.isDeleted}
+                            className={cn(
+                              "px-5 pb-5 pt-4 space-y-4",
+                              isSaving && "pointer-events-none select-none",
+                            )}
+                          >
                               <div className="space-y-4">
                                 <div className="flex flex-wrap items-center justify-between gap-2">
                                   <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
@@ -12820,21 +12911,22 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 balanceDate={formData.balanceDate}
                                 isBalancePaid={formData.isBalancePaid}
                               />
-                            </fieldset>
-                          )}
+                          </fieldset>
                         </div>
                       );
                     })()}
+                </div>
 
-                    {/* ⑤ 주요 일정 (연락 관리 + 일정 관리 통합 Collapsible Accordion Card) */}
+                {/* [주요 일정] Tab Panel */}
+                <div
+                  className={cn(
+                    "space-y-4",
+                    activeFormTab !== "schedule" && "hidden",
+                  )}
+                >
+                    {/* ⑤ 주요 일정 (연락 관리 + 일정 관리 통합) */}
                     {(() => {
                       const scheduleCount = formData.schedules?.length || 0;
-                      const hasScheduleData = Boolean(
-                        formData.lastContactAt ||
-                          formData.nextContactDate ||
-                          formData.isContactRequired ||
-                          scheduleCount > 0,
-                      );
                       const scheduleSummaryParts: string[] = [];
                       if (formData.nextContactDate) {
                         scheduleSummaryParts.push(
@@ -12849,43 +12941,25 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                       return (
                         <div className="rounded-2xl border border-neutral-200/80 dark:border-neutral-800 bg-white dark:bg-neutral-900 overflow-hidden">
-                          <button
-                            type="button"
-                            onClick={() => toggleSection("schedule")}
-                            className="w-full px-5 py-3.5 flex items-center justify-between gap-3 hover:bg-neutral-50/80 dark:hover:bg-neutral-800/50 transition-colors text-left"
-                          >
+                          <div className="w-full px-5 py-3.5 flex items-center justify-between gap-3 border-b border-neutral-100 dark:border-neutral-800">
                             <div className="flex items-center gap-3 min-w-0">
                               <h4 className="text-sm font-bold text-blue-600 dark:text-blue-400 flex items-center gap-2 shrink-0">
                                 <Calendar size={16} /> 주요 일정
                               </h4>
-                              {!selectedTask && !openSections.schedule && !hasScheduleData ? (
-                                <span className="text-xs text-neutral-400 dark:text-neutral-500 truncate">
-                                  (선택) 등록 후에도 입력 가능
-                                </span>
-                              ) : (
-                                <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
-                                  {scheduleSummaryParts.join(" · ") || "등록된 일정 없음"}
-                                </span>
-                              )}
+                              <span className="text-xs text-neutral-500 dark:text-neutral-400 truncate">
+                                {scheduleSummaryParts.join(" · ") || "등록된 일정 없음"}
+                              </span>
                             </div>
-                            <ChevronDown
-                              size={18}
-                              className={cn(
-                                "text-neutral-400 transition-transform shrink-0",
-                                openSections.schedule && "rotate-180",
-                              )}
-                            />
-                          </button>
+                          </div>
 
-                          {openSections.schedule && (
-                            <fieldset
-                              disabled={isSaving || isReadOnly || formData.isDeleted}
-                              className={cn(
-                                "px-5 pb-5 pt-4 border-t border-neutral-100 dark:border-neutral-800 space-y-5",
-                                isSaving && "pointer-events-none select-none",
-                                (formData.isDeleted || isReadOnly) && "opacity-90",
-                              )}
-                            >
+                          <fieldset
+                            disabled={isSaving || isReadOnly || formData.isDeleted}
+                            className={cn(
+                              "px-5 pb-5 pt-4 space-y-5",
+                              isSaving && "pointer-events-none select-none",
+                              (formData.isDeleted || isReadOnly) && "opacity-90",
+                            )}
+                          >
                               {/* 하위 영역 1: 연락 관리 */}
                               <ContactScheduleSection
                                 asSubSection
@@ -13074,13 +13148,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   )}
                                 </div>
                               </div>
-                            </fieldset>
-                          )}
+                          </fieldset>
                         </div>
                       );
                     })()}
-                  </div>
-                )}
+                </div>
                 </div>
 
                 {/* Sticky Bottom Save Bar */}
