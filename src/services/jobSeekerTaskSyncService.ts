@@ -62,6 +62,94 @@ export function applyIfValid<T>(newVal: T | undefined | null, existingVal: T | u
 }
 
 /**
+ * Converts JobSearchInfo.desiredJobConditions.holidays object to the
+ * comma-separated string format used by ForeignJobSeekerFormFields.
+ */
+export function formatHolidaysObjToString(holidaysObj?: any): string {
+  if (!holidaysObj) return '';
+  if (typeof holidaysObj === 'string') return holidaysObj.trim();
+  if (typeof holidaysObj !== 'object') return '';
+
+  const parts: string[] = [];
+  if (holidaysObj.sunday) parts.push('일요일');
+  if (holidaysObj.weeklySaturday) parts.push('매주 토요일');
+  if (holidaysObj.biweeklySaturday) parts.push('격주 토요일');
+  if (holidaysObj.holiday) {
+    parts.push(holidaysObj.holidayType === 'unpaid' ? '공휴일(무급)' : '공휴일(유급)');
+  }
+  if (typeof holidaysObj.other === 'string' && holidaysObj.other.trim()) {
+    parts.push(holidaysObj.other.trim());
+  }
+  return parts.join(', ');
+}
+
+/**
+ * Parses ForeignJobSeekerFormFields holidays string into the structured
+ * JobSearchInfo.desiredJobConditions.holidays object.
+ */
+export function parseHolidaysStringToObj(holidaysStr?: any): {
+  sunday: boolean;
+  weeklySaturday: boolean;
+  biweeklySaturday: boolean;
+  holiday: boolean;
+  holidayType?: 'paid' | 'unpaid';
+  other: string;
+} {
+  if (holidaysStr && typeof holidaysStr === 'object') {
+    const hasHoliday = Boolean(holidaysStr.holiday);
+    return {
+      sunday: Boolean(holidaysStr.sunday),
+      weeklySaturday: Boolean(holidaysStr.weeklySaturday),
+      biweeklySaturday: Boolean(holidaysStr.biweeklySaturday),
+      holiday: hasHoliday,
+      ...(hasHoliday ? { holidayType: holidaysStr.holidayType === 'unpaid' ? 'unpaid' : 'paid' } : {}),
+      other: typeof holidaysStr.other === 'string' ? holidaysStr.other.trim() : '',
+    };
+  }
+
+  const raw = typeof holidaysStr === 'string' ? holidaysStr.trim() : '';
+  if (!raw) {
+    return {
+      sunday: false,
+      weeklySaturday: false,
+      biweeklySaturday: false,
+      holiday: false,
+      other: '',
+    };
+  }
+
+  const tokens = raw
+    .split(/[,/·\n]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  const sunday = tokens.some((t) => t.includes('일요일'));
+  const weeklySaturday = tokens.some((t) => t === '매주 토요일' || t === '매주토요일');
+  const biweeklySaturday = tokens.some((t) => t === '격주 토요일' || t === '격주토요일');
+  const hasPaidHoliday = tokens.some((t) => t === '공휴일(유급)' || (t.includes('공휴일') && t.includes('유급')));
+  const hasUnpaidHoliday = tokens.some((t) => t === '공휴일(무급)' || (t.includes('공휴일') && t.includes('무급')));
+  const hasGenericHoliday = tokens.some((t) => t === '공휴일');
+  const holiday = hasPaidHoliday || hasUnpaidHoliday || hasGenericHoliday;
+  const holidayType: 'paid' | 'unpaid' | undefined = holiday
+    ? (hasUnpaidHoliday && !hasPaidHoliday ? 'unpaid' : 'paid')
+    : undefined;
+
+  const customTokens = tokens.filter(
+    (t) => !t.includes('일요일') && !t.includes('토요일') && !t.includes('공휴일')
+  );
+
+  return {
+    sunday,
+    weeklySaturday,
+    biweeklySaturday,
+    holiday,
+    ...(holidayType ? { holidayType } : {}),
+    other: customTokens.join(', '),
+  };
+}
+
+
+/**
  * Maps common fields from a ForeignJobSeeker record into Task field structure.
  * Task-exclusive fields (serialNumber, taskContent, status, fee, etc.) are strictly excluded.
  */
@@ -99,9 +187,51 @@ export function getSharedJobSeekerTaskFields(
   };
 
   // Build desiredJobConditions
-  const desiredJobConditions = {
+  const isDirectFormCompile = !existingTaskData;
+  const resolvedDesiredJobType = isDirectFormCompile && seekerData.desiredJobType !== undefined
+    ? seekerData.desiredJobType
+    : (applyIfValid(
+        seekerData.desiredJobType ?? seekerJobSearchInfo.desiredJobConditions?.desiredJobType ?? seekerData.desiredJob1,
+        existingJobSearchInfo.desiredJobConditions?.desiredJobType
+      ) || '');
+
+  const resolvedWorkingHoursStart = isDirectFormCompile && seekerData.workingHoursStart !== undefined
+    ? seekerData.workingHoursStart
+    : (applyIfValid(
+        seekerData.workingHoursStart ?? seekerJobSearchInfo.desiredJobConditions?.workingHoursStart,
+        existingJobSearchInfo.desiredJobConditions?.workingHoursStart
+      ) || '');
+
+  const resolvedWorkingHoursEnd = isDirectFormCompile && seekerData.workingHoursEnd !== undefined
+    ? seekerData.workingHoursEnd
+    : (applyIfValid(
+        seekerData.workingHoursEnd ?? seekerJobSearchInfo.desiredJobConditions?.workingHoursEnd,
+        existingJobSearchInfo.desiredJobConditions?.workingHoursEnd
+      ) || '');
+
+  const resolvedHolidays = (() => {
+    if (isDirectFormCompile && seekerData.holidays !== undefined) {
+      return parseHolidaysStringToObj(seekerData.holidays);
+    }
+    if (typeof seekerData.holidays === 'string' && seekerData.holidays.trim() !== '') {
+      return parseHolidaysStringToObj(seekerData.holidays);
+    }
+    if (seekerJobSearchInfo.desiredJobConditions?.holidays) {
+      return parseHolidaysStringToObj(seekerJobSearchInfo.desiredJobConditions.holidays);
+    }
+    if (existingJobSearchInfo.desiredJobConditions?.holidays) {
+      return parseHolidaysStringToObj(existingJobSearchInfo.desiredJobConditions.holidays);
+    }
+    return undefined;
+  })();
+
+  const desiredJobConditions: Record<string, any> = {
     ...(existingJobSearchInfo.desiredJobConditions || {}),
-    desiredJobType: applyIfValid(seekerData.desiredJobNotes || seekerData.desiredJob1, existingJobSearchInfo.desiredJobConditions?.desiredJobType) || '',
+    ...(seekerJobSearchInfo.desiredJobConditions || {}),
+    desiredJobType: resolvedDesiredJobType,
+    workingHoursStart: resolvedWorkingHoursStart,
+    workingHoursEnd: resolvedWorkingHoursEnd,
+    ...(resolvedHolidays !== undefined ? { holidays: resolvedHolidays } : {}),
     desiredWorkArea: applyIfValid(seekerData.desiredLocation, existingJobSearchInfo.desiredJobConditions?.desiredWorkArea) || '',
     desiredSalary: applyIfValid(seekerData.desiredSalary, existingJobSearchInfo.desiredJobConditions?.desiredSalary) || '',
     desiredBonus: applyIfValid(seekerData.desiredBonus, existingJobSearchInfo.desiredJobConditions?.desiredBonus) || '',
@@ -119,10 +249,29 @@ export function getSharedJobSeekerTaskFields(
     topik: applyIfValid(seekerData.topikLevel, existingJobSearchInfo.koreanLevel?.topik) || '',
     kiip: applyIfValid(seekerData.kiipLevel, existingJobSearchInfo.koreanLevel?.kiip) || '',
   };
-  const klGeneral = applyIfValid(seekerData.koreanEvaluation, existingJobSearchInfo.koreanLevel?.general);
+  const klGeneral = isDirectFormCompile && seekerData.koreanEvaluation !== undefined
+    ? seekerData.koreanEvaluation
+    : applyIfValid(
+        seekerData.koreanEvaluation ?? seekerJobSearchInfo.koreanLevel?.general,
+        existingJobSearchInfo.koreanLevel?.general
+      );
   if (klGeneral) {
     koreanLevel.general = klGeneral;
   }
+
+  const resolvedDelegationDate = isDirectFormCompile && seekerData.delegationDate !== undefined
+    ? seekerData.delegationDate
+    : (applyIfValid(
+        seekerData.delegationDate ?? seekerJobSearchInfo.delegationDate,
+        existingJobSearchInfo.delegationDate
+      ) || '');
+
+  const resolvedDelegatorName = isDirectFormCompile && seekerData.delegatorName !== undefined
+    ? seekerData.delegatorName
+    : (applyIfValid(
+        seekerData.delegatorName ?? seekerJobSearchInfo.delegatorName,
+        existingJobSearchInfo.delegatorName
+      ) || '');
 
   // Compiled jobSearchInfo
   const compiledJobSearchInfo: Record<string, any> = {
@@ -161,6 +310,8 @@ export function getSharedJobSeekerTaskFields(
     desiredJobConditions,
     accounts: seekerData.accounts || seekerJobSearchInfo.accounts || existingJobSearchInfo.accounts || [],
     consent: (seekerData.consent !== undefined) ? seekerData.consent : (seekerJobSearchInfo.consent !== undefined ? seekerJobSearchInfo.consent : existingJobSearchInfo.consent),
+    delegationDate: resolvedDelegationDate,
+    delegatorName: resolvedDelegatorName,
   };
 
   const validMaritalStatus = applyIfValid(seekerData.maritalStatus, existingJobSearchInfo.maritalStatus);
@@ -394,12 +545,22 @@ export function extractCommonFieldsFromTask(
     commonUpdates.schoolName = applyIfValid(taskData.schoolName || taskJobSearchInfo.finalSchoolName, existingSeekerData?.schoolName);
   }
 
-  // 16. 희망 구직조건 (희망 직무/조건 특이사항, 희망지역, 급여, 직종, 교대근무 등)
+  // 16. 희망 구직조건 (희망직종, 근무시간, 휴일, 희망지역, 급여, 교대근무 등)
   if (taskJobSearchInfo.desiredJobConditions) {
     const dc = taskJobSearchInfo.desiredJobConditions;
-    if (dc.desiredJobType) {
-      commonUpdates.desiredJobNotes = dc.desiredJobType;
-      commonUpdates.desiredJob1 = dc.desiredJobType;
+    if (dc.desiredJobType !== undefined) {
+      commonUpdates.desiredJobType = dc.desiredJobType;
+      if (dc.desiredJobType && !existingSeekerData?.desiredJob1) {
+        commonUpdates.desiredJob1 = dc.desiredJobType;
+      }
+    }
+    if (dc.workingHoursStart !== undefined) commonUpdates.workingHoursStart = dc.workingHoursStart;
+    if (dc.workingHoursEnd !== undefined) commonUpdates.workingHoursEnd = dc.workingHoursEnd;
+    if (dc.holidays !== undefined) {
+      const formattedHolidays = formatHolidaysObjToString(dc.holidays);
+      if (formattedHolidays || existingSeekerData?.holidays !== undefined) {
+        commonUpdates.holidays = formattedHolidays;
+      }
     }
     if (dc.desiredWorkArea) commonUpdates.desiredLocation = dc.desiredWorkArea;
     if (dc.desiredSalary) commonUpdates.desiredSalary = dc.desiredSalary;
@@ -439,6 +600,12 @@ export function extractCommonFieldsFromTask(
   }
   if (taskJobSearchInfo.consent !== undefined) {
     commonUpdates.consent = taskJobSearchInfo.consent;
+  }
+  if (taskJobSearchInfo.delegationDate !== undefined) {
+    commonUpdates.delegationDate = taskJobSearchInfo.delegationDate;
+  }
+  if (taskJobSearchInfo.delegatorName !== undefined) {
+    commonUpdates.delegatorName = taskJobSearchInfo.delegatorName;
   }
 
   // Major schedules (주요 일정)

@@ -311,12 +311,20 @@ export function buildJobSeekerPdfFieldValues(
   values["name_combined"] = formattedName;
   values["customerName_combined"] = formattedName;
 
-  values["delegatorName"] = formattedName;
-  values["std_delegatorName"] = formattedName;
-  values["std_delegatorName_bottom"] = formattedName;
-  values["imm_delegatorName1"] = formattedName;
-  values["imm_delegatorName2"] = formattedName;
-  values["imm_delegatorName_bottom"] = formattedName;
+  const rawDelegatorName = (
+    t?.jobSearchInfo?.delegatorName ||
+    s?.jobSearchInfo?.delegatorName ||
+    s?.delegatorName ||
+    ""
+  ).trim();
+  const resolvedDelegatorName = rawDelegatorName || formattedName;
+
+  values["delegatorName"] = resolvedDelegatorName;
+  values["std_delegatorName"] = resolvedDelegatorName;
+  values["std_delegatorName_bottom"] = resolvedDelegatorName;
+  values["imm_delegatorName1"] = resolvedDelegatorName;
+  values["imm_delegatorName2"] = resolvedDelegatorName;
+  values["imm_delegatorName_bottom"] = resolvedDelegatorName;
   values["gapName"] = formattedName;
   values["gapName_noRep"] = formattedName;
   values["gapName_withRep"] = formattedName;
@@ -550,30 +558,40 @@ export function buildJobSeekerPdfFieldValues(
 
   // 11. Application / Contract Date
   const dateParts = parseDateParts(appDate);
+  const rawDelegationDate = (
+    t?.jobSearchInfo?.delegationDate ||
+    s?.jobSearchInfo?.delegationDate ||
+    s?.delegationDate ||
+    ""
+  ).trim();
+  const parsedDelegationParts = rawDelegationDate ? parseDateParts(rawDelegationDate) : dateParts;
+  const warrantDateParts = parsedDelegationParts.year ? parsedDelegationParts : dateParts;
+
   values["appDate"] = dateParts.formatted;
   values["applicationDate"] = dateParts.formatted;
-  values["warrantDate"] = dateParts.formatted;
+  values["warrantDate"] = warrantDateParts.formatted;
+  values["delegationDate"] = rawDelegationDate || warrantDateParts.formatted;
   values["contractDate"] = dateParts.formatted;
   values["fillDate"] = dateParts.formatted;
-  values["warrantYear"] = dateParts.year;
-  values["std_warrantYear"] = dateParts.year;
-  values["imm_warrantYear"] = dateParts.year;
+  values["warrantYear"] = warrantDateParts.year;
+  values["std_warrantYear"] = warrantDateParts.year;
+  values["imm_warrantYear"] = warrantDateParts.year;
   values["contractYear"] = dateParts.year;
   values["applicationYear"] = dateParts.year;
   values["pDate_year"] = dateParts.year;
   values["bDate_year"] = dateParts.year;
 
-  values["warrantMonth"] = dateParts.month;
-  values["std_warrantMonth"] = dateParts.month;
-  values["imm_warrantMonth"] = dateParts.month;
+  values["warrantMonth"] = warrantDateParts.month;
+  values["std_warrantMonth"] = warrantDateParts.month;
+  values["imm_warrantMonth"] = warrantDateParts.month;
   values["contractMonth"] = dateParts.month;
   values["applicationMonth"] = dateParts.month;
   values["pDate_month"] = dateParts.month;
   values["bDate_month"] = dateParts.month;
 
-  values["warrantDay"] = dateParts.day;
-  values["std_warrantDay"] = dateParts.day;
-  values["imm_warrantDay"] = dateParts.day;
+  values["warrantDay"] = warrantDateParts.day;
+  values["std_warrantDay"] = warrantDateParts.day;
+  values["imm_warrantDay"] = warrantDateParts.day;
   values["contractDay"] = dateParts.day;
   values["applicationDay"] = dateParts.day;
   values["pDate_day"] = dateParts.day;
@@ -692,12 +710,16 @@ export function buildJobSeekerPdfFieldValues(
   values["prevCompany2_reason"] = pw2?.reasonForLeaving || s.prevWorkplace2ReasonForLeaving || "";
 
   // Desired Conditions
+  const taskDesiredConds = t?.jobSearchInfo?.desiredJobConditions || s?.jobSearchInfo?.desiredJobConditions || {};
+  values["desiredJobType"] = s.desiredJobType || taskDesiredConds.desiredJobType || s.desiredJob1 || "";
+  values["workingHoursStart"] = s.workingHoursStart || taskDesiredConds.workingHoursStart || "";
+  values["workingHoursEnd"] = s.workingHoursEnd || taskDesiredConds.workingHoursEnd || "";
   values["desiredJobNotes"] = s.desiredJobNotes || "";
-  values["desiredLocation"] = s.desiredLocation || "";
-  values["availableStartDate"] = s.availableStartDate || "";
-  values["desiredSalary"] = s.desiredSalary || "";
-  values["desiredBonus"] = s.desiredBonus || "";
-  values["desiredWorkDaysPerWeek"] = s.desiredWorkDaysPerWeek || "";
+  values["desiredLocation"] = s.desiredLocation || taskDesiredConds.desiredWorkArea || "";
+  values["availableStartDate"] = s.availableStartDate || (taskDesiredConds as any).availableStartDate || "";
+  values["desiredSalary"] = s.desiredSalary || taskDesiredConds.desiredSalary || "";
+  values["desiredBonus"] = s.desiredBonus || taskDesiredConds.desiredBonus || "";
+  values["desiredWorkDaysPerWeek"] = s.desiredWorkDaysPerWeek || taskDesiredConds.workDaysPerWeek || "";
 
   const dnShift = (s.dayNightShift || "").trim();
   values["dayNightShift"] = dnShift;
@@ -727,7 +749,20 @@ export function buildJobSeekerPdfFieldValues(
   values["dormitoryProvided_no"] = isDormN;
   values["dormitoryProvided_none"] = isDormNone;
 
-  const holidaysStr = typeof s.holidays === "string" ? s.holidays : "";
+  const holidaysStr = (() => {
+    if (typeof s.holidays === "string" && s.holidays.trim()) return s.holidays;
+    const hObj = taskDesiredConds.holidays;
+    if (hObj && typeof hObj === "object") {
+      const hParts: string[] = [];
+      if (hObj.sunday) hParts.push("일요일");
+      if (hObj.weeklySaturday) hParts.push("매주 토요일");
+      if (hObj.biweeklySaturday) hParts.push("격주 토요일");
+      if (hObj.holiday) hParts.push(hObj.holidayType === "unpaid" ? "공휴일(무급)" : "공휴일(유급)");
+      if (typeof hObj.other === "string" && hObj.other.trim()) hParts.push(hObj.other.trim());
+      return hParts.join(", ");
+    }
+    return "";
+  })();
   const isSun = holidaysStr.includes("일요일");
   const isWeeklySat = holidaysStr.includes("매주 토요일") || holidaysStr.includes("매주토요일");
   const isBiweeklySat = holidaysStr.includes("격주 토요일") || holidaysStr.includes("격주토요일");

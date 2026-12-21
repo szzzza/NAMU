@@ -156,7 +156,8 @@ import {
   syncTaskToJobSeeker, 
   syncJobSeekerToTasks,
   loadJobSeekerCommonFieldsForTask, 
-  getSharedJobSeekerTaskFields 
+  getSharedJobSeekerTaskFields,
+  formatHolidaysObjToString,
 } from "../services/jobSeekerTaskSyncService";
 import {
   normalizeTaskStatus,
@@ -744,6 +745,9 @@ export default function TaskList({
         detailAddress: ''
       }
     ],
+    desiredJobType: '',
+    workingHoursStart: '',
+    workingHoursEnd: '',
     desiredJobNotes: '',
     desiredLocation: '',
     availableStartDate: '',
@@ -764,6 +768,8 @@ export default function TaskList({
       }
     ],
     consent: false,
+    delegationDate: '',
+    delegatorName: '',
     totalFee: 0,
     downPayment: 0,
     downPaymentDate: "",
@@ -774,14 +780,110 @@ export default function TaskList({
   // Simultaneous / Unified Job Seeker Registration & Edit states
   const [seekerFormData, setSeekerFormData] = useState<any>(() => createDefaultSeekerFormData());
 
-  const populateSeekerFormFromDoc = (seekerData: any) => {
+  const extractSeekerFieldsFromTaskJobSearchInfo = (taskData?: Partial<Task> | null) => {
+    const jsi = taskData?.jobSearchInfo;
+    if (!jsi) return {};
+    const dc = jsi.desiredJobConditions || {};
+    const kl = jsi.koreanLevel || {};
+    const holidaysStr = formatHolidaysObjToString(dc.holidays);
+    const extracted: Record<string, any> = {};
+
+    if (jsi.jobSeekExpiryDate || taskData?.jobSeekExpiryDate) {
+      extracted.jobSeekExpiryDate = jsi.jobSeekExpiryDate || taskData?.jobSeekExpiryDate;
+    }
+    if (jsi.maritalStatus) extracted.maritalStatus = jsi.maritalStatus;
+    if (jsi.educationLevel) extracted.educationLevel = jsi.educationLevel;
+    if (jsi.finalSchoolName || taskData?.schoolName) {
+      extracted.schoolName = jsi.finalSchoolName || taskData?.schoolName;
+    }
+    if (jsi.hasDriverLicense) extracted.hasDriverLicense = jsi.hasDriverLicense;
+    if (jsi.certifications) extracted.certifications = jsi.certifications;
+    if (jsi.height) extracted.height = jsi.height;
+    if (jsi.weight) extracted.weight = jsi.weight;
+    if (jsi.residencePeriod) extracted.residencePeriod = jsi.residencePeriod;
+    if (jsi.desiredVisaType || taskData?.targetVisaType) {
+      extracted.desiredVisaType = jsi.desiredVisaType || taskData?.targetVisaType;
+    }
+    if (kl.topik) extracted.topikLevel = kl.topik;
+    if (kl.kiip) extracted.kiipLevel = kl.kiip;
+    if (kl.general) extracted.koreanEvaluation = kl.general;
+    if (dc.desiredJobType) extracted.desiredJobType = dc.desiredJobType;
+    if (dc.workingHoursStart) extracted.workingHoursStart = dc.workingHoursStart;
+    if (dc.workingHoursEnd) extracted.workingHoursEnd = dc.workingHoursEnd;
+    if (holidaysStr) extracted.holidays = holidaysStr;
+    if (dc.desiredWorkArea) extracted.desiredLocation = dc.desiredWorkArea;
+    if ((dc as any).availableStartDate) extracted.availableStartDate = (dc as any).availableStartDate;
+    if (dc.desiredSalary) extracted.desiredSalary = dc.desiredSalary;
+    if (dc.desiredBonus) extracted.desiredBonus = dc.desiredBonus;
+    if (dc.workDaysPerWeek) extracted.desiredWorkDaysPerWeek = dc.workDaysPerWeek;
+    if (dc.dayNightShift) extracted.dayNightShift = dc.dayNightShift;
+    if (dc.rotationShift) {
+      extracted.shiftWorkPossible = dc.rotationShift === 'possible' ? 'possible' : 'impossible';
+    }
+    if (jsi.specialNotes) extracted.notes = jsi.specialNotes;
+    if (Array.isArray(jsi.accounts) && jsi.accounts.length > 0) {
+      extracted.accounts = jsi.accounts;
+    }
+    if (jsi.consent !== undefined) extracted.consent = Boolean(jsi.consent);
+    if (jsi.delegationDate) extracted.delegationDate = jsi.delegationDate;
+    if (jsi.delegatorName) extracted.delegatorName = jsi.delegatorName;
+
+    return extracted;
+  };
+
+  const populateSeekerFormFromDoc = (seekerData: any, fallbackTask?: Partial<Task> | null) => {
     const base = createDefaultSeekerFormData();
+    const seekerJsi = seekerData?.jobSearchInfo || {};
+    const taskJsi = fallbackTask?.jobSearchInfo || {};
+    const seekerDc = seekerJsi.desiredJobConditions || {};
+    const taskDc = taskJsi.desiredJobConditions || {};
+
     const prevWorkplaces = Array.isArray(seekerData.prevWorkplaces) && seekerData.prevWorkplaces.length > 0
       ? seekerData.prevWorkplaces
       : base.prevWorkplaces;
     const accounts = Array.isArray(seekerData.accounts) && seekerData.accounts.length > 0
       ? seekerData.accounts
-      : base.accounts;
+      : (Array.isArray(taskJsi.accounts) && taskJsi.accounts.length > 0 ? taskJsi.accounts : base.accounts);
+
+    const resolvedDesiredJobType =
+      seekerData.desiredJobType ||
+      seekerDc.desiredJobType ||
+      taskDc.desiredJobType ||
+      '';
+    const resolvedWorkingHoursStart =
+      seekerData.workingHoursStart ||
+      seekerDc.workingHoursStart ||
+      taskDc.workingHoursStart ||
+      '';
+    const resolvedWorkingHoursEnd =
+      seekerData.workingHoursEnd ||
+      seekerDc.workingHoursEnd ||
+      taskDc.workingHoursEnd ||
+      '';
+    const resolvedHolidays =
+      (typeof seekerData.holidays === 'string' && seekerData.holidays.trim() ? seekerData.holidays : '') ||
+      formatHolidaysObjToString(seekerDc.holidays) ||
+      formatHolidaysObjToString(taskDc.holidays) ||
+      '';
+    const resolvedKoreanEvaluation =
+      seekerData.koreanEvaluation ||
+      seekerJsi.koreanLevel?.general ||
+      taskJsi.koreanLevel?.general ||
+      '';
+    const resolvedConsent = Boolean(
+      seekerData.consent || seekerJsi.consent || taskJsi.consent
+    );
+    const resolvedDelegationDate =
+      seekerData.delegationDate ||
+      seekerJsi.delegationDate ||
+      taskJsi.delegationDate ||
+      '';
+    const resolvedDelegatorName =
+      seekerData.delegatorName ||
+      seekerJsi.delegatorName ||
+      taskJsi.delegatorName ||
+      '';
+
     return {
       ...base,
       ...seekerData,
@@ -791,6 +893,14 @@ export default function TaskList({
       accounts,
       experience: Array.isArray(seekerData.experience) ? seekerData.experience : [],
       manualExperience: Array.isArray(seekerData.manualExperience) ? seekerData.manualExperience : [],
+      desiredJobType: resolvedDesiredJobType,
+      workingHoursStart: resolvedWorkingHoursStart,
+      workingHoursEnd: resolvedWorkingHoursEnd,
+      holidays: resolvedHolidays,
+      koreanEvaluation: resolvedKoreanEvaluation,
+      consent: resolvedConsent,
+      delegationDate: resolvedDelegationDate,
+      delegatorName: resolvedDelegatorName,
     };
   };
 
@@ -3028,6 +3138,14 @@ export default function TaskList({
       );
 
       if (shouldLoadSeeker) {
+        // Hydrate immediately from task.jobSearchInfo so saved legacy values show without flicker
+        setSeekerFormData({
+          ...createDefaultSeekerFormData(),
+          ...extractSeekerFieldsFromTaskJobSearchInfo(normalizedTask),
+          managementNo: normalizedTask.managementNo || "",
+          desiredVisaType: normalizedTask.jobSearchInfo?.desiredVisaType || normalizedTask.targetVisaType || "",
+        });
+
         // Load linked foreign_job_seekers document for both shared person fields and [구직 정보] tab
         (async () => {
           try {
@@ -3057,7 +3175,7 @@ export default function TaskList({
               if (!snap.empty) seekerData = { id: snap.docs[0].id, ...snap.docs[0].data() };
             }
             if (seekerData) {
-              setSeekerFormData(populateSeekerFormFromDoc(seekerData));
+              setSeekerFormData(populateSeekerFormFromDoc(seekerData, task));
               loadSeekerExistingFiles(seekerData);
 
               const shared = getSharedJobSeekerTaskFields(seekerData, task);
@@ -3086,12 +3204,13 @@ export default function TaskList({
                 setActiveFormTab("jobSeeker");
               }
             } else if (task.isJobSeeker) {
-              // Task marked as isJobSeeker but no seeker doc found yet: prefill default seeker form with peeked managementNo
+              // Task marked as isJobSeeker but no seeker doc found yet: prefill from task.jobSearchInfo + peeked managementNo
               const peekedNo = await generateJobSeekerManagementNo(true);
               setSeekerFormData({
                 ...createDefaultSeekerFormData(),
+                ...extractSeekerFieldsFromTaskJobSearchInfo(task),
                 managementNo: task.managementNo || peekedNo,
-                desiredVisaType: task.targetVisaType || "",
+                desiredVisaType: task.jobSearchInfo?.desiredVisaType || task.targetVisaType || "",
               });
             }
           } catch (loadErr) {
@@ -3294,7 +3413,7 @@ export default function TaskList({
           const sDoc = await getDoc(doc(db, "foreign_job_seekers", existingSeekerId));
           if (sDoc.exists()) {
             const sData = { id: sDoc.id, ...sDoc.data() };
-            setSeekerFormData(populateSeekerFormFromDoc(sData));
+            setSeekerFormData(populateSeekerFormFromDoc(sData, formData));
             loadSeekerExistingFiles(sData);
             return;
           }
@@ -3311,11 +3430,13 @@ export default function TaskList({
             seekerStatusConfig.mappings,
             seekerFormData?.status || null,
           );
+          const legacyFromTask = extractSeekerFieldsFromTaskJobSearchInfo(formData);
           setSeekerFormData((prev: any) => ({
             ...prev,
+            ...legacyFromTask,
             fillDate: prev.fillDate || format(new Date(), "yyyy.MM.dd"),
             managementNo: prev.managementNo || peekedNo,
-            desiredVisaType: prev.desiredVisaType || formData.targetVisaType || "",
+            desiredVisaType: prev.desiredVisaType || legacyFromTask.desiredVisaType || formData.targetVisaType || "",
             status: prev.status || matchedSeekerStatus || "등록",
           }));
         } catch (err) {
@@ -4661,7 +4782,7 @@ export default function TaskList({
         "";
       const resolvedVisaType = (formData.visaType || "").trim();
 
-      return {
+      const baseCompiled = {
         ...seekerFormData,
         ...(overrides?.id !== undefined ? { id: overrides.id } : {}),
         customerId: overrides?.customerId ?? formData.customerId ?? seekerFormData.customerId ?? "",
@@ -4679,6 +4800,12 @@ export default function TaskList({
         visaType: overrides?.forceBlankVisas ? "" : resolvedVisaType,
         desiredVisaType: overrides?.forceBlankVisas ? "" : resolvedDesiredVisa,
         visaExpiryDate: formData.stayEndDate || "",
+        desiredJobType: seekerFormData.desiredJobType ?? "",
+        workingHoursStart: seekerFormData.workingHoursStart ?? "",
+        workingHoursEnd: seekerFormData.workingHoursEnd ?? "",
+        consent: Boolean(seekerFormData.consent),
+        delegationDate: seekerFormData.delegationDate ?? "",
+        delegatorName: seekerFormData.delegatorName ?? "",
         totalFee: formData.totalFee ?? seekerFormData.totalFee ?? 0,
         downPayment: formData.downPayment ?? seekerFormData.downPayment ?? 0,
         downPaymentDate: formData.downPaymentDate ?? seekerFormData.downPaymentDate ?? "",
@@ -4695,6 +4822,17 @@ export default function TaskList({
         ...(overrides?.taskContent !== undefined
           ? { taskContent: overrides.taskContent }
           : {}),
+      };
+
+      const freshJobSearchInfo = getSharedJobSeekerTaskFields({
+        ...baseCompiled,
+        visaType: resolvedVisaType,
+        desiredVisaType: resolvedDesiredVisa,
+      }).jobSearchInfo;
+
+      return {
+        ...baseCompiled,
+        jobSearchInfo: freshJobSearchInfo,
       };
     };
 
@@ -10224,6 +10362,135 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         }}
                         onOpenChecklistOcr={() => setIsChecklistOcrModalOpen(true)}
                       />
+
+                      {/* 추가 구직 정보 (기존 task.jobSearchInfo 전용 항목) */}
+                      <fieldset
+                        disabled={isReadOnly || isSaving || Boolean(formData.isDeleted)}
+                        className="border-0 p-0 m-0 min-w-0"
+                      >
+                        <div className="bg-neutral-50/70 dark:bg-neutral-800/40 border border-neutral-200 dark:border-neutral-700/80 rounded-2xl p-4 sm:p-5 space-y-5">
+                          <div className="flex items-center gap-2 pb-2 border-b border-neutral-200/80 dark:border-neutral-700/70">
+                            <span className="w-1.5 h-4 rounded-full bg-indigo-500" />
+                            <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
+                              추가 구직 정보
+                            </h4>
+                          </div>
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                            <div className="space-y-1.5">
+                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">
+                                희망직종
+                              </label>
+                              <input
+                                type="text"
+                                placeholder="예: 제조업, 금속 가공, 조선업 등"
+                                value={seekerFormData.desiredJobType || ""}
+                                onChange={(e) =>
+                                  setSeekerFormData((prev: any) => ({
+                                    ...prev,
+                                    desiredJobType: e.target.value,
+                                  }))
+                                }
+                                className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-60"
+                              />
+                            </div>
+
+                            <div className="space-y-1.5">
+                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">
+                                근무시간
+                              </label>
+                              <div className="flex items-center gap-2">
+                                <input
+                                  type="time"
+                                  aria-label="근무시간 시작"
+                                  value={seekerFormData.workingHoursStart || ""}
+                                  onChange={(e) =>
+                                    setSeekerFormData((prev: any) => ({
+                                      ...prev,
+                                      workingHoursStart: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-60"
+                                />
+                                <span className="text-neutral-400 text-sm font-medium shrink-0">~</span>
+                                <input
+                                  type="time"
+                                  aria-label="근무시간 종료"
+                                  value={seekerFormData.workingHoursEnd || ""}
+                                  onChange={(e) =>
+                                    setSeekerFormData((prev: any) => ({
+                                      ...prev,
+                                      workingHoursEnd: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-60"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {/* 구직상담 대행 동의 / 위임 정보 */}
+                          <div className="p-4 bg-white dark:bg-neutral-900/60 rounded-xl border border-amber-200/80 dark:border-amber-900/40 space-y-4">
+                            <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed font-medium">
+                              본인은 기재내용이 정확함을 확인하며, 언어문제(통역)로 체류자격 변경신청 업무, 하이코리아 및 각종 구직사이트 회원가입 등의 절차를 통해 구직상담을 대행하여 줄 것을 위임·의뢰합니다.
+                            </p>
+
+                            <div className="pt-3 border-t border-amber-100 dark:border-amber-900/30">
+                              <label className="inline-flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-400 cursor-pointer select-none">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(seekerFormData.consent)}
+                                  onChange={(e) =>
+                                    setSeekerFormData((prev: any) => ({
+                                      ...prev,
+                                      consent: e.target.checked,
+                                    }))
+                                  }
+                                  className="w-4 h-4 rounded border-amber-300 dark:border-amber-700 text-amber-600 focus:ring-amber-500 cursor-pointer"
+                                />
+                                위 내용을 확인했으며 구직상담 대행에 동의합니다.
+                              </label>
+                            </div>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
+                              <div className="space-y-1.5">
+                                <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">
+                                  위임일자
+                                </label>
+                                <input
+                                  type="date"
+                                  value={seekerFormData.delegationDate || ""}
+                                  onChange={(e) =>
+                                    setSeekerFormData((prev: any) => ({
+                                      ...prev,
+                                      delegationDate: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-60"
+                                />
+                              </div>
+
+                              <div className="space-y-1.5">
+                                <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">
+                                  위임인(성명)
+                                </label>
+                                <input
+                                  type="text"
+                                  placeholder="성명"
+                                  value={seekerFormData.delegatorName || ""}
+                                  onChange={(e) =>
+                                    setSeekerFormData((prev: any) => ({
+                                      ...prev,
+                                      delegatorName: e.target.value,
+                                    }))
+                                  }
+                                  className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-60"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        </div>
+                      </fieldset>
                     </div>
                   )}
 
