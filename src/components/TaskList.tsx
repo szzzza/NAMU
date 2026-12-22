@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { firestoreReadManager } from "../services/firestoreReadManager";
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
-import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder } from "../services/unifiedFileService";
+import { subscribeUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder } from "../services/unifiedFileService";
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
@@ -934,24 +934,6 @@ export default function TaskList({
       delegationDate: resolvedDelegationDate,
       delegatorName: resolvedDelegatorName,
     };
-  };
-
-  const loadSeekerExistingFiles = async (seekerData: any) => {
-    if (!seekerData?.id) {
-      setSeekerExistingFiles([]);
-      return;
-    }
-    try {
-      const files = await getUnifiedFiles({
-        jobSeekerId: seekerData.id,
-        customerId: seekerData.customerId || undefined,
-        managementNo: seekerData.managementNo || undefined,
-      });
-      setSeekerExistingFiles(files || []);
-    } catch (err) {
-      console.warn('[TaskList] Failed to load seeker existing files:', err);
-      setSeekerExistingFiles([]);
-    }
   };
 
   const handleDeleteSeekerFile = async (fileRecord: any) => {
@@ -2685,8 +2667,6 @@ export default function TaskList({
           return nextForm;
         });
 
-        loadSeekerExistingFiles(seekerData);
-
         if (hasSeekerVisaMismatch && incomingSeekerVisa) {
           openCustomerVisaMismatchDialog({
             sourceLabel: "구직자 정보",
@@ -2805,6 +2785,67 @@ export default function TaskList({
       setTaskFiles([]);
     }
   }, [selectedTask?.id]);
+
+  // Real-time subscription for linked job seeker files in [구직 정보] tab.
+  // Only passes selectedTask?.id (never seekerFormData.taskId) so TASK-scoped files from other tasks never leak in.
+  const activeSeekerIdForFiles = (
+    seekerFormData?.id ||
+    (formData as any).foreignJobSeekerId ||
+    (formData as any).jobSeekerId ||
+    (selectedTask as any)?.foreignJobSeekerId ||
+    (selectedTask as any)?.jobSeekerId ||
+    ""
+  ).trim();
+  const activeSeekerCustomerIdForFiles = (
+    seekerFormData?.customerId ||
+    formData.customerId ||
+    selectedTask?.customerId ||
+    ""
+  ).trim();
+  const activeSeekerManagementNoForFiles = (
+    seekerFormData?.managementNo ||
+    formData.managementNo ||
+    selectedTask?.managementNo ||
+    ""
+  ).trim();
+  const activeSeekerTaskIdForFiles = (selectedTask?.id || "").trim();
+  const isSeekerFileSubscriptionActive =
+    isModalOpen &&
+    formData.isJobSeeker !== false &&
+    Boolean(activeSeekerIdForFiles);
+
+  useEffect(() => {
+    if (!isSeekerFileSubscriptionActive) {
+      setSeekerExistingFiles([]);
+      return;
+    }
+
+    const unsubscribe = subscribeUnifiedFiles(
+      {
+        jobSeekerId: activeSeekerIdForFiles,
+        customerId: activeSeekerCustomerIdForFiles || undefined,
+        managementNo: activeSeekerManagementNoForFiles || undefined,
+        taskId: activeSeekerTaskIdForFiles || undefined,
+      },
+      (files) => {
+        setSeekerExistingFiles(files || []);
+      },
+      (error) => {
+        console.warn("[TaskList] Failed to subscribe seeker existing files:", error);
+        handleFirestoreError(error, OperationType.LIST, "task_files");
+      },
+    );
+
+    return () => {
+      unsubscribe();
+    };
+  }, [
+    isSeekerFileSubscriptionActive,
+    activeSeekerIdForFiles,
+    activeSeekerCustomerIdForFiles,
+    activeSeekerManagementNoForFiles,
+    activeSeekerTaskIdForFiles,
+  ]);
 
   // Auto-expand "추가 정보 더보기" whenever extra customer fields become populated (e.g. customer connect / OCR / seeker load)
   useEffect(() => {
@@ -3350,7 +3391,6 @@ export default function TaskList({
               prevTopSharedRef.current = extractTopSharedSnapshot(mergedTop);
               seekerFormDataRef.current = hydratedSeeker;
               setSeekerFormData(hydratedSeeker);
-              loadSeekerExistingFiles(seekerData);
 
               setFormData((prev) => {
                 const nextForm = {
@@ -3608,7 +3648,6 @@ export default function TaskList({
             seekerFormDataRef.current = mergedSeeker;
             setSeekerFormData(mergedSeeker);
             setFormData((prev) => ({ ...prev, ...shared, isJobSeeker: true }));
-            loadSeekerExistingFiles(sData);
             return;
           }
         } catch (err) {
@@ -5794,7 +5833,6 @@ export default function TaskList({
             };
             setSeekerFormData(updatedSeekerState);
             setFormData((prev) => ({ ...prev, ...taskLinkUpdate }));
-            await loadSeekerExistingFiles(updatedSeekerState);
           }
 
           // Cross-entity synchronization across tasks, customers, and foreign_job_seekers
