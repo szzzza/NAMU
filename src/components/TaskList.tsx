@@ -13,6 +13,7 @@ import { saveOrUpdateJobSeeker, generateJobSeekerManagementNo } from "../service
 import { isFileDirty } from "../utils/fileDirtyUtils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
+import JobSeekerListCard, { JobSeekerListCardData } from "./JobSeekerListCard";
 import DriveSyncStatusBadge from "./DriveSyncStatusBadge";
 import { PhotoPreviewModal } from "./PhotoPreviewModal";
 import {
@@ -211,6 +212,15 @@ import {
   removeUndefinedDeep,
 } from "../lib/utils";
 
+import {
+  WORK_FIELDS,
+  WorkFieldId,
+  getWorkFieldById,
+  getWorkFieldByTaskType,
+  getWorkFieldLabel,
+  getWorkFieldShortLabel,
+} from "../config/workFields";
+
 registerLocale("ko", ko);
 
 const ResidenceCardUploadModal = React.lazy(() => import("./document-ocr/ResidenceCardUploadModal").then(m => ({ default: m.ResidenceCardUploadModal })));
@@ -219,6 +229,8 @@ const WorkChecklistUploadOcrModal = React.lazy(() => import("./document-ocr/Work
 interface TaskListProps {
   profile: UserProfile;
   rolePermissionsMap?: RolePermissionsMap;
+  selectedFieldId?: WorkFieldId | null;
+  onChangeFieldId?: (fieldId: WorkFieldId | null) => void;
   taskToOpen?: string | null;
   taskToOpenOptions?: TaskOpenOptions | null;
   onTaskOpened?: () => void;
@@ -257,14 +269,6 @@ const STATUS_COLORS: Record<TaskStatus, string> = {
   completion:
     "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
 };
-
-const TASK_TYPES = [
-  "출입국(VISA)",
-  "인허가",
-  "기업인증",
-  "토지보상",
-  "기타",
-] as const;
 
 type TaskFormTab = "jobSeeker" | "task" | "fee" | "schedule";
 
@@ -385,6 +389,8 @@ const calculateProgress = (
 export default function TaskList({
   profile,
   rolePermissionsMap,
+  selectedFieldId,
+  onChangeFieldId,
   taskToOpen,
   taskToOpenOptions,
   onTaskOpened,
@@ -491,8 +497,31 @@ export default function TaskList({
     type: "success" | "error" | "info";
   } | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>("all");
-  const [filterType, setFilterType] = useState<string>("all");
+  const [filterType, setFilterType] = useState<string>(() => {
+    const initialField = getWorkFieldById(selectedFieldId);
+    return initialField ? initialField.taskType : "all";
+  });
   const [filterJobSeekerOnly, setFilterJobSeekerOnly] = useState<boolean>(false);
+
+  useEffect(() => {
+    if (selectedFieldId === undefined) return;
+    const nextField = getWorkFieldById(selectedFieldId);
+    const nextType = nextField ? nextField.taskType : "all";
+    setFilterType(nextType);
+    if (!nextField?.listTabs?.includes("jobSeeker")) {
+      setFilterJobSeekerOnly(false);
+    }
+  }, [selectedFieldId]);
+
+  const handleSelectFieldChip = (fieldId: WorkFieldId | null) => {
+    const nextField = getWorkFieldById(fieldId);
+    const nextType = nextField ? nextField.taskType : "all";
+    setFilterType(nextType);
+    if (!nextField?.listTabs?.includes("jobSeeker")) {
+      setFilterJobSeekerOnly(false);
+    }
+    onChangeFieldId?.(nextField ? nextField.id : null);
+  };
   const [activeFormTab, setActiveFormTab] = useState<TaskFormTab>("task");
   const [isJobSeekerNewlyAdded, setIsJobSeekerNewlyAdded] = useState<boolean>(false);
   const [isUnlinkSeekerConfirmOpen, setIsUnlinkSeekerConfirmOpen] = useState<boolean>(false);
@@ -3445,7 +3474,10 @@ export default function TaskList({
       setAlienRegistrationCardFile(null);
       prevHasMoreCustomerRef.current = false;
       setShowMoreCustomerInfo(false);
-      const defaultType = draft?.type || "출입국(VISA)";
+      const defaultType = (
+        draft?.type ||
+        (filterType !== "all" ? filterType : "출입국(VISA)")
+      ) as Task["type"];
       const serialNumber = await generateSerialNumber(defaultType, true);
 
       if (draft) {
@@ -6813,7 +6845,7 @@ export default function TaskList({
       "고객 생년월일": task.customerBirthDate || "",
       "고객 성별": task.customerGender === "male" ? "남성" : "여성",
       "고객 유형": task.customerType === "domestic" ? "내국인" : "외국인",
-      "업무 유형": task.type,
+      "업무 유형": getWorkFieldLabel(task.type),
       "업무 내용": getTaskContentLabel(task.taskContent, task.customTaskContent),
       "목표 체류자격": task.targetVisaType || "",
       계약일: task.contractDate,
@@ -6834,7 +6866,14 @@ export default function TaskList({
     XLSX.writeFile(wb, filename);
   };
 
-  const baseFilteredTasks = tasks.filter((t) => {
+  const activeWorkField =
+    filterType !== "all" ? getWorkFieldByTaskType(filterType) : undefined;
+  const showJobSeekerTabs = Boolean(
+    activeWorkField?.listTabs?.includes("jobSeeker"),
+  );
+  const effectiveFilterJobSeekerOnly = showJobSeekerTabs && filterJobSeekerOnly;
+
+  const searchAndStatusFilteredTasks = tasks.filter((t) => {
     // Check permission (admin & manager view all tasks within Task Management only)
     const viewMode = getEffectiveTasksViewMode(profile);
     if (viewMode === "own" && t.assignedStaffId !== profile.uid) {
@@ -6842,6 +6881,7 @@ export default function TaskList({
     }
 
     const customerDisplayName = getTaskCustomerDisplayName(t, customers);
+    const fieldDisplayLabel = getWorkFieldLabel(t.type);
     const searchLower = searchTerm.toLowerCase();
     const matchesSearch =
       t.customerName.toLowerCase().includes(searchLower) ||
@@ -6849,6 +6889,7 @@ export default function TaskList({
         t.customerNameKor.toLowerCase().includes(searchLower)) ||
       customerDisplayName.toLowerCase().includes(searchLower) ||
       t.type.toLowerCase().includes(searchLower) ||
+      fieldDisplayLabel.toLowerCase().includes(searchLower) ||
       (t.serialNumber &&
         t.serialNumber.toLowerCase().includes(searchLower)) ||
       (t.taskContent &&
@@ -6865,14 +6906,26 @@ export default function TaskList({
         ));
     const normalizedTaskStatus = normalizeTaskStatus(t.status);
     const matchesStatus = filterStatus === "all" || normalizedTaskStatus === filterStatus;
-    const matchesType = filterType === "all" || t.type === filterType;
-    return matchesSearch && matchesStatus && matchesType;
+    return matchesSearch && matchesStatus;
   });
+
+  const allFieldsCount = searchAndStatusFilteredTasks.length;
+  const fieldTaskCounts = searchAndStatusFilteredTasks.reduce<Record<string, number>>(
+    (acc, task) => {
+      acc[task.type] = (acc[task.type] || 0) + 1;
+      return acc;
+    },
+    {},
+  );
+
+  const baseFilteredTasks = searchAndStatusFilteredTasks.filter(
+    (t) => filterType === "all" || t.type === filterType,
+  );
 
   const allTasksTabCount = baseFilteredTasks.length;
   const jobSeekerTasksTabCount = baseFilteredTasks.filter((t) => Boolean(t.isJobSeeker)).length;
   const filteredTasks = baseFilteredTasks.filter((t) => {
-    const matchesJobSeeker = !filterJobSeekerOnly || Boolean(t.isJobSeeker);
+    const matchesJobSeeker = !effectiveFilterJobSeekerOnly || Boolean(t.isJobSeeker);
     return matchesJobSeeker;
   });
 
@@ -8518,135 +8571,327 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
   return (
     <div className="space-y-6">
-      {/* Header Actions */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex flex-1 gap-4 max-w-3xl">
-          <div className="relative">
-            <Filter
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
-              size={16}
-            />
-            <select
-              className="pl-9 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none appearance-none text-sm font-medium dark:text-neutral-300"
-              value={filterType}
-              onChange={(e) => setFilterType(e.target.value)}
-            >
-              <option value="all">전체 유형</option>
-              {TASK_TYPES.map((t, tIdx) => (
-                <option key={`filter-type-${t}-${tIdx}`} value={t}>
-                  {t}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="relative">
-            <Filter
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
-              size={16}
-            />
-            <select
-              className="pl-9 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none appearance-none text-sm font-medium dark:text-neutral-300"
-              value={filterStatus}
-              onChange={(e) => setFilterStatus(e.target.value)}
-            >
-              <option value="all">전체 상태</option>
-              {STATUS_STEPS.map((s, sIdx) => (
-                <option key={`filter-status-${s}-${sIdx}`} value={s}>
-                  {STATUS_LABELS[s]}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="relative flex-1">
-            <Search
-              className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
-              size={18}
-            />
-            <input
-              type="text"
-              placeholder="고객명, 업무명으로 검색..."
-              className="w-full pl-10 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-sm dark:text-white dark:placeholder:text-neutral-600"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
-          </div>
-        </div>
-        <div className="flex items-center gap-2">
+      {/* Sticky Field Chips + Filter Row + Conditional Tabs */}
+      <div
+        className={cn(
+          "md:sticky z-30 -mt-8 pt-8 -mx-2 px-2 bg-neutral-50 dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800 space-y-4",
+          !showJobSeekerTabs && "pb-4",
+        )}
+        style={{ top: "var(--app-header-h, 64px)" }}
+      >
+        {/* Work Field Chips */}
+        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
           <button
-            onClick={exportToExcel}
-            title="엑셀 다운로드"
-            className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
-          >
-            <Download size={20} />
-          </button>
-          <button
-            onClick={() => handleOpenModal()}
-            className="flex items-center justify-center gap-2 bg-blue-600 text-white font-semibold py-2 px-6 rounded-xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200 dark:shadow-none"
-          >
-            <Plus size={20} />
-            신규 업무 등록
-          </button>
-        </div>
-      </div>
-
-      {/* [전체 | 구직자] Task List Tabs */}
-      <div className="border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-1.5 overflow-x-auto">
-        <button
-          type="button"
-          onClick={() => setFilterJobSeekerOnly(false)}
-          className={cn(
-            "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
-            !filterJobSeekerOnly
-              ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-950/30"
-              : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
-          )}
-        >
-          <span>전체</span>
-          <span
+            type="button"
+            onClick={() => handleSelectFieldChip(null)}
             className={cn(
-              "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
-              !filterJobSeekerOnly
-                ? "bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300"
-                : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+              "px-3.5 py-1.5 rounded-xl text-sm font-semibold border transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
+              filterType === "all"
+                ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/70",
             )}
           >
-            {allTasksTabCount}
-          </span>
-        </button>
+            <span>전체</span>
+            <span
+              className={cn(
+                "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                filterType === "all"
+                  ? "bg-white/20 text-white"
+                  : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+              )}
+            >
+              {allFieldsCount}
+            </span>
+          </button>
 
-        <button
-          type="button"
-          onClick={() => setFilterJobSeekerOnly(true)}
-          className={cn(
-            "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
-            filterJobSeekerOnly
-              ? "border-indigo-600 text-indigo-600 dark:text-indigo-400 bg-indigo-50/60 dark:bg-indigo-950/30"
-              : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
-          )}
-        >
-          <UserSearch size={15} />
-          <span>구직자</span>
-          <span
-            className={cn(
-              "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
-              filterJobSeekerOnly
-                ? "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300"
-                : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
-            )}
-          >
-            {jobSeekerTasksTabCount}
-          </span>
-        </button>
+          {WORK_FIELDS.map((field) => {
+            const count = fieldTaskCounts[field.taskType] || 0;
+            const isChipActive = filterType === field.taskType;
+            const isDimmed = count === 0 && !isChipActive;
+            const FieldIcon = field.icon;
+
+            return (
+              <button
+                key={`field-chip-${field.id}`}
+                type="button"
+                onClick={() => handleSelectFieldChip(field.id)}
+                className={cn(
+                  "px-3.5 py-1.5 rounded-xl text-sm font-semibold border transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
+                  isChipActive
+                    ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                    : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/70",
+                  isDimmed && "opacity-50 hover:opacity-80",
+                )}
+              >
+                <FieldIcon
+                  size={14}
+                  className={cn(
+                    "shrink-0",
+                    isChipActive
+                      ? "text-white"
+                      : "text-neutral-400 dark:text-neutral-500",
+                  )}
+                />
+                <span>{getWorkFieldShortLabel(field)}</span>
+                <span
+                  className={cn(
+                    "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                    isChipActive
+                      ? "bg-white/20 text-white"
+                      : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                  )}
+                >
+                  {count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {/* Header Actions */}
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div className="flex flex-1 gap-4 max-w-3xl">
+            <div className="relative">
+              <Filter
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
+                size={16}
+              />
+              <select
+                className="pl-9 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none appearance-none text-sm font-medium dark:text-neutral-300"
+                value={filterStatus}
+                onChange={(e) => setFilterStatus(e.target.value)}
+              >
+                <option value="all">전체 상태</option>
+                {STATUS_STEPS.map((s, sIdx) => (
+                  <option key={`filter-status-${s}-${sIdx}`} value={s}>
+                    {STATUS_LABELS[s]}
+                  </option>
+                ))}
+              </select>
+            </div>
+            <div className="relative flex-1">
+              <Search
+                className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
+                size={18}
+              />
+              <input
+                type="text"
+                placeholder="고객명, 업무명으로 검색..."
+                className="w-full pl-10 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-sm dark:text-white dark:placeholder:text-neutral-600"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              onClick={exportToExcel}
+              title="엑셀 다운로드"
+              className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
+            >
+              <Download size={20} />
+            </button>
+            <button
+              onClick={() => handleOpenModal()}
+              className="flex items-center justify-center gap-2 bg-blue-600 text-white font-semibold py-2 px-6 rounded-xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200 dark:shadow-none"
+            >
+              <Plus size={20} />
+              신규 업무 등록
+            </button>
+          </div>
+        </div>
+
+        {/* Conditional [전체 | 구직자] Task List Tabs (shown only for fields with listTabs) */}
+        {showJobSeekerTabs && (
+          <div className="-mb-px flex items-center gap-1.5 overflow-x-auto">
+            <button
+              type="button"
+              onClick={() => setFilterJobSeekerOnly(false)}
+              className={cn(
+                "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
+                !effectiveFilterJobSeekerOnly
+                  ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-950/30"
+                  : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
+              )}
+            >
+              <span>전체</span>
+              <span
+                className={cn(
+                  "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                  !effectiveFilterJobSeekerOnly
+                    ? "bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300"
+                    : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                )}
+              >
+                {allTasksTabCount}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFilterJobSeekerOnly(true)}
+              className={cn(
+                "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
+                effectiveFilterJobSeekerOnly
+                  ? "border-indigo-600 text-indigo-600 dark:text-indigo-400 bg-indigo-50/60 dark:bg-indigo-950/30"
+                  : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
+              )}
+            >
+              <UserSearch size={15} />
+              <span>구직자</span>
+              <span
+                className={cn(
+                  "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                  effectiveFilterJobSeekerOnly
+                    ? "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300"
+                    : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                )}
+              >
+                {jobSeekerTasksTabCount}
+              </span>
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Task List */}
-      <div className="space-y-4">
-        {filterJobSeekerOnly && filteredTasks.length === 0 && (
+      <div className={effectiveFilterJobSeekerOnly ? "flex flex-col gap-3" : "space-y-4"}>
+        {effectiveFilterJobSeekerOnly && filteredTasks.length === 0 && (
           <div className="py-16 text-center text-sm font-medium text-neutral-400 dark:text-neutral-500 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800">
             조건에 맞는 구직자 업무가 없어요
           </div>
         )}
-        {filteredTasks.map((task, tIdx) => (
+        {effectiveFilterJobSeekerOnly
+          ? filteredTasks.map((task, tIdx) => {
+              const linkedSeeker = findLinkedJobSeekerForTask(task);
+              const cardSeeker: JobSeekerListCardData = linkedSeeker || {
+                id: undefined,
+                customerId: task.customerId || "",
+                registrationNumber: task.registrationNumber || "",
+                nameKor: task.customerNameKor || "",
+                name: task.customerName || "",
+                contact: task.customerContact || "",
+                nationality: task.nationality || "",
+                visaType: task.visaType || "",
+                desiredVisaType:
+                  task.targetVisaType || task.jobSearchInfo?.desiredVisaType || "",
+                managementNo: task.managementNo || "",
+                taskContent: getTaskContentLabel(
+                  task.taskContent,
+                  task.customTaskContent,
+                ),
+                jobSeekExpiryDate:
+                  (task as any).jobSeekExpiryDate ||
+                  (task.jobSearchInfo as any)?.jobSeekExpiryDate ||
+                  "",
+                desiredJobNotes:
+                  (task as any).desiredJobNotes ||
+                  task.jobSearchInfo?.desiredJobConditions?.desiredJobType ||
+                  "",
+                profilePhotoUrl:
+                  (task as any).customerPhotoUrl || (task as any).photoUrl || "",
+                status: "미연결",
+              };
+              const normalizedStatus = normalizeTaskStatus(task.status);
+
+              return (
+                <JobSeekerListCard
+                  key={task.id ? `${task.id}-${tIdx}` : `task-seeker-${tIdx}`}
+                  seeker={cardSeeker}
+                  customers={customers}
+                  tasks={tasks}
+                  visaTypes={visaTypes}
+                  seekerTypeItems={seekerStatusConfig.seekerTypes}
+                  index={tIdx}
+                  onClick={() => handleOpenModal(task, true)}
+                  onPhotoPreview={(data) => setPreviewPhotoData(data)}
+                  className={cn(task.isDeleted && "opacity-60 grayscale-[0.5]")}
+                  overlay={
+                    task.isDeleted ? (
+                      <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+                        <div className="bg-rose-500/10 text-rose-600 px-4 py-2 rounded-full font-bold text-sm border border-rose-500/20 backdrop-blur-sm flex items-center gap-2 pointer-events-auto">
+                          삭제된 업무
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              handleRestore(task.id);
+                            }}
+                            className="ml-1 p-1.5 hover:bg-rose-500/20 rounded-full transition-colors"
+                            title="복구하기"
+                          >
+                            <RotateCcw size={14} />
+                          </button>
+                          {canDeleteTask(task) && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                setDeleteConfirmId(task.id);
+                              }}
+                              className="p-1.5 hover:bg-rose-500/20 rounded-full transition-colors text-rose-600"
+                              title="영구 삭제하기"
+                            >
+                              <Trash2 size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : undefined
+                  }
+                  topBadges={
+                    <>
+                      <span
+                        className={cn(
+                          "text-[10px] px-1.5 py-0.5 rounded-md font-bold leading-none select-none",
+                          task.isDeleted
+                            ? "bg-neutral-100 text-neutral-400 dark:bg-neutral-800 dark:text-neutral-500"
+                            : STATUS_COLORS[normalizedStatus],
+                        )}
+                      >
+                        {STATUS_LABELS[normalizedStatus]}
+                      </span>
+                      {task.serialNumber && (
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 leading-none select-none">
+                          {task.serialNumber}
+                        </span>
+                      )}
+                    </>
+                  }
+                  rightActions={
+                    <>
+                      {canEditTask(task) && !task.isDeleted && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenModal(task);
+                          }}
+                          className="p-2 text-neutral-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors"
+                          title="업무 수정"
+                        >
+                          <Edit2 size={16} />
+                        </button>
+                      )}
+                      {canDeleteTask(task) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setDeleteConfirmId(task.id);
+                          }}
+                          className="p-2 text-neutral-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                          title={task.isDeleted ? "영구 삭제" : "업무 삭제"}
+                        >
+                          <Trash2 size={16} />
+                        </button>
+                      )}
+                    </>
+                  }
+                />
+              );
+            })
+          : filteredTasks.map((task, tIdx) => (
           <motion.div
             layout
             key={task.id ? `${task.id}-${tIdx}` : `task-${tIdx}`}
@@ -8733,7 +8978,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     task.isDeleted && "line-through",
                   )}
                 >
-                  {task.type}
+                  {getWorkFieldLabel(task.type)}
                   {task.taskContent && (
                     <span className="text-sm font-normal text-neutral-500 dark:text-neutral-400 ml-2">
                       | {getTaskContentLabel(task.taskContent, task.customTaskContent)}
@@ -11240,9 +11485,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           });
                                         }}
                                       >
-                                        {TASK_TYPES.map((type, tIdx) => (
-                                          <option key={`form-type-${type}-${tIdx}`} value={type}>
-                                            {type}
+                                        {WORK_FIELDS.map((field) => (
+                                          <option key={`form-type-${field.id}`} value={field.taskType}>
+                                            {field.label}
                                           </option>
                                         ))}
                                       </select>
@@ -11780,9 +12025,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       });
                                     }}
                                   >
-                                    {TASK_TYPES.map((type, tIdx) => (
-                                      <option key={`subtask-type-${type}-${tIdx}`} value={type}>
-                                        {type}
+                                    {WORK_FIELDS.map((field) => (
+                                      <option key={`subtask-type-${field.id}`} value={field.taskType}>
+                                        {field.label}
                                       </option>
                                     ))}
                                   </select>

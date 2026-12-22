@@ -58,7 +58,9 @@ import {
   Sparkles,
   ArrowUpRight,
   ArrowDownRight,
-  DollarSign
+  DollarSign,
+  ClipboardList,
+  Layers
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType, subscribeQuotaExceeded, getQuotaExceeded, resetQuotaExceeded } from './firebase';
@@ -81,7 +83,17 @@ import {
 import Dashboard from './components/Dashboard';
 import type { FinanceTab } from './types/finance';
 import Toast from './components/Toast';
-import ImmigrationFloatingSubmenu from './components/ImmigrationFloatingSubmenu';
+import WorkFieldFloatingSubmenu from './components/WorkFieldFloatingSubmenu';
+import {
+  WORK_FIELDS,
+  WorkField,
+  WorkFieldId,
+  getWorkFieldById,
+  getWorkFieldByToolNavId,
+  getWorkFieldToolTrail,
+  workFieldToolsContainNav,
+  getFirstWorkFieldToolNavId,
+} from './config/workFields';
 import { playNamuNotificationSound } from './utils/sound';
 import {
   RolePermissionsMap,
@@ -149,21 +161,63 @@ const FinanceManagement = lazyWithRetry(() => import('./components/FinanceManage
 
 type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'settings' | 'admin-settings' | 'admin-settings-ocr' | 'notification-settings';
 
-const isItemActive = (item: any, currentNav: string): boolean => {
+const isItemActive = (
+  item: any,
+  currentNav: string,
+  currentTaskListField: WorkFieldId | null,
+): boolean => {
+  if (item.workFields && Array.isArray(item.workFields)) {
+    const fields: WorkField[] = item.workFields;
+    if ((currentNav === 'task-list' || currentNav === 'tasks') && currentTaskListField !== null) {
+      return fields.some((field) => field.id === currentTaskListField);
+    }
+    return fields.some(
+      (field) =>
+        (field.menuPermissionId && currentNav === field.menuPermissionId) ||
+        workFieldToolsContainNav(field.tools, currentNav),
+    );
+  }
+  if (item.id === 'task-list') {
+    return (currentNav === 'task-list' || currentNav === 'tasks') && currentTaskListField === null;
+  }
+  if (item.id === 'tasks') {
+    if (currentNav === 'tasks' || currentNav === 'task-list') return true;
+    if (getWorkFieldByToolNavId(currentNav)) return true;
+  }
   if (item.id === currentNav) return true;
   if (item.subItems && Array.isArray(item.subItems)) {
-    return item.subItems.some((sub: any) => isItemActive(sub, currentNav));
+    return item.subItems.some((sub: any) => isItemActive(sub, currentNav, currentTaskListField));
   }
   return false;
 };
 
-const getNavBreadcrumbs = (items: any[], currentNav: string): string[] => {
+const getNavBreadcrumbs = (
+  items: any[],
+  currentNav: string,
+  currentTaskListField: WorkFieldId | null,
+): string[] => {
+  if (currentNav === 'task-list' || currentNav === 'tasks') {
+    if (currentTaskListField) {
+      const field = getWorkFieldById(currentTaskListField);
+      if (field) {
+        return ['업무관리', field.label];
+      }
+    }
+    return ['업무관리', '업무목록'];
+  }
+
+  const toolField = getWorkFieldByToolNavId(currentNav);
+  if (toolField) {
+    const trail = getWorkFieldToolTrail(toolField.tools, currentNav);
+    return ['업무관리', toolField.label, ...trail];
+  }
+
   for (const item of items) {
     if (item.id === currentNav) {
       return [item.label];
     }
     if (item.subItems && Array.isArray(item.subItems)) {
-      const subPath = getNavBreadcrumbs(item.subItems, currentNav);
+      const subPath = getNavBreadcrumbs(item.subItems, currentNav, currentTaskListField);
       if (subPath.length > 0) {
         return [item.label, ...subPath];
       }
@@ -192,14 +246,33 @@ export default function App() {
   const [isFinanceOpen, setIsFinanceOpen] = useState(false);
   const [isTasksOpen, setIsTasksOpen] = useState(false);
   const [isTaskGuideOpen, setIsTaskGuideOpen] = useState(false);
-  const [isImmigrationTasksOpen, setIsImmigrationTasksOpen] = useState(false);
-  const [immigrationTriggerEl, setImmigrationTriggerEl] = useState<HTMLElement | null>(null);
-  const [isJobsCategoryOpen, setIsJobsCategoryOpen] = useState(false);
+  const [taskListField, setTaskListField] = useState<WorkFieldId | null>(null);
+  const [isWorkFieldsOpen, setIsWorkFieldsOpen] = useState(false);
+  const [openWorkFieldId, setOpenWorkFieldId] = useState<WorkFieldId | null>(null);
+  const [workFieldTriggerEl, setWorkFieldTriggerEl] = useState<HTMLElement | null>(null);
   const [isCustomersOpen, setIsCustomersOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isSidebarScrolling, setIsSidebarScrolling] = useState(false);
   const sidebarScrollTimeoutRef = useRef<NodeJS.Timeout | null>(null);
+  const appHeaderRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    const headerEl = appHeaderRef.current;
+    if (!headerEl) return;
+    const updateHeaderHeight = () => {
+      const h = headerEl.getBoundingClientRect().height;
+      if (h > 0) {
+        document.documentElement.style.setProperty('--app-header-h', `${h}px`);
+      }
+    };
+    updateHeaderHeight();
+    const observer = new ResizeObserver(updateHeaderHeight);
+    observer.observe(headerEl);
+    return () => {
+      observer.disconnect();
+    };
+  }, [user, profile, loading]);
 
   const handleSidebarScroll = () => {
     setIsSidebarScrolling(true);
@@ -302,8 +375,14 @@ export default function App() {
   }, [user]);
 
   // Guarded navigation handler blocking unauthorized routes and bypass links
-  const handleNavigate = (targetNav: string, options?: { silent?: boolean }) => {
+  const handleNavigate = (
+    targetNav: string,
+    options?: { silent?: boolean; field?: WorkFieldId | null },
+  ) => {
     if (!profile) {
+      if (targetNav === 'task-list' || targetNav === 'tasks') {
+        setTaskListField(options && 'field' in options ? (options.field ?? null) : null);
+      }
       setActiveNav(targetNav as NavItem);
       return true;
     }
@@ -316,6 +395,9 @@ export default function App() {
       return false;
     }
 
+    if (resolvedTarget === 'task-list' || resolvedTarget === 'tasks') {
+      setTaskListField(options && 'field' in options ? (options.field ?? null) : null);
+    }
     setActiveNav(resolvedTarget as NavItem);
     return true;
   };
@@ -511,6 +593,9 @@ export default function App() {
         setLoading(false);
         setActiveNav('dashboard');
         setIsTasksOpen(false);
+        setTaskListField(null);
+        setIsWorkFieldsOpen(false);
+        setOpenWorkFieldId(null);
         setIsCustomersOpen(false);
         setIsSettingsOpen(false);
         setIsPromotionOpen(false);
@@ -761,6 +846,9 @@ export default function App() {
       setLogoutConfirm(false);
       setActiveNav('dashboard');
       setIsTasksOpen(false);
+      setTaskListField(null);
+      setIsWorkFieldsOpen(false);
+      setOpenWorkFieldId(null);
       setIsCustomersOpen(false);
       setIsSettingsOpen(false);
       setIsPromotionOpen(false);
@@ -876,6 +964,27 @@ export default function App() {
   const hasMenu = (key: string) => canAccessMenu(profile, key, rolePermissionsMap);
   const allowedFinanceTabs = getAllowedFinanceTabs(profile, rolePermissionsMap);
   const canViewActiveNav = canAccessNavItem(profile, activeNav, rolePermissionsMap);
+  const canAccessTaskList = hasMenu('task-list');
+
+  const canAccessWorkField = (field: WorkField) => {
+    if (field.menuPermissionId && !hasMenu(field.menuPermissionId)) {
+      return false;
+    }
+    const hasAccessibleTool = field.tools.some((tool) =>
+      tool.children && tool.children.length > 0
+        ? tool.children.some((child) => canAccessNavItem(profile, child.navId, rolePermissionsMap))
+        : canAccessNavItem(profile, tool.navId, rolePermissionsMap),
+    );
+    return canAccessTaskList || hasAccessibleTool;
+  };
+
+  const visibleMenuWorkFields = WORK_FIELDS.filter(
+    (field) => field.showInMenu && canAccessWorkField(field),
+  );
+
+  const openWorkField = openWorkFieldId
+    ? visibleMenuWorkFields.find((f) => f.id === openWorkFieldId) || null
+    : null;
 
   const navItems = [
     ...(hasMenu('dashboard') ? [{ id: 'dashboard', label: companyName, icon: LayoutDashboard }] : []),
@@ -884,28 +993,16 @@ export default function App() {
       label: '업무관리', 
       icon: Briefcase,
       subItems: [
-        ...(hasMenu('task-list') ? [{ id: 'task-list', label: '업무목록', icon: Briefcase }] : []),
+        ...(canAccessTaskList ? [{ id: 'task-list', label: '업무목록', icon: ClipboardList }] : []),
+        ...(visibleMenuWorkFields.length > 0 ? [{
+          id: 'work-fields',
+          label: '업무분야',
+          icon: Layers,
+          workFields: visibleMenuWorkFields,
+        }] : []),
         ...(hasMenu('task-processing-log') ? [{ id: 'task-processing-log', label: '업무처리부', icon: FileText }] : []),
         ...(hasMenu('task-transfer') ? [{ id: 'task-transfer', label: '업무이관', icon: ArrowRightLeft }] : []),
         ...(hasMenu('task-guide') ? [{ id: 'task-guide', label: '업무톡톡', icon: Info }] : []),
-        ...(hasMenu('immigration-tasks') ? [{ 
-          id: 'immigration-tasks', 
-          label: '출입국 업무', 
-          icon: Globe,
-          subItems: [
-            { id: 'immigration-tasks-requirements', label: '요건 및 제출서류', icon: FileText },
-            { id: 'immigration-tasks-points-calculator', label: '점수제 계산기', icon: Calculator },
-            { 
-              id: 'immigration-tasks-jobs-category', 
-              label: '구인구직', 
-              icon: UserPlus,
-              subItems: [
-                { id: 'immigration-tasks-jobs', label: '채용정보', icon: Briefcase },
-                { id: 'immigration-tasks-foreigners', label: '구직 외국인', icon: Users }
-              ]
-            }
-          ]
-        }] : [])
       ]
     }] : []),
     ...(hasMenu('customers') ? [{ 
@@ -977,7 +1074,10 @@ export default function App() {
             </motion.div>
           )}
           <button 
-            onClick={() => setIsSidebarOpen(!isSidebarOpen)}
+            onClick={() => {
+              if (isSidebarOpen) setOpenWorkFieldId(null);
+              setIsSidebarOpen(!isSidebarOpen);
+            }}
             title={isSidebarOpen ? "사이드바 접기" : "사이드바 펼치기"}
             className={cn(
               "flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-all dark:text-neutral-400 cursor-pointer shrink-0",
@@ -1001,7 +1101,7 @@ export default function App() {
             {navItems.map((item) => {
               const Icon = item.icon;
               const hasSubItems = !!item.subItems;
-              const isActive = isItemActive(item, activeNav);
+              const isActive = isItemActive(item, activeNav, taskListField);
               
               const isOpen = item.id === 'promotion' ? isPromotionOpen : 
                              item.id === 'finance' ? isFinanceOpen :
@@ -1012,9 +1112,146 @@ export default function App() {
               const toggleOpen = () => {
                 if (item.id === 'promotion') setIsPromotionOpen(!isPromotionOpen);
                 if (item.id === 'finance') setIsFinanceOpen(!isFinanceOpen);
-                if (item.id === 'tasks') setIsTasksOpen(!isTasksOpen);
+                if (item.id === 'tasks') {
+                  if (isTasksOpen) setOpenWorkFieldId(null);
+                  setIsTasksOpen(!isTasksOpen);
+                }
                 if (item.id === 'customers') setIsCustomersOpen(!isCustomersOpen);
                 if (item.id === 'settings') setIsSettingsOpen(!isSettingsOpen);
+              };
+
+              const renderSubButton = (sub: any) => {
+                const childWorkFields: WorkField[] | undefined = Array.isArray(sub.workFields)
+                  ? sub.workFields
+                  : undefined;
+                const isSubActive = isItemActive(sub, activeNav, taskListField);
+                const isSelectedOrOpen = isSubActive;
+
+                if (childWorkFields) {
+                  return (
+                    <div key={sub.id} className="space-y-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (isWorkFieldsOpen) setOpenWorkFieldId(null);
+                          setIsWorkFieldsOpen((prev) => !prev);
+                        }}
+                        className={cn(
+                          "w-full flex items-center gap-3 p-2 rounded-lg transition-all text-sm group cursor-pointer",
+                          isSubActive
+                            ? "text-neutral-900 dark:text-white font-bold bg-blue-50 dark:bg-blue-900/20"
+                            : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
+                        )}
+                      >
+                        <sub.icon
+                          size={16}
+                          className={cn(
+                            "shrink-0",
+                            isSubActive ? "text-blue-600 dark:text-blue-400" : ""
+                          )}
+                        />
+                        <span className="flex-1 text-left truncate">{sub.label}</span>
+                        <ChevronDown
+                          size={14}
+                          className={cn(
+                            "shrink-0 text-neutral-400 transition-transform duration-200",
+                            isWorkFieldsOpen && "rotate-180 text-blue-600 dark:text-blue-400"
+                          )}
+                        />
+                      </button>
+
+                      <AnimatePresence initial={false}>
+                        {isWorkFieldsOpen && (
+                          <motion.div
+                            initial={{ height: 0, opacity: 0 }}
+                            animate={{ height: 'auto', opacity: 1, transitionEnd: { overflow: 'visible' } }}
+                            exit={{ height: 0, opacity: 0, overflow: 'hidden' }}
+                            transition={{ duration: 0.15 }}
+                            className="pl-5 space-y-1"
+                          >
+                            {childWorkFields.map((field) => {
+                              const FieldIcon = field.icon;
+                              const isFieldActive =
+                                ((activeNav === 'task-list' || activeNav === 'tasks') &&
+                                  taskListField === field.id) ||
+                                (!!field.menuPermissionId && activeNav === field.menuPermissionId) ||
+                                workFieldToolsContainNav(field.tools, activeNav);
+                              const isFieldPanelOpen = openWorkFieldId === field.id;
+                              const isFieldHighlighted = isFieldActive || isFieldPanelOpen;
+
+                              return (
+                                <button
+                                  key={field.id}
+                                  type="button"
+                                  onClick={(e) => {
+                                    setWorkFieldTriggerEl(e.currentTarget);
+                                    setOpenWorkFieldId((prev) => (prev === field.id ? null : field.id));
+                                  }}
+                                  className={cn(
+                                    "w-full flex items-center gap-2.5 p-2 rounded-lg transition-all text-xs group cursor-pointer",
+                                    isFieldHighlighted
+                                      ? "text-neutral-900 dark:text-white font-bold bg-blue-50 dark:bg-blue-900/20"
+                                      : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
+                                  )}
+                                >
+                                  <FieldIcon
+                                    size={15}
+                                    className={cn(
+                                      "shrink-0",
+                                      isFieldHighlighted ? "text-blue-600 dark:text-blue-400" : ""
+                                    )}
+                                  />
+                                  <span className="flex-1 text-left truncate">{field.label}</span>
+                                  <ChevronRight
+                                    size={13}
+                                    className={cn(
+                                      "shrink-0 transition-all text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200",
+                                      isFieldPanelOpen && "translate-x-0.5 text-blue-600 dark:text-blue-400"
+                                    )}
+                                  />
+                                </button>
+                              );
+                            })}
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div key={sub.id} className="space-y-1">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if ('subItems' in sub && sub.subItems) {
+                          if (sub.id === 'task-guide') setIsTaskGuideOpen(!isTaskGuideOpen);
+                        } else if (sub.id === 'task-list') {
+                          setOpenWorkFieldId(null);
+                          handleNavigate('task-list', { field: null });
+                        } else {
+                          setOpenWorkFieldId(null);
+                          handleNavigate(sub.id);
+                        }
+                      }}
+                      className={cn(
+                        "w-full flex items-center gap-3 p-2 rounded-lg transition-all text-sm group cursor-pointer",
+                        isSelectedOrOpen
+                          ? "text-neutral-900 dark:text-white font-bold bg-blue-50 dark:bg-blue-900/20" 
+                          : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
+                      )}
+                    >
+                      <sub.icon size={16} className={cn(
+                        "shrink-0",
+                        isSelectedOrOpen ? "text-blue-600 dark:text-blue-400" : ""
+                      )} />
+                      <span className="flex-1 text-left truncate">{sub.label}</span>
+                      {'subItems' in sub && sub.subItems ? (
+                        <ChevronDown size={14} className={cn("shrink-0 transition-transform", isTaskGuideOpen && "rotate-180")} />
+                      ) : null}
+                    </button>
+                  </div>
+                );
               };
               
               if (hasSubItems) {
@@ -1025,11 +1262,20 @@ export default function App() {
                         toggleOpen();
                         if (!isSidebarOpen) setIsSidebarOpen(true);
                         if (!isOpen && !isActive && item.subItems && item.subItems.length > 0) {
-                          const firstSubId =
-                            item.subItems[0].id === 'immigration-tasks'
-                              ? 'immigration-tasks-requirements'
-                              : item.subItems[0].id;
-                          handleNavigate(firstSubId);
+                          const firstSub: any = item.subItems[0];
+                          if (firstSub.id === 'task-list') {
+                            handleNavigate('task-list', { field: null });
+                          } else if (Array.isArray(firstSub.workFields) && firstSub.workFields.length > 0) {
+                            const firstField: WorkField = firstSub.workFields[0];
+                            if (canAccessTaskList) {
+                              handleNavigate('task-list', { field: firstField.id });
+                            } else {
+                              const firstToolNav = getFirstWorkFieldToolNavId(firstField.tools);
+                              if (firstToolNav) handleNavigate(firstToolNav);
+                            }
+                          } else {
+                            handleNavigate(firstSub.id);
+                          }
                         }
                       }}
                       title={item.label}
@@ -1045,64 +1291,22 @@ export default function App() {
                       {isSidebarOpen && (
                         <>
                           <span className="truncate flex-1 text-left">{item.label}</span>
-                          <ChevronDown size={16} className={cn("transition-transform shrink-0", isOpen && "rotate-180")} />
+                          {item.subItems && item.subItems.length > 0 && (
+                            <ChevronDown size={16} className={cn("transition-transform shrink-0", isOpen && "rotate-180")} />
+                          )}
                         </>
                       )}
                     </button>
                     
                     <AnimatePresence>
-                      {isOpen && isSidebarOpen && (
+                      {isOpen && isSidebarOpen && item.subItems && item.subItems.length > 0 && (
                         <motion.div 
                           initial={{ height: 0, opacity: 0 }}
                           animate={{ height: 'auto', opacity: 1, transitionEnd: { overflow: 'visible' } }}
                           exit={{ height: 0, opacity: 0, overflow: 'hidden' }}
                           className="pl-10 space-y-1"
                         >
-                          {item.subItems?.map(sub => {
-                            const isImmigration = sub.id === 'immigration-tasks';
-                            const isSubActive = isItemActive(sub, activeNav);
-                            const isSelectedOrOpen = isSubActive || (isImmigration && isImmigrationTasksOpen);
-
-                            return (
-                              <div key={sub.id} className="space-y-1">
-                                <button
-                                  type="button"
-                                  onClick={(e) => {
-                                    if (isImmigration) {
-                                      setImmigrationTriggerEl(e.currentTarget);
-                                      setIsImmigrationTasksOpen(!isImmigrationTasksOpen);
-                                    } else if ('subItems' in sub && sub.subItems) {
-                                      if (sub.id === 'task-guide') setIsTaskGuideOpen(!isTaskGuideOpen);
-                                    } else {
-                                      handleNavigate(sub.id);
-                                    }
-                                  }}
-                                  className={cn(
-                                    "w-full flex items-center gap-3 p-2 rounded-lg transition-all text-sm group cursor-pointer",
-                                    isSelectedOrOpen
-                                      ? "text-neutral-900 dark:text-white font-bold bg-blue-50 dark:bg-blue-900/20" 
-                                      : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
-                                  )}
-                                >
-                                  <sub.icon size={16} className={cn(
-                                    isSelectedOrOpen ? "text-blue-600 dark:text-blue-400" : ""
-                                  )} />
-                                  <span className="flex-1 text-left">{sub.label}</span>
-                                  {isImmigration ? (
-                                    <ChevronRight 
-                                      size={14} 
-                                      className={cn(
-                                        "transition-all text-neutral-400 group-hover:text-neutral-700 dark:group-hover:text-neutral-200", 
-                                        isImmigrationTasksOpen && "translate-x-0.5 text-blue-600 dark:text-blue-400"
-                                      )} 
-                                    />
-                                  ) : ('subItems' in sub && sub.subItems ? (
-                                    <ChevronDown size={14} className={cn("transition-transform", isTaskGuideOpen && "rotate-180")} />
-                                  ) : null)}
-                                </button>
-                              </div>
-                            );
-                          })}
+                          {item.subItems?.map(renderSubButton)}
                         </motion.div>
                       )}
                     </AnimatePresence>
@@ -1186,9 +1390,9 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1 overflow-y-auto relative bg-neutral-50 dark:bg-neutral-950">
-        <header className="sticky top-0 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 px-8 py-4 flex items-center justify-between z-40">
+        <header ref={appHeaderRef} className="sticky top-0 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 px-8 py-4 flex items-center justify-between z-40">
           {(() => {
-            const breadcrumbs = getNavBreadcrumbs(navItems, activeNav);
+            const breadcrumbs = getNavBreadcrumbs(navItems, activeNav, taskListField);
             const mainTitle = breadcrumbs[0] || '';
             const subPath = breadcrumbs.slice(1).join(' / ');
             return (
@@ -1441,6 +1645,8 @@ export default function App() {
                 <TaskList 
                   profile={profile!} 
                   rolePermissionsMap={rolePermissionsMap}
+                  selectedFieldId={taskListField}
+                  onChangeFieldId={(fieldId) => setTaskListField(fieldId)}
                   taskToOpen={taskToOpen} 
                   taskToOpenOptions={taskToOpenOptions}
                   onTaskOpened={() => {
@@ -1594,15 +1800,23 @@ export default function App() {
         )}
       </AnimatePresence>
 
-      {/* Floating Submenu for Immigration Tasks */}
-      <ImmigrationFloatingSubmenu
-        isOpen={isImmigrationTasksOpen && hasMenu('immigration-tasks')}
-        onClose={() => setIsImmigrationTasksOpen(false)}
-        triggerElement={immigrationTriggerEl}
+      {/* Floating Submenu for Work Fields */}
+      <WorkFieldFloatingSubmenu
+        field={openWorkField}
+        isOpen={!!openWorkField}
+        onClose={() => setOpenWorkFieldId(null)}
+        triggerElement={workFieldTriggerEl}
         activeNav={activeNav}
+        activeFieldId={taskListField}
+        canAccessTaskList={canAccessTaskList}
+        canAccessTool={(navId) => canAccessNavItem(profile, navId, rolePermissionsMap)}
+        onSelectFieldTaskList={(field) => {
+          handleNavigate('task-list', { field: field.id });
+          setOpenWorkFieldId(null);
+        }}
         onSelectNav={(navId) => {
           handleNavigate(navId);
-          setIsImmigrationTasksOpen(false);
+          setOpenWorkFieldId(null);
         }}
       />
     </div>

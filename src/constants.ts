@@ -1,4 +1,5 @@
 import { TaskStatus, ConsultationType } from './types';
+import { TASK_TYPES as WORK_FIELD_TASK_TYPES } from './config/workFields';
 
 export const STATUS_LABELS: Record<TaskStatus, string> = {
   consultation: '상담',
@@ -16,4 +17,4 @@ export const CONSULTATION_TYPE_LABELS: Record<ConsultationType, string> = {
   email: '이메일상담'
 };
 
-export const TASK_TYPES = ['출입국(VISA)', '인허가', '기업인증', '토지보상', '기타'] as const;
+export const TASK_TYPES = WORK_FIELD_TASK_TYPES;
