@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo } from "react";
+import { fetchOcrApi, getOcrAuthErrorMessage } from "../../utils/ocrApiClient";
 import { 
   Upload, 
   X, 
@@ -482,7 +483,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         // SSE Streaming path for Gemini 3.7 Flash
         let response: Response;
         try {
-          response = await fetch("/api/ocr/stream-checklist-full", {
+          response = await fetchOcrApi("/api/ocr/stream-checklist-full", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ imageBase64: preparedImage.base64 }),
@@ -499,6 +500,9 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         clearTimeout(timeoutId);
 
         if (!response.ok) {
+          if (response.status === 401 || response.status === 403) {
+            throw new Error(getOcrAuthErrorMessage(response.status));
+          }
           throw new Error(`서버 응답 오류 (${response.status})`);
         }
 
@@ -586,7 +590,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         // Multi-Engine Server API Endpoint
         let response: Response;
         try {
-          response = await fetch("/api/ocr", {
+          response = await fetchOcrApi("/api/ocr", {
             method: "POST",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
@@ -605,6 +609,10 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         }
 
         clearTimeout(timeoutId);
+
+        if (response.status === 401 || response.status === 403) {
+          throw new Error(getOcrAuthErrorMessage(response.status));
+        }
 
         const contentType = response.headers.get("content-type") || "";
         let resData: any = null;

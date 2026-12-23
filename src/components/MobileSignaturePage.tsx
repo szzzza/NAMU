@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { RotateCcw, Check, AlertCircle, Clock, Loader2 } from 'lucide-react';
+import SignaturePad, { type PointGroup } from 'signature_pad';
 
 interface MobileSignaturePageProps {
   token: string;
@@ -43,9 +44,8 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
 
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const containerRef = useRef<HTMLDivElement | null>(null);
-  const isDrawingRef = useRef(false);
-  const lastPointRef = useRef<{ x: number; y: number } | null>(null);
-  const lastMidRef = useRef<{ x: number; y: number } | null>(null);
+  const signaturePadRef = useRef<SignaturePad | null>(null);
+  const lastSizeRef = useRef<{ width: number; height: number; dpr: number } | null>(null);
 
   // 1. Fetch Token Info (Validates token existence, customer connection & status)
   const fetchTokenInfo = useCallback(async () => {
@@ -82,143 +82,125 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
     fetchTokenInfo();
   }, [fetchTokenInfo]);
 
-  // 2. High-DPI Canvas Setup with responsive dimensions
-  const setupCanvas = useCallback(() => {
+  // 2. High-DPI Canvas & SignaturePad setup with stroke preservation on real resize only
+  const resizeCanvasIfNeeded = useCallback((forceInit = false) => {
     const canvas = canvasRef.current;
     const container = containerRef.current;
-    if (!canvas || !container) return;
+    const pad = signaturePadRef.current;
+    if (!canvas || !container || !pad) return;
 
     const rect = container.getBoundingClientRect();
+    const cssWidth = Math.round(rect.width);
+    const cssHeight = Math.round(rect.height);
+    if (cssWidth <= 0 || cssHeight <= 0) return;
+
     const dpr = Math.max(window.devicePixelRatio || 2, 2);
+    const prev = lastSizeRef.current;
 
-    canvas.width = Math.floor(rect.width * dpr);
-    canvas.height = Math.floor(rect.height * dpr);
-    canvas.style.width = `${rect.width}px`;
-    canvas.style.height = `${rect.height}px`;
-
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.scale(dpr, dpr);
-    ctx.lineCap = 'round';
-    ctx.lineJoin = 'round';
-    ctx.strokeStyle = '#09090b'; // dark ink
-    ctx.lineWidth = 3.5;
-  }, []);
-
-  useEffect(() => {
-    if (!loading && tokenInfo?.status === 'PENDING' && !isJustSaved) {
-      const timer = setTimeout(setupCanvas, 100);
-      window.addEventListener('resize', setupCanvas);
-      return () => {
-        clearTimeout(timer);
-        window.removeEventListener('resize', setupCanvas);
-      };
+    // Mobile address bar collapse/expand fires resize even when canvas box didn't actually change.
+    if (
+      !forceInit &&
+      prev &&
+      Math.abs(prev.width - cssWidth) < 2 &&
+      Math.abs(prev.height - cssHeight) < 2 &&
+      prev.dpr === dpr
+    ) {
+      return;
     }
-  }, [loading, tokenInfo?.status, isJustSaved, setupCanvas]);
 
-  // 3. Pointer Events for all input types: Finger, S Pen, Apple Pencil, Mouse
-  const getCoordinatesFromEvent = (evt: { clientX: number; clientY: number }) => {
-    const canvas = canvasRef.current;
-    if (!canvas) return { x: 0, y: 0 };
-    const rect = canvas.getBoundingClientRect();
-    return {
-      x: evt.clientX - rect.left,
-      y: evt.clientY - rect.top,
-    };
-  };
+    const existingStrokes: PointGroup[] = !pad.isEmpty() ? pad.toData() : [];
+    const scaleX = prev && prev.width > 0 ? cssWidth / prev.width : 1;
+    const scaleY = prev && prev.height > 0 ? cssHeight / prev.height : 1;
 
-  const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    e.preventDefault();
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-
-    try {
-      canvas.setPointerCapture(e.pointerId);
-    } catch {}
-
-    const { x, y } = getCoordinatesFromEvent(e);
-    isDrawingRef.current = true;
-    lastPointRef.current = { x, y };
-    lastMidRef.current = { x, y };
+    canvas.width = Math.floor(cssWidth * dpr);
+    canvas.height = Math.floor(cssHeight * dpr);
+    canvas.style.width = `${cssWidth}px`;
+    canvas.style.height = `${cssHeight}px`;
 
     const ctx = canvas.getContext('2d');
     if (ctx) {
-      ctx.beginPath();
-      ctx.arc(x, y, 1.75, 0, Math.PI * 2);
-      ctx.fillStyle = ctx.strokeStyle;
-      ctx.fill();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.scale(dpr, dpr);
     }
-    setHasDrawn(true);
-    setValidationError(null);
-  };
 
-  const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isDrawingRef.current || !lastPointRef.current) return;
-    e.preventDefault();
+    lastSizeRef.current = { width: cssWidth, height: cssHeight, dpr };
 
+    pad.clear();
+    if (existingStrokes.length > 0) {
+      const restoredStrokes: PointGroup[] = existingStrokes.map((group) => ({
+        ...group,
+        points: group.points.map((pt) => ({
+          ...pt,
+          x: pt.x * scaleX,
+          y: pt.y * scaleY,
+        })),
+      }));
+      pad.fromData(restoredStrokes);
+      setHasDrawn(!pad.isEmpty());
+    }
+  }, []);
+
+  useEffect(() => {
+    if (loading || tokenInfo?.status !== 'PENDING' || isJustSaved) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
 
-    const events = (e.nativeEvent as any).getCoalescedEvents
-      ? (e.nativeEvent as any).getCoalescedEvents()
-      : [e];
+    const pad = new SignaturePad(canvas, {
+      minWidth: 1.8,
+      maxWidth: 3.8,
+      penColor: '#09090b',
+      backgroundColor: 'rgba(0, 0, 0, 0)',
+      velocityFilterWeight: 0.7,
+      throttle: 16,
+      minDistance: 2,
+    });
+    signaturePadRef.current = pad;
 
-    for (const evt of events) {
-      const pt = getCoordinatesFromEvent(evt);
-      if (!lastPointRef.current || !lastMidRef.current) {
-        lastPointRef.current = pt;
-        lastMidRef.current = pt;
-        continue;
+    const handleBeginStroke = () => {
+      setValidationError(null);
+    };
+    const handleEndStroke = () => {
+      setHasDrawn(!pad.isEmpty());
+    };
+    pad.addEventListener('beginStroke', handleBeginStroke);
+    pad.addEventListener('endStroke', handleEndStroke);
+
+    // Prevent mobile scroll/rubber-banding while drawing on the canvas
+    const preventTouchScroll = (e: TouchEvent) => {
+      if (e.cancelable) {
+        e.preventDefault();
       }
+    };
+    canvas.addEventListener('touchstart', preventTouchScroll, { passive: false });
+    canvas.addEventListener('touchmove', preventTouchScroll, { passive: false });
 
-      const midX = (lastPointRef.current.x + pt.x) / 2;
-      const midY = (lastPointRef.current.y + pt.y) / 2;
+    const initTimer = window.setTimeout(() => {
+      resizeCanvasIfNeeded(true);
+    }, 60);
 
-      ctx.beginPath();
-      ctx.moveTo(lastMidRef.current.x, lastMidRef.current.y);
-      ctx.quadraticCurveTo(lastPointRef.current.x, lastPointRef.current.y, midX, midY);
-      ctx.stroke();
+    const handleResize = () => {
+      resizeCanvasIfNeeded(false);
+    };
+    window.addEventListener('resize', handleResize);
+    window.addEventListener('orientationchange', handleResize);
 
-      lastPointRef.current = pt;
-      lastMidRef.current = { x: midX, y: midY };
-    }
-
-    setHasDrawn(true);
-  };
-
-  const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    if (!isDrawingRef.current) return;
-    const canvas = canvasRef.current;
-    if (canvas && lastPointRef.current && lastMidRef.current) {
-      const ctx = canvas.getContext('2d');
-      if (ctx) {
-        ctx.beginPath();
-        ctx.moveTo(lastMidRef.current.x, lastMidRef.current.y);
-        ctx.lineTo(lastPointRef.current.x, lastPointRef.current.y);
-        ctx.stroke();
-      }
-    }
-    isDrawingRef.current = false;
-    lastPointRef.current = null;
-    lastMidRef.current = null;
-    try {
-      e.currentTarget.releasePointerCapture(e.pointerId);
-    } catch {}
-  };
+    return () => {
+      window.clearTimeout(initTimer);
+      window.removeEventListener('resize', handleResize);
+      window.removeEventListener('orientationchange', handleResize);
+      canvas.removeEventListener('touchstart', preventTouchScroll);
+      canvas.removeEventListener('touchmove', preventTouchScroll);
+      pad.removeEventListener('beginStroke', handleBeginStroke);
+      pad.removeEventListener('endStroke', handleEndStroke);
+      pad.off();
+      signaturePadRef.current = null;
+      lastSizeRef.current = null;
+    };
+  }, [loading, tokenInfo?.status, isJustSaved, resizeCanvasIfNeeded]);
 
   // 4. Reset Canvas (다시 입력)
   const handleReset = () => {
-    const canvas = canvasRef.current;
-    if (!canvas) return;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    isDrawingRef.current = false;
-    lastPointRef.current = null;
-    lastMidRef.current = null;
+    signaturePadRef.current?.clear();
     setHasDrawn(false);
     setValidationError(null);
   };
@@ -291,7 +273,7 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
   const handleSave = async () => {
     setValidationError(null);
 
-    if (!hasDrawn) {
+    if (!hasDrawn || signaturePadRef.current?.isEmpty()) {
       setValidationError('서명을 입력해주세요.');
       return;
     }
@@ -441,10 +423,6 @@ export const MobileSignaturePage: React.FC<MobileSignaturePageProps> = ({ token 
             >
               <canvas
                 ref={canvasRef}
-                onPointerDown={handlePointerDown}
-                onPointerMove={handlePointerMove}
-                onPointerUp={handlePointerUp}
-                onPointerCancel={handlePointerUp}
                 className="w-full h-full cursor-crosshair touch-none"
                 style={{ touchAction: 'none' }}
               />

@@ -5,6 +5,7 @@ import {
   MarriageDetectionResult
 } from "./ocrMarkDetector";
 import { runOcrOnImage } from "../services/ocr/ocrWorkerService";
+import { fetchOcrApi } from "./ocrApiClient";
 
 export interface OcrTestFieldResult {
   fieldKey: string;
@@ -152,7 +153,7 @@ async function recognizeRegionWithGemini(
   startTime: number = performance.now()
 ): Promise<OcrTestFieldResult | null> {
   try {
-    const response = await fetch("/api/ocr/recognize-region", {
+    const response = await fetchOcrApi("/api/ocr/recognize-region", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({

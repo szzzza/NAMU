@@ -31,4 +31,9 @@ export interface PassportOcrData {
   mrzValid?: boolean;
   fieldValidation?: Record<string, boolean>;
   fieldConfidence?: Record<string, "high" | "medium" | "low">;
+  recognitionSource?: "local" | "ai";
+  uncertainFields?: string[];
+  failureReason?: "mrz_not_found" | "checksum_mismatch" | "auth_error" | "server_error" | "cancelled";
+  previewDataUrl?: string;
+  aiErrorMessage?: string;
 }

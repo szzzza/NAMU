@@ -340,7 +340,13 @@ export const isUploadedFileMatch = (fileName: string, targetText: string) => {
   }
 
   if (targetText.includes("여권") && fileName.includes("여권")) return true;
-  if (targetText.includes("외국인등록증") && fileName.includes("외국인등록증"))
+  if (
+    targetText.includes("외국인등록증") &&
+    (fileName.includes("외국인등록증") ||
+      fileName.includes("거소증") ||
+      fileName.includes("영주증") ||
+      fileName.includes("신분증"))
+  )
     return true;
 
   return fileName.includes(targetText);
@@ -2515,88 +2521,112 @@ export default function TaskList({
     frontFile: File | null,
     backFile: File | null,
     performOcr: boolean,
-    reviewedFields?: any | null
+    reviewedFields?: any | null,
+    saveMeta?: {
+      detectedCardType?: string;
+      saveFiles?: Array<{ file: File; docName: string; side: "front" | "back" | "both" }>;
+      hasFront?: boolean;
+      hasBack?: boolean;
+    } | null
   ): Promise<boolean> => {
-    let uploadedFrontId: string | null = null;
-    let uploadedBackId: string | null = null;
-    
     let documentGroupId = residenceCardGroupId;
     if (!documentGroupId) {
       documentGroupId = `arc_${Date.now()}_${Math.random().toString(36).substring(2, 9)}`;
       setResidenceCardGroupId(documentGroupId);
     }
-    
+
     setIsUploading(true);
     setUploadProgress(0);
-    
-    let frontSucceeded = false;
-    let backSucceeded = false;
 
-    // 1. Upload Front File if present
-    if (frontFile) {
-      if (frontStatus === "saved" || frontStatus === "recognition_success" || frontStatus === "recognition_partial" || frontStatus === "recognition_failed") {
-        frontSucceeded = true;
-      } else {
-        setFrontStatus("uploading");
+    let allSucceeded = true;
+
+    if (saveMeta?.saveFiles && saveMeta.saveFiles.length > 0) {
+      for (const item of saveMeta.saveFiles) {
+        const docSide = item.side === "both" ? undefined : item.side;
+        if (item.side === "front" || item.side === "both") setFrontStatus("uploading");
+        if (item.side === "back" || item.side === "both") setBackStatus("uploading");
         try {
           const id = await uploadAsLatestDocument(
-            frontFile, 
-            "alien_registration_card", 
-            "외국인등록증_앞면", 
-            true, 
-            "front", 
+            item.file,
+            "alien_registration_card",
+            item.docName,
+            true,
+            docSide,
             documentGroupId
           );
           if (id) {
-            uploadedFrontId = id;
-            setFrontStatus("saved");
-            frontSucceeded = true;
+            if (item.side === "front" || item.side === "both") setFrontStatus("saved");
+            if (item.side === "back" || item.side === "both") setBackStatus("saved");
           } else {
+            allSucceeded = false;
+            if (item.side === "front" || item.side === "both") setFrontStatus("upload_failed");
+            if (item.side === "back" || item.side === "both") setBackStatus("upload_failed");
+          }
+        } catch (e) {
+          console.error("Card upload failed:", e);
+          allSucceeded = false;
+          if (item.side === "front" || item.side === "both") setFrontStatus("upload_failed");
+          if (item.side === "back" || item.side === "both") setBackStatus("upload_failed");
+        }
+      }
+    } else {
+      const legacyBase =
+        cardType === "overseas_korean_resident_card_yellow"
+          ? "거소증"
+          : cardType === "permanent_resident_card_green"
+            ? "영주증"
+            : "외국인등록증";
+
+      if (frontFile) {
+        setFrontStatus("uploading");
+        try {
+          const id = await uploadAsLatestDocument(
+            frontFile,
+            "alien_registration_card",
+            `${legacyBase}(앞면)`,
+            true,
+            "front",
+            documentGroupId
+          );
+          if (id) setFrontStatus("saved");
+          else {
+            allSucceeded = false;
             setFrontStatus("upload_failed");
           }
         } catch (e) {
           console.error("Front upload failed:", e);
+          allSucceeded = false;
           setFrontStatus("upload_failed");
         }
       }
-    } else {
-      frontSucceeded = true;
-    }
 
-    // 2. Upload Back File if present
-    if (backFile) {
-      if (backStatus === "saved" || backStatus === "recognition_skipped") {
-        backSucceeded = true;
-      } else {
+      if (backFile) {
         setBackStatus("uploading");
         try {
           const id = await uploadAsLatestDocument(
-            backFile, 
-            "alien_registration_card", 
-            "외국인등록증_뒷면", 
-            true, 
-            "back", 
+            backFile,
+            "alien_registration_card",
+            `${legacyBase}(뒷면)`,
+            true,
+            "back",
             documentGroupId
           );
-          if (id) {
-            uploadedBackId = id;
-            setBackStatus("saved");
-            backSucceeded = true;
-          } else {
+          if (id) setBackStatus("saved");
+          else {
+            allSucceeded = false;
             setBackStatus("upload_failed");
           }
         } catch (e) {
           console.error("Back upload failed:", e);
+          allSucceeded = false;
           setBackStatus("upload_failed");
         }
       }
-    } else {
-      backSucceeded = true;
     }
 
     setIsUploading(false);
 
-    if (!frontSucceeded || !backSucceeded) {
+    if (!allSucceeded) {
       setToast({ message: "일부 파일 저장 실패. 다시 시도해 주세요.", type: "error" });
       return false;
     }
@@ -2605,7 +2635,6 @@ export default function TaskList({
       await fetchCustomerDocuments(formData.customerId);
     }
 
-    // Apply reviewed values if provided (meaning they are saving after reviewing OCR)
     if (performOcr && reviewedFields) {
       try {
         await handleApplyOcrToCustomer(reviewedFields, false);
@@ -2623,13 +2652,6 @@ export default function TaskList({
 
   const handleStartPassportOcr = async () => {
     if (!passportFile) return;
-
-    if (passportFile.type === "application/pdf") {
-      alert(
-        "PDF 형식의 문서는 자동 인식이 지원되지 않습니다.\n\n선명한 이미지 파일(JPG, JPEG, PNG, WEBP)을 업로드하신 후 자동 인식을 실행해 주세요."
-      );
-      return;
-    }
 
     const controller = new AbortController();
     setOcrAbortController(controller);
@@ -4415,22 +4437,33 @@ export default function TaskList({
   ) => {
     try {
       if (!saveOnlyOcr && Object.keys(selectedFields).length > 0) {
-        const mappedFields = { ...selectedFields };
-        if (selectedFields.gender !== undefined) {
-          const normGender = String(selectedFields.gender).trim();
+        // Filter out empty strings/arrays so missing sides never overwrite existing saved values
+        const mappedFields: Record<string, any> = {};
+        for (const [k, v] of Object.entries(selectedFields)) {
+          if (v === undefined || v === null) continue;
+          if (typeof v === "string" && v.trim() === "") continue;
+          if (Array.isArray(v) && v.filter(Boolean).length === 0) continue;
+          mappedFields[k] = v;
+        }
+        if (mappedFields.gender !== undefined) {
+          const normGender = String(mappedFields.gender).trim();
           if (normGender === "남성" || normGender === "M" || normGender === "male") {
             mappedFields.customerGender = "male";
           } else if (normGender === "여성" || normGender === "F" || normGender === "female") {
             mappedFields.customerGender = "female";
           }
         }
-        if (selectedFields.marriageStatus !== undefined || selectedFields.maritalStatus !== undefined) {
-          const normMarriage = String(selectedFields.marriageStatus || selectedFields.maritalStatus).trim();
+        if (mappedFields.marriageStatus !== undefined || mappedFields.maritalStatus !== undefined) {
+          const normMarriage = String(mappedFields.marriageStatus || mappedFields.maritalStatus).trim();
           if (normMarriage.includes("미혼")) {
             mappedFields.maritalStatus = "single";
           } else if (normMarriage.includes("결혼") || normMarriage.includes("기혼")) {
             mappedFields.maritalStatus = "married";
           }
+        }
+
+        if (Object.keys(mappedFields).length === 0) {
+          return;
         }
 
         // 1. Update local formData state
@@ -4475,6 +4508,9 @@ export default function TaskList({
           }
           if (mappedFields.passportExpiryDate !== undefined) {
             customerUpdate.passportExpiryDate = mappedFields.passportExpiryDate;
+          }
+          if (mappedFields.passportIssueDate !== undefined) {
+            customerUpdate.passportIssueDate = mappedFields.passportIssueDate;
           }
           if (mappedFields.nationality !== undefined) {
             customerUpdate.nationality = mappedFields.nationality;
@@ -4605,18 +4641,17 @@ export default function TaskList({
           ? "여권" 
           : documentType === "profile_image" 
             ? "프로필사진" 
-            : "외국인등록증";
+            : documentSide === "front"
+              ? "외국인등록증_앞면"
+              : documentSide === "back"
+                ? "외국인등록증_뒷면"
+                : "외국인등록증";
 
         const customerIdVal = customerId;
         const jobSeekerIdVal = selectedTask?.jobSeekerId || (selectedTask as any)?.foreignJobSeekerId || formData.jobSeekerId || (formData as any)?.foreignJobSeekerId || "";
         const managementNoVal = selectedTask?.managementNo || formData.managementNo || "";
 
-        const existingSameCategory = taskFiles.find(f => {
-          if (docCategory === "외국인등록증") {
-            return f.category === "외국인등록증" || f.category === "외국인등록증_앞면" || f.category === "외국인등록증_뒷면";
-          }
-          return f.category === docCategory;
-        });
+        const existingSameCategory = taskFiles.find(f => f.category === docCategory);
 
         const unifiedPayload = {
           customerId: customerIdVal,
@@ -10856,7 +10891,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 <input
                                   type="file"
                                   id="passport-upload-input"
-                                  accept="image/jpeg, image/png, image/webp"
+                                  accept="image/jpeg, image/png, image/webp, application/pdf"
                                   className="hidden"
                                   onChange={(e) => {
                                     if (e.target.files && e.target.files[0]) {

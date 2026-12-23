@@ -70,14 +70,21 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
   const [isEnlargedPreviewOpen, setIsEnlargedPreviewOpen] = useState(false);
 
   useEffect(() => {
-    if (sourceFile) {
+    const isPdfFile =
+      sourceFile &&
+      (sourceFile.type === "application/pdf" ||
+        sourceFile.name.toLowerCase().endsWith(".pdf"));
+    if (sourceFile && !isPdfFile) {
       const url = URL.createObjectURL(sourceFile);
       setPreviewUrl(url);
       return () => URL.revokeObjectURL(url);
-    } else {
-      setPreviewUrl(null);
     }
-  }, [sourceFile]);
+    if (ocrData?.previewDataUrl) {
+      setPreviewUrl(ocrData.previewDataUrl);
+      return;
+    }
+    setPreviewUrl(null);
+  }, [sourceFile, ocrData?.previewDataUrl]);
 
   useEffect(() => {
     if (isOpen && ocrData && customerData) {
@@ -186,9 +193,21 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
               <h3 className="font-sans text-lg font-semibold text-gray-900 dark:text-gray-100">
                 {docTypeName} OCR 인식 결과 검토
               </h3>
-              <span className="px-2 py-0.5 text-xs font-semibold rounded-full bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                {documentType === "passport" ? "보안 규격 로컬 엔진 (ICAO MRZ)" : "초고속 AI 엔진 (Gemini Flash-Lite)"}
-              </span>
+              {documentType === "passport" ? (
+                <span
+                  className={`px-2 py-0.5 text-xs font-semibold rounded border ${
+                    ocrData?.recognitionSource === "ai"
+                      ? "bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800"
+                      : "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
+                  }`}
+                >
+                  {ocrData?.recognitionSource === "ai" ? "AI 인식" : "무료 인식"}
+                </span>
+              ) : (
+                <span className="px-2 py-0.5 text-xs font-semibold rounded bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
+                  AI 인식
+                </span>
+              )}
             </div>
             <button
               onClick={onClose}
@@ -201,24 +220,35 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
           <div className="p-6 flex-1 min-h-0 overflow-y-auto space-y-4">
             {/* Engine Info Notice for Passport */}
             {documentType === "passport" && (
-              <div className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-800/60 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs text-neutral-600 dark:text-neutral-300">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1.5 p-3 bg-neutral-50 dark:bg-neutral-800/60 rounded-xl border border-neutral-200 dark:border-neutral-700 text-xs text-neutral-600 dark:text-neutral-300">
                 <div className="flex items-center gap-2">
                   <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
-                  <span><strong>인식 엔진:</strong> 로컬 보안 OCR (Tesseract + ICAO Doc 9303 규격 TD3 MRZ 파서)</span>
+                  <span>
+                    {ocrData?.recognitionSource === "ai"
+                      ? "무료 인식 실패로 AI 보조 인식을 실행하고 MRZ 체크숫자를 재검증했습니다."
+                      : "브라우저 무료 인식(ICAO TD3 MRZ)으로 외부 전송 없이 판독했습니다."}
+                  </span>
                 </div>
-                <span className="text-[11px] text-emerald-600 dark:text-emerald-400 font-medium">외부 전송 없는 브라우저 즉시 판독</span>
+                <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 shrink-0">
+                  성명·국적·성별·발급일은 직접 확인 필요
+                </span>
               </div>
             )}
 
             {/* 1. Alerts & Notices */}
             {hasValidationFailed && (
-              <div className="flex items-start gap-3 p-4 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 rounded-xl border border-amber-100 dark:border-amber-900/50">
+              <div className="flex items-start gap-3 p-4 bg-amber-50 dark:bg-amber-950/30 text-amber-900 dark:text-amber-200 rounded-xl border border-amber-200 dark:border-amber-900/50">
                 <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
                 <div className="text-sm">
-                  <p className="font-semibold">체크숫자 검증 미완료</p>
+                  <p className="font-semibold">일부 항목 검증 미완료 · 노란색 항목을 확인해 주세요</p>
                   <p className="mt-0.5 text-xs opacity-90">
-                    여권 정보 일부를 완전히 검증하지 못했습니다. 원본 문서와 비교하여 확인해 주세요.
+                    체크숫자 검증에 실패했거나 읽지 못한 항목이 있습니다. 원본 여권과 대조하여 수정한 뒤 반영해 주세요.
                   </p>
+                  {ocrData?.aiErrorMessage && (
+                    <p className="mt-1 text-xs font-medium text-rose-700 dark:text-rose-300">
+                      참고: {ocrData.aiErrorMessage}
+                    </p>
+                  )}
                 </div>
               </div>
             )}
@@ -229,7 +259,7 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                 <div className="text-sm">
                   <p className="font-semibold">고객정보 상이 안내</p>
                   <p className="mt-0.5 text-xs opacity-90">
-                    새 문서에서 기존 고객정보와 다른 값이 인식되었습니다. 반영할 항목을 선택해 주세요.
+                    새 문서에서 기존 고객정보와 다른 값이 인식되었습니다. 성명·국적·성별·발급일을 포함한 항목을 확인 후 반영해 주세요.
                   </p>
                 </div>
               </div>
@@ -281,19 +311,29 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                   {fields.map((f) => {
                     const isDiff = f.ocrValue && f.currentValue !== f.ocrValue;
                     const isValEmpty = !editedValues[f.key];
+                    const isHighlighted = Boolean(f.isUncertain);
 
                     return (
                       <tr
                         key={f.key}
                         className={`transition-colors ${
-                          isDiff
-                            ? "bg-amber-50/20 dark:bg-amber-950/10"
-                            : "hover:bg-gray-50/50 dark:hover:bg-gray-800/30"
+                          isHighlighted
+                            ? "bg-amber-50/70 dark:bg-amber-950/25"
+                            : isDiff
+                              ? "bg-blue-50/20 dark:bg-blue-950/10"
+                              : "hover:bg-gray-50/50 dark:hover:bg-gray-800/30"
                         }`}
                       >
                         {/* 1. Field Label */}
                         <td className="px-4 py-3 font-medium text-gray-700 dark:text-gray-300">
-                          {f.label}
+                          <div className="flex flex-col">
+                            <span>{f.label}</span>
+                            {documentType === "passport" && f.needsStaffCheck && (
+                              <span className="text-[10px] font-normal text-amber-600 dark:text-amber-400">
+                                직접 확인
+                              </span>
+                            )}
+                          </div>
                         </td>
 
                         {/* 2. Existing Customer Value */}
@@ -309,7 +349,11 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                             type="text"
                             value={editedValues[f.key] || ""}
                             onChange={(e) => handleValueChange(f.key, e.target.value)}
-                            className="w-full px-2.5 py-1.5 font-sans text-sm bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 dark:focus:ring-blue-400 transition-all text-gray-900 dark:text-gray-100"
+                            className={`w-full px-2.5 py-1.5 font-sans text-sm rounded-lg focus:outline-none focus:ring-2 transition-all text-gray-900 dark:text-gray-100 border ${
+                              isHighlighted
+                                ? "bg-amber-50/80 dark:bg-amber-950/40 border-amber-400 dark:border-amber-600 focus:ring-amber-400"
+                                : "bg-white dark:bg-gray-900 border-gray-200 dark:border-gray-700 focus:ring-blue-500 dark:focus:ring-blue-400"
+                            }`}
                             placeholder="미인식 (직접 입력)"
                           />
 
@@ -610,6 +654,9 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                     return !!(val && val.trim());
                   }
                   if (f.key === "passportExpiryDate") {
+                    return !!normalizeBirthDate(val);
+                  }
+                  if (f.key === "passportIssueDate") {
                     return !!normalizeBirthDate(val);
                   }
                   if (f.key === "nationality") {

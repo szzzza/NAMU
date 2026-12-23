@@ -1,5 +1,5 @@
 import React, { useState, useRef } from "react";
-import { Sparkles, Eye, RefreshCw, AlertTriangle, HelpCircle } from "lucide-react";
+import { Sparkles, Eye, RefreshCw, AlertTriangle } from "lucide-react";
 import { OcrProgressModal } from "./OcrProgressModal";
 import { OcrReviewModal } from "./OcrReviewModal";
 import { processPassportOcr } from "../../services/ocr/passportOcrService";
@@ -50,17 +50,9 @@ export const DocumentOcrButton: React.FC<DocumentOcrButtonProps> = ({
   const [abortController, setAbortController] = useState<AbortController | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
-  const isPdf = mimeType === "application/pdf";
-
   const runOcrOnFile = async (sourceFile: File) => {
-    if (sourceFile.type === "application/pdf" || isPdf) {
-      alert(
-        "PDF 형식의 문서는 자동 인식이 지원되지 않습니다.\n\n선명한 이미지 파일(JPG, JPEG, PNG, WEBP)을 업로드하신 후 자동 인식을 실행해 주세요."
-      );
-      return;
-    }
     if (documentType !== "passport") {
-      alert("현재 5-2 단계에서는 여권(Passport)만 자동 인식이 지원됩니다.");
+      alert("현재 이 버튼에서는 여권(Passport)만 자동 인식이 지원됩니다.");
       return;
     }
 
@@ -68,7 +60,7 @@ export const DocumentOcrButton: React.FC<DocumentOcrButtonProps> = ({
     setAbortController(controller);
     setIsAnalyzing(true);
     setProgress(0.05);
-    setStep("문서 원본 이미지 로딩 중...");
+    setStep("문서 원본 준비 중...");
 
     try {
       const result = await processPassportOcr(sourceFile, (stepText, progressVal) => {
@@ -87,8 +79,6 @@ export const DocumentOcrButton: React.FC<DocumentOcrButtonProps> = ({
         return;
       }
 
-      alert("여권 이미지는 브라우저 안에서만 분석되며 OCR을 위해 서버나 외부 AI로 전송되지 않습니다.");
-
       await onOcrComplete(
         result.ocrStatus,
         result.ocrData,
@@ -101,12 +91,10 @@ export const DocumentOcrButton: React.FC<DocumentOcrButtonProps> = ({
       setShowReview(true);
     } catch (err) {
       if (err instanceof Error && err.message === "OCR cancelled") {
-        console.log("OCR was cancelled by user.");
-        return; // Don't show error alert
+        return;
       }
       setIsAnalyzing(false);
       setAbortController(null);
-      console.error("OCR Error:", err);
       alert(
         err instanceof Error
           ? err.message
@@ -117,12 +105,10 @@ export const DocumentOcrButton: React.FC<DocumentOcrButtonProps> = ({
 
   const handleStartOcr = async () => {
     if (file) {
-      // We have the original file (e.g. just uploaded)
       await runOcrOnFile(file);
     } else {
-      // Existing document, no file in memory
       const wantsToReselect = window.confirm(
-        "기존 문서는 원본 이미지가 브라우저에 남아 있지 않아 로컬 OCR을 바로 실행할 수 없습니다. 무료 로컬 OCR을 실행하려면 여권 이미지를 다시 선택해 주세요. 기존에 저장된 문서는 변경되거나 삭제되지 않습니다.\n\n여권 이미지는 브라우저 안에서만 분석되며 OCR을 위해 서버나 외부 AI로 전송되지 않습니다."
+        "기존 문서는 원본 파일이 브라우저에 남아 있지 않아 바로 분석할 수 없습니다. 자동 인식을 실행하려면 여권 이미지 또는 PDF 파일을 다시 선택해 주세요. 기존에 저장된 문서는 변경되거나 삭제되지 않습니다."
       );
       if (wantsToReselect && fileInputRef.current) {
         fileInputRef.current.click();
@@ -157,17 +143,12 @@ export const DocumentOcrButton: React.FC<DocumentOcrButtonProps> = ({
     <div className={variant === "primary" ? "w-full" : "inline-flex items-center gap-2"}>
       <input 
         type="file" 
-        accept="image/*" 
+        accept="image/*,application/pdf" 
         className="hidden" 
         ref={fileInputRef} 
         onChange={handleFileChange} 
       />
-      {isPdf ? (
-        <div className="text-xs text-amber-600 dark:text-amber-400 font-medium flex items-center gap-1 bg-amber-50 dark:bg-amber-950/20 px-2.5 py-1.5 rounded-lg border border-amber-200/50">
-          <HelpCircle size={14} />
-          PDF OCR 미지원
-        </div>
-      ) : variant === "primary" ? (
+      {variant === "primary" ? (
         <>
           <button
             onClick={handleStartOcr}

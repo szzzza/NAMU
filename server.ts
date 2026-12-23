@@ -26,6 +26,7 @@ import driveActionHandler from "./api/drive-action.ts";
 import ensureFolderHandler from "./api/ensure-folder.ts";
 import ocrHandler from "./api/ocr.ts";
 import hikoreaNoticesHandler from "./api/hikorea-notices.ts";
+import { verifyStaffRequest, sendStaffAuthError } from "./server/auth/verifyStaffRequest.ts";
 
 
 const getDirname = () => {
@@ -578,6 +579,9 @@ app.use(express.urlencoded({ limit: "500mb", extended: true }));
 
   // --- AI Vision OCR (Gemini Flash-Lite) for Field Recognition & Handwriting ---
   app.post("/api/ocr/recognize-region", async (req, res) => {
+    const authResult = await verifyStaffRequest(req);
+    if (!authResult.ok) return sendStaffAuthError(res, authResult);
+
     try {
       const { imageBase64, fieldKey, fieldLabel, fieldType, recognitionMode, choiceOptions } = req.body;
       if (!imageBase64) {
@@ -702,6 +706,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
   // --- Single-Pass Full Checklist AI OCR Endpoint (Gemini 3.7 Flash) ---
   app.post("/api/ocr/recognize-checklist-full", async (req, res) => {
+    const authResult = await verifyStaffRequest(req);
+    if (!authResult.ok) return sendStaffAuthError(res, authResult);
+
     const startTime = performance.now();
     try {
       const { imageBase64 } = req.body;
@@ -853,8 +860,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       let parsedData: Record<string, string> = {};
       try {
         parsedData = JSON.parse(cleanJson);
-      } catch (jsonErr) {
-        console.error("[Full Checklist OCR] JSON parse error:", jsonErr, "Raw response:", rawResponseText);
+      } catch {
+        console.error("[Full Checklist OCR] JSON parse error");
         parsedData = {};
       }
 
@@ -876,6 +883,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
   // --- Real-time Streaming Full Checklist AI OCR Endpoint (Gemini Stream + SSE) ---
   app.post("/api/ocr/stream-checklist-full", async (req, res) => {
+    const authResult = await verifyStaffRequest(req);
+    if (!authResult.ok) return sendStaffAuthError(res, authResult);
+
     res.setHeader("Content-Type", "text/event-stream");
     res.setHeader("Cache-Control", "no-cache");
     res.setHeader("Connection", "keep-alive");
@@ -1008,6 +1018,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
   // --- Multi-Engine Checklist OCR Endpoint ---
   app.post("/api/ocr/recognize-checklist-engine", async (req, res) => {
+    const authResult = await verifyStaffRequest(req);
+    if (!authResult.ok) return sendStaffAuthError(res, authResult);
+
     try {
       const body = req.body || {};
       const { imageBase64, engineMode = "ai_lite" } = body;
@@ -1068,6 +1081,9 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
   // --- Ultra-fast Gemini Card OCR Endpoint ---
   app.post("/api/ocr/recognize-card-engine", async (req, res) => {
+    const authResult = await verifyStaffRequest(req);
+    if (!authResult.ok) return sendStaffAuthError(res, authResult);
+
     try {
       const body = req.body || {};
       const { imageBase64, frontDataUrl, frontDataUrlRotated, backDataUrl, backDataUrlRotated, cardType = "alien_card" } = body;
@@ -1240,8 +1256,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       let parsedData = {};
       try {
         parsedData = JSON.parse(cleanJson);
-      } catch (pe) {
-        console.warn("[Card OCR] JSON parse error, returning raw text:", cleanJson);
+      } catch {
+        console.warn("[Card OCR] JSON parse error");
       }
 
       return res.json({

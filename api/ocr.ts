@@ -1,4 +1,10 @@
+import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
+
 const GEMINI_OCR_MODEL = "gemini-3.5-flash-lite";
+const GEMINI_HIGHER_FLASH_MODEL = "gemini-helium";
+
+type DetectedCardType = "외국인등록증" | "국내거소신고증" | "영주증" | "알 수 없음";
+type DetectedCardSide = "앞면" | "뒷면" | "앞뒤 모두";
 
 const CHECKLIST_PROMPT_KEYS = `{
   "fillDate": "작성일자 (예: 2026.08.12)",
@@ -67,57 +73,97 @@ function normalizeWorkShift(data: Record<string, any>): Record<string, any> {
   return data;
 }
 
-const CARD_PROMPT = `이 이미지는 대한민국 외국인등록증(Alien Registration Card) 또는 여권 이미지입니다.
+const CARD_BATCH_PROMPT = `당신은 대한민국 출입국 신분증(외국인등록증, 국내거소신고증, 영주증) 정밀 OCR 전문가입니다.
+첨부된 각 이미지/페이지(순서대로 id가 부여됨)를 하나씩 빠짐없이 분석하세요.
 
-[★ 최우선 핵심 지침: 이미지 회전 및 멀티 레이아웃 자동 인지 ★]
-- 이미지가 **90도, 180도, 270도 회전(세로 방향)**되어 있거나 뒤집혀 있을 수 있습니다!
-- 이미지 내 글자가 세로로 서 있거나 뒤집혀 있더라도, 회전 방향을 자동 감지하여 텍스트를 바르고 명확하게 읽으세요.
-- 한 장의 이미지 내에 **앞면과 뒷면이 동시에 포함**되어 있을 수 있습니다. 양면의 모든 텍스트를 샅샅이 판독하세요.
+[최우선 지침]
+1. 이미지가 90도/180도/270도 회전되어 있거나, A4 스캔본의 일부분에 카드가 배치되어 있거나, 한 페이지에 앞면과 뒷면이 함께 있어도 정확하게 판독하세요.
+2. 각 이미지/페이지마다 반드시 신분증 종류(cardType)와 면 구분(side)을 판정하세요:
+   - cardType (정확히 아래 4개 중 하나):
+     * "외국인등록증" (외국인등록증 / RESIDENCE CARD / ALIEN REGISTRATION CARD)
+     * "국내거소신고증" (국내거소신고증 / OVERSEAS KOREAN RESIDENT CARD / F-4 거소신고증)
+     * "영주증" (영주증 / PERMANENT RESIDENT CARD / F-5 영주자격)
+     * "알 수 없음" (신분증 종류가 명확하지 않거나 뒷면만 있어서 종류 표기가 없는 경우 등 — 뒷면에 국내거소신고증/영주증/외국인등록증 문구가 보이면 해당 종류로 판정)
+   - side (정확히 아래 3개 중 하나):
+     * "앞면": 증명사진, 성명, 등록번호/거소신고번호, 국적, 체류자격, 발급일자 등 앞면 정보만 있음
+     * "뒷면": 체류기간 표, 체류지/거소지 변경 표, 확인 도장 등 뒷면 정보만 있음
+     * "앞뒤 모두": 한 이미지 안에 앞면과 뒷면이 모두 보임
+3. 각 이미지에서 실제로 보이는 정보만 추출하세요. 해당 이미지에 없는 면의 항목은 반드시 빈 문자열 "" 또는 빈 배열 [] 로 두세요. 절대로 없는 값을 추측해서 채우지 마세요.
+4. 항목별 형식 규칙:
+   - fullName: 영문 대문자 성명 (예: "THAPA GOKUL"). 한글명과 함께 있으면 영문만 fullName에, 한글만 fullNameKor에 분리하세요.
+   - fullNameKor: 한글 성명이 표기된 경우만 기재, 없으면 "".
+   - registrationNumber: 13자리 숫자 하이픈 형식 (예: "950917-5220032").
+   - birthDate: YYYY.MM.DD 형식 (예: "1995.09.17").
+   - nationality: 카드에 기재된 국적/지역 (예: "NEPAL", "VIETNAM", "CHINA", "중국").
+   - gender: "남성" 또는 "여성" (모르면 "").
+   - visaType: 체류자격 코드 (예: "E-9", "E-7-4", "F-4", "F-5", "H-2", "D-2").
+   - issueDate: 앞면 발급일자 YYYY.MM.DD.
+   - stayStartDate: 뒷면 체류기간 표의 가장 최근 허가/시작일 YYYY.MM.DD (없으면 "").
+   - stayExpiryDate: 뒷면 체류기간 표의 가장 최근 만료일 YYYY.MM.DD (영주증 등 만료일 없는 경우 "").
+   - customerAddress: 뒷면 체류지/거소지 표의 가장 최근(마지막) 주소 1개 (날짜/(신고) 제외 순수 주소, 없으면 "").
+   - stayPeriodTable: 뒷면 체류기간 표의 각 행 문자열 배열 (예: ["2023.07.14 ~ 2026.06.15 (확인)"]).
+   - addressHistoryTable: 뒷면 체류지/거소지 표의 각 행 문자열 배열 (예: ["2023.07.14 경기도 화성시 ... (신고)"]).
 
-[필수 항목별 정밀 파싱 규칙]
-1. 성명 (fullName & fullNameKor):
-   - 외국인등록증 앞면의 '성명' / 'Name' 항목에 기재된 영문 대문자 풀네임(fullName)과 한글 이름(fullNameKor)을 분리하여 읽으세요.
-   - 영문과 한글이 병기되어 있는 경우 (예: "THAPA GOKUL (타파 고쿨)" 또는 "THAPA GOKUL 타파 고쿨"), 영문명은 'fullName'에, 한글명은 'fullNameKor'에 각각 나누어 저장하세요.
-   - 한글명이 없는 경우 'fullNameKor'는 빈 문자열 ""로 설정하세요.
-   - 무의미한 알파벳 반복(예: 'EEE')이나 노이즈는 무시하고, 실제 영문 이름 전체를 기재하세요.
-2. 외국인등록번호 (registrationNumber):
-   - 13자리 숫자로 구성된 외국인등록번호 (예: "950917-5220032").
-3. 생년월일 (birthDate):
-   - YYYY.MM.DD 형식 (예: "1995.09.17"). 외국인등록번호 앞 6자리(YYMMDD)와 뒷자리 첫 번째 성별 구분값(5,6,7,8)을 참조하여 정확한 연도(19xx 또는 20xx)를 자동 계산하세요.
-4. 국적 (nationality):
-   - 외국인등록증의 '국적/지역' / 'Country' 항목 (예: "NEPAL", "VIETNAM", "CHINA", "네팔" 등).
-5. 성별 (gender):
-   - 외국인등록번호 뒷자리 첫 번째 숫자(1,3,5,7 -> M/남성, 2,4,6,8 -> F/여성) 또는 성별 표기를 참조하여 "남성" 또는 "여성" 또는 "M"/"F".
-6. 체류자격 (visaType):
-   - 외국인등록증의 '체류자격' / 'Status of Stay' 항목 (예: "E-9", "E-7-4", "F-4", "H-2", "D-2" 등).
-7. 발급일자 (issueDate):
-   - 앞면 하단 발급일자 YYYY.MM.DD (예: "2023.07.17").
-8. 체류기간 만료일 (stayEndDate / stayExpiryDate):
-   - 뒷면에 도장/인쇄로 표기된 체류기간 중 가장 최근/마지막의 만료일자 YYYY.MM.DD (예: "2026.06.15").
-
-[필수 추출 JSON 예시]
+[반환 JSON 형식 (마크다운 없이 순수 JSON 객체만)]
 {
-  "detectedSides": ["front", "back"],
-  "hasFront": true,
-  "hasBack": true,
-  "fullName": "THAPA GOKUL",
-  "fullNameKor": "타파 고쿨",
-  "registrationNumber": "950917-5220032",
-  "birthDate": "1995.09.17",
-  "nationality": "NEPAL",
-  "gender": "M",
-  "visaType": "E-9",
-  "issueDate": "2023.07.17",
-  "stayExpiryDate": "2026.06.15",
-  "stayPeriodTable": [
-    "2023.07.14 ~ 2026.06.15 (확인)"
-  ],
-  "addressHistoryTable": [
-    "2023.07.14 전라남도 강진군 도암면 해강로 880-7 (신고)"
+  "pages": [
+    {
+      "id": "입력된 항목 id 그대로",
+      "cardType": "외국인등록증",
+      "side": "앞면",
+      "fullName": "",
+      "fullNameKor": "",
+      "registrationNumber": "",
+      "birthDate": "",
+      "nationality": "",
+      "gender": "",
+      "visaType": "",
+      "issueDate": "",
+      "stayStartDate": "",
+      "stayExpiryDate": "",
+      "customerAddress": "",
+      "stayPeriodTable": [],
+      "addressHistoryTable": []
+    }
   ]
-}
+}`;
 
-응답은 마크다운 표기 없이 순수 JSON 객체만 반환하세요.`;
+const PASSPORT_PROMPT = `당신은 국제표준(ICAO 9303 TD3) 여권 스캔본/사진 판독 전문가입니다.
+첨부된 이미지(들) 전체를 샅샅이 살펴 여권 인적사항 페이지를 찾으세요.
+이미지가 A4 전체 스캔본이거나, 여권이 페이지의 어느 위치(상단/중앙/하단)에 있거나, 90도/180도/270도 회전·뒤집혀·기울어져 있더라도 정확히 판독하세요.
+
+[지침]
+1. 여권 하단 2줄 MRZ(각 44자, 대문자 A-Z, 숫자 0-9, '<' 기호로만 구성)를 한 글자도 틀리지 않게 정밀하게 읽으세요.
+   - mrzLine1은 반드시 'P'로 시작하는 44자
+   - mrzLine2는 여권번호, 체크숫자, 국적, 생년월일, 체크숫자, 성별, 만료일, 체크숫자, 개인번호, 체크숫자, 전체체크숫자로 구성된 44자
+2. 시각영역(VIZ)에서도 성명(영문), 여권번호, 국적(3자리 코드 또는 영문), 생년월일, 성별, 만료일, **발급일(Date of Issue / 발급일자)**을 함께 확인하여 추출하세요.
+3. 발급일(passportIssueDate)은 읽을 수 없으면 절대 추측하지 말고 빈 문자열 ""로 두세요.
+4. 날짜는 모두 YYYY-MM-DD 형식으로 반환하세요.
+5. 성별(sex)은 "male", "female", "other" 중 하나로 반환하세요.
+
+[반환 JSON 형식 (마크다운 없이 순수 JSON 객체만)]
+{
+  "found": true,
+  "mrzLine1": "",
+  "mrzLine2": "",
+  "surname": "",
+  "givenNames": "",
+  "fullName": "",
+  "passportNumber": "",
+  "nationality": "",
+  "birthDate": "",
+  "sex": "",
+  "passportExpiryDate": "",
+  "passportIssueDate": ""
+}`;
+
+function sendJson(res: any, statusCode: number, payload: any) {
+  if (typeof res?.status === "function" && typeof res?.json === "function") {
+    return res.status(statusCode).json(payload);
+  }
+  res.statusCode = statusCode;
+  res.end(JSON.stringify(payload));
+}
 
 function extractHttpStatus(err: any): number {
   if (typeof err?.status === "number") return err.status;
@@ -161,8 +207,8 @@ function extractHttpStatus(err: any): number {
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-const RETRY_DELAYS = [2000, 5000, 10000];
-const MAX_ADDITIONAL_RETRIES = 3;
+const RETRY_DELAYS = [1500, 4000, 8000];
+const MAX_ADDITIONAL_RETRIES = 2;
 
 async function parseJsonBody(req: any): Promise<any> {
   if (req.body && typeof req.body === "object") return req.body;
@@ -189,6 +235,505 @@ async function parseJsonBody(req: any): Promise<any> {
   });
 }
 
+function stripJsonCodeFence(raw: string): string {
+  let clean = (raw || "").trim();
+  if (clean.startsWith("```json")) {
+    clean = clean.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
+  } else if (clean.startsWith("```")) {
+    clean = clean.replace(/^```\s*/, "").replace(/\s*```$/, "");
+  }
+  return clean.trim();
+}
+
+function toInlineImagePart(dataUrl: string): { inlineData: { mimeType: string; data: string } } | null {
+  if (!dataUrl || typeof dataUrl !== "string") return null;
+  const match = dataUrl.match(/^data:(image\/[a-zA-Z0-9\+\-\.]+);base64,(.+)$/);
+  if (match) {
+    return {
+      inlineData: {
+        mimeType: match[1] || "image/jpeg",
+        data: match[2],
+      },
+    };
+  }
+  const cleanBase64 = dataUrl.replace(/^data:image\/[a-zA-Z0-9\+\-\.]+;base64,/, "");
+  if (!cleanBase64) return null;
+  return {
+    inlineData: {
+      mimeType: "image/jpeg",
+      data: cleanBase64,
+    },
+  };
+}
+
+async function generateGeminiJson(
+  ai: any,
+  model: string,
+  parts: any[]
+): Promise<{ ok: true; data: any; modelUsed: string } | { ok: false; err: any }> {
+  let lastErr: any = null;
+  let attempt = 0;
+  while (attempt <= MAX_ADDITIONAL_RETRIES) {
+    attempt++;
+    try {
+      const response = await ai.models.generateContent({
+        model,
+        contents: [{ role: "user", parts }],
+        config: {
+          responseMimeType: "application/json",
+        },
+      });
+      const rawText = (response.text || "").trim();
+      if (!rawText) {
+        lastErr = new Error("Empty OCR response");
+        continue;
+      }
+      const cleanJson = stripJsonCodeFence(rawText);
+      const parsed = JSON.parse(cleanJson);
+      return { ok: true, data: parsed, modelUsed: model };
+    } catch (err: any) {
+      lastErr = err;
+      const status = extractHttpStatus(err);
+      if (status >= 400 && status < 500 && status !== 429) {
+        break;
+      }
+      const isRetryable = status === 503 || status === 429;
+      if (!isRetryable) {
+        break;
+      }
+      if (attempt <= MAX_ADDITIONAL_RETRIES) {
+        const waitMs = RETRY_DELAYS[attempt - 1] ?? 8000;
+        await delay(waitMs);
+        continue;
+      }
+      break;
+    }
+  }
+  return { ok: false, err: lastErr };
+}
+
+function normalizeDetectedCardType(raw: any): DetectedCardType {
+  const s = String(raw || "").trim();
+  if (s.includes("거소") || s.toUpperCase().includes("OVERSEAS KOREAN")) {
+    return "국내거소신고증";
+  }
+  if (s.includes("영주") || s.toUpperCase().includes("PERMANENT")) {
+    return "영주증";
+  }
+  if (s.includes("외국인등록") || s.includes("등록증") || s.toUpperCase().includes("ALIEN") || s.toUpperCase().includes("RESIDENCE")) {
+    return "외국인등록증";
+  }
+  return "알 수 없음";
+}
+
+function normalizeDetectedCardSide(raw: any): DetectedCardSide {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s.includes("모두") || s.includes("both") || s.includes("양면") || (s.includes("앞") && s.includes("뒤"))) {
+    return "앞뒤 모두";
+  }
+  if (s.includes("뒷") || s.includes("back")) {
+    return "뒷면";
+  }
+  if (s.includes("앞") || s.includes("front")) {
+    return "앞면";
+  }
+  return "앞면";
+}
+
+function normalizeRegDigits(reg?: string): string {
+  return String(reg || "").replace(/\D/g, "");
+}
+
+function formatRegNumber(reg?: string): string {
+  const d = normalizeRegDigits(reg);
+  if (d.length === 13) return `${d.slice(0, 6)}-${d.slice(6)}`;
+  return String(reg || "").trim();
+}
+
+function normalizeDateYmdDots(raw?: string): string {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  const m = s.match(/(\d{4})[\.\-\/\s]+(\d{1,2})[\.\-\/\s]+(\d{1,2})/);
+  if (m) {
+    return `${m[1]}.${m[2].padStart(2, "0")}.${m[3].padStart(2, "0")}`;
+  }
+  const compact = s.replace(/\D/g, "");
+  if (compact.length === 8) {
+    return `${compact.slice(0, 4)}.${compact.slice(4, 6)}.${compact.slice(6, 8)}`;
+  }
+  return s;
+}
+
+function normalizeGenderKr(raw?: string): "" | "남성" | "여성" {
+  const s = String(raw || "").trim().toUpperCase();
+  if (!s) return "";
+  if (s === "M" || s === "MALE" || s === "남" || s === "남성") return "남성";
+  if (s === "F" || s === "FEMALE" || s === "여" || s === "여성") return "여성";
+  return "";
+}
+
+function normalizeCompareName(raw?: string): string {
+  return String(raw || "")
+    .toUpperCase()
+    .replace(/[^A-Z가-힣\s]/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function areNamesClearlyDifferent(nameA: string, nameB: string): boolean {
+  const a = normalizeCompareName(nameA);
+  const b = normalizeCompareName(nameB);
+  if (!a || !b) return false;
+  if (a === b) return false;
+  const compactA = a.replace(/\s/g, "");
+  const compactB = b.replace(/\s/g, "");
+  if (compactA === compactB || compactA.includes(compactB) || compactB.includes(compactA)) {
+    return false;
+  }
+  const tokensA = new Set(a.split(" ").filter((t) => t.length >= 2));
+  const tokensB = new Set(b.split(" ").filter((t) => t.length >= 2));
+  if (tokensA.size === 0 || tokensB.size === 0) return false;
+  let overlap = 0;
+  for (const t of tokensA) {
+    if (tokensB.has(t)) overlap++;
+  }
+  return overlap === 0;
+}
+
+function deriveFromRegistrationNumber(regDigits: string): {
+  validFormat: boolean;
+  expectedBirthDate: string;
+  expectedGender: "남성" | "여성" | "";
+} {
+  if (regDigits.length !== 13) {
+    return { validFormat: false, expectedBirthDate: "", expectedGender: "" };
+  }
+  const yy = parseInt(regDigits.slice(0, 2), 10);
+  const mm = parseInt(regDigits.slice(2, 4), 10);
+  const dd = parseInt(regDigits.slice(4, 6), 10);
+  const g = parseInt(regDigits[6], 10);
+
+  if (isNaN(yy) || isNaN(mm) || isNaN(dd) || isNaN(g) || mm < 1 || mm > 12 || dd < 1 || dd > 31) {
+    return { validFormat: false, expectedBirthDate: "", expectedGender: "" };
+  }
+
+  let century = 1900;
+  if (g === 3 || g === 4 || g === 7 || g === 8) century = 2000;
+  else if (g === 9 || g === 0) century = 1800;
+
+  const expectedBirthDate = `${century + yy}.${String(mm).padStart(2, "0")}.${String(dd).padStart(2, "0")}`;
+  const expectedGender: "남성" | "여성" = g % 2 === 1 ? "남성" : "여성";
+  return { validFormat: true, expectedBirthDate, expectedGender };
+}
+
+function evaluateCardBatchResult(rawData: any, inputItems: Array<{ id: string }>) {
+  const rawPages: any[] = Array.isArray(rawData?.pages)
+    ? rawData.pages
+    : rawData && typeof rawData === "object"
+      ? [
+          {
+            id: inputItems[0]?.id || "item_0",
+            ...rawData,
+            side:
+              rawData.side ||
+              (rawData.hasFront && rawData.hasBack
+                ? "앞뒤 모두"
+                : rawData.hasBack && !rawData.hasFront
+                  ? "뒷면"
+                  : "앞면"),
+          },
+        ]
+      : [];
+
+  const pages = inputItems.map((item, idx) => {
+    const matched =
+      rawPages.find((p) => String(p?.id || "") === item.id) || rawPages[idx] || {};
+    const side = normalizeDetectedCardSide(matched.side);
+    const cardType = normalizeDetectedCardType(matched.cardType);
+    const stayPeriodTable = Array.isArray(matched.stayPeriodTable)
+      ? matched.stayPeriodTable.map((x: any) => String(x || "").trim()).filter(Boolean)
+      : [];
+    const addressHistoryTable = Array.isArray(matched.addressHistoryTable)
+      ? matched.addressHistoryTable.map((x: any) => String(x || "").trim()).filter(Boolean)
+      : [];
+
+    return {
+      id: item.id,
+      cardType,
+      side,
+      fullName: String(matched.fullName || "").trim(),
+      fullNameKor: String(matched.fullNameKor || "").trim(),
+      registrationNumber: formatRegNumber(matched.registrationNumber),
+      birthDate: normalizeDateYmdDots(matched.birthDate),
+      nationality: String(matched.nationality || "").trim(),
+      gender: normalizeGenderKr(matched.gender),
+      visaType: String(matched.visaType || "").trim(),
+      issueDate: normalizeDateYmdDots(matched.issueDate),
+      stayStartDate: normalizeDateYmdDots(matched.stayStartDate),
+      stayExpiryDate: normalizeDateYmdDots(matched.stayExpiryDate),
+      customerAddress: String(matched.customerAddress || "").trim(),
+      stayPeriodTable,
+      addressHistoryTable,
+    };
+  });
+
+  // Check cross-person mismatch across pages
+  const distinctRegs = Array.from(
+    new Set(
+      pages
+        .map((p) => normalizeRegDigits(p.registrationNumber))
+        .filter((d) => d.length === 13)
+    )
+  );
+  const nonEmptyNames = pages.map((p) => p.fullName).filter(Boolean);
+
+  let personMismatch = false;
+  let personMismatchReason = "";
+  if (distinctRegs.length > 1) {
+    personMismatch = true;
+    personMismatchReason =
+      "업로드된 파일/페이지에서 서로 다른 등록번호가 감지되었습니다. 다른 사람의 신분증이 섞여 있어 자동으로 합치지 않았습니다.";
+  } else if (nonEmptyNames.length > 1) {
+    for (let i = 1; i < nonEmptyNames.length; i++) {
+      if (areNamesClearlyDifferent(nonEmptyNames[0], nonEmptyNames[i])) {
+        personMismatch = true;
+        personMismatchReason =
+          "업로드된 파일/페이지에서 서로 다른 성명이 감지되었습니다. 다른 사람의 신분증이 섞여 있어 자동으로 합치지 않았습니다.";
+        break;
+      }
+    }
+  }
+
+  const hasFront = pages.some((p) => p.side === "앞면" || p.side === "앞뒤 모두");
+  const hasBack = pages.some((p) => p.side === "뒷면" || p.side === "앞뒤 모두");
+
+  // Detect primary cardType
+  const frontCardType = pages.find(
+    (p) => (p.side === "앞면" || p.side === "앞뒤 모두") && p.cardType !== "알 수 없음"
+  )?.cardType;
+  const anyCardType = pages.find((p) => p.cardType !== "알 수 없음")?.cardType;
+  let detectedCardType: DetectedCardType = frontCardType || anyCardType || "알 수 없음";
+
+  // Infer cardType from visaType if still unknown
+  const firstVisa = pages.find((p) => p.visaType)?.visaType?.toUpperCase() || "";
+  if (detectedCardType === "알 수 없음") {
+    if (firstVisa.startsWith("F-4")) detectedCardType = "국내거소신고증";
+    else if (firstVisa.startsWith("F-5")) detectedCardType = "영주증";
+  }
+
+  // Merge pages only when not mismatched
+  const merged = {
+    cardType: detectedCardType,
+    hasFront,
+    hasBack,
+    detectedSides: [
+      ...(hasFront ? ["front"] : []),
+      ...(hasBack ? ["back"] : []),
+    ],
+    fullName: "",
+    fullNameKor: "",
+    registrationNumber: "",
+    birthDate: "",
+    nationality: "",
+    gender: "",
+    visaType: "",
+    issueDate: "",
+    stayStartDate: "",
+    stayExpiryDate: "",
+    customerAddress: "",
+    stayPeriodTable: [] as string[],
+    addressHistoryTable: [] as string[],
+  };
+
+  if (!personMismatch) {
+    for (const p of pages) {
+      const includesFront = p.side === "앞면" || p.side === "앞뒤 모두";
+      const includesBack = p.side === "뒷면" || p.side === "앞뒤 모두";
+
+      if (includesFront) {
+        if (!merged.fullName && p.fullName) merged.fullName = p.fullName;
+        if (!merged.fullNameKor && p.fullNameKor) merged.fullNameKor = p.fullNameKor;
+        if (!merged.registrationNumber && p.registrationNumber) {
+          merged.registrationNumber = p.registrationNumber;
+        }
+        if (!merged.birthDate && p.birthDate) merged.birthDate = p.birthDate;
+        if (!merged.nationality && p.nationality) merged.nationality = p.nationality;
+        if (!merged.gender && p.gender) merged.gender = p.gender;
+        if (!merged.visaType && p.visaType) merged.visaType = p.visaType;
+        if (!merged.issueDate && p.issueDate) merged.issueDate = p.issueDate;
+      }
+
+      if (includesBack) {
+        if (!merged.stayStartDate && p.stayStartDate) merged.stayStartDate = p.stayStartDate;
+        if (!merged.stayExpiryDate && p.stayExpiryDate) merged.stayExpiryDate = p.stayExpiryDate;
+        if (!merged.customerAddress && p.customerAddress) merged.customerAddress = p.customerAddress;
+        if (p.stayPeriodTable.length > 0) {
+          merged.stayPeriodTable = Array.from(
+            new Set([...merged.stayPeriodTable, ...p.stayPeriodTable])
+          );
+        }
+        if (p.addressHistoryTable.length > 0) {
+          merged.addressHistoryTable = Array.from(
+            new Set([...merged.addressHistoryTable, ...p.addressHistoryTable])
+          );
+        }
+      }
+    }
+  }
+
+  // Consistency & completeness checks
+  const uncertainSet = new Set<string>();
+  const consistencyWarnings: string[] = [];
+
+  if (!personMismatch) {
+    const regDigits = normalizeRegDigits(merged.registrationNumber);
+
+    if (hasFront) {
+      if (!merged.fullName && !merged.fullNameKor) uncertainSet.add("fullName");
+      if (!merged.registrationNumber) {
+        uncertainSet.add("registrationNumber");
+      } else if (regDigits.length !== 13) {
+        uncertainSet.add("registrationNumber");
+        consistencyWarnings.push("등록번호가 13자리 형식이 아닙니다.");
+      } else {
+        const derived = deriveFromRegistrationNumber(regDigits);
+        if (!derived.validFormat) {
+          uncertainSet.add("registrationNumber");
+          uncertainSet.add("birthDate");
+          consistencyWarnings.push("등록번호의 생년월일 형식이 올바르지 않습니다.");
+        } else {
+          if (!merged.birthDate) {
+            merged.birthDate = derived.expectedBirthDate;
+          } else {
+            const normBirth = merged.birthDate.replace(/\D/g, "");
+            const normExp = derived.expectedBirthDate.replace(/\D/g, "");
+            if (normBirth !== normExp) {
+              uncertainSet.add("registrationNumber");
+              uncertainSet.add("birthDate");
+              consistencyWarnings.push("등록번호 앞 6자리와 생년월일이 일치하지 않습니다.");
+            }
+          }
+
+          if (!merged.gender) {
+            merged.gender = derived.expectedGender;
+          } else if (merged.gender !== derived.expectedGender) {
+            uncertainSet.add("registrationNumber");
+            uncertainSet.add("gender");
+            consistencyWarnings.push("등록번호 성별 자리와 성별이 일치하지 않습니다.");
+          }
+        }
+      }
+
+      if (!merged.birthDate) uncertainSet.add("birthDate");
+      if (!merged.nationality) uncertainSet.add("nationality");
+      if (!merged.visaType) uncertainSet.add("visaType");
+      if (!merged.issueDate) uncertainSet.add("issueDate");
+      if (!merged.gender) uncertainSet.add("gender");
+    }
+
+    if (hasBack) {
+      // Permanent resident cards (영주증) may not have a stay expiry date in the stay table
+      if (
+        detectedCardType !== "영주증" &&
+        !merged.stayExpiryDate &&
+        merged.stayPeriodTable.length === 0
+      ) {
+        uncertainSet.add("stayExpiryDate");
+      }
+      if (!merged.customerAddress && merged.addressHistoryTable.length === 0) {
+        uncertainSet.add("customerAddress");
+      }
+    }
+  }
+
+  const uncertainFields = Array.from(uncertainSet);
+  const needsHigherModelRetry =
+    !personMismatch &&
+    (uncertainFields.length > 0 || (hasFront && detectedCardType === "알 수 없음"));
+
+  return {
+    pages,
+    merged,
+    detectedCardType,
+    personMismatch,
+    personMismatchReason,
+    uncertainFields,
+    consistencyWarnings,
+    needsHigherModelRetry,
+  };
+}
+
+// --- Server-side MRZ check digit verification for Passport action ---
+function mrzCheckDigit(str: string): number {
+  const weights = [7, 3, 1];
+  let sum = 0;
+  for (let i = 0; i < str.length; i++) {
+    const c = str[i];
+    let v = 0;
+    if (c >= "0" && c <= "9") v = parseInt(c, 10);
+    else if (c >= "A" && c <= "Z") v = c.charCodeAt(0) - 65 + 10;
+    else v = 0;
+    sum += v * weights[i % 3];
+  }
+  return sum % 10;
+}
+
+function validatePassportMrzLines(line1Raw: string, line2Raw: string): {
+  hasMrz: boolean;
+  allValid: boolean;
+  line1: string;
+  line2: string;
+} {
+  const line1 = String(line1Raw || "").toUpperCase().replace(/[^A-Z0-9<]/g, "").slice(0, 44);
+  const line2 = String(line2Raw || "").toUpperCase().replace(/[^A-Z0-9<]/g, "").slice(0, 44);
+  if (line1.length !== 44 || line2.length !== 44 || !line1.startsWith("P")) {
+    return { hasMrz: false, allValid: false, line1, line2 };
+  }
+  const pNo = line2.slice(0, 9);
+  const pCheck = parseInt(line2[9], 10);
+  const dob = line2.slice(13, 19);
+  const dobCheck = parseInt(line2[19], 10);
+  const exp = line2.slice(21, 27);
+  const expCheck = parseInt(line2[27], 10);
+  const personal = line2.slice(28, 42);
+  const personalCheck = line2[42];
+  const compCheck = parseInt(line2[43], 10);
+
+  const okP = !isNaN(pCheck) && mrzCheckDigit(pNo) === pCheck;
+  const okDob = !isNaN(dobCheck) && mrzCheckDigit(dob) === dobCheck;
+  const okExp = !isNaN(expCheck) && mrzCheckDigit(exp) === expCheck;
+  const compStr = pNo + line2[9] + dob + line2[19] + exp + line2[27] + personal + personalCheck;
+  const okComp = !isNaN(compCheck) && mrzCheckDigit(compStr) === compCheck;
+
+  return {
+    hasMrz: true,
+    allValid: okP && okDob && okExp && okComp,
+    line1,
+    line2,
+  };
+}
+
+function formatGeminiFailureMessage(err: any, fallback: string): string {
+  const rawErrMsg = err?.message || fallback;
+  let msg = rawErrMsg;
+  try {
+    if (rawErrMsg.includes("{") && rawErrMsg.includes("}")) {
+      const parsed = JSON.parse(rawErrMsg);
+      if (parsed?.error?.message) {
+        msg = parsed.error.message;
+      }
+    }
+  } catch {}
+
+  if (msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand")) {
+    return "AI 서버에 일시적인 사용량 급증(503)이 발생했습니다. 잠시 후 다시 시도해 주세요.";
+  }
+  if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota")) {
+    return "AI 요청 한도를 일시적으로 초과했습니다. 잠시 후 다시 시도해 주세요.";
+  }
+  return msg;
+}
+
 export default async function handler(req: any, res: any) {
   const startTime = Date.now();
 
@@ -197,26 +742,21 @@ export default async function handler(req: any, res: any) {
   }
 
   if (req.method === "OPTIONS") {
-    if (typeof res.status === "function") {
-      return res.status(200).json({ success: true });
-    }
-    res.statusCode = 200;
-    res.end(JSON.stringify({ success: true }));
-    return;
+    return sendJson(res, 200, { success: true });
   }
 
   if (req.method !== "POST") {
-    const errorPayload = {
+    return sendJson(res, 405, {
       success: false,
       error: "Method Not Allowed",
       message: "POST 요청만 허용됩니다.",
-    };
-    if (typeof res.status === "function") {
-      return res.status(405).json(errorPayload);
-    }
-    res.statusCode = 405;
-    res.end(JSON.stringify(errorPayload));
-    return;
+    });
+  }
+
+  // Enforce Firebase login & Firestore staff approval before touching AI
+  const authResult = await verifyStaffRequest(req);
+  if (!authResult.ok) {
+    return sendStaffAuthError(res, authResult);
   }
 
   try {
@@ -224,343 +764,308 @@ export default async function handler(req: any, res: any) {
     const action = (
       body.action ||
       (req.url?.includes("card") ? "CARD" : req.url?.includes("checklist") ? "CHECKLIST" : "") ||
-      (body.cardType || body.frontDataUrl || body.backDataUrl ? "CARD" : "CHECKLIST")
+      (body.items || body.cardType || body.frontDataUrl || body.backDataUrl ? "CARD" : "CHECKLIST")
     ).toUpperCase();
 
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
-      const errorPayload = {
+      return sendJson(res, 500, {
         success: false,
         error: "GEMINI_API_KEY is not configured",
-        message:
-          "Vercel 환경변수에 GEMINI_API_KEY가 설정되어 있지 않습니다. Vercel Project Settings > Environment Variables에서 추가해 주세요.",
-      };
-      if (typeof res.status === "function") {
-        return res.status(500).json(errorPayload);
-      }
-      res.statusCode = 500;
-      res.end(JSON.stringify(errorPayload));
-      return;
+        message: "서버 환경변수에 GEMINI_API_KEY가 설정되어 있지 않습니다.",
+      });
     }
 
     const { GoogleGenAI } = await import("@google/genai");
-    const ai = new GoogleGenAI({ apiKey });
-    const modelUsed = GEMINI_OCR_MODEL;
+    const ai = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
 
-    // --- Action: CARD ---
+    // --- Action: CARD (Auto CardType & Side Detection + Consistency Retry) ---
     if (action === "CARD") {
-      const {
-        imageBase64,
-        frontDataUrl,
-        frontDataUrlRotated,
-        backDataUrl,
-        backDataUrlRotated,
-      } = body;
+      const inputItems: Array<{ id: string; dataUrl: string; label?: string }> = [];
 
-      const imagesToProcess: string[] = [];
-      if (frontDataUrl) imagesToProcess.push(frontDataUrl);
-      if (frontDataUrlRotated) imagesToProcess.push(frontDataUrlRotated);
-      if (backDataUrl) imagesToProcess.push(backDataUrl);
-      if (backDataUrlRotated) imagesToProcess.push(backDataUrlRotated);
-      if (imagesToProcess.length === 0 && imageBase64) imagesToProcess.push(imageBase64);
+      if (Array.isArray(body.items) && body.items.length > 0) {
+        body.items.forEach((it: any, idx: number) => {
+          if (it && typeof it.dataUrl === "string" && it.dataUrl.trim()) {
+            inputItems.push({
+              id: String(it.id || `item_${idx}`),
+              dataUrl: it.dataUrl,
+              label: typeof it.label === "string" ? it.label : undefined,
+            });
+          }
+        });
+      } else {
+        // Legacy payload compatibility
+        const legacyImgs: Array<{ id: string; dataUrl?: string }> = [
+          { id: "front", dataUrl: body.frontDataUrl },
+          { id: "front_rot", dataUrl: body.frontDataUrlRotated },
+          { id: "back", dataUrl: body.backDataUrl },
+          { id: "back_rot", dataUrl: body.backDataUrlRotated },
+        ];
+        for (const item of legacyImgs) {
+          if (item.dataUrl && typeof item.dataUrl === "string") {
+            inputItems.push({ id: item.id, dataUrl: item.dataUrl });
+          }
+        }
+        if (inputItems.length === 0 && typeof body.imageBase64 === "string" && body.imageBase64) {
+          inputItems.push({ id: "single", dataUrl: body.imageBase64 });
+        }
+      }
 
-      if (imagesToProcess.length === 0) {
-        const errorPayload = {
+      if (inputItems.length === 0) {
+        return sendJson(res, 400, {
           success: false,
           error: "Missing image parameters",
           message: "이미지 데이터가 전송되지 않았습니다.",
-        };
-        if (typeof res.status === "function") {
-          return res.status(400).json(errorPayload);
-        }
-        res.statusCode = 400;
-        res.end(JSON.stringify(errorPayload));
-        return;
+        });
       }
 
       const parts: any[] = [];
-      for (const img of imagesToProcess) {
-        if (!img || typeof img !== "string") continue;
-        const match = img.match(/^data:(image\/[a-zA-Z0-9\+\-]+);base64,(.+)$/);
-        if (match) {
-          const mimeType = match[1] || "image/jpeg";
-          const cleanBase64 = match[2];
-          parts.push({ inlineData: { mimeType, data: cleanBase64 } });
-        } else {
-          const cleanBase64 = img.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
-          parts.push({ inlineData: { mimeType: "image/jpeg", data: cleanBase64 } });
-        }
+      for (let i = 0; i < inputItems.length; i++) {
+        const item = inputItems[i];
+        const imgPart = toInlineImagePart(item.dataUrl);
+        if (!imgPart) continue;
+        parts.push({
+          text: `[항목 ${i + 1}] id: "${item.id}"`,
+        });
+        parts.push(imgPart);
       }
-      parts.push({ text: CARD_PROMPT });
+      parts.push({ text: CARD_BATCH_PROMPT });
 
-      console.log(`[Unified OCR: CARD] Processing with model: ${modelUsed}`);
+      console.log(
+        `[Unified OCR: CARD] Start model=${GEMINI_OCR_MODEL} items=${inputItems.length}`
+      );
 
-      let rawJson = "";
-      let callSucceeded = false;
-      let lastErr: any = null;
+      let primaryRes = await generateGeminiJson(ai, GEMINI_OCR_MODEL, parts);
+      let modelUsed = GEMINI_OCR_MODEL;
+      let usedHigherModel = false;
 
-      let attempt = 0;
-      while (attempt <= MAX_ADDITIONAL_RETRIES) {
-        attempt++;
-        try {
-          const response = await ai.models.generateContent({
-            model: modelUsed,
-            contents: [
-              {
-                role: "user",
-                parts,
-              },
-            ],
-            config: {
-              responseMimeType: "application/json",
-            },
+      if (!primaryRes.ok) {
+        // Fallback once to higher-tier Flash if primary failed completely
+        const retryRes = await generateGeminiJson(ai, GEMINI_HIGHER_FLASH_MODEL, parts);
+        if (!retryRes.ok) {
+          const msg = formatGeminiFailureMessage(retryRes.err || primaryRes.err, "신분증 AI 인식에 실패했습니다.");
+          return sendJson(res, 502, {
+            success: false,
+            error: msg,
+            message: msg,
           });
-
-          rawJson = (response.text || "").trim();
-          if (rawJson) {
-            callSucceeded = true;
-            console.log(`[Unified OCR: CARD] Success with model: ${modelUsed} (attempt ${attempt})`);
-            break;
-          }
-        } catch (err: any) {
-          lastErr = err;
-          const status = extractHttpStatus(err);
-          console.warn(`attempt: ${attempt}, status: ${status}, model: ${modelUsed}`);
-
-          if (status >= 400 && status < 500 && status !== 429) {
-            break;
-          }
-          const isRetryable = status === 503 || status === 429;
-          if (!isRetryable) {
-            break;
-          }
-          if (attempt <= MAX_ADDITIONAL_RETRIES) {
-            const waitMs = RETRY_DELAYS[attempt - 1] ?? 10000;
-            await delay(waitMs);
-            continue;
-          }
-          break;
         }
+        primaryRes = retryRes;
+        modelUsed = GEMINI_HIGHER_FLASH_MODEL;
+        usedHigherModel = true;
       }
 
-      if (!callSucceeded) {
-        const rawErrMsg = lastErr?.message || "신분증 초고속 AI OCR 실행 실패";
-        let userFriendlyMsg = rawErrMsg;
-        try {
-          if (rawErrMsg.includes("{") && rawErrMsg.includes("}")) {
-            const parsed = JSON.parse(rawErrMsg);
-            if (parsed?.error?.message) {
-              userFriendlyMsg = parsed.error.message;
-            }
+      let evaluated = evaluateCardBatchResult(primaryRes.data, inputItems);
+
+      // Automatic single retry with higher-tier Flash on inconsistency or missing required fields
+      if (!usedHigherModel && evaluated.needsHigherModelRetry) {
+        console.log(
+          `[Unified OCR: CARD] Retrying once with higher Flash model=${GEMINI_HIGHER_FLASH_MODEL} uncertainCount=${evaluated.uncertainFields.length}`
+        );
+        const retryRes = await generateGeminiJson(ai, GEMINI_HIGHER_FLASH_MODEL, parts);
+        if (retryRes.ok) {
+          const retryEvaluated = evaluateCardBatchResult(retryRes.data, inputItems);
+          const primaryScore =
+            evaluated.uncertainFields.length +
+            (evaluated.detectedCardType === "알 수 없음" ? 2 : 0);
+          const retryScore =
+            retryEvaluated.uncertainFields.length +
+            (retryEvaluated.detectedCardType === "알 수 없음" ? 2 : 0);
+          if (retryScore <= primaryScore) {
+            evaluated = retryEvaluated;
+            modelUsed = GEMINI_HIGHER_FLASH_MODEL;
+            usedHigherModel = true;
           }
-        } catch {}
-
-        if (
-          userFriendlyMsg.includes("503") ||
-          userFriendlyMsg.includes("UNAVAILABLE") ||
-          userFriendlyMsg.includes("high demand")
-        ) {
-          userFriendlyMsg =
-            "Google AI 서버에 일시적인 사용량 급증(503)이 발생했습니다. 잠시 후 다시 시도해 주세요.";
         }
-
-        const failPayload = {
-          success: false,
-          error: userFriendlyMsg,
-          message: userFriendlyMsg,
-        };
-        if (typeof res.status === "function") {
-          return res.status(502).json(failPayload);
-        }
-        res.statusCode = 502;
-        res.end(JSON.stringify(failPayload));
-        return;
-      }
-
-      let cleanJson = rawJson;
-      if (cleanJson.startsWith("```json")) {
-        cleanJson = cleanJson.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
-      } else if (cleanJson.startsWith("```")) {
-        cleanJson = cleanJson.replace(/^```\s*/, "").replace(/\s*```$/, "");
-      }
-
-      let parsedData: Record<string, any> = {};
-      try {
-        parsedData = JSON.parse(cleanJson);
-      } catch {
-        parsedData = {};
       }
 
       const elapsed = Date.now() - startTime;
-      const successPayload = {
+      console.log(
+        `[Unified OCR: CARD] Completed model=${modelUsed} items=${inputItems.length} uncertain=${evaluated.uncertainFields.length} mismatch=${evaluated.personMismatch} elapsedMs=${elapsed}`
+      );
+
+      return sendJson(res, 200, {
         success: true,
         status: "ok",
-        engine: "ai_lite",
+        engine: usedHigherModel ? "ai_flash_higher" : "ai_lite",
         engineName: `Gemini Flash 신분증 OCR (${modelUsed})`,
-        data: parsedData,
+        data: {
+          ...evaluated.merged,
+          pages: evaluated.pages,
+          detectedCardType: evaluated.detectedCardType,
+          personMismatch: evaluated.personMismatch,
+          personMismatchReason: evaluated.personMismatchReason,
+          uncertainFields: evaluated.uncertainFields,
+          consistencyWarnings: evaluated.consistencyWarnings,
+          usedHigherModel,
+        },
         executionTimeMs: elapsed,
         modelUsed,
-      };
+      });
+    }
 
-      if (typeof res.status === "function") {
-        return res.status(200).json(successPayload);
+    // --- Action: PASSPORT (AI Fallback when browser Tesseract fails) ---
+    if (action === "PASSPORT") {
+      const images: string[] = Array.isArray(body.images)
+        ? body.images.filter((x: any) => typeof x === "string" && x.trim())
+        : typeof body.imageBase64 === "string" && body.imageBase64.trim()
+          ? [body.imageBase64]
+          : [];
+
+      if (images.length === 0) {
+        return sendJson(res, 400, {
+          success: false,
+          error: "Missing passport image",
+          message: "여권 이미지가 전송되지 않았습니다.",
+        });
       }
-      res.statusCode = 200;
-      res.end(JSON.stringify(successPayload));
-      return;
+
+      const parts: any[] = [];
+      for (let i = 0; i < images.length; i++) {
+        const imgPart = toInlineImagePart(images[i]);
+        if (!imgPart) continue;
+        if (images.length > 1) {
+          parts.push({ text: `[페이지 ${i + 1}]` });
+        }
+        parts.push(imgPart);
+      }
+      parts.push({ text: PASSPORT_PROMPT });
+
+      console.log(`[Unified OCR: PASSPORT] Start model=${GEMINI_OCR_MODEL} pages=${images.length}`);
+
+      let result = await generateGeminiJson(ai, GEMINI_OCR_MODEL, parts);
+      let modelUsed = GEMINI_OCR_MODEL;
+      let usedHigherModel = false;
+
+      if (!result.ok) {
+        const retry = await generateGeminiJson(ai, GEMINI_HIGHER_FLASH_MODEL, parts);
+        if (!retry.ok) {
+          const msg = formatGeminiFailureMessage(retry.err || result.err, "여권 AI 인식에 실패했습니다.");
+          return sendJson(res, 502, {
+            success: false,
+            error: msg,
+            message: msg,
+          });
+        }
+        result = retry;
+        modelUsed = GEMINI_HIGHER_FLASH_MODEL;
+        usedHigherModel = true;
+      }
+
+      let passportData = result.data || {};
+      let mrzCheck = validatePassportMrzLines(passportData.mrzLine1, passportData.mrzLine2);
+
+      // Retry once with higher-tier Flash if MRZ missing or check digits failed
+      if (!usedHigherModel && (!mrzCheck.hasMrz || !mrzCheck.allValid)) {
+        console.log(`[Unified OCR: PASSPORT] Retrying once with higher Flash model=${GEMINI_HIGHER_FLASH_MODEL}`);
+        const retry = await generateGeminiJson(ai, GEMINI_HIGHER_FLASH_MODEL, parts);
+        if (retry.ok && retry.data) {
+          const retryMrz = validatePassportMrzLines(retry.data.mrzLine1, retry.data.mrzLine2);
+          if (retryMrz.allValid || (!mrzCheck.hasMrz && retryMrz.hasMrz) || (!passportData.found && retry.data.found)) {
+            passportData = retry.data;
+            mrzCheck = retryMrz;
+            modelUsed = GEMINI_HIGHER_FLASH_MODEL;
+            usedHigherModel = true;
+          }
+        }
+      }
+
+      const elapsed = Date.now() - startTime;
+      console.log(
+        `[Unified OCR: PASSPORT] Completed model=${modelUsed} pages=${images.length} mrzFound=${mrzCheck.hasMrz} mrzValid=${mrzCheck.allValid} elapsedMs=${elapsed}`
+      );
+
+      return sendJson(res, 200, {
+        success: true,
+        status: "ok",
+        engine: usedHigherModel ? "ai_flash_higher" : "ai_lite",
+        data: {
+          found: Boolean(passportData.found ?? (mrzCheck.hasMrz || passportData.passportNumber || passportData.fullName)),
+          mrzLine1: mrzCheck.line1 || String(passportData.mrzLine1 || "").trim(),
+          mrzLine2: mrzCheck.line2 || String(passportData.mrzLine2 || "").trim(),
+          surname: String(passportData.surname || "").trim(),
+          givenNames: String(passportData.givenNames || "").trim(),
+          fullName: String(passportData.fullName || "").trim(),
+          passportNumber: String(passportData.passportNumber || "").trim(),
+          nationality: String(passportData.nationality || "").trim(),
+          birthDate: String(passportData.birthDate || "").trim(),
+          sex: String(passportData.sex || "").trim(),
+          passportExpiryDate: String(passportData.passportExpiryDate || "").trim(),
+          passportIssueDate: String(passportData.passportIssueDate || "").trim(),
+          usedHigherModel,
+        },
+        executionTimeMs: elapsed,
+        modelUsed,
+      });
     }
 
     // --- Action: CHECKLIST ---
     const { imageBase64 } = body;
     if (!imageBase64) {
-      const errorPayload = {
+      return sendJson(res, 400, {
         success: false,
         error: "Missing imageBase64 parameter",
         message: "이미지 데이터(imageBase64)가 전송되지 않았습니다.",
-      };
-      if (typeof res.status === "function") {
-        return res.status(400).json(errorPayload);
-      }
-      res.statusCode = 400;
-      res.end(JSON.stringify(errorPayload));
-      return;
+      });
     }
 
-    const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z]+;base64,/, "");
+    const imgPart = toInlineImagePart(imageBase64);
+    if (!imgPart) {
+      return sendJson(res, 400, {
+        success: false,
+        error: "Invalid imageBase64 parameter",
+        message: "올바른 이미지 데이터가 아닙니다.",
+      });
+    }
+
     const prompt = `이 이미지는 한국 구직자 체크리스트 서식입니다. 46개 모든 항목을 정확하게 파싱하여 지정된 JSON 키로 반환하세요.\n[JSON 키]\n${CHECKLIST_PROMPT_KEYS}`;
 
-    console.log(`[Unified OCR: CHECKLIST] Processing with model: ${modelUsed}`);
+    console.log(`[Unified OCR: CHECKLIST] Start model=${GEMINI_OCR_MODEL}`);
 
-    let rawJson = "";
-    let callSucceeded = false;
-    let lastErr: any = null;
-
-    let attempt = 0;
-    while (attempt <= MAX_ADDITIONAL_RETRIES) {
-      attempt++;
-      try {
-        const response = await ai.models.generateContent({
-          model: modelUsed,
-          contents: [
-            {
-              role: "user",
-              parts: [
-                { inlineData: { mimeType: "image/jpeg", data: cleanBase64 } },
-                { text: prompt },
-              ],
-            },
-          ],
-          config: {
-            responseMimeType: "application/json",
-          },
-        });
-
-        rawJson = (response.text || "").trim();
-        if (rawJson) {
-          callSucceeded = true;
-          console.log(
-            `[Unified OCR: CHECKLIST] Success with model: ${modelUsed} (attempt ${attempt})`
-          );
-          break;
-        }
-      } catch (err: any) {
-        lastErr = err;
-        const status = extractHttpStatus(err);
-        console.warn(`attempt: ${attempt}, status: ${status}, model: ${modelUsed}`);
-
-        if (status >= 400 && status < 500 && status !== 429) {
-          break;
-        }
-        const isRetryable = status === 503 || status === 429;
-        if (!isRetryable) {
-          break;
-        }
-        if (attempt <= MAX_ADDITIONAL_RETRIES) {
-          const waitMs = RETRY_DELAYS[attempt - 1] ?? 10000;
-          await delay(waitMs);
-          continue;
-        }
-        break;
-      }
-    }
-
-    if (!callSucceeded) {
-      const rawErrMsg = lastErr?.message || "초고속 AI OCR 실행 중 Gemini API 호출 실패";
-      let userFriendlyMsg = rawErrMsg;
-      try {
-        if (rawErrMsg.includes("{") && rawErrMsg.includes("}")) {
-          const parsed = JSON.parse(rawErrMsg);
-          if (parsed?.error?.message) {
-            userFriendlyMsg = parsed.error.message;
-          }
-        }
-      } catch {}
-
-      if (
-        userFriendlyMsg.includes("503") ||
-        userFriendlyMsg.includes("UNAVAILABLE") ||
-        userFriendlyMsg.includes("high demand")
-      ) {
-        userFriendlyMsg =
-          "Google AI 서버에 일시적인 사용량 급증(503)이 발생했습니다. 잠시 후 [재인식]을 클릭해 주세요.";
-      }
-
-      const failPayload = {
+    const checklistRes = await generateGeminiJson(ai, GEMINI_OCR_MODEL, [imgPart, { text: prompt }]);
+    if (!checklistRes.ok) {
+      const msg = formatGeminiFailureMessage(
+        checklistRes.err,
+        "초고속 AI OCR 실행 중 Gemini API 호출 실패"
+      );
+      return sendJson(res, 502, {
         success: false,
-        error: userFriendlyMsg,
-        message: userFriendlyMsg,
-      };
-      if (typeof res.status === "function") {
-        return res.status(502).json(failPayload);
-      }
-      res.statusCode = 502;
-      res.end(JSON.stringify(failPayload));
-      return;
+        error: msg,
+        message: msg,
+      });
     }
 
-    let cleanJson = rawJson;
-    if (cleanJson.startsWith("```json")) {
-      cleanJson = cleanJson.replace(/^```json\s*/i, "").replace(/\s*```$/, "");
-    } else if (cleanJson.startsWith("```")) {
-      cleanJson = cleanJson.replace(/^```\s*/, "").replace(/\s*```$/, "");
-    }
-
-    let parsedData: Record<string, string> = {};
-    try {
-      parsedData = JSON.parse(cleanJson);
-    } catch {
-      parsedData = {};
-    }
+    const parsedData: Record<string, string> =
+      checklistRes.data && typeof checklistRes.data === "object" ? checklistRes.data : {};
 
     const elapsed = Date.now() - startTime;
-    const successPayload = {
+    console.log(
+      `[Unified OCR: CHECKLIST] Completed model=${GEMINI_OCR_MODEL} elapsedMs=${elapsed}`
+    );
+
+    return sendJson(res, 200, {
       success: true,
       status: "ok",
       engine: "ai_lite",
-      engineName: `초고속 AI OCR (${modelUsed})`,
+      engineName: `초고속 AI OCR (${GEMINI_OCR_MODEL})`,
       data: normalizeWorkShift(parsedData),
       executionTimeMs: elapsed,
       apiCalls: { vision: 0, gemini: 1, drive: 0 },
-      modelUsed,
-    };
-
-    if (typeof res.status === "function") {
-      return res.status(200).json(successPayload);
-    }
-    res.statusCode = 200;
-    res.end(JSON.stringify(successPayload));
-    return;
+      modelUsed: GEMINI_OCR_MODEL,
+    });
   } catch (err: any) {
-    console.error("[Unified OCR Handler Error]", err);
-    const errPayload = {
+    console.error("[Unified OCR Handler Error] status=500");
+    return sendJson(res, 500, {
       success: false,
-      error: err?.message || "OCR 처리 중 서버 오류가 발생했습니다.",
-      message: err?.message || "초고속 AI OCR 실행 실패",
-    };
-    if (typeof res.status === "function") {
-      return res.status(500).json(errPayload);
-    }
-    res.statusCode = 500;
-    res.end(JSON.stringify(errPayload));
+      error: "OCR 처리 중 서버 오류가 발생했습니다.",
+      message: "OCR 처리 중 서버 오류가 발생했습니다.",
+    });
   }
 }
