@@ -18,7 +18,7 @@ import { parseBilingualName, mapDormitory } from '../utils/checklistOcrMapper';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { prepareImageForOcr } from '../utils/ocrImageResizer';
-import { saveOrUpdateJobSeeker, generateJobSeekerManagementNo } from '../services/jobSeekerRegistrationService';
+import { saveOrUpdateJobSeeker, generateJobSeekerManagementNo, formatUploadFailureToast } from '../services/jobSeekerRegistrationService';
 import { 
   getJobSeekerTypes, 
   JobSeekerTypeItem, 
@@ -1905,6 +1905,68 @@ export default function ImmigrationTasksForeigners({
           previousManagementNo: existingSavedSeeker?.managementNo,
         }
       );
+
+      const failedFiles = result.failedFiles || [];
+
+      if (failedFiles.length > 0) {
+        // Bind saved seeker & linked task IDs so retrying Save becomes an UPDATE (never duplicate seeker/task)
+        const boundFormData = {
+          ...formData,
+          id: result.savedSeekerId || (formData as any).id,
+          customerId: result.customerId || formData.customerId || '',
+          managementNo: result.managementNo || formData.managementNo || '',
+          taskId: result.mainTaskId || (formData as any).taskId || '',
+          taskSerialNumber: result.mainTaskSerial || (formData as any).taskSerialNumber || '',
+          taskContent: result.mainTaskContent || (formData as any).taskContent || '',
+          ...(result.driveFolderInfo?.driveFolderId
+            ? {
+                driveFolderId: result.driveFolderInfo.driveFolderId,
+                driveFolderName: result.driveFolderInfo.driveFolderName || '',
+                driveFolderWebViewLink: result.driveFolderInfo.driveFolderWebViewLink || '',
+              }
+            : {}),
+        };
+        setFormData(boundFormData as any);
+        setInitialSnapshot(JSON.stringify(boundFormData));
+
+        // Clear only succeeded file selections; keep failed files selected for one-click retry
+        const failedSlots = new Set(failedFiles.map((f) => f.slot).filter(Boolean));
+        const failedCommonIndices = new Set(
+          failedFiles
+            .filter((f) => f.slot === 'commonFile' && typeof f.itemIndex === 'number')
+            .map((f) => f.itemIndex as number)
+        );
+        const failedAdditionalIndices = new Set(
+          failedFiles
+            .filter((f) => f.slot === 'additionalFile' && typeof f.itemIndex === 'number')
+            .map((f) => f.itemIndex as number)
+        );
+
+        if (!failedSlots.has('profilePhotoFile')) setProfilePhotoFile(null);
+        if (!failedSlots.has('passportFile')) setPassportFile(null);
+        if (!failedSlots.has('arcFile')) setArcFile(null);
+        if (!failedSlots.has('arcFrontFile')) setArcFrontFile(null);
+        if (!failedSlots.has('arcBackFile')) setArcBackFile(null);
+        if (!failedSlots.has('checklistFile')) setChecklistFile(null);
+        setCommonFiles((prev) => prev.filter((_, idx) => failedCommonIndices.has(idx)));
+        setAdditionalFiles((prev) => prev.filter((_, idx) => failedAdditionalIndices.has(idx)));
+
+        setUploadStatusMsg('');
+        loadExistingFiles(
+          boundFormData.managementNo,
+          boundFormData.customerId,
+          boundFormData.id,
+          boundFormData.taskId
+        );
+        fetchSeekers();
+        fetchCustomers();
+
+        setToast({
+          message: formatUploadFailureToast(failedFiles),
+          type: "error"
+        });
+        return;
+      }
 
       setIsModalOpen(false);
       setFormData(initialFormState);

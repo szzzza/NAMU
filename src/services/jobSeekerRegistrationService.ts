@@ -377,6 +377,35 @@ export interface SaveOrUpdateJobSeekerOptions {
   folderCache?: SaveFolderCache;
 }
 
+export interface FailedUploadFile {
+  name: string;
+  category: string;
+  message: string;
+  slot?:
+    | 'profilePhotoFile'
+    | 'passportFile'
+    | 'arcFrontFile'
+    | 'arcBackFile'
+    | 'arcFile'
+    | 'checklistFile'
+    | 'commonFile'
+    | 'additionalFile';
+  itemIndex?: number;
+}
+
+export const extractUploadErrorMessage = (err: any): string => {
+  if (!err) return '알 수 없는 오류';
+  if (typeof err === 'string') return err;
+  return err.message || String(err);
+};
+
+export const formatUploadFailureToast = (failedFiles: FailedUploadFile[]): string => {
+  const details = failedFiles
+    .map((f) => `${f.name} (${f.message || '업로드 실패'})`)
+    .join(', ');
+  return `저장됐지만 업로드 실패: ${details}`;
+};
+
 // Core Save/Update helper containing complete flow logic
 export const saveOrUpdateJobSeeker = async (
   formData: any,
@@ -568,7 +597,7 @@ export const saveOrUpdateJobSeeker = async (
     savedSeekerId = newSeekerRef.id;
   }
 
-  // 3. Prepare Drive Folders (deduplicated per save) & Upload All Files in Parallel
+  // 3. Prepare Drive Folders (deduplicated per save) & Upload All Files in Parallel via Promise.allSettled
   let driveFolderInfo: {
     driveFolderId?: string;
     driveFolderName?: string;
@@ -582,6 +611,7 @@ export const saveOrUpdateJobSeeker = async (
   interface UploadedFileDescriptor {
     category: string;
     name: string;
+    originalName: string;
     scopeFileName: string;
     size: number;
     type: string;
@@ -589,9 +619,20 @@ export const saveOrUpdateJobSeeker = async (
     targetFolderId: string;
     oldFilesToTrash: any[];
     isProfilePhoto?: boolean;
+    slot: FailedUploadFile['slot'];
+    itemIndex?: number;
   }
 
-  let uploadedFileDescriptors: UploadedFileDescriptor[] = [];
+  interface UploadJobEntry {
+    name: string;
+    category: string;
+    slot: FailedUploadFile['slot'];
+    itemIndex?: number;
+    run: () => Promise<UploadedFileDescriptor>;
+  }
+
+  const failedFiles: FailedUploadFile[] = [];
+  const uploadedFileDescriptors: UploadedFileDescriptor[] = [];
   let uploadedPhotoUrl = '';
 
   if (hasFileChanges) {
@@ -616,6 +657,9 @@ export const saveOrUpdateJobSeeker = async (
     };
 
     let commonFolderId = '';
+    let customerFolderError = '';
+    let seekerFolderError = '';
+
     const needsCustomerFolder = !!(finalCustomerId && hasCommonFiles);
     const needsSeekerFolder = !!(
       finalCustomerId &&
@@ -632,8 +676,12 @@ export const saveOrUpdateJobSeeker = async (
           customerMeta
         );
         commonFolderId = custFolderRes?.subfolders?.common || custFolderRes?.folderId || '';
+        if (!commonFolderId) {
+          customerFolderError = '고객 Google Drive 공통 폴더를 준비하지 못했습니다.';
+        }
       } catch (commonErr) {
         console.error('Failed to resolve common folder ID:', commonErr);
+        customerFolderError = extractUploadErrorMessage(commonErr);
       }
     };
 
@@ -657,14 +705,17 @@ export const saveOrUpdateJobSeeker = async (
             driveFolderName: folderRes.driveFolderName,
             driveFolderWebViewLink: folderRes.driveFolderWebViewLink,
           });
+        } else {
+          seekerFolderError = '구직자 Google Drive 폴더를 준비하지 못했습니다.';
         }
       } catch (driveErr) {
         console.error('Google Drive jobseeker folder creation failed:', driveErr);
+        seekerFolderError = extractUploadErrorMessage(driveErr);
       }
     };
 
     if (needsCustomerFolder && needsSeekerFolder && existingCustomerData?.driveFolderId) {
-      await Promise.all([resolveCustomerCommonFolder(), resolveSeekerFolder()]);
+      await Promise.allSettled([resolveCustomerCommonFolder(), resolveSeekerFolder()]);
     } else {
       await resolveCustomerCommonFolder();
       await resolveSeekerFolder();
@@ -693,190 +744,329 @@ export const saveOrUpdateJobSeeker = async (
         }
       } catch (fallbackErr) {
         console.error('Fallback Google Drive jobseeker folder creation failed:', fallbackErr);
+        if (!seekerFolderError) {
+          seekerFolderError = extractUploadErrorMessage(fallbackErr);
+        }
       }
     }
 
     const commonOrDriveFolder = commonFolderId || driveFolderInfo.driveFolderId || '';
+    const seekerDriveFolderId = driveFolderInfo.driveFolderId || '';
+    const commonFolderFallbackMsg =
+      customerFolderError || seekerFolderError || '고객 Google Drive 폴더를 준비하지 못했습니다.';
+    const seekerFolderFallbackMsg =
+      seekerFolderError || '구직자 Google Drive 폴더를 준비하지 못했습니다.';
 
     const buildStandardUploadJob = (
       file: File,
       category: '프로필사진' | '여권' | '외국인등록증_앞면' | '외국인등록증_뒷면' | '외국인등록증' | '체크리스트',
       targetFolderId: string,
       nameSuffix: string,
+      slot: FailedUploadFile['slot'],
       isProfilePhoto = false
-    ): (() => Promise<UploadedFileDescriptor | null>) => async () => {
-      if (!targetFolderId) return null;
+    ): UploadJobEntry => ({
+      name: file.name || category,
+      category,
+      slot,
+      run: async () => {
+        const oldFilesToTrash = existingFiles.filter(f => {
+          if (category === '외국인등록증') {
+            return f.category === '외국인등록증' || f.category === '외국인등록증_앞면' || f.category === '외국인등록증_뒷면';
+          }
+          return f.category === category;
+        });
 
-      const oldFilesToTrash = existingFiles.filter(f => {
-        if (category === '외국인등록증') {
-          return f.category === '외국인등록증' || f.category === '외국인등록증_앞면' || f.category === '외국인등록증_뒷면';
+        const ext = file.name.includes('.') ? file.name.split('.').pop() : '';
+        const getPersonNameWithKor = (name?: string, nameKor?: string) => {
+          const eng = (name || '').trim();
+          const kor = (nameKor || '').trim();
+          if (eng && kor) return `${eng}(${kor})`;
+          if (eng) return eng;
+          if (kor) return kor;
+          return '외국인';
+        };
+
+        let docLabel = nameSuffix;
+        if (nameSuffix === '프로필사진' || nameSuffix === '프로필 사진') docLabel = '프로필 사진';
+        else if (nameSuffix === '구직자_체크리스트' || nameSuffix === '체크리스트') docLabel = '체크리스트';
+        else if (nameSuffix === '외국인등록증') docLabel = '외국인등록증';
+        else if (nameSuffix === '여권') docLabel = '여권';
+        else if (nameSuffix === '외국인등록증_앞면') docLabel = '외국인등록증_앞면';
+        else if (nameSuffix === '외국인등록증_뒷면') docLabel = '외국인등록증_뒷면';
+
+        const personName = getPersonNameWithKor(formData.name, (formData as any).nameKor);
+        const customFileName = ext ? `${personName}_${docLabel}.${ext}` : `${personName}_${docLabel}`;
+        const renamedFile = new File([file], customFileName, { type: file.type });
+
+        const driveResult = await uploadFileToDrive(
+          renamedFile,
+          category === '외국인등록증' || category === '프로필사진' || category === '여권' ? '공통서류' : category,
+          (formData.name || '').trim(),
+          undefined,
+          undefined,
+          undefined,
+          targetFolderId
+        );
+
+        if (!driveResult?.id) {
+          throw new Error('Google Drive 업로드 결과를 받지 못했습니다.');
         }
-        return f.category === category;
+
+        return {
+          category,
+          name: renamedFile.name,
+          originalName: file.name || renamedFile.name,
+          scopeFileName: renamedFile.name,
+          size: renamedFile.size,
+          type: renamedFile.type,
+          driveResult,
+          targetFolderId,
+          oldFilesToTrash,
+          isProfilePhoto,
+          slot,
+        };
+      },
+    });
+
+    const uploadJobs: UploadJobEntry[] = [];
+
+    if (files.profilePhotoFile) {
+      if (commonOrDriveFolder) {
+        uploadJobs.push(
+          buildStandardUploadJob(files.profilePhotoFile, '프로필사진', commonOrDriveFolder, '프로필사진', 'profilePhotoFile', true)
+        );
+      } else {
+        failedFiles.push({
+          name: files.profilePhotoFile.name || '프로필사진',
+          category: '프로필사진',
+          message: commonFolderFallbackMsg,
+          slot: 'profilePhotoFile',
+        });
+      }
+    }
+
+    if (files.passportFile) {
+      if (commonOrDriveFolder) {
+        uploadJobs.push(
+          buildStandardUploadJob(files.passportFile, '여권', commonOrDriveFolder, '여권', 'passportFile')
+        );
+      } else {
+        failedFiles.push({
+          name: files.passportFile.name || '여권',
+          category: '여권',
+          message: commonFolderFallbackMsg,
+          slot: 'passportFile',
+        });
+      }
+    }
+
+    if (files.arcFrontFile) {
+      if (commonOrDriveFolder) {
+        uploadJobs.push(
+          buildStandardUploadJob(files.arcFrontFile, '외국인등록증_앞면', commonOrDriveFolder, '외국인등록증_앞면', 'arcFrontFile')
+        );
+      } else {
+        failedFiles.push({
+          name: files.arcFrontFile.name || '외국인등록증_앞면',
+          category: '외국인등록증_앞면',
+          message: commonFolderFallbackMsg,
+          slot: 'arcFrontFile',
+        });
+      }
+    }
+
+    if (files.arcBackFile) {
+      if (commonOrDriveFolder) {
+        uploadJobs.push(
+          buildStandardUploadJob(files.arcBackFile, '외국인등록증_뒷면', commonOrDriveFolder, '외국인등록증_뒷면', 'arcBackFile')
+        );
+      } else {
+        failedFiles.push({
+          name: files.arcBackFile.name || '외국인등록증_뒷면',
+          category: '외국인등록증_뒷면',
+          message: commonFolderFallbackMsg,
+          slot: 'arcBackFile',
+        });
+      }
+    }
+
+    if (files.arcFile) {
+      if (commonOrDriveFolder) {
+        uploadJobs.push(
+          buildStandardUploadJob(files.arcFile, '외국인등록증', commonOrDriveFolder, '외국인등록증', 'arcFile')
+        );
+      } else {
+        failedFiles.push({
+          name: files.arcFile.name || '외국인등록증',
+          category: '외국인등록증',
+          message: commonFolderFallbackMsg,
+          slot: 'arcFile',
+        });
+      }
+    }
+
+    if (files.checklistFile) {
+      if (seekerDriveFolderId) {
+        uploadJobs.push(
+          buildStandardUploadJob(files.checklistFile, '체크리스트', seekerDriveFolderId, '구직자_체크리스트', 'checklistFile')
+        );
+      } else {
+        failedFiles.push({
+          name: files.checklistFile.name || '체크리스트',
+          category: '체크리스트',
+          message: seekerFolderFallbackMsg,
+          slot: 'checklistFile',
+        });
+      }
+    }
+
+    if (files.commonFiles && files.commonFiles.length > 0) {
+      files.commonFiles.forEach((f, idx) => {
+        if (commonOrDriveFolder) {
+          uploadJobs.push({
+            name: f.name,
+            category: '공통서류',
+            slot: 'commonFile',
+            itemIndex: idx,
+            run: async () => {
+              const driveResult = await uploadFileToDrive(
+                f,
+                '공통서류',
+                (formData.name || '').trim(),
+                undefined,
+                undefined,
+                undefined,
+                commonOrDriveFolder
+              );
+              if (!driveResult?.id) {
+                throw new Error('Google Drive 업로드 결과를 받지 못했습니다.');
+              }
+              return {
+                category: '공통서류',
+                name: f.name,
+                originalName: f.name,
+                scopeFileName: f.name,
+                size: f.size,
+                type: f.type,
+                driveResult,
+                targetFolderId: commonOrDriveFolder,
+                oldFilesToTrash: [],
+                slot: 'commonFile',
+                itemIndex: idx,
+              };
+            },
+          });
+        } else {
+          failedFiles.push({
+            name: f.name,
+            category: '공통서류',
+            message: commonFolderFallbackMsg,
+            slot: 'commonFile',
+            itemIndex: idx,
+          });
+        }
       });
+    }
 
-      const ext = file.name.includes('.') ? file.name.split('.').pop() : '';
-      const getPersonNameWithKor = (name?: string, nameKor?: string) => {
-        const eng = (name || '').trim();
-        const kor = (nameKor || '').trim();
-        if (eng && kor) return `${eng}(${kor})`;
-        if (eng) return eng;
-        if (kor) return kor;
-        return '외국인';
-      };
-
-      let docLabel = nameSuffix;
-      if (nameSuffix === '프로필사진' || nameSuffix === '프로필 사진') docLabel = '프로필 사진';
-      else if (nameSuffix === '구직자_체크리스트' || nameSuffix === '체크리스트') docLabel = '체크리스트';
-      else if (nameSuffix === '외국인등록증') docLabel = '외국인등록증';
-      else if (nameSuffix === '여권') docLabel = '여권';
-      else if (nameSuffix === '외국인등록증_앞면') docLabel = '외국인등록증_앞면';
-      else if (nameSuffix === '외국인등록증_뒷면') docLabel = '외국인등록증_뒷면';
-
-      const personName = getPersonNameWithKor(formData.name, (formData as any).nameKor);
-      const customFileName = ext ? `${personName}_${docLabel}.${ext}` : `${personName}_${docLabel}`;
-      const renamedFile = new File([file], customFileName, { type: file.type });
-
-      const driveResult = await uploadFileToDrive(
-        renamedFile,
-        category === '외국인등록증' || category === '프로필사진' || category === '여권' ? '공통서류' : category,
-        (formData.name || '').trim(),
-        undefined,
-        undefined,
-        undefined,
-        targetFolderId
-      );
-
-      return {
-        category,
-        name: renamedFile.name,
-        scopeFileName: renamedFile.name,
-        size: renamedFile.size,
-        type: renamedFile.type,
-        driveResult,
-        targetFolderId,
-        oldFilesToTrash,
-        isProfilePhoto,
-      };
-    };
-
-    const uploadJobs: (() => Promise<UploadedFileDescriptor | null>)[] = [];
-
-    if (driveFolderInfo.driveFolderId || commonFolderId) {
-      if (files.profilePhotoFile && commonOrDriveFolder) {
-        uploadJobs.push(
-          buildStandardUploadJob(files.profilePhotoFile, '프로필사진', commonOrDriveFolder, '프로필사진', true)
-        );
-      }
-
-      if (files.passportFile && commonOrDriveFolder) {
-        uploadJobs.push(
-          buildStandardUploadJob(files.passportFile, '여권', commonOrDriveFolder, '여권')
-        );
-      }
-
-      if (files.arcFrontFile && commonOrDriveFolder) {
-        uploadJobs.push(
-          buildStandardUploadJob(files.arcFrontFile, '외국인등록증_앞면', commonOrDriveFolder, '외국인등록증_앞면')
-        );
-      }
-
-      if (files.arcBackFile && commonOrDriveFolder) {
-        uploadJobs.push(
-          buildStandardUploadJob(files.arcBackFile, '외국인등록증_뒷면', commonOrDriveFolder, '외국인등록증_뒷면')
-        );
-      }
-
-      if (files.arcFile && commonOrDriveFolder) {
-        uploadJobs.push(
-          buildStandardUploadJob(files.arcFile, '외국인등록증', commonOrDriveFolder, '외국인등록증')
-        );
-      }
-
-      if (files.checklistFile && driveFolderInfo.driveFolderId) {
-        uploadJobs.push(
-          buildStandardUploadJob(files.checklistFile, '체크리스트', driveFolderInfo.driveFolderId, '구직자_체크리스트')
-        );
-      }
-
-      if (files.commonFiles && files.commonFiles.length > 0 && commonOrDriveFolder) {
-        for (const f of files.commonFiles) {
-          uploadJobs.push(async () => {
-            const driveResult = await uploadFileToDrive(
-              f,
-              '공통서류',
-              (formData.name || '').trim(),
-              undefined,
-              undefined,
-              undefined,
-              commonOrDriveFolder
-            );
-            return {
-              category: '공통서류',
-              name: f.name,
-              scopeFileName: f.name,
-              size: f.size,
-              type: f.type,
-              driveResult,
-              targetFolderId: commonOrDriveFolder,
-              oldFilesToTrash: [],
-            };
+    if (files.additionalFiles && files.additionalFiles.length > 0) {
+      files.additionalFiles.forEach((item, idx) => {
+        const displayName = item.name || item.file.name;
+        if (seekerDriveFolderId) {
+          uploadJobs.push({
+            name: displayName,
+            category: '추가첨부파일',
+            slot: 'additionalFile',
+            itemIndex: idx,
+            run: async () => {
+              const finalFileName = item.name || item.file.name;
+              const renamedFile = new File([item.file], finalFileName, { type: item.file.type });
+              const driveResult = await uploadFileToDrive(
+                renamedFile,
+                '기타',
+                (formData.name || '').trim(),
+                undefined,
+                undefined,
+                undefined,
+                seekerDriveFolderId
+              );
+              if (!driveResult?.id) {
+                throw new Error('Google Drive 업로드 결과를 받지 못했습니다.');
+              }
+              return {
+                category: '추가첨부파일',
+                name: item.name,
+                originalName: displayName,
+                scopeFileName: item.name,
+                size: item.file.size,
+                type: item.file.type,
+                driveResult,
+                targetFolderId: seekerDriveFolderId,
+                oldFilesToTrash: [],
+                slot: 'additionalFile',
+                itemIndex: idx,
+              };
+            },
+          });
+        } else {
+          failedFiles.push({
+            name: displayName,
+            category: '추가첨부파일',
+            message: seekerFolderFallbackMsg,
+            slot: 'additionalFile',
+            itemIndex: idx,
           });
         }
-      }
+      });
+    }
 
-      if (files.additionalFiles && files.additionalFiles.length > 0 && driveFolderInfo.driveFolderId) {
-        const seekerDriveFolderId = driveFolderInfo.driveFolderId;
-        for (const item of files.additionalFiles) {
-          uploadJobs.push(async () => {
-            const finalFileName = item.name || item.file.name;
-            const renamedFile = new File([item.file], finalFileName, { type: item.file.type });
-            const driveResult = await uploadFileToDrive(
-              renamedFile,
-              '기타',
-              (formData.name || '').trim(),
-              undefined,
-              undefined,
-              undefined,
-              seekerDriveFolderId
-            );
-            return {
-              category: '추가첨부파일',
-              name: item.name,
-              scopeFileName: item.name,
-              size: item.file.size,
-              type: item.file.type,
-              driveResult,
-              targetFolderId: seekerDriveFolderId,
-              oldFilesToTrash: [],
-            };
-          });
-        }
-      }
-
-      const totalUploads = uploadJobs.length;
-      if (totalUploads > 0) {
-        let completedUploads = 0;
-        if (onProgress) onProgress(`파일 업로드 중 (0/${totalUploads})`);
-        const results = await Promise.all(
-          uploadJobs.map(async (job) => {
-            const res = await job();
+    const totalUploads = uploadJobs.length;
+    if (totalUploads > 0) {
+      let completedUploads = 0;
+      if (onProgress) onProgress(`파일 업로드 중 (0/${totalUploads})`);
+      const settledResults = await Promise.allSettled(
+        uploadJobs.map(async (job) => {
+          try {
+            return await job.run();
+          } finally {
             completedUploads += 1;
             if (onProgress) onProgress(`파일 업로드 중 (${completedUploads}/${totalUploads})`);
-            return res;
-          })
-        );
-        uploadedFileDescriptors = results.filter((r): r is UploadedFileDescriptor => !!r);
-        const profileDescriptor = uploadedFileDescriptors.find((d) => d.isProfilePhoto);
-        if (profileDescriptor?.driveResult?.webViewLink) {
-          uploadedPhotoUrl = profileDescriptor.driveResult.webViewLink;
+          }
+        })
+      );
+
+      settledResults.forEach((settled, idx) => {
+        const job = uploadJobs[idx];
+        if (settled.status === 'fulfilled' && settled.value) {
+          uploadedFileDescriptors.push(settled.value);
+        } else {
+          const reason =
+            settled.status === 'rejected'
+              ? settled.reason
+              : new Error('Google Drive 업로드 결과를 받지 못했습니다.');
+          console.error(
+            `[saveOrUpdateJobSeeker] Drive upload failed (${job.category} - ${job.name}):`,
+            reason
+          );
+          failedFiles.push({
+            name: job.name,
+            category: job.category,
+            message: extractUploadErrorMessage(reason),
+            slot: job.slot,
+            itemIndex: job.itemIndex,
+          });
         }
+      });
+
+      const profileDescriptor = uploadedFileDescriptors.find((d) => d.isProfilePhoto);
+      if (profileDescriptor?.driveResult?.webViewLink) {
+        uploadedPhotoUrl = profileDescriptor.driveResult.webViewLink;
       }
     }
   }
 
   const finalPhotoUrl = uploadedPhotoUrl || initialPhotoUrl;
 
-  // 4. Auto Task Creation, Unified File Linking & Cross-Entity Sync
+  // 4. Auto Task Creation, Unified File Linking & Cross-Entity Sync (ALWAYS runs even if some uploads failed)
   if (onProgress) onProgress('업무 연결 중');
 
   const normCurrentVisa = normalizeVisaType(formData.visaType || '');
@@ -1084,21 +1274,12 @@ export const saveOrUpdateJobSeeker = async (
     }
   }
 
-  // Register unified file records for all Drive uploads (in parallel) & replace previous standard files
+  // Register unified file records per-file (catching each failure independently so remaining files continue)
+  let profilePhotoRecorded = false;
   if (uploadedFileDescriptors.length > 0) {
     const nowIso = new Date().toISOString();
-    await Promise.all(
+    const recordResults = await Promise.allSettled(
       uploadedFileDescriptors.map(async (desc) => {
-        for (const oldFile of desc.oldFilesToTrash) {
-          if (oldFile && oldFile.id) {
-            try {
-              await removeUnifiedFile(oldFile.id);
-            } catch (trashErr) {
-              console.warn(`Failed to trash previous ${desc.category} file:`, trashErr);
-            }
-          }
-        }
-
         const { fileScope, scopeKey } = getUploadFileScopeAndKey(
           desc.category,
           desc.scopeFileName,
@@ -1130,10 +1311,44 @@ export const saveOrUpdateJobSeeker = async (
             displayName: currentUserName,
           }
         );
+
+        // Trash previous replaced files only after the new record succeeded
+        for (const oldFile of desc.oldFilesToTrash) {
+          if (oldFile && oldFile.id) {
+            try {
+              await removeUnifiedFile(oldFile.id);
+            } catch (trashErr) {
+              console.warn(`Failed to trash previous ${desc.category} file:`, trashErr);
+            }
+          }
+        }
+
+        return desc;
       })
     );
 
-    if (uploadedPhotoUrl) {
+    recordResults.forEach((settled, idx) => {
+      const desc = uploadedFileDescriptors[idx];
+      if (settled.status === 'fulfilled') {
+        if (desc.isProfilePhoto) {
+          profilePhotoRecorded = true;
+        }
+      } else {
+        console.error(
+          `[saveOrUpdateJobSeeker] addUnifiedFile failed (${desc.category} - ${desc.originalName}):`,
+          settled.reason
+        );
+        failedFiles.push({
+          name: desc.originalName,
+          category: desc.category,
+          message: extractUploadErrorMessage(settled.reason),
+          slot: desc.slot,
+          itemIndex: desc.itemIndex,
+        });
+      }
+    });
+
+    if (uploadedPhotoUrl && profilePhotoRecorded) {
       const photoUpdates: Promise<any>[] = [
         updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), { photoUrl: uploadedPhotoUrl }),
       ];
@@ -1150,13 +1365,13 @@ export const saveOrUpdateJobSeeker = async (
           })
         );
       }
-      await Promise.all(photoUpdates);
+      await Promise.allSettled(photoUpdates);
     }
   }
 
   const syncPayload = {
     ...dataToSave,
-    photoUrl: finalPhotoUrl,
+    photoUrl: profilePhotoRecorded ? uploadedPhotoUrl : initialPhotoUrl,
     id: savedSeekerId,
     customerId: finalCustomerId,
     managementNo: finalManagementNo,
@@ -1197,7 +1412,12 @@ export const saveOrUpdateJobSeeker = async (
     managementNo: finalManagementNo,
     isManagementNoChanged: mgmtResolution.isChanged,
     originalManagementNo: mgmtResolution.originalNo,
-    createdTasks
+    createdTasks,
+    mainTaskId,
+    mainTaskSerial,
+    mainTaskContent,
+    driveFolderInfo,
+    failedFiles,
   };
 };
 

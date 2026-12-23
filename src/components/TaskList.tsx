@@ -16,6 +16,9 @@ import {
   createSaveFolderCache,
   ensureCustomerFolderCached,
   SaveFolderCache,
+  FailedUploadFile,
+  extractUploadErrorMessage,
+  formatUploadFailureToast,
 } from "../services/jobSeekerRegistrationService";
 import { isFileDirty } from "../utils/fileDirtyUtils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
@@ -1055,9 +1058,14 @@ export default function TaskList({
     }
   }, [showResidenceCardModal]);
 
+  const [failedTaskUploads, setFailedTaskUploads] = useState<
+    { file: File; docName?: string; message: string }[]
+  >([]);
+
   useEffect(() => {
     if (!isModalOpen) {
       setShowResidenceCardModal(false);
+      setFailedTaskUploads([]);
     }
   }, [isModalOpen]);
 
@@ -4431,7 +4439,8 @@ export default function TaskList({
     docName?: string,
     abortSignal?: AbortSignal,
     onProgress?: (pct: number) => void,
-    explicitTargetFolderId?: string
+    explicitTargetFolderId?: string,
+    options?: { suppressToast?: boolean; folderCache?: SaveFolderCache }
   ) => {
 
     try {
@@ -4495,7 +4504,11 @@ export default function TaskList({
 
         if (fileScope === "CUSTOMER") {
           try {
-            const folderResult = await ensureCustomerFolder(customerIdVal, formData.customerName || "알수없음");
+            const folderResult = await ensureCustomerFolderCached(
+              options?.folderCache,
+              customerIdVal,
+              formData.customerName || "알수없음"
+            );
             targetFolderId = folderResult.subfolders.common || folderResult.folderId;
           } catch (err) {
             console.error("Failed to ensure customer folder for customer scope file:", err);
@@ -4546,6 +4559,10 @@ export default function TaskList({
         targetFolderId,
       );
 
+      if (!driveFile?.id) {
+        throw new Error("Google Drive 업로드 결과를 받지 못했습니다.");
+      }
+
       if (driveFile.folderId) {
         setCurrentDriveFolderId(driveFile.folderId);
       }
@@ -4583,10 +4600,12 @@ export default function TaskList({
           displayName: profile.displayName
         });
 
-        setToast({
-          message: "파일이 등록되었습니다.",
-          type: "success",
-        });
+        if (!options?.suppressToast) {
+          setToast({
+            message: "파일이 등록되었습니다.",
+            type: "success",
+          });
+        }
       } else {
         setPendingFiles((prev) => [
           ...prev,
@@ -4604,10 +4623,12 @@ export default function TaskList({
             uploadedAt: new Date().toISOString(),
           },
         ]);
-        setToast({
-          message: "파일이 추가되었습니다.",
-          type: "info",
-        });
+        if (!options?.suppressToast) {
+          setToast({
+            message: "파일이 추가되었습니다.",
+            type: "info",
+          });
+        }
       }
 
       updateChecklistProgressForFile(uploadFileObj.name, docName);
@@ -4629,8 +4650,11 @@ export default function TaskList({
     try {
       await uploadSingleTaskFile(file, docName, abortController.signal, (progress) => {
         setUploadProgress(progress);
-      });
+      }, undefined, { suppressToast: true });
 
+      setFailedTaskUploads((prev) =>
+        prev.filter((item) => !(item.file === file && item.docName === docName))
+      );
       setToast({
         message: selectedTask ? "파일이 등록되었습니다." : "파일이 추가되었습니다.",
         type: "success",
@@ -4640,7 +4664,17 @@ export default function TaskList({
         setToast({ message: "업로드가 취소되었습니다.", type: "info" });
       } else {
         console.error("Failed to upload as task file only:", err);
-        setToast({ message: err.message || "파일 업로드 중 오류가 발생했습니다.", type: "error" });
+        const errMsg = extractUploadErrorMessage(err);
+        const failedEntry: FailedUploadFile = {
+          name: file.name,
+          category: docName || "추가첨부파일",
+          message: errMsg,
+        };
+        setFailedTaskUploads((prev) => [
+          ...prev.filter((item) => !(item.file === file && item.docName === docName)),
+          { file, docName, message: errMsg },
+        ]);
+        setToast({ message: formatUploadFailureToast([failedEntry]), type: "error" });
       }
     } finally {
       setIsUploading(false);
@@ -4651,17 +4685,25 @@ export default function TaskList({
     }
   };
 
-  async function uploadMultipleFiles(files: File[], docName?: string) {
-    if (!files || files.length === 0) return;
+  async function uploadMultipleFiles(
+    files: File[],
+    docName?: string
+  ): Promise<{ successCount: number; failedFiles: FailedUploadFile[] }> {
+    if (!files || files.length === 0) return { successCount: 0, failedFiles: [] };
 
     const MAX_SIZE = 1000 * 1024 * 1024;
     const oversized = files.filter((f) => f.size > MAX_SIZE);
     if (oversized.length > 0) {
+      const oversizedFailures: FailedUploadFile[] = oversized.map((f) => ({
+        name: f.name,
+        category: docName || "추가첨부파일",
+        message: "최대 1GB 제한 초과",
+      }));
       setToast({
-        message: `${oversized.length}개 파일의 크기가 너무 큽니다. (최대 1GB 제한)`,
+        message: formatUploadFailureToast(oversizedFailures),
         type: "error",
       });
-      return;
+      return { successCount: 0, failedFiles: oversizedFailures };
     }
 
     setIsUploading(true);
@@ -4670,46 +4712,112 @@ export default function TaskList({
     uploadAbortControllerRef.current = abortController;
 
     let successCount = 0;
+    const failedFiles: FailedUploadFile[] = [];
+    const failedRawEntries: { file: File; docName?: string; message: string }[] = [];
     const totalCount = files.length;
+    const batchFolderCache = createSaveFolderCache();
     let sharedFolderId = currentDriveFolderId || (selectedTask?.driveFolderId ? selectedTask.driveFolderId : undefined);
 
     try {
-      for (let i = 0; i < totalCount; i++) {
-        if (abortController.signal.aborted) break;
-
-        const currentFile = files[i];
-        setUploadStatusText(`파일 업로드 중 (${i + 1}/${totalCount}: ${currentFile.name})`);
-
-        const driveRes = await uploadSingleTaskFile(
-          currentFile,
-          docName,
-          abortController.signal,
-          (filePct) => {
-            const overallPct = Math.round(((i + filePct / 100) / totalCount) * 100);
-            setUploadProgress(overallPct);
-          },
-          sharedFolderId
-        );
-
-        if (driveRes?.folderId && !sharedFolderId) {
-          sharedFolderId = driveRes.folderId;
+      // Ensure task folder once before parallel uploads so concurrent uploads never create duplicate folders
+      if (selectedTask && !sharedFolderId) {
+        const customerIdVal = selectedTask.customerId || formData.customerId || "";
+        if (customerIdVal && selectedTask.serialNumber) {
+          setUploadStatusText("드라이브 폴더 준비 중");
+          try {
+            const taskFolderRes = await ensureTaskFolderInDrive({
+              customerId: customerIdVal,
+              taskId: selectedTask.id,
+              serialNumber: selectedTask.serialNumber,
+              taskContent: getTaskDriveFolderContent(
+                selectedTask.taskContent,
+                selectedTask.customTaskContent,
+              ),
+              customerName: formData.customerName || "",
+            });
+            sharedFolderId = taskFolderRes.driveFolderId;
+            await updateDoc(doc(db, "tasks", selectedTask.id), {
+              driveFolderId: taskFolderRes.driveFolderId,
+              driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
+              driveFolderName: taskFolderRes.driveFolderName,
+            });
+            selectedTask.driveFolderId = taskFolderRes.driveFolderId;
+            selectedTask.driveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
+            selectedTask.driveFolderName = taskFolderRes.driveFolderName;
+          } catch (folderErr) {
+            console.error("Failed to prepare task folder before multi-file upload:", folderErr);
+          }
         }
-
-        successCount++;
       }
 
-      if (successCount > 0) {
+      let completedCount = 0;
+      const perFileProgress = new Array<number>(totalCount).fill(0);
+      setUploadStatusText(`파일 업로드 중 (0/${totalCount})`);
+
+      const settledResults = await Promise.allSettled(
+        files.map(async (currentFile, idx) => {
+          try {
+            const driveRes = await uploadSingleTaskFile(
+              currentFile,
+              docName,
+              abortController.signal,
+              (filePct) => {
+                perFileProgress[idx] = filePct;
+                const sum = perFileProgress.reduce((acc, v) => acc + v, 0);
+                setUploadProgress(Math.round(sum / totalCount));
+              },
+              sharedFolderId,
+              { suppressToast: true, folderCache: batchFolderCache }
+            );
+            perFileProgress[idx] = 100;
+            return driveRes;
+          } finally {
+            completedCount += 1;
+            const sum = perFileProgress.reduce((acc, v) => acc + v, 0);
+            setUploadProgress(Math.round(sum / totalCount));
+            setUploadStatusText(`파일 업로드 중 (${completedCount}/${totalCount})`);
+          }
+        })
+      );
+
+      settledResults.forEach((settled, idx) => {
+        const currentFile = files[idx];
+        if (settled.status === "fulfilled") {
+          successCount += 1;
+        } else if (!abortController.signal.aborted) {
+          const errMsg = extractUploadErrorMessage(settled.reason);
+          console.error(`Failed to upload additional task file (${currentFile.name}):`, settled.reason);
+          failedFiles.push({
+            name: currentFile.name,
+            category: docName || "추가첨부파일",
+            message: errMsg,
+          });
+          failedRawEntries.push({
+            file: currentFile,
+            docName,
+            message: errMsg,
+          });
+        }
+      });
+
+      const uploadedFileSet = new Set(files);
+      setFailedTaskUploads((prev) => [
+        ...prev.filter((item) => !uploadedFileSet.has(item.file)),
+        ...failedRawEntries,
+      ]);
+
+      if (abortController.signal.aborted) {
+        setToast({ message: "업로드가 취소되었습니다.", type: "info" });
+      } else if (failedFiles.length > 0) {
+        setToast({
+          message: formatUploadFailureToast(failedFiles),
+          type: "error",
+        });
+      } else if (successCount > 0) {
         setToast({
           message: `${successCount}개의 파일이 성공적으로 추가되었습니다.`,
           type: "success",
         });
-      }
-    } catch (err: any) {
-      if (abortController.signal.aborted) {
-        setToast({ message: "업로드가 취소되었습니다.", type: "info" });
-      } else {
-        console.error("Failed to upload multiple files:", err);
-        setToast({ message: err.message || "파일 업로드 중 오류가 발생했습니다.", type: "error" });
       }
     } finally {
       setIsUploading(false);
@@ -4718,6 +4826,8 @@ export default function TaskList({
       uploadAbortControllerRef.current = null;
       setUploadChoiceModal(null);
     }
+
+    return { successCount, failedFiles };
   }
 
   const uploadFile = async (file: File, docName?: string) => {
@@ -5148,22 +5258,23 @@ export default function TaskList({
       customerContact?: string;
       folderCache?: SaveFolderCache;
     }): Promise<{
-      failedLabels: string[];
+      failedFiles: FailedUploadFile[];
       uploadedPassport: boolean;
       uploadedArc: boolean;
       updatedLinkedDocuments?: any;
     }> => {
-      const failedLabels: string[] = [];
+      const failedFiles: FailedUploadFile[] = [];
       let uploadedPassport = false;
       let uploadedArc = false;
       const activeFolderCache = params.folderCache || saveFolderCache;
 
       const docJobs: (() => Promise<void>)[] = [];
       if (passportFile) {
+        const selectedPassport = passportFile;
         docJobs.push(async () => {
           try {
             await uploadOrReplaceCustomerStandardFile({
-              file: passportFile,
+              file: selectedPassport,
               category: "여권",
               customerId: params.customerId,
               customerName: params.customerName,
@@ -5182,16 +5293,22 @@ export default function TaskList({
             setShowOcrReview(false);
           } catch (err) {
             console.error("Failed to upload passport file:", err);
-            failedLabels.push("여권");
+            failedFiles.push({
+              name: selectedPassport.name || "여권",
+              category: "여권",
+              message: extractUploadErrorMessage(err),
+              slot: "passportFile",
+            });
           }
         });
       }
 
       if (arcFile) {
+        const selectedArc = arcFile;
         docJobs.push(async () => {
           try {
             await uploadOrReplaceCustomerStandardFile({
-              file: arcFile,
+              file: selectedArc,
               category: "외국인등록증",
               customerId: params.customerId,
               customerName: params.customerName,
@@ -5208,7 +5325,12 @@ export default function TaskList({
             setArcFile(null);
           } catch (err) {
             console.error("Failed to upload ARC file:", err);
-            failedLabels.push("외국인등록증");
+            failedFiles.push({
+              name: selectedArc.name || "외국인등록증",
+              category: "외국인등록증",
+              message: extractUploadErrorMessage(err),
+              slot: "arcFile",
+            });
           }
         });
       }
@@ -5217,11 +5339,14 @@ export default function TaskList({
         let completedDocs = 0;
         const totalDocs = docJobs.length;
         setToast({ message: `파일 업로드 중 (0/${totalDocs})`, type: "info" });
-        await Promise.all(
+        await Promise.allSettled(
           docJobs.map(async (job) => {
-            await job();
-            completedDocs += 1;
-            setToast({ message: `파일 업로드 중 (${completedDocs}/${totalDocs})`, type: "info" });
+            try {
+              await job();
+            } finally {
+              completedDocs += 1;
+              setToast({ message: `파일 업로드 중 (${completedDocs}/${totalDocs})`, type: "info" });
+            }
           })
         );
       }
@@ -5271,7 +5396,7 @@ export default function TaskList({
         }
       }
 
-      return { failedLabels, uploadedPassport, uploadedArc, updatedLinkedDocuments };
+      return { failedFiles, uploadedPassport, uploadedArc, updatedLinkedDocuments };
     };
 
     // CASE A: New task + 외국인 + 구직자로도 등록 (1 task + 1 job seeker, NEVER 2 tasks)
@@ -5463,8 +5588,11 @@ export default function TaskList({
           }
         }
 
-        // Attach any task-tab pending files to the final task
-        for (const file of pendingFiles) {
+        // Attach any task-tab pending files to the final task (catching per-file errors so remaining files continue)
+        const caseAFailedPendingIndices = new Set<number>();
+        const caseAPendingFailedFiles: FailedUploadFile[] = [];
+        for (let idx = 0; idx < pendingFiles.length; idx++) {
+          const file = pendingFiles[idx];
           try {
             const categoryVal = (file as any).category || "기타";
             const { fileScope, scopeKey } = getUploadFileScopeAndKey(
@@ -5503,6 +5631,12 @@ export default function TaskList({
             );
           } catch (fileErr) {
             console.error("Failed to attach pending task file:", fileErr);
+            caseAFailedPendingIndices.add(idx);
+            caseAPendingFailedFiles.push({
+              name: file.name,
+              category: (file as any).category || "추가첨부파일",
+              message: extractUploadErrorMessage(fileErr),
+            });
           }
         }
 
@@ -5525,12 +5659,12 @@ export default function TaskList({
         // Upload selected passportFile / arcFile once after customerId & taskId are finalized
         const caseACustomerId = result.customerId || formData.customerId || "";
         let caseADocUploadResult: {
-          failedLabels: string[];
+          failedFiles: FailedUploadFile[];
           uploadedPassport: boolean;
           uploadedArc: boolean;
           updatedLinkedDocuments?: any;
         } = {
-          failedLabels: [],
+          failedFiles: [],
           uploadedPassport: false,
           uploadedArc: false,
         };
@@ -5547,15 +5681,35 @@ export default function TaskList({
               folderCache: saveFolderCache,
             });
           } else {
-            caseADocUploadResult.failedLabels = [
-              ...(passportFile ? ["여권"] : []),
-              ...(arcFile ? ["외국인등록증"] : []),
+            caseADocUploadResult.failedFiles = [
+              ...(passportFile
+                ? [{
+                    name: passportFile.name || "여권",
+                    category: "여권",
+                    message: "고객 정보가 확정되지 않았습니다.",
+                    slot: "passportFile" as const,
+                  }]
+                : []),
+              ...(arcFile
+                ? [{
+                    name: arcFile.name || "외국인등록증",
+                    category: "외국인등록증",
+                    message: "고객 정보가 확정되지 않았습니다.",
+                    slot: "arcFile" as const,
+                  }]
+                : []),
             ];
           }
         }
 
-        if (caseADocUploadResult.failedLabels.length > 0) {
-          // Keep the newly created task & seeker bound so retry updates instead of duplicating, and preserve failed file(s)
+        const caseAAllFailedFiles: FailedUploadFile[] = [
+          ...(result.failedFiles || []),
+          ...caseAPendingFailedFiles,
+          ...(caseADocUploadResult.failedFiles || []),
+        ];
+
+        if (caseAAllFailedFiles.length > 0) {
+          // Keep the newly created task & seeker bound so retry updates instead of duplicating, and preserve ONLY failed file(s)
           const savedTaskSnapshot = {
             id: finalTaskId,
             ...finalSavedTaskData,
@@ -5584,23 +5738,46 @@ export default function TaskList({
             managementNo: result.managementNo,
             taskId: finalTaskId,
             taskSerialNumber: finalSerialNumber,
+            ...(result.driveFolderInfo?.driveFolderId
+              ? {
+                  driveFolderId: result.driveFolderInfo.driveFolderId,
+                  driveFolderName: result.driveFolderInfo.driveFolderName || "",
+                  driveFolderWebViewLink: result.driveFolderInfo.driveFolderWebViewLink || "",
+                }
+              : {}),
           }));
-          setPendingFiles([]);
-          setChecklistFile(null);
+
+          const failedSlots = new Set(caseAAllFailedFiles.map((f) => f.slot).filter(Boolean));
+          const failedCommonIndices = new Set(
+            caseAAllFailedFiles
+              .filter((f) => f.slot === "commonFile" && typeof f.itemIndex === "number")
+              .map((f) => f.itemIndex as number)
+          );
+          const failedAdditionalIndices = new Set(
+            caseAAllFailedFiles
+              .filter((f) => f.slot === "additionalFile" && typeof f.itemIndex === "number")
+              .map((f) => f.itemIndex as number)
+          );
+
+          setPendingFiles((prev) => prev.filter((_, idx) => caseAFailedPendingIndices.has(idx)));
+          if (!failedSlots.has("profilePhotoFile")) setProfilePhotoFile(null);
+          if (!failedSlots.has("passportFile")) {
+            setPassportFile(null);
+            clearOcrTemporaryState();
+          }
+          if (!failedSlots.has("arcFile")) setArcFile(null);
+          if (!failedSlots.has("arcFrontFile")) setArcFrontFile(null);
+          if (!failedSlots.has("arcBackFile")) setArcBackFile(null);
+          if (!failedSlots.has("checklistFile")) setChecklistFile(null);
           setAlienRegistrationCardFile(null);
-          setProfilePhotoFile(null);
-          setArcFrontFile(null);
-          setArcBackFile(null);
-          setCommonFiles([]);
-          setAdditionalFiles([]);
+          setCommonFiles((prev) => prev.filter((_, idx) => failedCommonIndices.has(idx)));
+          setAdditionalFiles((prev) => prev.filter((_, idx) => failedAdditionalIndices.has(idx)));
           setCurrentDriveFolderId(null);
           setSaveConfirm(false);
           setIsJobSeekerNewlyAdded(false);
-          if (!caseADocUploadResult.failedLabels.includes("여권")) {
-            clearOcrTemporaryState();
-          }
+
           setToast({
-            message: `${caseADocUploadResult.failedLabels.join(", ")} 업로드 실패`,
+            message: formatUploadFailureToast(caseAAllFailedFiles),
             type: "error",
           });
           return;
@@ -5784,11 +5961,47 @@ export default function TaskList({
           }
         }
 
-        // Upload pending files metadata to Firestore
-        for (const file of pendingFiles) {
+        // Send notification for new task
+        try {
+          await addDoc(collection(db, "notifications"), {
+            userId: formData.assignedStaffId,
+            taskId: taskId,
+            title: "신규 업무 배정",
+            message: `[${formData.customerName}] 고객님의 신규 업무가 배정되었습니다.`,
+            type: "success",
+            isRead: false,
+            createdAt: new Date().toISOString(),
+          });
+        } catch (err) {
+          console.error("Failed to send assignment notification:", err);
+        }
+
+        if (taskDriveFolderId) {
+          savedData = {
+            ...savedData,
+            driveFolderId: taskDriveFolderId,
+            driveFolderWebViewLink: taskDriveFolderWebViewLink,
+            driveFolderName: taskDriveFolderName,
+          };
+        }
+      }
+
+      // Record any pending task-tab files to Firestore (works for both new creation and retry after partial failure)
+      const failedPendingIndices = new Set<number>();
+      const pendingFailedFiles: FailedUploadFile[] = [];
+      const resolvedPendingTaskFolderId =
+        savedData?.driveFolderId || selectedTask?.driveFolderId || "";
+
+      if (taskId && pendingFiles.length > 0) {
+        for (let idx = 0; idx < pendingFiles.length; idx++) {
+          const file = pendingFiles[idx];
           try {
-            const customerIdVal = formData.customerId || "";
-            const jobSeekerIdVal = formData.jobSeekerId || (formData as any).foreignJobSeekerId || "";
+            const customerIdVal = formData.customerId || selectedTask?.customerId || "";
+            const jobSeekerIdVal =
+              formData.jobSeekerId ||
+              (formData as any).foreignJobSeekerId ||
+              selectedTask?.jobSeekerId ||
+              "";
             const categoryVal = (file as any).category || "기타";
             const { fileScope, scopeKey } = getUploadFileScopeAndKey(
               categoryVal,
@@ -5799,15 +6012,15 @@ export default function TaskList({
             let finalFileDriveFolderId = file.driveFolderId || "";
             let finalFileWebViewLink = file.webViewLink || "";
 
-            if (fileScope === "TASK" && taskDriveFolderId && file.driveFileId) {
+            if (fileScope === "TASK" && resolvedPendingTaskFolderId && file.driveFileId && file.driveFolderId !== resolvedPendingTaskFolderId) {
               try {
                 const moveRes = await moveDriveFile(
                   file.driveFileId,
-                  taskDriveFolderId,
+                  resolvedPendingTaskFolderId,
                   file.driveFolderId || undefined
                 );
                 if (moveRes.success) {
-                  finalFileDriveFolderId = taskDriveFolderId;
+                  finalFileDriveFolderId = resolvedPendingTaskFolderId;
                   if (moveRes.file?.webViewLink) {
                     finalFileWebViewLink = moveRes.file.webViewLink;
                   }
@@ -5821,7 +6034,7 @@ export default function TaskList({
               taskId,
               customerId: customerIdVal,
               jobSeekerId: jobSeekerIdVal,
-              managementNo: formData.managementNo || "",
+              managementNo: formData.managementNo || selectedTask?.managementNo || "",
               name: file.name,
               size: file.size,
               type: file.type,
@@ -5841,22 +6054,13 @@ export default function TaskList({
             });
           } catch (err) {
             console.error("Failed to save file metadata:", err);
+            failedPendingIndices.add(idx);
+            pendingFailedFiles.push({
+              name: file.name,
+              category: (file as any).category || "추가첨부파일",
+              message: extractUploadErrorMessage(err),
+            });
           }
-        }
-
-        // Send notification for new task
-        try {
-          await addDoc(collection(db, "notifications"), {
-            userId: formData.assignedStaffId,
-            taskId: taskId,
-            title: "신규 업무 배정",
-            message: `[${formData.customerName}] 고객님의 신규 업무가 배정되었습니다.`,
-            type: "success",
-            isRead: false,
-            createdAt: new Date().toISOString(),
-          });
-        } catch (err) {
-          console.error("Failed to send assignment notification:", err);
         }
       }
 
@@ -5876,6 +6080,8 @@ export default function TaskList({
         selectedTask?.managementNo ||
         seekerFormData?.managementNo ||
         "";
+      let seekerFailedFiles: FailedUploadFile[] = [];
+      const standaloneFailedFiles: FailedUploadFile[] = [];
       let seekerSavedInThisSubmit = false;
       let updatedTaskExtraFields: Partial<Task> = {};
 
@@ -6074,6 +6280,7 @@ export default function TaskList({
 
             resolvedSeekerId = seekerResult.savedSeekerId;
             resolvedManagementNo = seekerResult.managementNo;
+            seekerFailedFiles = seekerResult.failedFiles || [];
             seekerSavedInThisSubmit = true;
 
             const normalizedCurrentVisa = normalizeVisaType(formData.visaType || "");
@@ -6124,6 +6331,13 @@ export default function TaskList({
               visaType: normalizedCurrentVisa,
               desiredVisaType: normalizedDesiredVisa,
               customerId: matchedCustomerId || seekerResult.customerId || "",
+              ...(seekerResult.driveFolderInfo?.driveFolderId
+                ? {
+                    driveFolderId: seekerResult.driveFolderInfo.driveFolderId,
+                    driveFolderName: seekerResult.driveFolderInfo.driveFolderName || "",
+                    driveFolderWebViewLink: seekerResult.driveFolderInfo.driveFolderWebViewLink || "",
+                  }
+                : {}),
             };
             setSeekerFormData(updatedSeekerState);
             setFormData((prev) => ({ ...prev, ...taskLinkUpdate }));
@@ -6170,7 +6384,11 @@ export default function TaskList({
                 `${today}_신규업무`
               );
 
-              if (driveFile.id && taskId) {
+              if (!driveFile?.id) {
+                throw new Error("Google Drive 업로드 결과를 받지 못했습니다.");
+              }
+
+              if (taskId) {
                 const customerIdVal = matchedCustomerId || formData.customerId || "";
                 const jobSeekerIdVal = resolvedSeekerId || "";
 
@@ -6197,6 +6415,12 @@ export default function TaskList({
               }
             } catch (err) {
               console.error("Failed to upload checklist file during task submit:", err);
+              standaloneFailedFiles.push({
+                name: checklistFile.name || "체크리스트",
+                category: "체크리스트",
+                message: extractUploadErrorMessage(err),
+                slot: "checklistFile",
+              });
             }
           }
         } catch (err) {
@@ -6209,12 +6433,12 @@ export default function TaskList({
         matchedCustomerId || formData.customerId || selectedTask?.customerId || "";
       const finalTaskIdForDocs = selectedTask ? selectedTask.id : (taskId || "");
       let docUploadResult: {
-        failedLabels: string[];
+        failedFiles: FailedUploadFile[];
         uploadedPassport: boolean;
         uploadedArc: boolean;
         updatedLinkedDocuments?: any;
       } = {
-        failedLabels: [],
+        failedFiles: [],
         uploadedPassport: false,
         uploadedArc: false,
       };
@@ -6232,9 +6456,23 @@ export default function TaskList({
             folderCache: saveFolderCache,
           });
         } else {
-          docUploadResult.failedLabels = [
-            ...(passportFile ? ["여권"] : []),
-            ...(arcFile ? ["외국인등록증"] : []),
+          docUploadResult.failedFiles = [
+            ...(passportFile
+              ? [{
+                  name: passportFile.name || "여권",
+                  category: "여권",
+                  message: "고객 정보가 확정되지 않았습니다.",
+                  slot: "passportFile" as const,
+                }]
+              : []),
+            ...(arcFile
+              ? [{
+                  name: arcFile.name || "외국인등록증",
+                  category: "외국인등록증",
+                  message: "고객 정보가 확정되지 않았습니다.",
+                  slot: "arcFile" as const,
+                }]
+              : []),
           ];
         }
       }
@@ -6246,21 +6484,43 @@ export default function TaskList({
         };
       }
 
-      if (docUploadResult.failedLabels.length > 0) {
-        setPendingFiles([]);
-        setChecklistFile(null);
+      const allFailedFiles: FailedUploadFile[] = [
+        ...pendingFailedFiles,
+        ...seekerFailedFiles,
+        ...standaloneFailedFiles,
+        ...(docUploadResult.failedFiles || []),
+      ];
+
+      if (allFailedFiles.length > 0) {
+        const failedSlots = new Set(allFailedFiles.map((f) => f.slot).filter(Boolean));
+        const failedCommonIndices = new Set(
+          allFailedFiles
+            .filter((f) => f.slot === "commonFile" && typeof f.itemIndex === "number")
+            .map((f) => f.itemIndex as number)
+        );
+        const failedAdditionalIndices = new Set(
+          allFailedFiles
+            .filter((f) => f.slot === "additionalFile" && typeof f.itemIndex === "number")
+            .map((f) => f.itemIndex as number)
+        );
+
+        setPendingFiles((prev) => prev.filter((_, idx) => failedPendingIndices.has(idx)));
+        if (!failedSlots.has("checklistFile")) setChecklistFile(null);
         setAlienRegistrationCardFile(null);
-        setProfilePhotoFile(null);
-        setArcFrontFile(null);
-        setArcBackFile(null);
-        setCommonFiles([]);
-        setAdditionalFiles([]);
+        if (!failedSlots.has("profilePhotoFile")) setProfilePhotoFile(null);
+        if (!failedSlots.has("passportFile")) {
+          setPassportFile(null);
+          clearOcrTemporaryState();
+        }
+        if (!failedSlots.has("arcFile")) setArcFile(null);
+        if (!failedSlots.has("arcFrontFile")) setArcFrontFile(null);
+        if (!failedSlots.has("arcBackFile")) setArcBackFile(null);
+        setCommonFiles((prev) => prev.filter((_, idx) => failedCommonIndices.has(idx)));
+        setAdditionalFiles((prev) => prev.filter((_, idx) => failedAdditionalIndices.has(idx)));
         setCurrentDriveFolderId(null);
         setSaveConfirm(false);
         setIsJobSeekerNewlyAdded(false);
-        if (!docUploadResult.failedLabels.includes("여권")) {
-          clearOcrTemporaryState();
-        }
+
         if (selectedTask) {
           setSelectedTask({ ...selectedTask, ...formData, ...updatedTaskExtraFields } as Task);
         } else if (finalTaskIdForDocs) {
@@ -6270,8 +6530,9 @@ export default function TaskList({
             ...updatedTaskExtraFields,
           } as Task);
         }
+
         setToast({
-          message: `${docUploadResult.failedLabels.join(", ")} 업로드 실패`,
+          message: formatUploadFailureToast(allFailedFiles),
           type: "error",
         });
         return;
@@ -13104,6 +13365,55 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 className="h-full bg-blue-500 transition-all duration-300 ease-out"
                                 style={{ width: `${uploadProgress}%` }}
                               />
+                            </div>
+                          </div>
+                        )}
+
+                        {failedTaskUploads.length > 0 && !isReadOnly && (
+                          <div className="p-3 bg-red-50/70 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 rounded-xl space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-xs font-bold text-red-700 dark:text-red-300">
+                                업로드 실패 파일 ({failedTaskUploads.length}건)
+                              </span>
+                              <div className="flex items-center gap-1.5">
+                                <button
+                                  type="button"
+                                  disabled={isUploading}
+                                  onClick={() => {
+                                    const grouped = new Map<string, File[]>();
+                                    failedTaskUploads.forEach((item) => {
+                                      const key = item.docName || "";
+                                      const list = grouped.get(key) || [];
+                                      list.push(item.file);
+                                      grouped.set(key, list);
+                                    });
+                                    grouped.forEach((groupFiles, key) => {
+                                      void uploadMultipleFiles(groupFiles, key || undefined);
+                                    });
+                                  }}
+                                  className="px-2.5 py-1 rounded-lg text-xs font-bold bg-red-600 text-white hover:bg-red-700 disabled:opacity-50 transition-colors"
+                                >
+                                  실패 파일 다시 업로드
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setFailedTaskUploads([])}
+                                  className="p-1 text-red-400 hover:text-red-600 dark:hover:text-red-200 transition-colors"
+                                  title="실패 목록 닫기"
+                                >
+                                  <X size={14} />
+                                </button>
+                              </div>
+                            </div>
+                            <div className="space-y-1">
+                              {failedTaskUploads.map((item, idx) => (
+                                <div
+                                  key={`failed-upload-${idx}-${item.file.name}`}
+                                  className="text-xs text-red-700 dark:text-red-300 truncate"
+                                >
+                                  {item.file.name} ({item.message})
+                                </div>
+                              ))}
                             </div>
                           </div>
                         )}
