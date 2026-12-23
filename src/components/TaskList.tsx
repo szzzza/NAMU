@@ -12015,7 +12015,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   return (
                     <>
                       <div ref={tabBarAnchorRef} className="h-0 !mb-0" aria-hidden="true" />
-                      <div className="sticky top-0 !mt-0 z-20 -mx-6 px-6 bg-white dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-1.5 pt-2 overflow-x-auto">
+                      <div className="sticky -top-6 !mt-0 z-20 -mx-6 px-6 bg-white dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-1.5 pt-2 overflow-x-auto">
                       {showJobSeekerTab && (
                         <button
                           type="button"
