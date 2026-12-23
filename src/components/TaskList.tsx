@@ -13,6 +13,9 @@ import {
   saveOrUpdateJobSeeker,
   generateJobSeekerManagementNo,
   uploadOrReplaceCustomerStandardFile,
+  createSaveFolderCache,
+  ensureCustomerFolderCached,
+  SaveFolderCache,
 } from "../services/jobSeekerRegistrationService";
 import { isFileDirty } from "../utils/fileDirtyUtils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
@@ -5131,7 +5134,10 @@ export default function TaskList({
       };
     };
 
-    // Helper: upload selected passportFile / arcFile once after customerId is confirmed
+    // Share a single Drive folder cache across this save so ensureCustomerFolder / ensureJobSeekerFolder run at most once
+    const saveFolderCache = createSaveFolderCache();
+
+    // Helper: upload selected passportFile / arcFile once in parallel after customerId is confirmed
     const uploadSelectedCustomerDocs = async (params: {
       customerId: string;
       taskId?: string;
@@ -5140,6 +5146,7 @@ export default function TaskList({
       customerName: string;
       customerNameKor?: string;
       customerContact?: string;
+      folderCache?: SaveFolderCache;
     }): Promise<{
       failedLabels: string[];
       uploadedPassport: boolean;
@@ -5149,55 +5156,74 @@ export default function TaskList({
       const failedLabels: string[] = [];
       let uploadedPassport = false;
       let uploadedArc = false;
+      const activeFolderCache = params.folderCache || saveFolderCache;
 
+      const docJobs: (() => Promise<void>)[] = [];
       if (passportFile) {
-        try {
-          setToast({ message: "여권 파일을 업로드하는 중...", type: "info" });
-          await uploadOrReplaceCustomerStandardFile({
-            file: passportFile,
-            category: "여권",
-            customerId: params.customerId,
-            customerName: params.customerName,
-            customerNameKor: params.customerNameKor,
-            customerContact: params.customerContact,
-            taskId: params.taskId,
-            jobSeekerId: params.jobSeekerId,
-            managementNo: params.managementNo,
-            currentUserId: profile.uid || "system",
-            currentUserName: profile.displayName || "담당자",
-          });
-          uploadedPassport = true;
-          setPassportFile(null);
-          setOcrResult(null);
-          setShowOcrReview(false);
-        } catch (err) {
-          console.error("Failed to upload passport file:", err);
-          failedLabels.push("여권");
-        }
+        docJobs.push(async () => {
+          try {
+            await uploadOrReplaceCustomerStandardFile({
+              file: passportFile,
+              category: "여권",
+              customerId: params.customerId,
+              customerName: params.customerName,
+              customerNameKor: params.customerNameKor,
+              customerContact: params.customerContact,
+              taskId: params.taskId,
+              jobSeekerId: params.jobSeekerId,
+              managementNo: params.managementNo,
+              currentUserId: profile.uid || "system",
+              currentUserName: profile.displayName || "담당자",
+              folderCache: activeFolderCache,
+            });
+            uploadedPassport = true;
+            setPassportFile(null);
+            setOcrResult(null);
+            setShowOcrReview(false);
+          } catch (err) {
+            console.error("Failed to upload passport file:", err);
+            failedLabels.push("여권");
+          }
+        });
       }
 
       if (arcFile) {
-        try {
-          setToast({ message: "외국인등록증 파일을 업로드하는 중...", type: "info" });
-          await uploadOrReplaceCustomerStandardFile({
-            file: arcFile,
-            category: "외국인등록증",
-            customerId: params.customerId,
-            customerName: params.customerName,
-            customerNameKor: params.customerNameKor,
-            customerContact: params.customerContact,
-            taskId: params.taskId,
-            jobSeekerId: params.jobSeekerId,
-            managementNo: params.managementNo,
-            currentUserId: profile.uid || "system",
-            currentUserName: profile.displayName || "담당자",
-          });
-          uploadedArc = true;
-          setArcFile(null);
-        } catch (err) {
-          console.error("Failed to upload ARC file:", err);
-          failedLabels.push("외국인등록증");
-        }
+        docJobs.push(async () => {
+          try {
+            await uploadOrReplaceCustomerStandardFile({
+              file: arcFile,
+              category: "외국인등록증",
+              customerId: params.customerId,
+              customerName: params.customerName,
+              customerNameKor: params.customerNameKor,
+              customerContact: params.customerContact,
+              taskId: params.taskId,
+              jobSeekerId: params.jobSeekerId,
+              managementNo: params.managementNo,
+              currentUserId: profile.uid || "system",
+              currentUserName: profile.displayName || "담당자",
+              folderCache: activeFolderCache,
+            });
+            uploadedArc = true;
+            setArcFile(null);
+          } catch (err) {
+            console.error("Failed to upload ARC file:", err);
+            failedLabels.push("외국인등록증");
+          }
+        });
+      }
+
+      if (docJobs.length > 0) {
+        let completedDocs = 0;
+        const totalDocs = docJobs.length;
+        setToast({ message: `파일 업로드 중 (0/${totalDocs})`, type: "info" });
+        await Promise.all(
+          docJobs.map(async (job) => {
+            await job();
+            completedDocs += 1;
+            setToast({ message: `파일 업로드 중 (${completedDocs}/${totalDocs})`, type: "info" });
+          })
+        );
       }
 
       let updatedLinkedDocuments: any = undefined;
@@ -5275,6 +5301,7 @@ export default function TaskList({
           profile.uid || "system",
           profile.displayName || "담당자",
           (msg) => setToast({ message: msg, type: "info" }),
+          { folderCache: saveFolderCache },
         );
 
         const sharedFieldsForTask = getSharedJobSeekerTaskFields({
@@ -5517,6 +5544,7 @@ export default function TaskList({
               customerName: (formData.customerName || "").trim(),
               customerNameKor: (formData.customerNameKor || "").trim(),
               customerContact: formData.customerContact || "",
+              folderCache: saveFolderCache,
             });
           } else {
             caseADocUploadResult.failedLabels = [
@@ -5963,7 +5991,7 @@ export default function TaskList({
           if (matchedCustomerId && taskHasFileChanges) {
             try {
               const custName = customerData.nameKor || customerData.name || "고객";
-              const folderResult = await ensureCustomerFolder(matchedCustomerId, custName);
+              const folderResult = await ensureCustomerFolderCached(saveFolderCache, matchedCustomerId, custName);
               if (folderResult && folderResult.folderId) {
                 await updateDoc(doc(db, "customers", matchedCustomerId), {
                   driveFolderId: folderResult.folderId
@@ -6024,6 +6052,10 @@ export default function TaskList({
               additionalFiles,
             };
 
+            const existingSavedSeeker = existingSeekerId
+              ? jobSeekers.find((s: any) => s.id === existingSeekerId)
+              : undefined;
+
             const seekerResult = await saveOrUpdateJobSeeker(
               compiledForSave,
               seekerFilesPayload,
@@ -6034,6 +6066,10 @@ export default function TaskList({
               profile.uid || "system",
               profile.displayName || "담당자",
               (msg) => setToast({ message: msg, type: "info" }),
+              {
+                previousManagementNo: existingSavedSeeker?.managementNo,
+                folderCache: saveFolderCache,
+              },
             );
 
             resolvedSeekerId = seekerResult.savedSeekerId;
@@ -6193,6 +6229,7 @@ export default function TaskList({
             customerName: (formData.customerName || savedData?.customerName || "").trim(),
             customerNameKor: (formData.customerNameKor || savedData?.customerNameKor || "").trim(),
             customerContact: formData.customerContact || savedData?.customerContact || "",
+            folderCache: saveFolderCache,
           });
         } else {
           docUploadResult.failedLabels = [

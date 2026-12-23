@@ -1844,7 +1844,7 @@ export default function ImmigrationTasksForeigners({
     }
     setSubmitting(true);
     const isEdit = !!(formData as any).id;
-    setUploadStatusMsg(isEdit ? '수정 중' : '등록 중');
+    setUploadStatusMsg('구직자 정보 저장 중');
     try {
       const currentUser = auth.currentUser;
       const userProfile = (users || []).find(u => u.uid === currentUser?.uid);
@@ -1885,6 +1885,10 @@ export default function ImmigrationTasksForeigners({
         additionalFiles
       };
 
+      const existingSavedSeeker = isEdit
+        ? seekers.find((s) => s.id === (formData as any).id)
+        : undefined;
+
       const result = await saveOrUpdateJobSeeker(
         fullFormData,
         filesPayload,
@@ -1895,16 +1899,10 @@ export default function ImmigrationTasksForeigners({
         uploaderUid, // default staffId
         uploaderName, // default staffName
         (progressMessage: string) => {
-          if (
-            progressMessage.includes('파일 업로드') ||
-            progressMessage.includes('업로드') ||
-            progressMessage.includes('파일') ||
-            progressMessage.includes('서류')
-          ) {
-            setUploadStatusMsg('파일 업로드 중');
-          } else {
-            setUploadStatusMsg(isEdit ? '수정 중' : '등록 중');
-          }
+          setUploadStatusMsg(progressMessage);
+        },
+        {
+          previousManagementNo: existingSavedSeeker?.managementNo,
         }
       );
 
