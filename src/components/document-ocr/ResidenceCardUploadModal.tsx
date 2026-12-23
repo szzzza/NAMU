@@ -13,6 +13,7 @@ import {
   Plus,
   Trash2,
   AlertTriangle,
+  Layers,
 } from "lucide-react";
 import { motion } from "motion/react";
 import { createPortal } from "react-dom";
@@ -319,7 +320,8 @@ export async function renderPdfPageToBlob(
 
 export async function detectAndCropCard(
   blob: Blob,
-  isBackSide: boolean = false
+  isBackSide: boolean = false,
+  preserveOrientation: boolean = false
 ): Promise<{ blob: Blob; isCropped: boolean }> {
   return new Promise((resolve, reject) => {
     const url = URL.createObjectURL(blob);
@@ -423,15 +425,17 @@ export async function detectAndCropCard(
 
       let shouldRotate = false;
       let rotateAngle = Math.PI / 2;
-      if (isBackSide) {
-        if (cropW > cropH) {
-          shouldRotate = true;
-          rotateAngle = -Math.PI / 2;
-        }
-      } else {
-        if (cropH > cropW) {
-          shouldRotate = true;
-          rotateAngle = Math.PI / 2;
+      if (!preserveOrientation) {
+        if (isBackSide) {
+          if (cropW > cropH) {
+            shouldRotate = true;
+            rotateAngle = -Math.PI / 2;
+          }
+        } else {
+          if (cropH > cropW) {
+            shouldRotate = true;
+            rotateAngle = Math.PI / 2;
+          }
         }
       }
 
@@ -466,8 +470,100 @@ export async function detectAndCropCard(
         0.95
       );
     };
-    img.onerror = () => reject(new Error("Failed to load image"));
+    img.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error("Failed to load image"));
+    };
     img.src = url;
+  });
+}
+
+async function safeCropCardForA4(blob: Blob, isBackSide: boolean): Promise<Blob> {
+  try {
+    const res = await detectAndCropCard(blob, isBackSide, true);
+    if (res.isCropped && res.blob && res.blob.size > 0) {
+      return res.blob;
+    }
+    return blob;
+  } catch {
+    return blob;
+  }
+}
+
+async function dataUrlToBlob(dataUrl: string): Promise<Blob> {
+  const res = await fetch(dataUrl);
+  return await res.blob();
+}
+
+export async function composeA4(frontBlob: Blob | null, backBlob: Blob | null): Promise<File> {
+  const A4_WIDTH = 1240;
+  const A4_HEIGHT = 1754;
+  const canvas = document.createElement("canvas");
+  canvas.width = A4_WIDTH;
+  canvas.height = A4_HEIGHT;
+  const ctx = canvas.getContext("2d")!;
+
+  ctx.fillStyle = "white";
+  ctx.fillRect(0, 0, A4_WIDTH, A4_HEIGHT);
+
+  const loadImage = (blob: Blob): Promise<HTMLImageElement> =>
+    new Promise((resolve, reject) => {
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+      img.onload = () => {
+        URL.revokeObjectURL(url);
+        resolve(img);
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        reject(new Error("Failed to load image for composition"));
+      };
+      img.src = url;
+    });
+
+  const drawCentered = (
+    img: HTMLImageElement,
+    targetY: number,
+    targetWidth: number,
+    targetHeight: number
+  ) => {
+    const scale = Math.min(targetWidth / img.width, targetHeight / img.height);
+    const w = img.width * scale;
+    const h = img.height * scale;
+    const x = (A4_WIDTH - w) / 2;
+    const y = targetY - h / 2;
+    ctx.drawImage(img, x, y, w, h);
+  };
+
+  const SLOT_HEIGHT = A4_HEIGHT / 2;
+  const MAX_CROP_WIDTH = A4_WIDTH * 0.8;
+  const MAX_CROP_HEIGHT = SLOT_HEIGHT * 0.8;
+
+  if (frontBlob && backBlob) {
+    const frontImg = await loadImage(frontBlob);
+    const backImg = await loadImage(backBlob);
+    drawCentered(frontImg, SLOT_HEIGHT / 2, MAX_CROP_WIDTH, MAX_CROP_HEIGHT);
+    drawCentered(backImg, SLOT_HEIGHT + SLOT_HEIGHT / 2, MAX_CROP_WIDTH, MAX_CROP_HEIGHT);
+  } else if (frontBlob) {
+    const frontImg = await loadImage(frontBlob);
+    drawCentered(frontImg, A4_HEIGHT / 2, MAX_CROP_WIDTH, MAX_CROP_HEIGHT * 1.5);
+  } else if (backBlob) {
+    const backImg = await loadImage(backBlob);
+    drawCentered(backImg, A4_HEIGHT / 2, MAX_CROP_WIDTH, MAX_CROP_HEIGHT * 1.5);
+  }
+
+  return new Promise((resolve, reject) => {
+    canvas.toBlob(
+      (b) => {
+        if (b) {
+          resolve(new File([b], "residence-card-composition.jpg", { type: "image/jpeg" }));
+        } else {
+          reject(new Error("Failed to create composed A4 image"));
+        }
+      },
+      "image/jpeg",
+      0.92
+    );
   });
 }
 
@@ -503,6 +599,25 @@ export interface ResidenceCardUploadModalProps {
   };
 }
 
+interface CardPageMeta {
+  pageIndex: number;
+  side: DetectedCardSide;
+  cardType: DetectedCardType;
+}
+
+interface CardSlot {
+  slotKey: string;
+  fileItemId: string;
+  fileName: string;
+  pageIndex: number;
+  isPdfPage: boolean;
+  pageCount: number;
+  side: DetectedCardSide;
+  cardType: DetectedCardType;
+  dataUrl: string;
+  rotation: number;
+}
+
 interface UploadedCardFileItem {
   id: string;
   file: File;
@@ -510,10 +625,45 @@ interface UploadedCardFileItem {
   pageCount: number;
   pagePreviews: string[];
   pageDataUrls: string[];
+  pagesMeta: CardPageMeta[];
   detectedSide: DetectedCardSide;
   detectedCardType: DetectedCardType;
   rotation: number;
   activePreviewPage: number;
+}
+
+function summarizeItemFromPages(pagesMeta: CardPageMeta[]): {
+  detectedSide: DetectedCardSide;
+  detectedCardType: DetectedCardType;
+} {
+  const hasFront = pagesMeta.some((p) => p.side === "앞면" || p.side === "앞뒤 모두");
+  const hasBack = pagesMeta.some((p) => p.side === "뒷면" || p.side === "앞뒤 모두");
+  let detectedSide: DetectedCardSide = "앞면";
+  if (hasFront && hasBack) detectedSide = "앞뒤 모두";
+  else if (hasBack) detectedSide = "뒷면";
+  else detectedSide = "앞면";
+
+  const known = pagesMeta.find((p) => p.cardType && p.cardType !== "알 수 없음")?.cardType;
+  return {
+    detectedSide,
+    detectedCardType: known || "알 수 없음",
+  };
+}
+
+async function composeA4FromSlots(frontSlot: CardSlot, backSlot: CardSlot): Promise<File> {
+  const [frontRotatedUrl, backRotatedUrl] = await Promise.all([
+    rotateDataUrl(frontSlot.dataUrl, frontSlot.rotation),
+    rotateDataUrl(backSlot.dataUrl, backSlot.rotation),
+  ]);
+  const [frontRawBlob, backRawBlob] = await Promise.all([
+    dataUrlToBlob(frontRotatedUrl),
+    dataUrlToBlob(backRotatedUrl),
+  ]);
+  const [frontCropped, backCropped] = await Promise.all([
+    safeCropCardForA4(frontRawBlob, false),
+    safeCropCardForA4(backRawBlob, true),
+  ]);
+  return await composeA4(frontCropped, backCropped);
 }
 
 const EMPTY_REVIEW_FIELDS: OcrReviewFields = {
@@ -613,6 +763,12 @@ async function prepareUploadedFile(file: File): Promise<UploadedCardFileItem> {
       pageDataUrls.push(canvas.toDataURL("image/jpeg", 0.86));
     }
 
+    const pagesMeta: CardPageMeta[] = Array.from({ length: totalPages }, (_, pageIndex) => ({
+      pageIndex,
+      side: totalPages === 2 ? (pageIndex === 0 ? "앞면" : "뒷면") : totalPages > 2 ? "앞뒤 모두" : "앞면",
+      cardType: "알 수 없음",
+    }));
+
     return {
       id,
       file,
@@ -620,6 +776,7 @@ async function prepareUploadedFile(file: File): Promise<UploadedCardFileItem> {
       pageCount: totalPages,
       pagePreviews: pageDataUrls,
       pageDataUrls,
+      pagesMeta,
       detectedSide: totalPages > 1 ? "앞뒤 모두" : "앞면",
       detectedCardType: "알 수 없음",
       rotation: 0,
@@ -642,6 +799,7 @@ async function prepareUploadedFile(file: File): Promise<UploadedCardFileItem> {
     pageCount: 1,
     pagePreviews: [optimized],
     pageDataUrls: [optimized],
+    pagesMeta: [{ pageIndex: 0, side: "앞면", cardType: "알 수 없음" }],
     detectedSide: "앞면",
     detectedCardType: "알 수 없음",
     rotation: 0,
@@ -734,6 +892,10 @@ export function ResidenceCardUploadModal({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [zoomedImage, setZoomedImage] = useState<{ url: string; rotation: number } | null>(null);
+  const [mergedFile, setMergedFile] = useState<File | null>(null);
+  const [mergedPreviewUrl, setMergedPreviewUrl] = useState<string | null>(null);
+  const [isComposingA4, setIsComposingA4] = useState(false);
+  const [composeError, setComposeError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -753,6 +915,13 @@ export function ResidenceCardUploadModal({
     setOcrProgressVal(0);
     setOcrStepText("");
     setZoomedImage(null);
+    setMergedFile(null);
+    setMergedPreviewUrl((prev) => {
+      if (prev) URL.revokeObjectURL(prev);
+      return null;
+    });
+    setIsComposingA4(false);
+    setComposeError(null);
   }, [isOpen]);
 
   const mapNationalityToAdminValue = (rawNat: string): string => {
@@ -836,32 +1005,40 @@ export function ResidenceCardUploadModal({
       const result = payload.data || {};
       const pages: any[] = Array.isArray(result.pages) ? result.pages : [];
 
-      // Map per-page detection back to each uploaded file
+      // Map per-page detection back to each uploaded file and individual PDF pages
       const updatedItems = itemsToAnalyze.map((fileItem) => {
         const matchedPages = pages.filter((p) =>
           String(p.id || "").startsWith(`${fileItem.id}__p`)
         );
         if (matchedPages.length === 0) return fileItem;
 
-        const hasFrontPage = matchedPages.some(
-          (p) => p.side === "앞면" || p.side === "앞뒤 모두"
-        );
-        const hasBackPage = matchedPages.some(
-          (p) => p.side === "뒷면" || p.side === "앞뒤 모두"
-        );
-        let side: DetectedCardSide = "앞면";
-        if (hasFrontPage && hasBackPage) side = "앞뒤 모두";
-        else if (hasBackPage) side = "뒷면";
-        else side = "앞면";
+        const nextPagesMeta: CardPageMeta[] = fileItem.pageDataUrls.map((_, pIdx) => {
+          const matched = matchedPages.find(
+            (p) => String(p.id || "") === `${fileItem.id}__p${pIdx + 1}`
+          );
+          const rawSide = matched?.side;
+          const side: DetectedCardSide =
+            rawSide === "앞면" || rawSide === "뒷면" || rawSide === "앞뒤 모두"
+              ? rawSide
+              : fileItem.pagesMeta[pIdx]?.side || "앞면";
+          const rawType = matched?.cardType;
+          const cardType: DetectedCardType =
+            rawType === "외국인등록증" ||
+            rawType === "국내거소신고증" ||
+            rawType === "영주증" ||
+            rawType === "알 수 없음"
+              ? rawType
+              : "알 수 없음";
+          return { pageIndex: pIdx, side, cardType };
+        });
 
-        const fileCardType =
-          (matchedPages.find((p) => p.cardType && p.cardType !== "알 수 없음")
-            ?.cardType as DetectedCardType) || "알 수 없음";
+        const summary = summarizeItemFromPages(nextPagesMeta);
 
         return {
           ...fileItem,
-          detectedSide: side,
-          detectedCardType: fileCardType,
+          pagesMeta: nextPagesMeta,
+          detectedSide: summary.detectedSide,
+          detectedCardType: summary.detectedCardType,
         };
       });
 
@@ -1019,7 +1196,93 @@ export function ResidenceCardUploadModal({
 
   const handleUpdateFileSide = (id: string, side: DetectedCardSide) => {
     setUploadedItems((prev) =>
-      prev.map((item) => (item.id === id ? { ...item, detectedSide: side } : item))
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const nextPagesMeta = item.pagesMeta.map((p) => ({ ...p, side }));
+        return {
+          ...item,
+          detectedSide: side,
+          pagesMeta: nextPagesMeta,
+        };
+      })
+    );
+  };
+
+  const handleUpdatePageSide = (id: string, pageIndex: number, side: DetectedCardSide) => {
+    setUploadedItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const nextPagesMeta = item.pagesMeta.map((p) =>
+          p.pageIndex === pageIndex ? { ...p, side } : p
+        );
+        const summary = summarizeItemFromPages(nextPagesMeta);
+        return {
+          ...item,
+          pagesMeta: nextPagesMeta,
+          detectedSide: summary.detectedSide,
+        };
+      })
+    );
+  };
+
+  const handleUpdateFileCardType = (id: string, cardType: DetectedCardType) => {
+    setUploadedItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const nextPagesMeta = item.pagesMeta.map((p) => ({ ...p, cardType }));
+        return {
+          ...item,
+          detectedCardType: cardType,
+          pagesMeta: nextPagesMeta,
+        };
+      })
+    );
+    // Sync top-level default when there is no mismatch after update
+    const remainingTypes = Array.from(
+      new Set(
+        uploadedItems
+          .flatMap((it) =>
+            it.id === id ? [cardType] : it.pagesMeta.map((p) => p.cardType)
+          )
+          .filter((t) => t !== "알 수 없음")
+      )
+    );
+    if (remainingTypes.length === 1) {
+      setDetectedCardType(remainingTypes[0]);
+    } else if (remainingTypes.length === 0) {
+      setDetectedCardType("알 수 없음");
+    }
+  };
+
+  const handleUpdatePageCardType = (
+    id: string,
+    pageIndex: number,
+    cardType: DetectedCardType
+  ) => {
+    setUploadedItems((prev) =>
+      prev.map((item) => {
+        if (item.id !== id) return item;
+        const nextPagesMeta = item.pagesMeta.map((p) =>
+          p.pageIndex === pageIndex ? { ...p, cardType } : p
+        );
+        const summary = summarizeItemFromPages(nextPagesMeta);
+        return {
+          ...item,
+          pagesMeta: nextPagesMeta,
+          detectedCardType: summary.detectedCardType,
+        };
+      })
+    );
+  };
+
+  const handleApplyGlobalCardType = (cardType: DetectedCardType) => {
+    setDetectedCardType(cardType);
+    setUploadedItems((prev) =>
+      prev.map((item) => ({
+        ...item,
+        detectedCardType: cardType,
+        pagesMeta: item.pagesMeta.map((p) => ({ ...p, cardType })),
+      }))
     );
   };
 
@@ -1072,20 +1335,249 @@ export function ResidenceCardUploadModal({
     return Boolean(getFieldWarning(key));
   };
 
-  const buildSaveMeta = (): ResidenceCardSaveMeta => {
-    const saveFiles: ResidenceCardSaveFileItem[] = uploadedItems.map((item) => ({
-      file: item.file,
-      docName: buildCardSaveDocName(detectedCardType, item.detectedSide),
-      side:
-        item.detectedSide === "앞면"
-          ? "front"
-          : item.detectedSide === "뒷면"
-            ? "back"
-            : "both",
-    }));
+  const mergeInfo = useMemo(() => {
+    const slots: CardSlot[] = [];
+    for (const item of uploadedItems) {
+      for (let pIdx = 0; pIdx < item.pageDataUrls.length; pIdx++) {
+        const meta = item.pagesMeta[pIdx] || {
+          pageIndex: pIdx,
+          side: item.detectedSide,
+          cardType: item.detectedCardType,
+        };
+        slots.push({
+          slotKey: `${item.id}__p${pIdx}`,
+          fileItemId: item.id,
+          fileName: item.file.name,
+          pageIndex: pIdx,
+          isPdfPage: item.isPdf,
+          pageCount: item.pageCount,
+          side: meta.side,
+          cardType: meta.cardType,
+          dataUrl: item.pageDataUrls[pIdx],
+          rotation: item.rotation,
+        });
+      }
+    }
+
+    const frontSlots = slots.filter((s) => s.side === "앞면");
+    const backSlots = slots.filter((s) => s.side === "뒷면");
+    const bothSlots = slots.filter((s) => s.side === "앞뒤 모두");
+
+    const knownCardTypes = Array.from(
+      new Set(slots.map((s) => s.cardType).filter((t) => t !== "알 수 없음"))
+    );
+    const hasCardTypeConflict = knownCardTypes.length > 1;
+
+    const hasDuplicateSideConflict =
+      frontSlots.length > 1 ||
+      backSlots.length > 1 ||
+      (bothSlots.length > 0 && slots.length > 1);
+
+    const conflictReasons: string[] = [];
+    if (personMismatch) {
+      conflictReasons.push(
+        personMismatchReason || "서로 다른 사람의 신분증으로 판별되어 합치지 않았습니다."
+      );
+    }
+    if (hasCardTypeConflict) {
+      conflictReasons.push(
+        `서로 다른 신분증 종류(${knownCardTypes.map(getCardBaseDocName).join(" / ")})가 포함되어 합치지 않았습니다. 종류를 같게 수정해 주세요.`
+      );
+    }
+    if (hasDuplicateSideConflict) {
+      if (frontSlots.length > 1) {
+        conflictReasons.push(
+          `앞면이 ${frontSlots.length}장 선택되어 합치지 않았습니다. 면 구분을 수정해 주세요.`
+        );
+      } else if (backSlots.length > 1) {
+        conflictReasons.push(
+          `뒷면이 ${backSlots.length}장 선택되어 합치지 않았습니다. 면 구분을 수정해 주세요.`
+        );
+      } else {
+        conflictReasons.push(
+          "'앞뒤 모두' 항목과 다른 파일/페이지가 함께 있어 합치지 않았습니다. 불필요한 파일을 삭제하거나 면 구분을 수정해 주세요."
+        );
+      }
+    }
+
+    const shouldMergeToA4 =
+      conflictReasons.length === 0 &&
+      bothSlots.length === 0 &&
+      frontSlots.length === 1 &&
+      backSlots.length === 1;
+
+    const isSingleBothFile =
+      conflictReasons.length === 0 &&
+      bothSlots.length === 1 &&
+      slots.length === 1 &&
+      uploadedItems.length === 1;
+
+    const effectiveCardType: DetectedCardType = hasCardTypeConflict
+      ? "알 수 없음"
+      : knownCardTypes.length === 1
+        ? knownCardTypes[0]
+        : detectedCardType;
 
     return {
-      detectedCardType,
+      slots,
+      frontSlot: frontSlots.length === 1 ? frontSlots[0] : null,
+      backSlot: backSlots.length === 1 ? backSlots[0] : null,
+      knownCardTypes,
+      hasCardTypeConflict,
+      hasDuplicateSideConflict,
+      conflictReasons,
+      shouldMergeToA4,
+      isSingleBothFile,
+      effectiveCardType,
+    };
+  }, [uploadedItems, personMismatch, personMismatchReason, detectedCardType]);
+
+  // Automatically compose A4 preview (front on top, back on bottom) whenever valid front + back exist
+  useEffect(() => {
+    let cancelled = false;
+
+    if (
+      step !== "review" ||
+      !mergeInfo.shouldMergeToA4 ||
+      !mergeInfo.frontSlot ||
+      !mergeInfo.backSlot
+    ) {
+      setMergedFile(null);
+      setMergedPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+      setIsComposingA4(false);
+      setComposeError(null);
+      return;
+    }
+
+    const frontSlot = mergeInfo.frontSlot;
+    const backSlot = mergeInfo.backSlot;
+
+    setIsComposingA4(true);
+    setComposeError(null);
+
+    composeA4FromSlots(frontSlot, backSlot)
+      .then((file) => {
+        if (cancelled) return;
+        const previewUrl = URL.createObjectURL(file);
+        setMergedFile(file);
+        setMergedPreviewUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return previewUrl;
+        });
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setMergedFile(null);
+        setMergedPreviewUrl((prev) => {
+          if (prev) URL.revokeObjectURL(prev);
+          return null;
+        });
+        setComposeError("A4 합본 미리보기를 만드는 중 오류가 발생했습니다.");
+      })
+      .finally(() => {
+        if (!cancelled) setIsComposingA4(false);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    step,
+    mergeInfo.shouldMergeToA4,
+    mergeInfo.frontSlot?.slotKey,
+    mergeInfo.frontSlot?.rotation,
+    mergeInfo.frontSlot?.dataUrl,
+    mergeInfo.backSlot?.slotKey,
+    mergeInfo.backSlot?.rotation,
+    mergeInfo.backSlot?.dataUrl,
+  ]);
+
+  // Cleanup object URL on unmount
+  useEffect(() => {
+    return () => {
+      setMergedPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return null;
+      });
+    };
+  }, []);
+
+  const buildSaveMetaAsync = async (): Promise<ResidenceCardSaveMeta> => {
+    if (mergeInfo.shouldMergeToA4 && mergeInfo.frontSlot && mergeInfo.backSlot) {
+      const a4File =
+        mergedFile || (await composeA4FromSlots(mergeInfo.frontSlot, mergeInfo.backSlot));
+      const baseName = getCardBaseDocName(mergeInfo.effectiveCardType);
+      return {
+        detectedCardType: mergeInfo.effectiveCardType,
+        saveFiles: [
+          {
+            file: a4File,
+            docName: baseName,
+            side: "both",
+          },
+        ],
+        hasFront: true,
+        hasBack: true,
+      };
+    }
+
+    if (mergeInfo.isSingleBothFile && uploadedItems.length === 1) {
+      const item = uploadedItems[0];
+      const baseName = getCardBaseDocName(mergeInfo.effectiveCardType);
+      let fileToSave = item.file;
+      if (!item.isPdf && item.rotation !== 0 && item.pageDataUrls[0]) {
+        const rotatedUrl = await rotateDataUrl(item.pageDataUrls[0], item.rotation);
+        const rotatedBlob = await dataUrlToBlob(rotatedUrl);
+        fileToSave = new File([rotatedBlob], item.file.name, {
+          type: rotatedBlob.type || "image/jpeg",
+        });
+      }
+      return {
+        detectedCardType: mergeInfo.effectiveCardType,
+        saveFiles: [
+          {
+            file: fileToSave,
+            docName: baseName,
+            side: "both",
+          },
+        ],
+        hasFront: true,
+        hasBack: true,
+      };
+    }
+
+    // Unmerged save (single side OR unresolved non-person conflict)
+    const saveFiles: ResidenceCardSaveFileItem[] = [];
+    for (const item of uploadedItems) {
+      let fileToSave = item.file;
+      if (!item.isPdf && item.rotation !== 0 && item.pageDataUrls[0]) {
+        const rotatedUrl = await rotateDataUrl(item.pageDataUrls[0], item.rotation);
+        const rotatedBlob = await dataUrlToBlob(rotatedUrl);
+        fileToSave = new File([rotatedBlob], item.file.name, {
+          type: rotatedBlob.type || "image/jpeg",
+        });
+      }
+      const itemType =
+        item.detectedCardType !== "알 수 없음"
+          ? item.detectedCardType
+          : mergeInfo.effectiveCardType;
+      saveFiles.push({
+        file: fileToSave,
+        docName: buildCardSaveDocName(itemType, item.detectedSide),
+        side:
+          item.detectedSide === "앞면"
+            ? "front"
+            : item.detectedSide === "뒷면"
+              ? "back"
+              : "both",
+      });
+    }
+
+    return {
+      detectedCardType: mergeInfo.effectiveCardType,
       saveFiles,
       hasFront: uploadedItems.some(
         (i) => i.detectedSide === "앞면" || i.detectedSide === "앞뒤 모두"
@@ -1134,14 +1626,14 @@ export function ResidenceCardUploadModal({
     setIsSubmitting(true);
     setErrorMessage(null);
     try {
-      const meta = buildSaveMeta();
+      const meta = await buildSaveMetaAsync();
       const firstFront =
         meta.saveFiles.find((f) => f.side === "front" || f.side === "both")?.file ||
         meta.saveFiles[0]?.file ||
         null;
       const firstBack = meta.saveFiles.find((f) => f.side === "back")?.file || null;
       const ok = await onSave(
-        mapDetectedCardTypeToLegacy(detectedCardType),
+        mapDetectedCardTypeToLegacy(meta.detectedCardType),
         firstFront,
         firstBack,
         false,
@@ -1157,11 +1649,11 @@ export function ResidenceCardUploadModal({
   };
 
   const handleReviewSave = async () => {
-    if (isSubmitting || uploadedItems.length === 0) return;
+    if (isSubmitting || uploadedItems.length === 0 || personMismatch) return;
     setIsSubmitting(true);
     setErrorMessage(null);
     try {
-      const meta = buildSaveMeta();
+      const meta = await buildSaveMetaAsync();
       const filteredFields = buildNonEmptyReviewFields();
       const firstFront =
         meta.saveFiles.find((f) => f.side === "front" || f.side === "both")?.file ||
@@ -1171,7 +1663,7 @@ export function ResidenceCardUploadModal({
       const hasFieldsToApply = Object.keys(filteredFields).length > 0;
 
       const ok = await onSave(
-        mapDetectedCardTypeToLegacy(detectedCardType),
+        mapDetectedCardTypeToLegacy(meta.detectedCardType),
         firstFront,
         firstBack,
         hasFieldsToApply,
@@ -1251,7 +1743,7 @@ export function ResidenceCardUploadModal({
           <div className="flex items-center gap-2.5">
             <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
               {step === "review"
-                ? `${getCardBaseDocName(detectedCardType)} · 정보 검토`
+                ? `${getCardBaseDocName(mergeInfo.effectiveCardType)} · 정보 검토`
                 : "신분증 자동 인식 (등록증·거소증·영주증)"}
             </h2>
             {step === "review" && usedHigherModel && (
@@ -1376,14 +1868,37 @@ export function ResidenceCardUploadModal({
                 </div>
               )}
 
+              {/* Merge Conflict Warning (duplicate side / mismatched card types) */}
+              {!personMismatch && (mergeInfo.hasCardTypeConflict || mergeInfo.hasDuplicateSideConflict) && (
+                <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                  <div className="space-y-1 text-xs leading-relaxed">
+                    <p className="font-bold">A4 합본으로 합치지 않았습니다</p>
+                    {mergeInfo.conflictReasons.map((reason, idx) => (
+                      <p key={idx} className="text-[11px]">
+                        • {reason}
+                      </p>
+                    ))}
+                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
+                      아래 각 파일/페이지의 면 구분과 신분증 종류를 고치면 자동으로 A4 한 장으로 합쳐집니다.
+                    </p>
+                  </div>
+                </div>
+              )}
+
               {/* Detected Card Type Override Bar */}
               <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/40 border border-neutral-200/70 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
                 <div>
                   <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200 block">
                     자동 구분된 신분증 종류
+                    {mergeInfo.hasCardTypeConflict && (
+                      <span className="ml-2 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                        (파일 간 종류 불일치)
+                      </span>
+                    )}
                   </span>
                   <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    종류를 바꾸면 저장 파일명도 함께 바뀝니다.
+                    선택 시 모든 파일에 일괄 적용되며 저장 파일명도 함께 바뀝니다.
                   </span>
                 </div>
                 <div className="flex flex-wrap gap-1.5">
@@ -1391,9 +1906,9 @@ export function ResidenceCardUploadModal({
                     <button
                       key={opt}
                       type="button"
-                      onClick={() => setDetectedCardType(opt)}
+                      onClick={() => handleApplyGlobalCardType(opt)}
                       className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors ${
-                        detectedCardType === opt
+                        !mergeInfo.hasCardTypeConflict && mergeInfo.effectiveCardType === opt
                           ? "bg-blue-600 text-white border-blue-600 shadow-xs"
                           : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
                       }`}
@@ -1439,11 +1954,62 @@ export function ResidenceCardUploadModal({
                     </button>
                   </div>
 
+                  {/* Merged A4 Preview Card (when front + back valid without conflicts) */}
+                  {mergeInfo.shouldMergeToA4 && (
+                    <div className="border border-blue-200 dark:border-blue-800 rounded-xl p-3 bg-blue-50/40 dark:bg-blue-950/20 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-blue-800 dark:text-blue-300 inline-flex items-center gap-1.5">
+                          <Layers className="w-3.5 h-3.5" />
+                          A4 합본 미리보기 (위: 앞면 · 아래: 뒷면)
+                        </span>
+                        <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
+                          파일 1개로 저장
+                        </span>
+                      </div>
+                      <div className="min-h-[200px] max-h-[300px] bg-white dark:bg-neutral-900 rounded-lg overflow-hidden flex items-center justify-center border border-blue-200/70 dark:border-blue-900 p-2">
+                        {isComposingA4 ? (
+                          <div className="flex flex-col items-center gap-2 text-xs text-neutral-500">
+                            <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
+                            <span>A4 합본 생성 중...</span>
+                          </div>
+                        ) : mergedPreviewUrl ? (
+                          <img
+                            referrerPolicy="no-referrer"
+                            src={mergedPreviewUrl}
+                            alt="A4 합본 미리보기"
+                            className="max-w-full max-h-[280px] object-contain cursor-pointer shadow-sm"
+                            onClick={() =>
+                              setZoomedImage({ url: mergedPreviewUrl, rotation: 0 })
+                            }
+                          />
+                        ) : (
+                          <p className="text-xs text-rose-500">
+                            {composeError || "합본 이미지를 표시할 수 없습니다."}
+                          </p>
+                        )}
+                      </div>
+                      <div className="pt-1.5 border-t border-blue-200/60 dark:border-blue-900/60 flex items-center justify-between gap-2 text-[11px]">
+                        <span className="text-neutral-500 dark:text-neutral-400 shrink-0">
+                          저장 파일명 (앞·뒷면 동시 등록)
+                        </span>
+                        <span className="font-bold text-blue-700 dark:text-blue-400 truncate">
+                          {getCardBaseDocName(mergeInfo.effectiveCardType)}.jpg
+                        </span>
+                      </div>
+                    </div>
+                  )}
+
                   {uploadedItems.map((item) => {
                     const ext = getFileExtension(item.file.name);
-                    const saveDocName = buildCardSaveDocName(detectedCardType, item.detectedSide);
+                    const itemCardType =
+                      item.detectedCardType !== "알 수 없음"
+                        ? item.detectedCardType
+                        : mergeInfo.effectiveCardType;
+                    const saveDocName = buildCardSaveDocName(itemCardType, item.detectedSide);
                     const previewUrl =
                       item.pagePreviews[item.activePreviewPage] || item.pagePreviews[0];
+                    const activePageMeta =
+                      item.pagesMeta[item.activePreviewPage] || item.pagesMeta[0];
 
                     return (
                       <div
@@ -1506,7 +2072,7 @@ export function ResidenceCardUploadModal({
                         {/* PDF Page Selector */}
                         {item.isPdf && item.pageCount > 1 && (
                           <div className="flex items-center justify-between text-[11px] text-neutral-500">
-                            <span>PDF 총 {item.pageCount}페이지 모두 인식됨</span>
+                            <span>PDF 총 {item.pageCount}페이지 ({item.activePreviewPage + 1}p 선택)</span>
                             <div className="flex items-center gap-1">
                               {Array.from({ length: item.pageCount }, (_, pIdx) => (
                                 <button
@@ -1534,36 +2100,114 @@ export function ResidenceCardUploadModal({
                           </div>
                         )}
 
-                        {/* Side Selector */}
+                        {/* Side Selector (per-page for multi-page PDF, per-file otherwise) */}
                         <div className="space-y-1.5">
                           <span className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400 block">
-                            면 구분 (자동 판별 · 수정 가능)
+                            {item.isPdf && item.pageCount > 1
+                              ? `${item.activePreviewPage + 1}페이지 면 구분 (수정 가능)`
+                              : "면 구분 (자동 판별 · 수정 가능)"}
                           </span>
                           <div className="grid grid-cols-3 gap-1">
-                            {CARD_SIDE_OPTIONS.map((sideOpt) => (
-                              <button
-                                key={sideOpt}
-                                type="button"
-                                onClick={() => handleUpdateFileSide(item.id, sideOpt)}
-                                className={`py-1 text-[11px] font-bold rounded-lg border transition-colors ${
-                                  item.detectedSide === sideOpt
-                                    ? "bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 border-neutral-900 dark:border-neutral-100"
-                                    : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                                }`}
-                              >
-                                {sideOpt}
-                              </button>
-                            ))}
+                            {CARD_SIDE_OPTIONS.map((sideOpt) => {
+                              const currentSide =
+                                item.isPdf && item.pageCount > 1
+                                  ? activePageMeta?.side
+                                  : item.detectedSide;
+                              return (
+                                <button
+                                  key={sideOpt}
+                                  type="button"
+                                  onClick={() =>
+                                    item.isPdf && item.pageCount > 1
+                                      ? handleUpdatePageSide(
+                                          item.id,
+                                          item.activePreviewPage,
+                                          sideOpt
+                                        )
+                                      : handleUpdateFileSide(item.id, sideOpt)
+                                  }
+                                  className={`py-1 text-[11px] font-bold rounded-lg border transition-colors ${
+                                    currentSide === sideOpt
+                                      ? "bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 border-neutral-900 dark:border-neutral-100"
+                                      : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                                  }`}
+                                >
+                                  {sideOpt}
+                                </button>
+                              );
+                            })}
                           </div>
                         </div>
 
-                        {/* Save filename preview */}
-                        <div className="pt-1.5 border-t border-neutral-200/70 dark:border-neutral-700/70 flex items-center justify-between gap-2 text-[11px]">
-                          <span className="text-neutral-500 shrink-0">저장 파일명</span>
-                          <span className="font-bold text-blue-700 dark:text-blue-400 truncate">
-                            {saveDocName}
-                            {ext}
+                        {/* Per-file / Per-page Card Type Selector (so user can resolve mismatched types) */}
+                        <div className="space-y-1.5">
+                          <span className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400 block">
+                            {item.isPdf && item.pageCount > 1
+                              ? `${item.activePreviewPage + 1}페이지 종류`
+                              : "신분증 종류"}
                           </span>
+                          <div className="grid grid-cols-2 gap-1">
+                            {CARD_TYPE_OPTIONS.map((typeOpt) => {
+                              const currentType =
+                                item.isPdf && item.pageCount > 1
+                                  ? activePageMeta?.cardType
+                                  : item.detectedCardType;
+                              return (
+                                <button
+                                  key={typeOpt}
+                                  type="button"
+                                  onClick={() =>
+                                    item.isPdf && item.pageCount > 1
+                                      ? handleUpdatePageCardType(
+                                          item.id,
+                                          item.activePreviewPage,
+                                          typeOpt
+                                        )
+                                      : handleUpdateFileCardType(item.id, typeOpt)
+                                  }
+                                  className={`py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
+                                    currentType === typeOpt
+                                      ? "bg-blue-600 text-white border-blue-600"
+                                      : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                                  }`}
+                                >
+                                  {typeOpt === "국내거소신고증" ? "거소증" : typeOpt}
+                                </button>
+                              );
+                            })}
+                          </div>
+                        </div>
+
+                        {/* Save filename / merge status */}
+                        <div className="pt-1.5 border-t border-neutral-200/70 dark:border-neutral-700/70 flex items-center justify-between gap-2 text-[11px]">
+                          {mergeInfo.shouldMergeToA4 ? (
+                            <>
+                              <span className="text-neutral-500 shrink-0">합본 반영</span>
+                              <span className="font-bold text-blue-700 dark:text-blue-400 truncate">
+                                {item.isPdf && item.pageCount > 1
+                                  ? `${item.pagesMeta
+                                      .map((p) =>
+                                        p.side === "앞면"
+                                          ? `${p.pageIndex + 1}p 위(앞면)`
+                                          : p.side === "뒷면"
+                                            ? `${p.pageIndex + 1}p 아래(뒷면)`
+                                            : `${p.pageIndex + 1}p`
+                                      )
+                                      .join(" · ")}`
+                                  : item.detectedSide === "앞면"
+                                    ? "위(앞면)"
+                                    : "아래(뒷면)"}
+                              </span>
+                            </>
+                          ) : (
+                            <>
+                              <span className="text-neutral-500 shrink-0">저장 파일명</span>
+                              <span className="font-bold text-blue-700 dark:text-blue-400 truncate">
+                                {saveDocName}
+                                {ext}
+                              </span>
+                            </>
+                          )}
                         </div>
                       </div>
                     );
@@ -1717,7 +2361,13 @@ export function ResidenceCardUploadModal({
                 <button
                   type="button"
                   onClick={handleReviewSave}
-                  disabled={uploadedItems.length === 0 || isSubmitting || isRecognizing || personMismatch}
+                  disabled={
+                    uploadedItems.length === 0 ||
+                    isSubmitting ||
+                    isRecognizing ||
+                    isComposingA4 ||
+                    personMismatch
+                  }
                   className="px-6 py-2.5 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl disabled:opacity-50 inline-flex items-center gap-1.5 shadow-md transition-colors cursor-pointer"
                 >
                   {isSubmitting ? (
