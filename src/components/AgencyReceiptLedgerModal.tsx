@@ -1,4 +1,4 @@
-import React, { useRef, useState, useEffect } from 'react';
+import React, { useRef, useState, useEffect, useMemo } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, Printer, Loader2, Minus, Plus, MousePointerClick, Columns, Rows, RotateCcw, GripVertical, CheckSquare, Square, ChevronRight } from 'lucide-react';
 import { DndContext, closestCenter, KeyboardSensor, PointerSensor, useSensor, useSensors } from '@dnd-kit/core';
@@ -8,6 +8,8 @@ import { Task, UserProfile } from '../types';
 import { format } from 'date-fns';
 import { formatPhoneNumber } from '../lib/utils';
 import { getTaskContentLabel, isOtherTaskContent } from '../utils/taskContentUtils';
+import { useData } from '../contexts/DataContext';
+import { getTestAccountUids, canSeeTestRecord, isTestRecord } from '../utils/testAccount';
 
 interface AgencyReceiptLedgerModalProps {
   isOpen: boolean;
@@ -40,6 +42,8 @@ const SortableTaskCard = ({ task, onRemove }: { task: Task, onRemove: () => void
 };
 
 export default function AgencyReceiptLedgerModal({ isOpen, onClose, tasks, profile, initialSelectedTaskId }: AgencyReceiptLedgerModalProps) {
+  const { allUsers } = useData();
+  const testAccountUids = useMemo(() => getTestAccountUids(allUsers), [allUsers]);
   const tableRef = useRef<HTMLDivElement>(null);
   const [rows, setRows] = useState<any[]>([]);
   const [fontSize, setFontSize] = useState<number>(12);
@@ -75,11 +79,21 @@ export default function AgencyReceiptLedgerModal({ isOpen, onClose, tasks, profi
     })
   );
 
-  const availableTasks = tasks.filter(t => !t.isDeleted && ['contract', 'preparation', 'submission', 'supplement', 'completion'].includes(t.status || 'consultation'));
+  const availableTasks = useMemo(
+    () =>
+      tasks.filter(
+        t =>
+          !t.isDeleted &&
+          ['contract', 'preparation', 'submission', 'supplement', 'completion'].includes(t.status || 'consultation') &&
+          canSeeTestRecord(t as any, testAccountUids, profile)
+      ),
+    [tasks, testAccountUids, profile]
+  );
   const selectedTasks = selectedTaskIds.map(id => availableTasks.find(t => t.id === id)).filter(Boolean) as Task[];
+  const exportableSelectedTasks = selectedTasks.filter(t => !isTestRecord(t as any, testAccountUids));
 
   const handleNext = () => {
-    const initializedRows = selectedTasks.map((t, idx) => ({
+    const initializedRows = exportableSelectedTasks.map((t, idx) => ({
       serialNo: String(idx + 1).padStart(2, '0'),
       date: format(new Date(), 'yyyy. MM. dd.'),
       foreignerName: t.customerName || '',
@@ -114,7 +128,7 @@ export default function AgencyReceiptLedgerModal({ isOpen, onClose, tasks, profi
 
   useEffect(() => {
     if (isOpen) {
-      if (initialSelectedTaskId) {
+      if (initialSelectedTaskId && availableTasks.some(t => t.id === initialSelectedTaskId)) {
         setSelectedTaskIds([initialSelectedTaskId]);
       } else {
         setSelectedTaskIds([]);
@@ -812,7 +826,7 @@ export default function AgencyReceiptLedgerModal({ isOpen, onClose, tasks, profi
             <div className="flex items-center gap-2">
               <button
                 onClick={handleNext}
-                disabled={selectedTasks.length === 0}
+                disabled={exportableSelectedTasks.length === 0}
                 className="px-6 py-2 bg-blue-600 text-white rounded-lg font-bold hover:bg-blue-700 disabled:opacity-50 transition-colors flex items-center gap-2"
               >
                 다음 <ChevronRight size={18} />
@@ -861,7 +875,7 @@ export default function AgencyReceiptLedgerModal({ isOpen, onClose, tasks, profi
                 </div>
                 <div className="w-full md:w-1/2 flex flex-col h-full bg-neutral-50 dark:bg-neutral-900 overflow-hidden">
                   <div className="p-4 border-b border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900">
-                    <h3 className="font-bold text-neutral-900 dark:text-white flex items-center gap-2">작성 대상 업무 ({selectedTasks.length}건)</h3>
+                    <h3 className="font-bold text-neutral-900 dark:text-white flex items-center gap-2">작성 대상 업무 ({exportableSelectedTasks.length}건)</h3>
                     <p className="text-sm text-neutral-500 mt-1">드래그하여 순서를 변경할 수 있습니다. 위에서부터 차례로 일련번호가 부여됩니다.</p>
                   </div>
                   <div className="flex-1 overflow-auto p-4 space-y-2">

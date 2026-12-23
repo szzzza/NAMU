@@ -67,12 +67,14 @@ service cloud.firestore {
 
         allow read: if isAuthenticated();
         allow create: if isSuperAdmin() || isAdmin() || (
-          isAuthenticated() && request.auth.uid == uid && isValidString(request.resource.data.displayName, 100)
+          isAuthenticated() && request.auth.uid == uid && isValidString(request.resource.data.displayName, 100) &&
+          request.resource.data.get('isTestAccount', false) == false
         );
         allow update: if isAdmin() || (
           request.auth.uid == uid && 
           request.resource.data.role == resource.data.role &&
           (request.resource.data.get('permissions', null) == resource.data.get('permissions', null)) &&
+          (request.resource.data.get('isTestAccount', false) == resource.data.get('isTestAccount', false)) &&
           isValidString(request.resource.data.get('displayName', ''), 100) &&
           (request.resource.data.get('photoURL', null) is string || request.resource.data.get('photoURL', null) == null) &&
           (request.resource.data.get('contact', null) is string || request.resource.data.get('contact', null) == null) &&

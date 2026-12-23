@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { Plus, Search, FileText, X, Save, Trash2, Calendar, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
@@ -9,6 +9,7 @@ import { useData } from '../contexts/DataContext';
 import * as XLSX from 'xlsx';
 import { cn, formatDate, getTaskCustomerDisplayName } from '../lib/utils';
 import { TaskProcessingLog, UserProfile, Task, Customer } from '../types';
+import { getTestAccountUids, canSeeTestRecord, isTestRecord } from '../utils/testAccount';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
 
@@ -21,7 +22,12 @@ interface TaskProcessingLogListProps {
 }
 
 export default function TaskProcessingLogList({ profile, initialTaskId, onLogCreated }: TaskProcessingLogListProps) {
-  const { tasks, customers, subscribeTasks, subscribeCustomers } = useData();
+  const { tasks, customers, allUsers, subscribeTasks, subscribeCustomers } = useData();
+  const testAccountUids = useMemo(() => getTestAccountUids(allUsers), [allUsers]);
+  const visibleTasks = useMemo(
+    () => tasks.filter(t => canSeeTestRecord(t as any, testAccountUids, profile)),
+    [tasks, testAccountUids, profile]
+  );
 
   useEffect(() => {
     const unsubTasks = subscribeTasks();
@@ -53,7 +59,15 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
 
   const handleExportExcel = () => {
     const monthStr = `${exportMonth.getFullYear()}-${String(exportMonth.getMonth() + 1).padStart(2, '0')}`;
-    const filteredForExport = logs.filter(log => log.date.startsWith(monthStr));
+    const viewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const filteredForExport = logs.filter(log => {
+      if (!log.date.startsWith(monthStr)) return false;
+      if (isTestRecord(log, testAccountUids)) return false;
+      const task = tasks.find(t => t.id === log.taskId);
+      if (task && isTestRecord(task as any, testAccountUids)) return false;
+      if (viewMode === 'own' && task && task.assignedStaffId !== profile.uid) return false;
+      return true;
+    });
 
     if (filteredForExport.length === 0) {
       setToast({ message: `${monthStr}에 해당하는 데이터가 없습니다.`, type: 'info' });
@@ -80,8 +94,8 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
 
   // Handle initialTaskId
   useEffect(() => {
-    if (initialTaskId && tasks.length > 0) {
-      const task = tasks.find(t => t.id === initialTaskId);
+    if (initialTaskId && visibleTasks.length > 0) {
+      const task = visibleTasks.find(t => t.id === initialTaskId);
       if (task) {
         setFormData({
           taskId: task.id,
@@ -91,7 +105,7 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
         if (onLogCreated) onLogCreated();
       }
     }
-  }, [initialTaskId, tasks]);
+  }, [initialTaskId, visibleTasks]);
 
   useEffect(() => {
     const q = query(collection(db, 'task_processing_logs'), orderBy('createdAt', 'desc'));
@@ -103,7 +117,8 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
   }, []);
 
   const filteredLogs = logs.filter(log => {
-    const task = tasks.find(t => t.id === log.taskId);
+    if (!canSeeTestRecord(log, testAccountUids, profile)) return false;
+    const task = visibleTasks.find(t => t.id === log.taskId);
     if (!task) return false;
 
     // Check permission
@@ -134,7 +149,8 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
   const [isCustomerSearchModalOpen, setIsCustomerSearchModalOpen] = useState(false);
 
   const filteredCustomersForSearch = customers.filter(c => {
-    const customerTasks = tasks.filter(t => t.customerName === c.name && !t.isDeleted);
+    if (!canSeeTestRecord(c as any, testAccountUids, profile)) return false;
+    const customerTasks = visibleTasks.filter(t => t.customerName === c.name && !t.isDeleted);
     return c.name.toLowerCase().includes(customerSearchTerm.toLowerCase()) || 
            c.contact.includes(customerSearchTerm) ||
            customerTasks.some(t => t.serialNumber?.includes(customerSearchTerm));
@@ -148,7 +164,7 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
     setIsCustomerSearchModalOpen(false);
   };
 
-  const selectedTaskInfo = tasks.find(t => t.id === formData.taskId);
+  const selectedTaskInfo = visibleTasks.find(t => t.id === formData.taskId);
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -451,7 +467,7 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
                     <div key={c.id ? `c-${c.id}-${cIdx}` : `c-${cIdx}`} className="p-4 bg-neutral-50 dark:bg-neutral-800 rounded-2xl space-y-2">
                       <div className="font-bold dark:text-white">{c.name} ({c.contact})</div>
                       <div className="space-y-1">
-                        {tasks.filter(t => t.customerName === c.name && !t.isDeleted && t.status !== 'consultation').map((t, tIdx) => (
+                        {visibleTasks.filter(t => t.customerName === c.name && !t.isDeleted && t.status !== 'consultation').map((t, tIdx) => (
                           <button
                             key={t.id ? `t-${t.id}-${tIdx}` : `t-${tIdx}`}
                             type="button"

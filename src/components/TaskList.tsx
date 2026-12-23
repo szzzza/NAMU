@@ -94,6 +94,8 @@ import {
   PenTool,
   FileSignature,
   ClipboardList,
+  Maximize2,
+  Minimize2,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import DaumPostcodeEmbed from "react-daum-postcode";
@@ -531,7 +533,14 @@ export default function TaskList({
 
   const [searchTerm, setSearchTerm] = useState("");
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [isModalFullScreen, setIsModalFullScreen] = useState(false);
   const [isReadOnly, setIsReadOnly] = useState(false);
+
+  useEffect(() => {
+    if (!isModalOpen) {
+      setIsModalFullScreen(false);
+    }
+  }, [isModalOpen]);
   const [isFeeEditing, setIsFeeEditing] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [selectedTask, setSelectedTask] = useState<Task | null>(null);
@@ -4081,6 +4090,7 @@ export default function TaskList({
     setCurrentDriveFolderId(null);
     setSaveConfirm(false);
     setIsModalOpen(false);
+    setIsModalFullScreen(false);
     setIsCancelConfirmOpen(false);
     setIsFeeEditing(false);
     isDraftOriginRef.current = false;
@@ -10312,12 +10322,22 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
       {/* Task Form Modal */}
       <AnimatePresence>
         {isModalOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+          <div
+            className={cn(
+              "fixed inset-0 z-[100] flex items-center justify-center bg-black/50 backdrop-blur-sm",
+              isModalFullScreen ? "p-0" : "p-4",
+            )}
+          >
             <motion.div
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white dark:bg-neutral-900 w-full max-w-4xl max-h-[90vh] flex flex-col rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 relative"
+              className={cn(
+                "bg-white dark:bg-neutral-900 flex flex-col shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 relative",
+                isModalFullScreen
+                  ? "w-screen h-[100dvh] max-w-none max-h-none rounded-none border-0"
+                  : "w-full max-w-4xl max-h-[90vh] rounded-3xl",
+              )}
             >
               {isSaving && (
                 <div className="absolute inset-0 z-50 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-xs flex flex-col items-center justify-center gap-4 select-none pointer-events-auto">
@@ -10397,6 +10417,15 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       </button>
                     </>
                   )}
+                  <button
+                    type="button"
+                    onClick={() => setIsModalFullScreen((prev) => !prev)}
+                    title={isModalFullScreen ? "원래 크기" : "전체화면"}
+                    aria-label={isModalFullScreen ? "원래 크기" : "전체화면"}
+                    className="w-10 h-10 flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full text-neutral-500 dark:text-neutral-400 transition-colors shrink-0 cursor-pointer"
+                  >
+                    {isModalFullScreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
+                  </button>
                   <button
                     type="button"
                     onClick={handleCancel}
