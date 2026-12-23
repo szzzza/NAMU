@@ -30,6 +30,7 @@ import {
   LegacyPayerMatchCategory,
   LegacyPayerMatchDisposition,
 } from '../services/expensePayerService';
+import { isTestRecord } from '../utils/testAccount';
 
 interface FinanceDataAuditModalProps {
   isOpen: boolean;
@@ -40,6 +41,7 @@ interface FinanceDataAuditModalProps {
   jobSeekers: any[];
   users: any[];
   jobSeekersIsFull: boolean;
+  excludedTestUids?: ReadonlySet<string>;
 }
 
 const BUCKET_LABELS: Record<AuditActionBucket, { label: string; badge: string }> = {
@@ -136,6 +138,7 @@ export function FinanceDataAuditModal({
   jobSeekers,
   users,
   jobSeekersIsFull,
+  excludedTestUids,
 }: FinanceDataAuditModalProps) {
   const [scope, setScope] = useState<'period' | 'all'>('period');
   const [activeTab, setActiveTab] = useState<'integrity' | 'payer'>('integrity');
@@ -175,14 +178,20 @@ export function FinanceDataAuditModal({
             ),
       ]);
 
-      const transactions = txSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
-      const receivables = recSnap.docs.map((d) => ({ id: d.id, ...(d.data() as any) }));
+      const testUids = excludedTestUids || new Set<string>();
+      const transactions = txSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((tx) => !isTestRecord(tx, testUids));
+      const receivables = recSnap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }))
+        .filter((rec) => !isTestRecord(rec, testUids));
+      const cleanSeekers = (fullSeekers || []).filter((s: any) => !isTestRecord(s, testUids));
 
       const auditReport = runFinanceDataAudit({
         transactions,
         receivables,
         tasks,
-        jobSeekers: fullSeekers,
+        jobSeekers: cleanSeekers,
         users,
         startDate: scope === 'period' ? startDate : '',
         endDate: scope === 'period' ? endDate : '',

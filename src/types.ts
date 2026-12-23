@@ -313,6 +313,7 @@ export interface UserProfile {
   accountNumber?: string;
   status?: 'approved' | 'pending' | 'disabled';
   approved?: boolean;
+  isTestAccount?: boolean;
 }
 
 export interface Notification {

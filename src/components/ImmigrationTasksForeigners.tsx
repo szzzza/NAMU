@@ -12,6 +12,7 @@ import DaumPostcodeEmbed from 'react-daum-postcode';
 import { format } from 'date-fns';
 import { ko } from 'date-fns/locale';
 import { useData } from '../contexts/DataContext';
+import { getTestAccountUids, canSeeTestRecord } from '../utils/testAccount';
 import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus, ensureTaskFolderInDrive, getDriveFileStreamUrl } from '../services/googleApiService';
 import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, reconcileDriveFolder } from '../services/unifiedFileService';
 import { parseBilingualName, mapDormitory } from '../utils/checklistOcrMapper';
@@ -24,9 +25,11 @@ import {
   JobSeekerTypeItem, 
   getFullStatusConfig, 
   getMatchedTaskStatus, 
-  normalizeTaskStatus 
+  normalizeTaskStatus,
+  resolveDownPaymentStatusUpdate,
+  type FullStatusConfig,
 } from '../services/jobSeekerStatusMappingService';
-import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks } from '../services/jobSeekerTaskSyncService';
+import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks, isDirectSeekerTaskLink } from '../services/jobSeekerTaskSyncService';
 import { getJobSeekerTemplateConfig } from '../services/jobSeekerTemplateConfigService';
 import { findTemplateDocument } from '../services/pdfTemplateMappingService';
 import Toast from './Toast';
@@ -392,12 +395,15 @@ export default function ImmigrationTasksForeigners({
     nationalities, 
     visaTypes, 
     users, 
+    allUsers,
     customers: allContextCustomers, 
     tasks: allContextTasks,
     subscribeJobSeekers,
     jobSeekers: contextJobSeekers,
     templates
   } = useData();
+
+  const testAccountUids = React.useMemo(() => getTestAccountUids(allUsers), [allUsers]);
 
   const findLinkedTaskForSeeker = (seeker: Partial<JobSeeker> | null | undefined) => {
     if (!seeker) return null;
@@ -741,6 +747,51 @@ export default function ImmigrationTasksForeigners({
     });
   };
 
+  const statusConfigRef = React.useRef<FullStatusConfig | null>(null);
+  const downPaymentDateChangedRef = React.useRef<boolean>(false);
+
+  useEffect(() => {
+    downPaymentDateChangedRef.current = false;
+  }, [isModalOpen]);
+
+  useEffect(() => {
+    getFullStatusConfig()
+      .then((cfg) => {
+        if (cfg) statusConfigRef.current = cfg;
+      })
+      .catch((err) => console.warn('[ImmigrationTasksForeigners] Failed to load status config:', err));
+  }, []);
+
+  const handleDownPaymentDateChange = (dateStr: string) => {
+    const prevDate = (formData.downPaymentDate || '').trim();
+    const nextDate = (dateStr || '').trim();
+    const isActualChange = nextDate !== prevDate;
+    if (isActualChange) {
+      downPaymentDateChangedRef.current = true;
+    }
+
+    const linkedTask = (allContextTasks || []).find((t) => isDirectSeekerTaskLink(formData as any, t));
+    const resolved = isActualChange
+      ? resolveDownPaymentStatusUpdate({
+          newDownPaymentDate: nextDate,
+          currentTaskStatus: linkedTask?.status,
+          currentContractDate: linkedTask?.contractDate,
+          currentSeekerStatus: formData.status,
+          isLinkedSeeker: true,
+          mappings: statusConfigRef.current?.mappings,
+        })
+      : null;
+
+    setFormData((prev) => ({
+      ...prev,
+      downPaymentDate: nextDate,
+      isDownPaymentPaid: !!nextDate,
+      ...(resolved && resolved.seekerStatusChanged && resolved.nextSeekerStatus
+        ? { status: resolved.nextSeekerStatus, statusUpdatedAt: new Date().toISOString() }
+        : {}),
+    }));
+  };
+
   const handleSaveFee = async () => {
     const seekerId = (formData as any).id;
     if (!seekerId) return;
@@ -759,7 +810,13 @@ export default function ImmigrationTasksForeigners({
         const { _isNewExpense, ...rest } = item;
         return rest;
       });
-      const feeUpdates = {
+      const existingSeeker = seekers.find((s) => s.id === seekerId);
+      const statusChanged =
+        downPaymentDateChangedRef.current &&
+        Boolean(formData.status) &&
+        formData.status !== existingSeeker?.status;
+
+      const feeUpdates: Record<string, any> = {
         totalFee: formData.totalFee || 0,
         downPayment: formData.downPayment || 0,
         downPaymentDate: formData.downPaymentDate || '',
@@ -768,26 +825,22 @@ export default function ImmigrationTasksForeigners({
         balanceDate: formData.balanceDate || '',
         isBalancePaid: !!formData.balanceDate,
         itemizedFees: cleanedItemizedFees,
+        ...(statusChanged
+          ? { status: formData.status, statusUpdatedAt: new Date().toISOString() }
+          : {}),
         updatedAt: serverTimestamp(),
       };
       await updateDoc(doc(db, 'foreign_job_seekers', seekerId), feeUpdates);
       setSeekers(prev => prev.map(s => s.id === seekerId ? { ...s, ...feeUpdates } : s));
 
-      const matchedTask = (allContextTasks || []).find(t => 
-        ((formData as any).taskId && t.id === (formData as any).taskId) ||
-        ((formData as any).taskSerialNumber && t.serialNumber === (formData as any).taskSerialNumber)
-      ) || (allContextTasks || []).find(t =>
-        (formData.managementNo && t.managementNo === formData.managementNo) ||
-        (seekerId && (t.foreignJobSeekerId === seekerId || t.jobSeekerId === seekerId)) ||
-        (formData.customerId && t.customerId === formData.customerId) ||
-        (formData.name && t.customerName && t.customerName.trim() === formData.name.trim())
-      );
+      const matchedTask = (allContextTasks || []).find(t => isDirectSeekerTaskLink({ ...(formData as any), id: seekerId }, t));
       const currentTaskId = (formData as any).taskId || matchedTask?.id;
 
       // Sync fee to linked task & customer
       await syncFromJobSeeker({
         ...formData,
         ...feeUpdates,
+        downPaymentDateChanged: downPaymentDateChangedRef.current,
         id: seekerId,
         customerId: formData.customerId,
         managementNo: formData.managementNo,
@@ -795,11 +848,23 @@ export default function ImmigrationTasksForeigners({
         name: formData.name,
       });
 
+      if (statusChanged && formData.status) {
+        try {
+          await syncJobSeekerStatusToTasks(
+            { ...formData, id: seekerId, taskId: currentTaskId, status: formData.status },
+            formData.status
+          );
+        } catch (stErr) {
+          console.warn('Failed to sync seeker status on fee save:', stErr);
+        }
+      }
+
+      downPaymentDateChangedRef.current = false;
       setIsFeeEditing(false);
-      alert('수임료 정보가 연동된 업무카드와 함께 성공적으로 저장되었습니다.');
+      setToast({ message: '수임료 정보가 연동된 업무카드와 함께 성공적으로 저장되었습니다.', type: 'success' });
     } catch (err) {
       console.error('Failed to save fee:', err);
-      alert('수임료 정보 저장에 실패했습니다.');
+      setToast({ message: '수임료 정보 저장에 실패했습니다.', type: 'error' });
     }
   };
 
@@ -1539,49 +1604,8 @@ export default function ImmigrationTasksForeigners({
     }
   };
 
-  // 기존 등록 데이터 중 구직자 상태와 연계 업무 상태가 불일치하는 항목 자동 조정 (최초 1회)
-  const hasAutoReconciled = React.useRef(false);
-  useEffect(() => {
-    if (hasAutoReconciled.current || !seekers.length || !allContextTasks?.length) return;
-    hasAutoReconciled.current = true;
-
-    const reconcileExistingStatuses = async () => {
-      try {
-        const config = await getFullStatusConfig();
-        for (const s of seekers) {
-          const sStatus = getSeekerStatus(s);
-          if (!sStatus) continue;
-
-          // 메모리 상의 연계 task 확인
-          const linkedTask = (allContextTasks || []).find(t => 
-            !t.isDeleted && (
-              (s.taskId && t.id === s.taskId) ||
-              (s.taskSerialNumber && t.serialNumber === s.taskSerialNumber) ||
-              (s.id && (t.jobSeekerId === s.id || t.foreignJobSeekerId === s.id)) ||
-              (s.managementNo && t.managementNo === s.managementNo) ||
-              (s.customerId && t.customerId === s.customerId)
-            )
-          );
-
-          if (linkedTask) {
-            const expectedStatus = getMatchedTaskStatus(sStatus, config.mappings, config.taskStatuses, linkedTask.status);
-            const currentNorm = normalizeTaskStatus(linkedTask.status);
-            const shouldReconcile = expectedStatus
-              ? (currentNorm !== expectedStatus)
-              : (currentNorm === 'completion');
-            if (shouldReconcile) {
-              console.log(`[Auto-Reconcile] Seeker "${s.name}" (${sStatus}) -> updating task "${linkedTask.id}" (${currentNorm} -> ${expectedStatus || 'consultation'})`);
-              await syncJobSeekerStatusToTasks(s, sStatus);
-            }
-          }
-        }
-      } catch (e) {
-        console.warn('Auto-reconciliation error:', e);
-      }
-    };
-
-    reconcileExistingStatuses();
-  }, [seekers, allContextTasks]);
+  // 화면을 열 때 자동으로 기존 업무 상태를 덮어쓰지 않음
+  // (기존 데이터 일괄 정리는 관리자 설정 > 상태 매칭 설정의 [기존 데이터 일괄 동기화] 버튼에서만 실행)
 
   const visaOptions = React.useMemo(() => {
     return (visaTypes || []).map(v => ({
@@ -1872,6 +1896,7 @@ export default function ImmigrationTasksForeigners({
         ...formData,
         itemizedFees: cleanedItemizedFees,
         experience: combinedCareers,
+        downPaymentDateChanged: downPaymentDateChangedRef.current,
       };
 
       const filesPayload = {
@@ -1968,6 +1993,7 @@ export default function ImmigrationTasksForeigners({
         return;
       }
 
+      downPaymentDateChangedRef.current = false;
       setIsModalOpen(false);
       setFormData(initialFormState);
       setProfilePhotoFile(null);
@@ -2421,9 +2447,9 @@ export default function ImmigrationTasksForeigners({
             foreignJobSeekerId: savedSeekerId,
             managementNo: finalManagementNo,
             customerId: finalCustomerId,
-            ...(formData.downPaymentDate ? {
-              contractDate: formData.downPaymentDate,
-              ...(matchedLinkedTask?.status === 'consultation' || (matchedLinkedTask?.status as any) === 'reception' || (matchedLinkedTask?.status as any) === '접수'
+            ...(downPaymentDateChangedRef.current && formData.downPaymentDate ? {
+              ...(!matchedLinkedTask?.contractDate ? { contractDate: formData.downPaymentDate } : {}),
+              ...(normalizeTaskStatus(matchedLinkedTask?.status, 'consultation') === 'consultation'
                 ? { status: 'contract' }
                 : {})
             } : {}),
@@ -2812,14 +2838,19 @@ export default function ImmigrationTasksForeigners({
     }
   };
 
+  const visibleSeekers = React.useMemo(
+    () => seekers.filter((s) => canSeeTestRecord(s as any, testAccountUids, profile)),
+    [seekers, testAccountUids, profile]
+  );
+
   const statusCounts = React.useMemo(() => {
     const counts: Record<string, number> = {
-      "전체": seekers.length,
+      "전체": visibleSeekers.length,
     };
     currentStatusOptions.forEach((opt) => {
       counts[opt] = 0;
     });
-    seekers.forEach((s) => {
+    visibleSeekers.forEach((s) => {
       const st = getSeekerStatus(s);
       if (counts[st] !== undefined) {
         counts[st] += 1;
@@ -2828,9 +2859,9 @@ export default function ImmigrationTasksForeigners({
       }
     });
     return counts;
-  }, [seekers, currentStatusOptions]);
+  }, [visibleSeekers, currentStatusOptions]);
 
-  const filteredSeekers = seekers.filter(s => {
+  const filteredSeekers = visibleSeekers.filter(s => {
     const st = getSeekerStatus(s);
     if (activeStatusTab !== "전체" && st !== activeStatusTab) {
       return false;
@@ -3335,6 +3366,7 @@ export default function ImmigrationTasksForeigners({
                       isViewMode={isViewMode || submitting}
                       isReadOnly={isViewMode || submitting}
                       isEmbedded={false}
+                      onDownPaymentDateChange={handleDownPaymentDateChange}
                       customers={customers}
                       onCustomerSelect={handleCustomerSelect}
                       profilePhotoFile={profilePhotoFile}

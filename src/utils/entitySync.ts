@@ -170,9 +170,18 @@ export async function syncFromJobSeeker(seekerData: {
           updates.isBalancePaid = !!seekerData.balanceDate;
           updates.itemizedFees = seekerData.itemizedFees || [];
 
-          if (seekerData.downPaymentDate) {
-            updates.contractDate = seekerData.downPaymentDate;
-            if (existingTaskData && (existingTaskData.status === 'consultation' || existingTaskData.status === 'reception' || existingTaskData.status === '접수')) {
+          const prevDownPaymentDate = (existingTaskData?.downPaymentDate || '').trim();
+          const nextDownPaymentDate = (seekerData.downPaymentDate || '').trim();
+          const isDownPaymentNewlyChanged =
+            Boolean(nextDownPaymentDate) &&
+            (seekerData.downPaymentDateChanged === true || nextDownPaymentDate !== prevDownPaymentDate);
+
+          if (isDownPaymentNewlyChanged) {
+            if (!existingTaskData?.contractDate) {
+              updates.contractDate = nextDownPaymentDate;
+            }
+            const existingStatusNorm = (existingTaskData?.status || '').trim().toLowerCase();
+            if (existingStatusNorm === 'consultation' || existingStatusNorm === '상담') {
               updates.status = 'contract';
             }
           }

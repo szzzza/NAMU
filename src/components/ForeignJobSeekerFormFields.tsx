@@ -56,7 +56,7 @@ import { ExpensePayerSelect } from './ExpensePayerSelect';
 import { TaskSchedule, Customer, UserProfile } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 import { getTaskContentLabel } from '../utils/taskContentUtils';
-import { DEFAULT_SEEKER_TYPES } from '../services/jobSeekerStatusMappingService';
+import { DEFAULT_SEEKER_TYPES, resolveDownPaymentStatusUpdate } from '../services/jobSeekerStatusMappingService';
 import {
   findAllMatchingCustomers,
   CustomerMatchCandidate,
@@ -129,6 +129,7 @@ interface ForeignJobSeekerFormFieldsProps {
   linkedPostalCode?: string;
   seekerTypes?: { id: string; name: string; color?: string }[];
   onSeekerStatusChange?: (status: string) => void;
+  onDownPaymentDateChange?: (dateStr: string) => void;
   customers?: any[];
   onCustomerSelect?: (customerId: string) => void;
 
@@ -264,6 +265,7 @@ export default function ForeignJobSeekerFormFields({
   linkedPostalCode,
   seekerTypes,
   onSeekerStatusChange,
+  onDownPaymentDateChange,
   customers = [],
   onCustomerSelect,
 
@@ -3630,10 +3632,25 @@ export default function ForeignJobSeekerFormFields({
                       selected={parseDate(formData.downPaymentDate)}
                       onChange={(date: Date | null) => {
                         const dateStr = date ? format(date, "yyyy-MM-dd") : "";
+                        if (onDownPaymentDateChange) {
+                          onDownPaymentDateChange(dateStr);
+                          return;
+                        }
+                        const isActualChange = dateStr !== (formData.downPaymentDate || "");
+                        const resolved = isActualChange
+                          ? resolveDownPaymentStatusUpdate({
+                              newDownPaymentDate: dateStr,
+                              currentSeekerStatus: formData.status,
+                              isLinkedSeeker: true,
+                            })
+                          : null;
                         setFormData({
                           ...formData,
                           downPaymentDate: dateStr,
                           isDownPaymentPaid: !!dateStr,
+                          ...(resolved && resolved.seekerStatusChanged && resolved.nextSeekerStatus
+                            ? { status: resolved.nextSeekerStatus, statusUpdatedAt: new Date().toISOString() }
+                            : {}),
                         });
                       }}
                       dateFormat="yyyy-MM-dd"

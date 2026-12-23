@@ -23,7 +23,6 @@ import {
 import { isFileDirty } from "../utils/fileDirtyUtils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
-import JobSeekerListCard, { JobSeekerListCardData } from "./JobSeekerListCard";
 import DriveSyncStatusBadge from "./DriveSyncStatusBadge";
 import { PhotoPreviewModal } from "./PhotoPreviewModal";
 import {
@@ -93,6 +92,8 @@ import {
   Unlink,
   UserSearch,
   PenTool,
+  FileSignature,
+  ClipboardList,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import DaumPostcodeEmbed from "react-daum-postcode";
@@ -120,6 +121,7 @@ import { DocumentOcrButton } from "./document-ocr/DocumentOcrButton";
 import { CustomerSignatureModal } from "./CustomerSignatureModal";
 import { Sparkles } from "lucide-react";
 import { useData } from "../contexts/DataContext";
+import { getTestAccountUids, isTestRecord, canSeeTestRecord } from "../utils/testAccount";
 import {
   Task,
   UserProfile,
@@ -175,6 +177,7 @@ import {
   getFullStatusConfig,
   getMatchedTaskStatus,
   getMatchedSeekerStatus,
+  resolveDownPaymentStatusUpdate,
   DEFAULT_SEEKER_TYPES,
   type FullStatusConfig,
 } from "../services/jobSeekerStatusMappingService";
@@ -224,9 +227,9 @@ import {
 
 import {
   WORK_FIELDS,
-  WorkFieldId,
+  TaskListFieldSelection,
+  TaskListRecruitmentTab,
   getWorkFieldById,
-  getWorkFieldByTaskType,
   getWorkFieldLabel,
   getWorkFieldShortLabel,
 } from "../config/workFields";
@@ -236,14 +239,15 @@ registerLocale("ko", ko);
 const ResidenceCardUploadModal = React.lazy(() => import("./document-ocr/ResidenceCardUploadModal").then(m => ({ default: m.ResidenceCardUploadModal })));
 const WorkChecklistUploadOcrModal = React.lazy(() => import("./document-ocr/WorkChecklistUploadOcrModal").then(m => ({ default: m.WorkChecklistUploadOcrModal })));
 const ImmigrationTasksForeigners = React.lazy(() => import("./ImmigrationTasksForeigners"));
+const ImmigrationTasksJobs = React.lazy(() => import("./ImmigrationTasksJobs"));
 
 interface TaskListProps {
   profile: UserProfile;
   rolePermissionsMap?: RolePermissionsMap;
-  selectedFieldId?: WorkFieldId | null;
-  onChangeFieldId?: (fieldId: WorkFieldId | null) => void;
-  selectedListTab?: "all" | "jobSeeker";
-  onChangeListTab?: (tab: "all" | "jobSeeker") => void;
+  selectedFieldId?: TaskListFieldSelection;
+  onChangeFieldId?: (fieldId: TaskListFieldSelection) => void;
+  selectedListTab?: TaskListRecruitmentTab;
+  onChangeListTab?: (tab: TaskListRecruitmentTab) => void;
   taskToOpen?: string | null;
   taskToOpenOptions?: TaskOpenOptions | null;
   onTaskOpened?: () => void;
@@ -251,6 +255,10 @@ interface TaskListProps {
   onTaskDraftConsumed?: () => void;
   onNavigateToLogs?: (taskId: string) => void;
 }
+
+const JOBS_CACHE_TTL_MS = 5 * 60 * 1000;
+const DIRECT_JOBS_QUERY_KEY = "jobs:direct:list";
+const SNS_JOBS_QUERY_KEY = "jobs:sns:list";
 
 const STATUS_STEPS: TaskStatus[] = [
   "consultation",
@@ -429,6 +437,12 @@ export default function TaskList({
     "immigration-tasks-foreigners",
     rolePermissionsMap,
   );
+  const canViewJobsScreen = canAccessNavItem(
+    profile,
+    "immigration-tasks-jobs",
+    rolePermissionsMap,
+  );
+  const canViewRecruitmentChip = canViewJobSeekersScreen || canViewJobsScreen;
   const [pointsCalcModalState, setPointsCalcModalState] = useState<{
     match: PointsCalculatorMatch;
     autoResult: PointsAutoBuildResult;
@@ -437,6 +451,7 @@ export default function TaskList({
 
   const {
     users: staff,
+    allUsers,
     visaTypes,
     nationalities,
     visaTaskContents,
@@ -450,6 +465,12 @@ export default function TaskList({
     subscribeTasks,
     subscribeJobSeekers,
   } = useData();
+
+  const testAccountUids = React.useMemo(() => getTestAccountUids(allUsers), [allUsers]);
+  const visibleJobSeekersCount = React.useMemo(
+    () => jobSeekers.filter((s: any) => canSeeTestRecord(s, testAccountUids, profile)).length,
+    [jobSeekers, testAccountUids, profile],
+  );
 
   // 업무관리 진입 -> tasks 및 jobSeekers(구직자 배지/상태 표시용) 세션 Lazy Persistent 구독 및 화면 설정
   useEffect(() => {
@@ -517,39 +538,78 @@ export default function TaskList({
     type: "success" | "error" | "info";
   } | null>(null);
   const [filterStatus, setFilterStatus] = useState<string>("all");
+  const [isRecruitmentView, setIsRecruitmentView] = useState<boolean>(
+    () => selectedFieldId === "recruitment",
+  );
   const [filterType, setFilterType] = useState<string>(() => {
+    if (selectedFieldId === "recruitment") return "all";
     const initialField = getWorkFieldById(selectedFieldId);
     return initialField ? initialField.taskType : "all";
   });
-  const [filterJobSeekerOnly, setFilterJobSeekerOnly] = useState<boolean>(
-    () => selectedListTab === "jobSeeker",
+  const [recruitmentTab, setRecruitmentTab] = useState<TaskListRecruitmentTab>(
+    () => selectedListTab || "jobSeeker",
   );
+  const [jobsTotalCount, setJobsTotalCount] = useState<number | null>(null);
 
   useEffect(() => {
     if (selectedFieldId === undefined) return;
+    if (selectedFieldId === "recruitment") {
+      if (!canViewRecruitmentChip) {
+        setIsRecruitmentView(false);
+        setFilterType("all");
+        onChangeFieldId?.(null);
+        return;
+      }
+      setIsRecruitmentView(true);
+      setFilterType("all");
+      const requestedTab = selectedListTab ?? "jobSeeker";
+      const resolvedTab: TaskListRecruitmentTab =
+        requestedTab === "jobs"
+          ? canViewJobsScreen
+            ? "jobs"
+            : "jobSeeker"
+          : canViewJobSeekersScreen
+            ? "jobSeeker"
+            : "jobs";
+      setRecruitmentTab(resolvedTab);
+      return;
+    }
+    setIsRecruitmentView(false);
     const nextField = getWorkFieldById(selectedFieldId);
     const nextType = nextField ? nextField.taskType : "all";
     setFilterType(nextType);
-    if (!nextField?.listTabs?.includes("jobSeeker")) {
-      setFilterJobSeekerOnly(false);
-    } else if (selectedListTab !== undefined) {
-      setFilterJobSeekerOnly(selectedListTab === "jobSeeker");
-    }
-  }, [selectedFieldId, selectedListTab]);
+  }, [
+    selectedFieldId,
+    selectedListTab,
+    canViewRecruitmentChip,
+    canViewJobSeekersScreen,
+    canViewJobsScreen,
+  ]);
 
-  const handleSelectFieldChip = (fieldId: WorkFieldId | null) => {
+  const handleSelectFieldChip = (fieldId: TaskListFieldSelection) => {
+    if (fieldId === "recruitment") {
+      if (!canViewRecruitmentChip) return;
+      setIsRecruitmentView(true);
+      setFilterType("all");
+      const defaultTab: TaskListRecruitmentTab = canViewJobSeekersScreen
+        ? "jobSeeker"
+        : "jobs";
+      setRecruitmentTab(defaultTab);
+      onChangeListTab?.(defaultTab);
+      onChangeFieldId?.("recruitment");
+      return;
+    }
+    setIsRecruitmentView(false);
     const nextField = getWorkFieldById(fieldId);
     const nextType = nextField ? nextField.taskType : "all";
     setFilterType(nextType);
-    if (!nextField?.listTabs?.includes("jobSeeker")) {
-      setFilterJobSeekerOnly(false);
-      onChangeListTab?.("all");
-    }
     onChangeFieldId?.(nextField ? nextField.id : null);
   };
 
-  const handleSelectListTab = (tab: "all" | "jobSeeker") => {
-    setFilterJobSeekerOnly(tab === "jobSeeker");
+  const handleSelectRecruitmentTab = (tab: TaskListRecruitmentTab) => {
+    if (tab === "jobSeeker" && !canViewJobSeekersScreen) return;
+    if (tab === "jobs" && !canViewJobsScreen) return;
+    setRecruitmentTab(tab);
     onChangeListTab?.(tab);
   };
   const [activeFormTab, setActiveFormTab] = useState<TaskFormTab>("task");
@@ -562,6 +622,13 @@ export default function TaskList({
     taskStatuses: [],
     seekerTypes: DEFAULT_SEEKER_TYPES,
   });
+  const [isStatusConfigLoaded, setIsStatusConfigLoaded] = useState<boolean>(false);
+  const seekerStatusConfigRef = useRef<FullStatusConfig>({
+    mappings: [],
+    taskStatuses: [],
+    seekerTypes: DEFAULT_SEEKER_TYPES,
+  });
+  const downPaymentDateChangedRef = useRef<boolean>(false);
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
 
   const [showMoreCustomerInfo, setShowMoreCustomerInfo] = useState(false);
@@ -676,10 +743,28 @@ export default function TaskList({
     }, 80);
   };
 
+  const ensureStatusConfigLoaded = async (): Promise<FullStatusConfig> => {
+    if (isStatusConfigLoaded && seekerStatusConfigRef.current.mappings.length > 0) {
+      return seekerStatusConfigRef.current;
+    }
+    const cfg = await getFullStatusConfig();
+    if (cfg) {
+      seekerStatusConfigRef.current = cfg;
+      setSeekerStatusConfig(cfg);
+      setIsStatusConfigLoaded(true);
+      return cfg;
+    }
+    return seekerStatusConfigRef.current;
+  };
+
   useEffect(() => {
     getFullStatusConfig()
       .then((cfg) => {
-        if (cfg) setSeekerStatusConfig(cfg);
+        if (cfg) {
+          seekerStatusConfigRef.current = cfg;
+          setSeekerStatusConfig(cfg);
+          setIsStatusConfigLoaded(true);
+        }
       })
       .catch((err) => console.warn("[TaskList] Failed to load status config:", err));
   }, []);
@@ -2168,22 +2253,8 @@ export default function TaskList({
     });
   }, [customerDocs, formData.requiredDocuments]);
 
-  // Logic: When down payment deposit date is selected/paid, update status to contract and set contractDate
-  useEffect(() => {
-    if (formData.downPaymentDate) {
-      setFormData((prev) => {
-        if (prev.status === "consultation" || !prev.contractDate || prev.contractDate !== prev.downPaymentDate) {
-          return {
-            ...prev,
-            status: "contract",
-            contractDate: prev.downPaymentDate || prev.contractDate,
-            isDownPaymentPaid: true,
-          };
-        }
-        return prev;
-      });
-    }
-  }, [formData.downPaymentDate]);
+  // 계약금 입금일에 따른 상태/계약일/구직자 유형 변경은 입금일 입력 핸들러(handleDownPaymentDateChange)에서만 처리
+  // (창을 열거나 저장된 입금일을 불러올 때는 상태와 계약일을 변경하지 않음)
 
   const handleTransferRequest = async () => {
     if (!selectedTask || !selectedTransferStaffId) return;
@@ -3373,6 +3444,7 @@ export default function TaskList({
     setCommonFiles([]);
     setAdditionalFiles([]);
     setSeekerFormData(createDefaultSeekerFormData());
+    downPaymentDateChangedRef.current = false;
     resolvedVisaMismatchKeyRef.current = null;
     clearOcrTemporaryState();
 
@@ -3728,10 +3800,13 @@ export default function TaskList({
       prevTopSharedRef.current = extractTopSharedSnapshot(formData);
       if (!seekerFormData?.managementNo) {
         try {
-          const peekedNo = await generateJobSeekerManagementNo(true);
+          const [peekedNo, loadedStatusConfig] = await Promise.all([
+            generateJobSeekerManagementNo(true),
+            ensureStatusConfigLoaded(),
+          ]);
           const matchedSeekerStatus = getMatchedSeekerStatus(
             normalizeTaskStatus(formData.status, "consultation"),
-            seekerStatusConfig.mappings,
+            loadedStatusConfig.mappings,
             seekerFormData?.status || null,
           );
           const legacyFromTask = extractSeekerFieldsFromTaskJobSearchInfo(formData);
@@ -3743,7 +3818,7 @@ export default function TaskList({
               fillDate: prev.fillDate || format(new Date(), "yyyy.MM.dd"),
               managementNo: prev.managementNo || peekedNo,
               desiredVisaType: prev.desiredVisaType || legacyFromTask.desiredVisaType || formData.targetVisaType || "",
-              status: prev.status || matchedSeekerStatus || "등록",
+              status: matchedSeekerStatus || prev.status || "등록",
             };
             seekerFormDataRef.current = next;
             return next;
@@ -3793,40 +3868,123 @@ export default function TaskList({
     setIsUnlinkSeekerConfirmOpen(false);
   };
 
-  const handleTaskStatusChange = (rawStatus: string) => {
+  const handleTaskStatusChange = async (rawStatus: string) => {
     const nextTaskStatus = normalizeTaskStatus(rawStatus, "consultation");
     setFormData((prev) => ({
       ...prev,
       status: nextTaskStatus,
     }));
     if (formData.customerType === "foreigner" && formData.isJobSeeker) {
-      const matchedSeeker = getMatchedSeekerStatus(
-        nextTaskStatus,
-        seekerStatusConfig.mappings,
-        seekerFormData?.status || "등록",
-      );
-      if (matchedSeeker) {
-        setSeekerFormData((prev: any) => ({ ...prev, status: matchedSeeker }));
+      try {
+        const cfg = isStatusConfigLoaded
+          ? seekerStatusConfigRef.current
+          : await ensureStatusConfigLoaded();
+        const currentSeekerStatus = seekerFormDataRef.current?.status || seekerFormData?.status || null;
+        const matchedSeeker = getMatchedSeekerStatus(
+          nextTaskStatus,
+          cfg.mappings,
+          currentSeekerStatus,
+        );
+        if (matchedSeeker && matchedSeeker !== currentSeekerStatus) {
+          setSeekerFormData((prev: any) => {
+            const next = { ...prev, status: matchedSeeker };
+            seekerFormDataRef.current = next;
+            return next;
+          });
+        }
+      } catch (err) {
+        console.warn("[TaskList] Failed to sync seeker status on task status change:", err);
       }
     }
   };
 
-  const handleSeekerStatusChange = (nextSeekerStatus: string) => {
-    setSeekerFormData((prev: any) => ({ ...prev, status: nextSeekerStatus }));
-    const matchedTask = getMatchedTaskStatus(
-      nextSeekerStatus,
-      seekerStatusConfig.mappings,
-      seekerStatusConfig.taskStatuses,
+  const handleSeekerStatusChange = async (nextSeekerStatus: string) => {
+    setSeekerFormData((prev: any) => {
+      const next = { ...prev, status: nextSeekerStatus };
+      seekerFormDataRef.current = next;
+      return next;
+    });
+    try {
+      const cfg = isStatusConfigLoaded
+        ? seekerStatusConfigRef.current
+        : await ensureStatusConfigLoaded();
+      setFormData((prev) => {
+        const matchedTask = getMatchedTaskStatus(
+          nextSeekerStatus,
+          cfg.mappings,
+          cfg.taskStatuses,
+          prev.status,
+        );
+        if (!matchedTask) return prev;
+        const nextTaskStatus = normalizeTaskStatus(matchedTask, prev.status || "consultation");
+        if (nextTaskStatus === prev.status) return prev;
+        return {
+          ...prev,
+          status: nextTaskStatus,
+        };
+      });
+    } catch (err) {
+      console.warn("[TaskList] Failed to sync task status on seeker status change:", err);
+    }
+  };
+
+  const handleDownPaymentDateChange = (dateStr: string) => {
+    const prevDownPaymentDate = (formData.downPaymentDate || "").trim();
+    const nextDateStr = (dateStr || "").trim();
+    const isActualChange = nextDateStr !== prevDownPaymentDate;
+    if (isActualChange) {
+      downPaymentDateChangedRef.current = true;
+    }
+
+    const isLinkedSeeker = Boolean(
+      formData.customerType === "foreigner" &&
+        (formData.isJobSeeker ||
+          seekerFormDataRef.current?.id ||
+          (selectedTask as any)?.jobSeekerId ||
+          (selectedTask as any)?.foreignJobSeekerId),
     );
-    if (matchedTask) {
-      setFormData((prev) => ({
-        ...prev,
-        status: normalizeTaskStatus(matchedTask, prev.status || "consultation"),
-      }));
+
+    const resolved = isActualChange
+      ? resolveDownPaymentStatusUpdate({
+          newDownPaymentDate: nextDateStr,
+          currentTaskStatus: formData.status,
+          currentContractDate: formData.contractDate,
+          currentSeekerStatus: seekerFormDataRef.current?.status || seekerFormData?.status,
+          isLinkedSeeker,
+          mappings: isStatusConfigLoaded ? seekerStatusConfigRef.current.mappings : undefined,
+        })
+      : null;
+
+    setFormData((prev) => ({
+      ...prev,
+      downPaymentDate: nextDateStr,
+      isDownPaymentPaid: !!nextDateStr,
+      ...(resolved && resolved.contractDateChanged && resolved.nextContractDate
+        ? { contractDate: resolved.nextContractDate }
+        : {}),
+      ...(resolved && resolved.taskStatusChanged && resolved.nextTaskStatus
+        ? { status: resolved.nextTaskStatus }
+        : {}),
+    }));
+
+    if (isLinkedSeeker) {
+      setSeekerFormData((prev: any) => {
+        const next = {
+          ...prev,
+          downPaymentDate: nextDateStr,
+          isDownPaymentPaid: !!nextDateStr,
+          ...(resolved && resolved.seekerStatusChanged && resolved.nextSeekerStatus
+            ? { status: resolved.nextSeekerStatus, statusUpdatedAt: new Date().toISOString() }
+            : {}),
+        };
+        seekerFormDataRef.current = next;
+        return next;
+      });
     }
   };
 
   const handleCloseModal = () => {
+    downPaymentDateChangedRef.current = false;
     setPendingFiles([]);
     setPassportFile(null);
     setChecklistFile(null);
@@ -7263,16 +7421,22 @@ export default function TaskList({
         isBalancePaid: !!formData.balanceDate,
       };
 
-      if (formData.downPaymentDate) {
-        feeUpdates.status = "contract";
-        feeUpdates.contractDate = formData.downPaymentDate;
+      const nextNormalizedStatus = formData.status
+        ? normalizeTaskStatus(formData.status, "consultation")
+        : normalizeTaskStatus(selectedTask.status, "consultation");
+      if (nextNormalizedStatus !== normalizeTaskStatus(selectedTask.status, "consultation")) {
+        feeUpdates.status = nextNormalizedStatus;
+      }
+      if (formData.contractDate && formData.contractDate !== selectedTask.contractDate) {
+        feeUpdates.contractDate = formData.contractDate;
       }
 
       await updateDoc(doc(db, "tasks", selectedTask.id), feeUpdates);
       
       // Cross-entity sync fee to foreign_job_seekers and customer
       try {
-        const syncPayload = {
+        const currentSeekerStatus = seekerFormDataRef.current?.status || seekerFormData?.status;
+        const syncPayload: any = {
           ...selectedTask,
           id: selectedTask.id,
           ...formData,
@@ -7281,12 +7445,17 @@ export default function TaskList({
           foreignJobSeekerId: (selectedTask as any)?.jobSeekerId || (selectedTask as any)?.foreignJobSeekerId || formData.jobSeekerId,
           managementNo: (selectedTask as any)?.managementNo || formData.managementNo,
           customerId: (selectedTask as any)?.customerId || formData.customerId,
+          ...(downPaymentDateChangedRef.current && formData.downPaymentDate && currentSeekerStatus
+            ? { explicitSeekerStatus: currentSeekerStatus }
+            : {}),
         };
         await syncTaskToJobSeeker(syncPayload);
         await syncFromTask(syncPayload);
       } catch (syncErr) {
         console.error("Failed to sync fee updates from task:", syncErr);
       }
+
+      downPaymentDateChangedRef.current = false;
 
       setSelectedTask((prev) => prev ? ({
         ...prev,
@@ -7296,9 +7465,8 @@ export default function TaskList({
         ...prev,
         itemizedFees: cleanedItemizedFees,
         balance: nextBalance,
-        ...(formData.downPaymentDate
-          ? { status: "contract" as TaskStatus, contractDate: formData.downPaymentDate }
-          : {}),
+        ...(feeUpdates.status ? { status: feeUpdates.status as TaskStatus } : {}),
+        ...(feeUpdates.contractDate ? { contractDate: feeUpdates.contractDate } : {}),
       }));
       if (options?.exitFeeEditing !== false) {
         setIsFeeEditing(false);
@@ -7434,7 +7602,10 @@ export default function TaskList({
   };
 
   const exportToExcel = () => {
-    const dataToExport = filteredTasks.map((task) => ({
+    const exportSourceTasks = isEmbeddedJobSeekersView
+      ? searchAndStatusFilteredTasks.filter((t) => Boolean(t.isJobSeeker))
+      : filteredTasks;
+    const dataToExport = exportSourceTasks.map((task) => ({
       고객명: task.customerName,
       "고객 연락처": task.customerContact,
       "고객 이메일": task.customerEmail || "",
@@ -7462,14 +7633,75 @@ export default function TaskList({
     XLSX.writeFile(wb, filename);
   };
 
-  const activeWorkField =
-    filterType !== "all" ? getWorkFieldByTaskType(filterType) : undefined;
-  const showJobSeekerTabs = Boolean(
-    activeWorkField?.listTabs?.includes("jobSeeker"),
-  );
-  const effectiveFilterJobSeekerOnly = showJobSeekerTabs && filterJobSeekerOnly;
+  const effectiveIsRecruitmentView = isRecruitmentView && canViewRecruitmentChip;
+  const effectiveRecruitmentTab: TaskListRecruitmentTab | null =
+    !effectiveIsRecruitmentView
+      ? null
+      : recruitmentTab === "jobs"
+        ? canViewJobsScreen
+          ? "jobs"
+          : canViewJobSeekersScreen
+            ? "jobSeeker"
+            : null
+        : canViewJobSeekersScreen
+          ? "jobSeeker"
+          : canViewJobsScreen
+            ? "jobs"
+            : null;
+  const showRecruitmentTabs =
+    effectiveIsRecruitmentView && effectiveRecruitmentTab !== null;
   const isEmbeddedJobSeekersView =
-    effectiveFilterJobSeekerOnly && canViewJobSeekersScreen;
+    effectiveIsRecruitmentView &&
+    effectiveRecruitmentTab === "jobSeeker" &&
+    canViewJobSeekersScreen;
+  const isEmbeddedJobsView =
+    effectiveIsRecruitmentView &&
+    effectiveRecruitmentTab === "jobs" &&
+    canViewJobsScreen;
+
+  useEffect(() => {
+    if (!canViewJobsScreen) {
+      setJobsTotalCount(null);
+      return;
+    }
+    if (!effectiveIsRecruitmentView) return;
+
+    let cancelled = false;
+    (async () => {
+      try {
+        const [directDocs, snsDocs] = await Promise.all([
+          firestoreReadManager.getQueryOrFetch<any>(
+            DIRECT_JOBS_QUERY_KEY,
+            query(collection(db, "jobs"), orderBy("createdAt", "desc")),
+            {
+              ttlMs: JOBS_CACHE_TTL_MS,
+              source: "TaskList:jobsCount:direct",
+            },
+          ),
+          firestoreReadManager.getQueryOrFetch<any>(
+            SNS_JOBS_QUERY_KEY,
+            query(collection(db, "sns_posts"), orderBy("uploadDate", "desc")),
+            {
+              ttlMs: JOBS_CACHE_TTL_MS,
+              source: "TaskList:jobsCount:sns",
+            },
+          ),
+        ]);
+        const directCount = directDocs.filter(
+          (data) => (!data.source || data.source === "direct") && !data.site,
+        ).length;
+        if (!cancelled) {
+          setJobsTotalCount(directCount + snsDocs.length);
+        }
+      } catch (err) {
+        console.warn("Could not fetch jobs count:", err);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [effectiveIsRecruitmentView, canViewJobsScreen]);
 
   const openNewJobSeekerTaskModal = () => {
     handleOpenModal(undefined, false, {
@@ -7490,6 +7722,9 @@ export default function TaskList({
   };
 
   const searchAndStatusFilteredTasks = tasks.filter((t) => {
+    if (!canSeeTestRecord(t as any, testAccountUids, profile)) {
+      return false;
+    }
     // Check permission (admin & manager view all tasks within Task Management only)
     const viewMode = getEffectiveTasksViewMode(profile);
     if (viewMode === "own" && t.assignedStaffId !== profile.uid) {
@@ -7534,18 +7769,9 @@ export default function TaskList({
     {},
   );
 
-  const baseFilteredTasks = searchAndStatusFilteredTasks.filter(
+  const filteredTasks = searchAndStatusFilteredTasks.filter(
     (t) => filterType === "all" || t.type === filterType,
   );
-
-  const allTasksTabCount = baseFilteredTasks.length;
-  const jobSeekerTasksTabCount = canViewJobSeekersScreen
-    ? jobSeekers.length
-    : baseFilteredTasks.filter((t) => Boolean(t.isJobSeeker)).length;
-  const filteredTasks = baseFilteredTasks.filter((t) => {
-    const matchesJobSeeker = !effectiveFilterJobSeekerOnly || Boolean(t.isJobSeeker);
-    return matchesJobSeeker;
-  });
 
   const openPointsCalcModal = (match: PointsCalculatorMatch, includeSeeker: boolean) => {
     const collected = collectPointsAutoInputs(
@@ -9189,11 +9415,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
   return (
     <div className="space-y-6">
-      {/* Sticky Field Chips + Filter Row + Conditional Tabs */}
+      {/* Sticky Field Chips + Filter Row + Conditional Recruitment Tabs */}
       <div
         className={cn(
           "md:sticky z-30 -mt-8 pt-8 -mx-2 px-2 bg-neutral-50 dark:bg-neutral-950 border-b border-neutral-200 dark:border-neutral-800 space-y-4",
-          !showJobSeekerTabs && "pb-4",
+          !showRecruitmentTabs && "pb-4",
         )}
         style={{ top: "var(--app-header-h, 64px)" }}
       >
@@ -9205,7 +9431,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               onClick={() => handleSelectFieldChip(null)}
               className={cn(
                 "px-3.5 py-1.5 rounded-xl text-sm font-semibold border transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
-                filterType === "all"
+                !effectiveIsRecruitmentView && filterType === "all"
                   ? "bg-blue-600 text-white border-blue-600 shadow-xs"
                   : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/70",
               )}
@@ -9214,7 +9440,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               <span
                 className={cn(
                   "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
-                  filterType === "all"
+                  !effectiveIsRecruitmentView && filterType === "all"
                     ? "bg-white/20 text-white"
                     : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
                 )}
@@ -9225,44 +9451,83 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
             {WORK_FIELDS.map((field) => {
               const count = fieldTaskCounts[field.taskType] || 0;
-              const isChipActive = filterType === field.taskType;
+              const isChipActive =
+                !effectiveIsRecruitmentView && filterType === field.taskType;
               const isDimmed = count === 0 && !isChipActive;
               const FieldIcon = field.icon;
+              const recruitmentCount = visibleJobSeekersCount;
+              const isRecruitmentDimmed =
+                recruitmentCount === 0 && !effectiveIsRecruitmentView;
 
               return (
-                <button
-                  key={`field-chip-${field.id}`}
-                  type="button"
-                  onClick={() => handleSelectFieldChip(field.id)}
-                  className={cn(
-                    "px-3.5 py-1.5 rounded-xl text-sm font-semibold border transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
-                    isChipActive
-                      ? "bg-blue-600 text-white border-blue-600 shadow-xs"
-                      : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/70",
-                    isDimmed && "opacity-50 hover:opacity-80",
+                <React.Fragment key={`field-chip-${field.id}`}>
+                  {field.id === "etc" && canViewRecruitmentChip && (
+                    <button
+                      type="button"
+                      onClick={() => handleSelectFieldChip("recruitment")}
+                      className={cn(
+                        "px-3.5 py-1.5 rounded-xl text-sm font-semibold border transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
+                        effectiveIsRecruitmentView
+                          ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                          : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/70",
+                        isRecruitmentDimmed && "opacity-50 hover:opacity-80",
+                      )}
+                    >
+                      <Briefcase
+                        size={14}
+                        className={cn(
+                          "shrink-0",
+                          effectiveIsRecruitmentView
+                            ? "text-white"
+                            : "text-neutral-400 dark:text-neutral-500",
+                        )}
+                      />
+                      <span>구인구직</span>
+                      <span
+                        className={cn(
+                          "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                          effectiveIsRecruitmentView
+                            ? "bg-white/20 text-white"
+                            : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                        )}
+                      >
+                        {recruitmentCount}
+                      </span>
+                    </button>
                   )}
-                >
-                  <FieldIcon
-                    size={14}
+                  <button
+                    type="button"
+                    onClick={() => handleSelectFieldChip(field.id)}
                     className={cn(
-                      "shrink-0",
+                      "px-3.5 py-1.5 rounded-xl text-sm font-semibold border transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
                       isChipActive
-                        ? "text-white"
-                        : "text-neutral-400 dark:text-neutral-500",
-                    )}
-                  />
-                  <span>{getWorkFieldShortLabel(field)}</span>
-                  <span
-                    className={cn(
-                      "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
-                      isChipActive
-                        ? "bg-white/20 text-white"
-                        : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                        ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                        : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/70",
+                      isDimmed && "opacity-50 hover:opacity-80",
                     )}
                   >
-                    {count}
-                  </span>
-                </button>
+                    <FieldIcon
+                      size={14}
+                      className={cn(
+                        "shrink-0",
+                        isChipActive
+                          ? "text-white"
+                          : "text-neutral-400 dark:text-neutral-500",
+                      )}
+                    />
+                    <span>{getWorkFieldShortLabel(field)}</span>
+                    <span
+                      className={cn(
+                        "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                        isChipActive
+                          ? "bg-white/20 text-white"
+                          : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                      )}
+                    >
+                      {count}
+                    </span>
+                  </button>
+                </React.Fragment>
               );
             })}
           </div>
@@ -9291,8 +9556,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
           )}
         </div>
 
-        {/* Header Actions (hidden when embedded job seekers screen provides its own search/status filter) */}
-        {!isEmbeddedJobSeekersView && (
+        {/* Header Actions (hidden when recruitment view embeds job seekers or jobs screen) */}
+        {!effectiveIsRecruitmentView && (
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div className="flex flex-1 gap-4 max-w-3xl">
               <div className="relative">
@@ -9339,13 +9604,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  if (effectiveFilterJobSeekerOnly) {
-                    openNewJobSeekerTaskModal();
-                  } else {
-                    handleOpenModal();
-                  }
-                }}
+                onClick={() => handleOpenModal()}
                 title="신규 업무 등록"
                 aria-label="신규 업무 등록"
                 className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
@@ -9356,60 +9615,67 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
           </div>
         )}
 
-        {/* Conditional [전체 | 구직자] Task List Tabs (shown only for fields with listTabs) */}
-        {showJobSeekerTabs && (
+        {/* Conditional [구직자 | 채용정보] Tabs (shown only when 구인구직 chip is active) */}
+        {showRecruitmentTabs && (
           <div className="-mb-px flex items-center gap-1.5 overflow-x-auto">
-            <button
-              type="button"
-              onClick={() => handleSelectListTab("all")}
-              className={cn(
-                "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
-                !effectiveFilterJobSeekerOnly
-                  ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-950/30"
-                  : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
-              )}
-            >
-              <span>전체</span>
-              <span
+            {canViewJobSeekersScreen && (
+              <button
+                type="button"
+                onClick={() => handleSelectRecruitmentTab("jobSeeker")}
                 className={cn(
-                  "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
-                  !effectiveFilterJobSeekerOnly
-                    ? "bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300"
-                    : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                  "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
+                  effectiveRecruitmentTab === "jobSeeker"
+                    ? "border-indigo-600 text-indigo-600 dark:text-indigo-400 bg-indigo-50/60 dark:bg-indigo-950/30"
+                    : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
                 )}
               >
-                {allTasksTabCount}
-              </span>
-            </button>
+                <UserSearch size={15} />
+                <span>구직자</span>
+                <span
+                  className={cn(
+                    "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                    effectiveRecruitmentTab === "jobSeeker"
+                      ? "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300"
+                      : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                  )}
+                >
+                  {visibleJobSeekersCount}
+                </span>
+              </button>
+            )}
 
-            <button
-              type="button"
-              onClick={() => handleSelectListTab("jobSeeker")}
-              className={cn(
-                "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
-                effectiveFilterJobSeekerOnly
-                  ? "border-indigo-600 text-indigo-600 dark:text-indigo-400 bg-indigo-50/60 dark:bg-indigo-950/30"
-                  : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
-              )}
-            >
-              <UserSearch size={15} />
-              <span>구직자</span>
-              <span
+            {canViewJobsScreen && (
+              <button
+                type="button"
+                onClick={() => handleSelectRecruitmentTab("jobs")}
                 className={cn(
-                  "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
-                  effectiveFilterJobSeekerOnly
-                    ? "bg-indigo-100 dark:bg-indigo-900/50 text-indigo-700 dark:text-indigo-300"
-                    : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                  "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
+                  effectiveRecruitmentTab === "jobs"
+                    ? "border-blue-600 text-blue-600 dark:text-blue-400 bg-blue-50/60 dark:bg-blue-950/30"
+                    : "border-transparent text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800/50",
                 )}
               >
-                {jobSeekerTasksTabCount}
-              </span>
-            </button>
+                <Briefcase size={15} />
+                <span>채용정보</span>
+                {jobsTotalCount !== null && (
+                  <span
+                    className={cn(
+                      "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                      effectiveRecruitmentTab === "jobs"
+                        ? "bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300"
+                        : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                    )}
+                  >
+                    {jobsTotalCount}
+                  </span>
+                )}
+              </button>
+            )}
           </div>
         )}
       </div>
 
-      {/* Task List or Embedded Foreign Job Seekers Screen */}
+      {/* Task List or Embedded Recruitment Screens (구직자 / 채용정보) */}
       {isEmbeddedJobSeekersView ? (
         <React.Suspense
           fallback={
@@ -9440,125 +9706,132 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
             }}
           />
         </React.Suspense>
-      ) : (
-        <div className={effectiveFilterJobSeekerOnly ? "flex flex-col gap-3" : "space-y-4"}>
-          {effectiveFilterJobSeekerOnly && filteredTasks.length === 0 && (
-            <div className="py-16 text-center text-sm font-medium text-neutral-400 dark:text-neutral-500 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800">
-              조건에 맞는 구직자 업무가 없어요
+      ) : isEmbeddedJobsView ? (
+        <React.Suspense
+          fallback={
+            <div className="flex flex-col items-center justify-center py-20 text-neutral-500">
+              <Loader2 size={36} className="animate-spin mb-3 text-blue-500" />
+              <p className="text-sm font-medium">채용정보 화면을 불러오는 중입니다...</p>
             </div>
-          )}
-          {effectiveFilterJobSeekerOnly
-          ? filteredTasks.map((task, tIdx) => {
-              const linkedSeeker = findLinkedJobSeekerForTask(task);
-              const cardSeeker: JobSeekerListCardData = linkedSeeker || {
-                id: undefined,
-                customerId: task.customerId || "",
-                registrationNumber: task.registrationNumber || "",
-                nameKor: task.customerNameKor || "",
-                name: task.customerName || "",
-                contact: task.customerContact || "",
-                nationality: task.nationality || "",
-                visaType: task.visaType || "",
-                desiredVisaType:
-                  task.targetVisaType || task.jobSearchInfo?.desiredVisaType || "",
-                managementNo: task.managementNo || "",
-                taskContent: getTaskContentLabel(
-                  task.taskContent,
-                  task.customTaskContent,
-                ),
-                jobSeekExpiryDate:
-                  (task as any).jobSeekExpiryDate ||
-                  (task.jobSearchInfo as any)?.jobSeekExpiryDate ||
-                  "",
-                desiredJobNotes:
-                  (task as any).desiredJobNotes ||
-                  task.jobSearchInfo?.desiredJobConditions?.desiredJobType ||
-                  "",
-                profilePhotoUrl:
-                  (task as any).customerPhotoUrl || (task as any).photoUrl || "",
-                status: "미연결",
-              };
-              const normalizedStatus = normalizeTaskStatus(task.status);
+          }
+        >
+          <ImmigrationTasksJobs
+            embedded
+            onTotalJobsCountChange={setJobsTotalCount}
+          />
+        </React.Suspense>
+      ) : (
+        <div className="space-y-4">
+          {filteredTasks.map((task, tIdx) => {
+            const normalizedStatus = normalizeTaskStatus(task.status);
+            const stepIndex = Math.max(0, STATUS_STEPS.indexOf(normalizedStatus));
+
+            const checkedRequirementGroupIds = (task.requirements || [])
+              .filter((r) =>
+                (task.checklistProgress?.requirements || []).includes(r.id),
+              )
+              .flatMap(
+                (r) => [r.groupId, r.text.trim()].filter(Boolean) as string[],
+              );
+
+            const reqProgress = calculateProgress(
+              task.requirements || [],
+              task.checklistProgress?.requirements || [],
+              checkedRequirementGroupIds,
+            );
+            const docProgress = calculateProgress(
+              task.requiredDocuments || [],
+              task.checklistProgress?.requiredDocuments || [],
+              checkedRequirementGroupIds,
+            );
+
+            const renderProgressChip = (
+              label: "요건" | "서류",
+              percentage: number,
+            ) => {
+              const pct = Math.max(0, Math.min(100, Math.round(percentage)));
+              if (pct >= 100) {
+                return (
+                  <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-emerald-50 text-emerald-700 border border-emerald-200/80 dark:bg-emerald-900/30 dark:text-emerald-300 dark:border-emerald-800/60 whitespace-nowrap">
+                    <span className="w-4 h-4 rounded-full bg-emerald-500 text-white flex items-center justify-center shrink-0">
+                      <Check size={11} strokeWidth={3} />
+                    </span>
+                    <span>{label} 완료</span>
+                  </span>
+                );
+              }
+
+              const radius = 6;
+              const circumference = 2 * Math.PI * radius;
+              const dashOffset = circumference * (1 - pct / 100);
 
               return (
-                <JobSeekerListCard
-                  key={task.id ? `${task.id}-${tIdx}` : `task-seeker-${tIdx}`}
-                  seeker={cardSeeker}
-                  customers={customers}
-                  tasks={tasks}
-                  visaTypes={visaTypes}
-                  seekerTypeItems={seekerStatusConfig.seekerTypes}
-                  index={tIdx}
-                  onClick={() => handleOpenModal(task, true)}
-                  onPhotoPreview={(data) => setPreviewPhotoData(data)}
-                  className={cn(task.isDeleted && "opacity-60 grayscale-[0.5]")}
-                  overlay={
-                    task.isDeleted ? (
-                      <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
-                        <div className="bg-rose-500/10 text-rose-600 px-4 py-2 rounded-full font-bold text-sm border border-rose-500/20 backdrop-blur-sm flex items-center gap-2 pointer-events-auto">
-                          삭제된 업무
-                          <button
-                            type="button"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              handleRestore(task.id);
-                            }}
-                            className="ml-1 p-1.5 hover:bg-rose-500/20 rounded-full transition-colors"
-                            title="복구하기"
-                          >
-                            <RotateCcw size={14} />
-                          </button>
-                          {canDeleteTask(task) && (
-                            <button
-                              type="button"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                setDeleteConfirmId(task.id);
-                              }}
-                              className="p-1.5 hover:bg-rose-500/20 rounded-full transition-colors text-rose-600"
-                              title="영구 삭제하기"
-                            >
-                              <Trash2 size={14} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ) : undefined
-                  }
-                  topBadges={
-                    <>
-                      <span
-                        className={cn(
-                          "text-[10px] px-1.5 py-0.5 rounded-md font-bold leading-none select-none",
-                          task.isDeleted
-                            ? "bg-neutral-100 text-neutral-400 dark:bg-neutral-800 dark:text-neutral-500"
-                            : STATUS_COLORS[normalizedStatus],
-                        )}
+                <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-neutral-50 text-neutral-700 border border-neutral-200 dark:bg-neutral-800/80 dark:text-neutral-200 dark:border-neutral-700 whitespace-nowrap tabular-nums">
+                  <svg
+                    width={16}
+                    height={16}
+                    viewBox="0 0 16 16"
+                    className="-rotate-90 shrink-0"
+                    aria-hidden="true"
+                  >
+                    <circle
+                      cx={8}
+                      cy={8}
+                      r={radius}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={2.2}
+                      className="text-neutral-200 dark:text-neutral-700"
+                    />
+                    <circle
+                      cx={8}
+                      cy={8}
+                      r={radius}
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth={2.2}
+                      strokeLinecap="round"
+                      strokeDasharray={circumference}
+                      strokeDashoffset={dashOffset}
+                      className={
+                        label === "요건"
+                          ? "text-blue-600 dark:text-blue-400"
+                          : "text-emerald-500 dark:text-emerald-400"
+                      }
+                    />
+                  </svg>
+                  <span>
+                    {label} {pct}%
+                  </span>
+                </span>
+              );
+            };
+
+            return (
+              <motion.div
+                layout
+                key={task.id ? `${task.id}-${tIdx}` : `task-${tIdx}`}
+                onClick={() => handleOpenModal(task, true)}
+                className={cn(
+                  "bg-white dark:bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-all group relative cursor-pointer",
+                  task.isDeleted && "opacity-60 grayscale-[0.5]",
+                )}
+              >
+                {task.isDeleted && (
+                  <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
+                    <div className="bg-rose-500/10 text-rose-600 px-4 py-2 rounded-full font-bold text-sm border border-rose-500/20 backdrop-blur-sm flex items-center gap-2 pointer-events-auto">
+                      삭제된 업무
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleRestore(task.id);
+                        }}
+                        className="ml-1 p-1.5 hover:bg-rose-500/20 rounded-full transition-colors cursor-pointer"
+                        title="복구하기"
                       >
-                        {STATUS_LABELS[normalizedStatus]}
-                      </span>
-                      {task.serialNumber && (
-                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded-md font-semibold bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 leading-none select-none">
-                          {task.serialNumber}
-                        </span>
-                      )}
-                    </>
-                  }
-                  rightActions={
-                    <>
-                      {canEditTask(task) && !task.isDeleted && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            handleOpenModal(task);
-                          }}
-                          className="p-2 text-neutral-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors"
-                          title="업무 수정"
-                        >
-                          <Edit2 size={16} />
-                        </button>
-                      )}
+                        <RotateCcw size={14} />
+                      </button>
                       {canDeleteTask(task) && (
                         <button
                           type="button"
@@ -9566,318 +9839,241 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             e.stopPropagation();
                             setDeleteConfirmId(task.id);
                           }}
-                          className="p-2 text-neutral-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
-                          title={task.isDeleted ? "영구 삭제" : "업무 삭제"}
+                          className="p-1.5 hover:bg-rose-500/20 rounded-full transition-colors text-rose-600 cursor-pointer"
+                          title="영구 삭제하기"
                         >
-                          <Trash2 size={16} />
+                          <Trash2 size={14} />
                         </button>
                       )}
-                    </>
-                  }
-                />
-              );
-            })
-          : filteredTasks.map((task, tIdx) => (
-          <motion.div
-            layout
-            key={task.id ? `${task.id}-${tIdx}` : `task-${tIdx}`}
-            onClick={() => handleOpenModal(task, true)}
-            className={cn(
-              "bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-all group relative cursor-pointer",
-              task.isDeleted && "opacity-60 grayscale-[0.5]",
-            )}
-          >
-            {task.isDeleted && (
-              <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
-                <div className="bg-rose-500/10 text-rose-600 px-4 py-2 rounded-full font-bold text-sm border border-rose-500/20 backdrop-blur-sm flex items-center gap-2 pointer-events-auto">
-                  삭제된 업무
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleRestore(task.id);
-                    }}
-                    className="ml-1 p-1.5 hover:bg-rose-500/20 rounded-full transition-colors"
-                    title="복구하기"
-                  >
-                    <RotateCcw size={14} />
-                  </button>
-                  {canDeleteTask(task) && (
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setDeleteConfirmId(task.id);
-                      }}
-                      className="p-1.5 hover:bg-rose-500/20 rounded-full transition-colors text-rose-600"
-                      title="영구 삭제하기"
-                    >
-                      <Trash2 size={14} />
-                    </button>
-                  )}
-                </div>
-              </div>
-            )}
-            <div className="flex flex-col lg:flex-row lg:items-center gap-6">
-              {/* Basic Info */}
-              <div className="flex-[1.4] min-w-0">
-                <div className="flex flex-wrap items-center gap-2 mb-2">
-                  {task.serialNumber && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400">
-                      {task.serialNumber}
-                    </span>
-                  )}
-                  <span
-                    className={cn(
-                      "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase",
-                      task.isDeleted
-                        ? "bg-neutral-100 text-neutral-400"
-                        : STATUS_COLORS[normalizeTaskStatus(task.status)],
-                    )}
-                  >
-                    {STATUS_LABELS[normalizeTaskStatus(task.status)]}
-                  </span>
-                  {task.customerType === "foreigner" && (
-                    <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
-                      외국인 {task.visaType && `(${task.visaType})`}
-                    </span>
-                  )}
-                  {task.isJobSeeker && (() => {
-                    const linkedSeeker = findLinkedJobSeekerForTask(task);
-                    const seekerStatus = linkedSeeker?.status?.trim();
-                    return (
-                      <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
-                        {seekerStatus ? `구직 · ${seekerStatus}` : "구직"}
-                      </span>
-                    );
-                  })()}
-                  <span className="text-xs text-neutral-400 dark:text-neutral-500 font-medium">
-                    {normalizeTaskStatus(task.status) === "contract" ? "계약일" : "접수일"}:{" "}
-                    {formatDate(
-                      normalizeTaskStatus(task.status) === "contract"
-                        ? task.contractDate
-                        : task.receptionDate || task.contractDate,
-                    )}
-                  </span>
-                </div>
-                <h3
-                  className={cn(
-                    "text-lg font-bold truncate dark:text-white",
-                    task.isDeleted && "line-through",
-                  )}
-                >
-                  {getWorkFieldLabel(task.type)}
-                  {task.taskContent && (
-                    <span className="text-sm font-normal text-neutral-500 dark:text-neutral-400 ml-2">
-                      | {getTaskContentLabel(task.taskContent, task.customTaskContent)}
-                    </span>
-                  )}
-                </h3>
-                <div className="flex flex-col gap-1 mt-1">
-                  <div
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleOpenTaskPhotoPreview(task);
-                    }}
-                    className="text-sm text-neutral-700 dark:text-neutral-300 font-bold flex items-center gap-2 cursor-pointer hover:text-black dark:hover:text-white transition-all group/name min-w-0"
-                    title="프로필 사진 미리보기"
-                  >
-                    <User
-                      size={14}
-                      className="text-neutral-400 dark:text-neutral-500 group-hover/name:text-black dark:group-hover/name:text-white transition-colors shrink-0"
-                    />
-                    <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-w-0">
-                      <span className="group-hover/name:font-black transition-all whitespace-nowrap break-keep font-bold">
-                        {getTaskCustomerDisplayName(task, customers)}
-                      </span>
-                      {task.customerNameKor && task.customerName && task.customerName.trim() !== task.customerNameKor.trim() && (
-                        <span className="text-xs font-normal text-neutral-400 dark:text-neutral-500 group-hover/name:text-neutral-900 dark:group-hover/name:text-neutral-200 break-words">
-                          ({task.customerName.trim()})
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex flex-col lg:flex-row lg:items-center gap-5 lg:gap-6">
+                  {/* Basic Info */}
+                  <div className="flex-[1.4] min-w-0">
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
+                      {isTestRecord(task as any, testAccountUids) && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-neutral-200 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">
+                          테스트
                         </span>
+                      )}
+                      {task.serialNumber && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400">
+                          {task.serialNumber}
+                        </span>
+                      )}
+                      <span
+                        className={cn(
+                          "text-[10px] px-2 py-0.5 rounded-full font-bold uppercase",
+                          task.isDeleted
+                            ? "bg-neutral-100 text-neutral-400"
+                            : STATUS_COLORS[normalizedStatus],
+                        )}
+                      >
+                        {STATUS_LABELS[normalizedStatus]}
+                      </span>
+                      {task.customerType === "foreigner" && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
+                          외국인 {task.visaType && `(${task.visaType})`}
+                        </span>
+                      )}
+                      {task.isJobSeeker &&
+                        (() => {
+                          const linkedSeeker = findLinkedJobSeekerForTask(task);
+                          const seekerStatus = linkedSeeker?.status?.trim();
+                          return (
+                            <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
+                              {seekerStatus ? `구직 · ${seekerStatus}` : "구직"}
+                            </span>
+                          );
+                        })()}
+                      <span className="text-xs text-neutral-400 dark:text-neutral-500 font-medium">
+                        {normalizedStatus === "contract" ? "계약일" : "접수일"}:{" "}
+                        {formatDate(
+                          normalizedStatus === "contract"
+                            ? task.contractDate
+                            : task.receptionDate || task.contractDate,
+                        )}
+                      </span>
+                    </div>
+
+                    <h3
+                      className={cn(
+                        "text-lg font-bold truncate dark:text-white",
+                        task.isDeleted && "line-through",
+                      )}
+                    >
+                      {getWorkFieldLabel(task.type)}
+                      {task.taskContent && (
+                        <span className="text-sm font-normal text-neutral-500 dark:text-neutral-400 ml-2">
+                          | {getTaskContentLabel(task.taskContent, task.customTaskContent)}
+                        </span>
+                      )}
+                    </h3>
+
+                    <div className="flex flex-col gap-1 mt-1.5">
+                      <div
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleOpenTaskPhotoPreview(task);
+                        }}
+                        className="text-neutral-900 dark:text-white flex items-center gap-2 cursor-pointer hover:text-black dark:hover:text-white transition-all group/name min-w-0"
+                        title="프로필 사진 미리보기"
+                      >
+                        <User
+                          size={16}
+                          className="text-neutral-400 dark:text-neutral-500 group-hover/name:text-black dark:group-hover/name:text-white transition-colors shrink-0"
+                        />
+                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
+                          <span className="text-[21px] leading-snug font-extrabold group-hover/name:text-blue-600 dark:group-hover/name:text-blue-400 transition-colors whitespace-nowrap break-keep">
+                            {getTaskCustomerDisplayName(task, customers)}
+                          </span>
+                          {task.customerNameKor &&
+                            task.customerName &&
+                            task.customerName.trim() !== task.customerNameKor.trim() && (
+                              <span className="text-xs font-normal text-neutral-400 dark:text-neutral-500 group-hover/name:text-neutral-700 dark:group-hover/name:text-neutral-200 break-words">
+                                ({task.customerName.trim()})
+                              </span>
+                            )}
+                        </div>
+                      </div>
+                      <p className="text-xs text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
+                        <Phone
+                          size={12}
+                          className="text-neutral-400 dark:text-neutral-500 shrink-0"
+                        />{" "}
+                        {task.customerContact}
+                      </p>
+                      {task.customerType === "foreigner" && task.stayEndDate && (
+                        <p className="text-[10px] text-amber-600 dark:text-amber-400 font-medium flex items-center gap-2 mt-0.5">
+                          <Clock size={10} className="shrink-0" /> 체류만료:{" "}
+                          {formatDate(task.stayEndDate)}
+                        </p>
                       )}
                     </div>
                   </div>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
-                    <Phone
-                      size={12}
-                      className="text-neutral-400 dark:text-neutral-500"
-                    />{" "}
-                    {task.customerContact}
-                  </p>
-                  {task.customerType === "foreigner" && task.stayEndDate && (
-                    <p className="text-[10px] text-amber-600 dark:text-amber-400 font-medium flex items-center gap-2 mt-1">
-                      <Clock size={10} /> 체류만료:{" "}
-                      {formatDate(task.stayEndDate)}
-                    </p>
-                  )}
-                </div>
-              </div>
 
-              {/* Progress Bar */}
-              <div className="flex-1 space-y-3">
-                <div className="space-y-1">
-                  <div className="flex justify-between text-[10px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
-                    {STATUS_STEPS.map((step, i) => (
+                  {/* Progress Bar & Chips */}
+                  <div className="flex-1 min-w-0">
+                    <div className="grid grid-cols-6 gap-[4px] w-full">
+                      {STATUS_STEPS.map((step, i) => {
+                        const isCompletedOrCurrent = i <= stepIndex;
+                        const isCurrent = i === stepIndex;
+                        return (
+                          <div
+                            key={`prog-step-${step}-${i}`}
+                            className="flex flex-col items-center gap-1.5 min-w-0"
+                          >
+                            <span
+                              title={STATUS_LABELS[step]}
+                              className={cn(
+                                "w-full text-center text-[10px] sm:text-[11px] leading-tight tracking-tighter sm:tracking-normal whitespace-nowrap truncate",
+                                isCurrent
+                                  ? "text-blue-600 dark:text-blue-400 font-extrabold"
+                                  : "text-neutral-400 dark:text-neutral-500 font-medium",
+                              )}
+                            >
+                              {STATUS_LABELS[step]}
+                            </span>
+                            <div
+                              className={cn(
+                                "w-full h-[8px] rounded-full transition-colors",
+                                isCompletedOrCurrent
+                                  ? "bg-blue-600 dark:bg-blue-500"
+                                  : "bg-neutral-200 dark:bg-neutral-800",
+                              )}
+                            />
+                          </div>
+                        );
+                      })}
+                    </div>
+
+                    {(reqProgress.total > 0 || docProgress.total > 0) && (
+                      <div className="mt-6 grid grid-cols-2 items-center gap-2">
+                        <div className="flex justify-center min-w-0">
+                          {reqProgress.total > 0 &&
+                            renderProgressChip("요건", reqProgress.percentage)}
+                        </div>
+                        <div className="flex justify-center min-w-0">
+                          {docProgress.total > 0 &&
+                            renderProgressChip("서류", docProgress.percentage)}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Payment Info */}
+                  <div className="flex-1 bg-neutral-50 dark:bg-neutral-800/50 p-3 rounded-xl space-y-1">
+                    <div className="flex justify-between text-xs">
+                      <span className="text-neutral-500 dark:text-neutral-400">
+                        총 수임료:
+                      </span>
+                      <span className="font-bold text-neutral-900 dark:text-neutral-100">
+                        {formatCurrency(task.totalFee || 0)}
+                      </span>
+                    </div>
+                    <div className="flex justify-between text-xs">
+                      <span className="text-neutral-500 dark:text-neutral-400">
+                        계약금:
+                      </span>
                       <span
-                        key={`prog-step-${step}-${i}`}
                         className={cn(
-                          STATUS_STEPS.indexOf(normalizeTaskStatus(task.status)) >= i
-                            ? "text-blue-600 dark:text-blue-400"
-                            : "",
+                          "font-bold",
+                          task.isDownPaymentPaid
+                            ? "text-green-600 dark:text-green-400"
+                            : "text-red-500 dark:text-red-400",
                         )}
                       >
-                        {STATUS_LABELS[step]}
+                        {formatCurrency(task.downPayment)}
                       </span>
-                    ))}
-                  </div>
-                  <div className="h-2 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden relative">
-                    <motion.div
-                      initial={{ width: 0 }}
-                      animate={{ width: getProgressWidth(normalizeTaskStatus(task.status)) }}
-                      className="h-full bg-blue-600 dark:bg-blue-500 rounded-full shadow-[0_0_10px_rgba(37,99,235,0.3)]"
-                    />
-                  </div>
-                </div>
-
-                {/* Requirements Progress Bar */}
-                {(() => {
-                  const checkedRequirementGroupIds = (task.requirements || [])
-                    .filter((r) =>
-                      (task.checklistProgress?.requirements || []).includes(
-                        r.id,
-                      ),
-                    )
-                    .flatMap(
-                      (r) =>
-                        [r.groupId, r.text.trim()].filter(Boolean) as string[],
-                    );
-
-                  const { total, percentage } = calculateProgress(
-                    task.requirements || [],
-                    task.checklistProgress?.requirements || [],
-                    checkedRequirementGroupIds,
-                  );
-
-                  if (total === 0) return null;
-
-                  return (
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[10px] font-bold text-neutral-500 dark:text-neutral-400">
-                        <span>요건 충족률</span>
-                        <span>{percentage}%</span>
-                      </div>
-                      <div className="h-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
-                        <motion.div
-                          initial={{ width: 0 }}
-                          animate={{ width: `${percentage}%` }}
-                          className="h-full bg-blue-500 dark:bg-blue-600 rounded-full"
-                        />
-                      </div>
                     </div>
-                  );
-                })()}
-
-                {/* Document Preparation Progress Bar */}
-                {(() => {
-                  const checkedRequirementGroupIds = (task.requirements || [])
-                    .filter((r) =>
-                      (task.checklistProgress?.requirements || []).includes(
-                        r.id,
-                      ),
-                    )
-                    .flatMap(
-                      (r) =>
-                        [r.groupId, r.text.trim()].filter(Boolean) as string[],
-                    );
-
-                  const { total, percentage } = calculateProgress(
-                    task.requiredDocuments || [],
-                    task.checklistProgress?.requiredDocuments || [],
-                    checkedRequirementGroupIds,
-                  );
-
-                  if (total === 0) return null;
-
-                  return (
-                    <div className="space-y-1">
-                      <div className="flex justify-between text-[10px] font-bold text-neutral-500 dark:text-neutral-400">
-                        <span>제출서류 준비율</span>
-                        <span>{percentage}%</span>
-                      </div>
-                      <div className="h-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
-                        <motion.div
-                          initial={{ width: 0 }}
-                          animate={{ width: `${percentage}%` }}
-                          className="h-full bg-emerald-500 dark:bg-emerald-500 rounded-full"
-                        />
-                      </div>
+                    <div className="flex justify-between text-xs">
+                      <span className="text-neutral-500 dark:text-neutral-400">
+                        잔금:
+                      </span>
+                      <span
+                        className={cn(
+                          "font-bold",
+                          task.isBalancePaid
+                            ? "text-green-600 dark:text-green-400"
+                            : "text-red-500 dark:text-red-400",
+                        )}
+                      >
+                        {formatCurrency(task.balance)}
+                      </span>
                     </div>
-                  );
-                })()}
-              </div>
+                  </div>
 
-              {/* Payment Info */}
-              <div className="flex-1 bg-neutral-50 dark:bg-neutral-800/50 p-3 rounded-xl space-y-1">
-                <div className="flex justify-between text-xs">
-                  <span className="text-neutral-500 dark:text-neutral-400">
-                    총 수임료:
-                  </span>
-                  <span className="font-bold text-neutral-900 dark:text-neutral-100">
-                    {formatCurrency(task.totalFee || 0)}
-                  </span>
-                </div>
-                <div className="flex justify-between text-xs">
-                  <span className="text-neutral-500 dark:text-neutral-400">
-                    계약금:
-                  </span>
-                  <span
-                    className={cn(
-                      "font-bold",
-                      task.isDownPaymentPaid
-                        ? "text-green-600 dark:text-green-400"
-                        : "text-red-500 dark:text-red-400",
+                  {/* Actions */}
+                  <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
+                    {canEditTask(task) && !task.isDeleted && (
+                      <button
+                        type="button"
+                        onClick={() => handleOpenModal(task)}
+                        className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 dark:text-neutral-400 cursor-pointer"
+                        title="수정"
+                        aria-label="수정"
+                      >
+                        <Edit2 size={18} />
+                      </button>
                     )}
-                  >
-                    {formatCurrency(task.downPayment)}
-                  </span>
-                </div>
-                <div className="flex justify-between text-xs">
-                  <span className="text-neutral-500 dark:text-neutral-400">
-                    잔금:
-                  </span>
-                  <span
-                    className={cn(
-                      "font-bold",
-                      task.isBalancePaid
-                        ? "text-green-600 dark:text-green-400"
-                        : "text-red-500 dark:text-red-400",
+                    {canDeleteTask(task) && (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteConfirmId(task.id)}
+                        className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-red-500 dark:text-red-400 cursor-pointer"
+                        title="삭제"
+                        aria-label="삭제"
+                      >
+                        <Trash2 size={18} />
+                      </button>
                     )}
-                  >
-                    {formatCurrency(task.balance)}
-                  </span>
+                  </div>
                 </div>
-              </div>
-
-              {/* Actions */}
-              <div className="flex gap-2" onClick={(e) => e.stopPropagation()}>
-                {canEditTask(task) && !task.isDeleted && (
-                  <button
-                    onClick={() => handleOpenModal(task)}
-                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 dark:text-neutral-400"
-                  >
-                    <Edit2 size={18} />
-                  </button>
-                )}
-                {canDeleteTask(task) && (
-                  <button
-                    onClick={() => setDeleteConfirmId(task.id)}
-                    className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-red-500 dark:text-red-400"
-                  >
-                    <Trash2 size={18} />
-                  </button>
-                )}
-              </div>
-            </div>
-          </motion.div>
-        ))}
+              </motion.div>
+            );
+          })}
         </div>
       )}
 
@@ -9906,20 +10102,22 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   </div>
                 </div>
               )}
-              <div className="shrink-0 p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
-                <h3 className="text-xl font-bold dark:text-white flex items-center gap-3">
-                  {isReadOnly
-                    ? "업무 정보 상세"
-                    : selectedTask
-                      ? "업무 정보 수정"
-                      : "신규 업무 등록"}
+              <div className="shrink-0 px-4 sm:px-6 py-4 sm:py-5 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-2 sm:gap-3">
+                <h3 className="text-lg sm:text-xl font-bold dark:text-white flex items-center gap-2 sm:gap-3 min-w-0 flex-wrap">
+                  <span className="truncate">
+                    {isReadOnly
+                      ? "업무 정보 상세"
+                      : selectedTask
+                        ? "업무 정보 수정"
+                        : "신규 업무 등록"}
+                  </span>
                   {formData.serialNumber && (
-                    <span className="text-xs px-2 py-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 rounded-lg font-mono">
+                    <span className="text-xs px-2 py-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 rounded-lg font-mono shrink-0">
                       {formData.serialNumber}
                     </span>
                   )}
                 </h3>
-                <div className="flex items-center gap-3">
+                <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
                   {isReadOnly &&
                     selectedTask &&
                     !formData.isDeleted &&
@@ -9927,21 +10125,23 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       <button
                         type="button"
                         onClick={() => setIsReadOnly(false)}
-                        className="flex items-center gap-2 px-6 py-2.5 bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400 rounded-xl font-bold text-sm hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors whitespace-nowrap min-w-[120px] justify-center"
+                        title="수정하기"
+                        aria-label="수정하기"
+                        className="w-10 h-10 flex items-center justify-center bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400 rounded-xl hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors shrink-0 cursor-pointer"
                       >
-                        <Edit2 size={16} />
-                        수정하기
+                        <Pencil size={18} />
                       </button>
                     )}
                   {selectedTask && canUseTaskDocuments(selectedTask) && (
-                    <div className="flex items-center gap-2">
+                    <>
                       <button
                         type="button"
                         onClick={() => setIsContractModalOpen(true)}
-                        className="flex items-center gap-2 px-6 py-2.5 bg-indigo-50 text-indigo-600 dark:bg-indigo-900/20 dark:text-indigo-400 rounded-xl font-bold text-sm hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors whitespace-nowrap min-w-[150px] justify-center"
+                        title="위임계약서 작성"
+                        aria-label="위임계약서 작성"
+                        className="w-10 h-10 flex items-center justify-center bg-indigo-50 text-indigo-600 dark:bg-indigo-900/20 dark:text-indigo-400 rounded-xl hover:bg-indigo-100 dark:hover:bg-indigo-900/40 transition-colors shrink-0 cursor-pointer"
                       >
-                        <FileText size={16} />
-                        위임계약서 작성
+                        <FileSignature size={18} />
                       </button>
                       <button
                         type="button"
@@ -9957,17 +10157,21 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             });
                           }
                         }}
-                        className="flex items-center gap-2 px-6 py-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl font-bold text-sm hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors whitespace-nowrap min-w-[150px] justify-center"
+                        title="업무처리부 작성"
+                        aria-label="업무처리부 작성"
+                        className="w-10 h-10 flex items-center justify-center bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors shrink-0 cursor-pointer"
                       >
-                        <FileText size={16} />
-                        업무처리부 작성
+                        <ClipboardList size={18} />
                       </button>
-                    </div>
+                    </>
                   )}
                   <button
+                    type="button"
                     onClick={handleCancel}
                     disabled={isSaving}
-                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400 disabled:opacity-40 disabled:cursor-not-allowed"
+                    title="닫기"
+                    aria-label="닫기"
+                    className="w-10 h-10 flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400 disabled:opacity-40 disabled:cursor-not-allowed shrink-0 cursor-pointer"
                   >
                     <X size={20} />
                   </button>
@@ -11715,6 +11919,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         linkedPostalCode={formData.customerPostalCode || ""}
                         seekerTypes={seekerStatusConfig.seekerTypes}
                         onSeekerStatusChange={handleSeekerStatusChange}
+                        onDownPaymentDateChange={handleDownPaymentDateChange}
                         customers={customers}
                         onCustomerSelect={() => {}}
                         profilePhotoFile={profilePhotoFile}
@@ -13968,12 +14173,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   selected={parseDate(formData.downPaymentDate)}
                                   onChange={(date) => {
                                     const dateStr = date ? format(date, "yyyy-MM-dd") : "";
-                                    setFormData({
-                                      ...formData,
-                                      downPaymentDate: dateStr,
-                                      isDownPaymentPaid: !!dateStr,
-                                      ...(dateStr ? { status: "contract", contractDate: dateStr } : {}),
-                                    });
+                                    handleDownPaymentDateChange(dateStr);
                                   }}
                                   dateFormat="yyyy-MM-dd"
                                   locale="ko"

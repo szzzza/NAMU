@@ -36,7 +36,11 @@ import {
   saveFullStatusConfig,
   normalizeStatusConfig,
 } from '../services/jobSeekerStatusMappingService';
-import { reconcileAllJobSeekerTaskStatuses } from '../services/jobSeekerTaskSyncService';
+import {
+  reconcileAllJobSeekerTaskStatuses,
+  previewReconcileAllJobSeekerTaskStatuses,
+  type ReconcilePreviewItem,
+} from '../services/jobSeekerTaskSyncService';
 
 export interface AdminJobSeekerStatusMappingSettingsProps {
   mode?: 'mapping_and_types' | 'task_statuses_only' | 'all';
@@ -55,6 +59,11 @@ export default function AdminJobSeekerStatusMappingSettings({
   const [initialLoading, setInitialLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [isSyncing, setIsSyncing] = useState(false);
+  const [isPreviewingSync, setIsPreviewingSync] = useState(false);
+  const [syncPreviewModal, setSyncPreviewModal] = useState<{
+    items: ReconcilePreviewItem[];
+    scannedSeekersCount: number;
+  } | null>(null);
   const [hasChanges, setHasChanges] = useState(false);
 
   const onToastRef = useRef(onToast);
@@ -259,10 +268,6 @@ export default function AdminJobSeekerStatusMappingSettings({
       });
       setHasChanges(false);
       onToastRef.current?.(`'${targetStatus.label}' 단계에 '${typeNameToAdd}' 구직자 유형이 매칭되었습니다.`, 'success');
-      // 기존 구직자 및 업무 상태 소급 동기화
-      reconcileAllJobSeekerTaskStatuses().catch((e) => {
-        console.warn('[handleSaveMappingAddition] Background reconcile failed:', e);
-      });
     } catch (error) {
       console.error('Failed to save mapping addition:', error);
       // 롤백
@@ -329,10 +334,6 @@ export default function AdminJobSeekerStatusMappingSettings({
       if (targetStatus) {
         onToastRef.current?.(`'${targetStatus.label}' 단계에서 '${targetName}' 매칭이 해제되었습니다.`, 'success');
       }
-      // 기존 구직자 및 업무 상태 소급 동기화
-      reconcileAllJobSeekerTaskStatuses().catch((e) => {
-        console.warn('[handleRemoveMapping] Background reconcile failed:', e);
-      });
     } catch (error) {
       console.error('Failed to save mapping removal to Firestore:', error);
       // 4. 실패 시 롤백 (제거했던 typeId를 UI에 다시 복구)
@@ -842,18 +843,6 @@ export default function AdminJobSeekerStatusMappingSettings({
       });
       setHasChanges(false);
       onToastRef.current?.('업무상태, 구직외국인 유형 및 매칭 설정이 성공적으로 저장되었습니다.', 'success');
-      
-      // 기존 구직자 및 업무 상태 소급 동기화
-      reconcileAllJobSeekerTaskStatuses().then((res) => {
-        if (res.reconciledCount > 0 || res.createdCount > 0) {
-          onToastRef.current?.(
-            `새 매핑 규칙에 따라 기존 업무 ${res.reconciledCount}건이 최신 상태로 동기화되었습니다.`,
-            'info'
-          );
-        }
-      }).catch((e) => {
-        console.warn('[handleSaveAll] Background reconcile failed:', e);
-      });
     } catch (error) {
       console.error('Failed to save status configs:', error);
       onToastRef.current?.('설정을 저장하는 중 오류가 발생했습니다.', 'error');
@@ -863,16 +852,41 @@ export default function AdminJobSeekerStatusMappingSettings({
   };
 
   const handleManualSyncAll = async () => {
+    if (hasChanges) {
+      onToastRef.current?.('변경된 매칭 설정을 먼저 [설정 저장]한 뒤 일괄 동기화를 실행해주세요.', 'warning');
+      return;
+    }
+    setIsPreviewingSync(true);
+    try {
+      const preview = await previewReconcileAllJobSeekerTaskStatuses();
+      if (preview.items.length === 0) {
+        onToastRef.current?.(
+          '변경할 업무가 없습니다. 직접 연결된 모든 업무가 현재 매핑 설정과 일치합니다.',
+          'info'
+        );
+        return;
+      }
+      setSyncPreviewModal(preview);
+    } catch (error) {
+      console.error('Preview manual sync failed:', error);
+      onToastRef.current?.('동기화 대상 확인 중 오류가 발생했습니다.', 'error');
+    } finally {
+      setIsPreviewingSync(false);
+    }
+  };
+
+  const handleConfirmManualSyncAll = async () => {
     setIsSyncing(true);
     try {
       const res = await reconcileAllJobSeekerTaskStatuses();
-      if (res.reconciledCount > 0 || res.createdCount > 0) {
+      setSyncPreviewModal(null);
+      if (res.reconciledCount > 0) {
         onToastRef.current?.(
-          `총 ${res.reconciledCount}건의 업무 및 구직자 상태가 새 매핑 규칙에 맞게 동기화되었습니다.`,
+          `직접 연결된 업무 ${res.reconciledCount}건의 상태가 매핑 설정에 맞게 동기화되었습니다.`,
           'success'
         );
       } else {
-        onToastRef.current?.('모든 구직자와 업무 상태가 이미 최신 매핑 규칙과 일치합니다.', 'info');
+        onToastRef.current?.('변경할 업무가 없습니다. 모든 직접 연결된 업무가 이미 일치합니다.', 'info');
       }
     } catch (error) {
       console.error('Manual sync failed:', error);
@@ -946,12 +960,14 @@ export default function AdminJobSeekerStatusMappingSettings({
           <button
             type="button"
             onClick={handleManualSyncAll}
-            disabled={isSyncing || saving}
+            disabled={isSyncing || isPreviewingSync || saving}
             className="flex items-center gap-1.5 px-3 py-2 text-xs font-semibold text-neutral-700 dark:text-neutral-200 hover:text-neutral-900 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-700/80 rounded-xl shadow-2xs transition-all cursor-pointer disabled:opacity-50"
-            title="현재 매핑 설정에 맞게 기존 구직자 및 업무 상태를 즉시 일괄 동기화(소급 적용)합니다."
+            title="직접 연결된 업무 중 현재 매핑 설정과 다른 건수를 먼저 확인한 뒤 일괄 동기화합니다."
           >
-            <RefreshCw size={13} className={cn(isSyncing && "animate-spin text-blue-600")} />
-            <span>{isSyncing ? '동기화 중...' : '기존 데이터 일괄 동기화'}</span>
+            <RefreshCw size={13} className={cn((isSyncing || isPreviewingSync) && "animate-spin text-blue-600")} />
+            <span>
+              {isPreviewingSync ? '대상 확인 중...' : isSyncing ? '동기화 중...' : '기존 데이터 일괄 동기화'}
+            </span>
           </button>
           <button
             type="button"
@@ -1634,6 +1650,96 @@ export default function AdminJobSeekerStatusMappingSettings({
           • <strong>고유 ID 기준 매칭</strong>: 상태 순서를 변경하거나 새 항목을 추가해도 각 단계별 구직자 유형 매칭은 고유 ID 기준으로 안전하게 고정됩니다.
         </p>
       </div>
+
+      {/* 기존 데이터 일괄 동기화 확인 모달 */}
+      {syncPreviewModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
+          <div className="w-full max-w-lg bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-2xl overflow-hidden">
+            <div className="px-5 py-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <RefreshCw size={18} className="text-blue-600 dark:text-blue-400" />
+                <h4 className="text-base font-bold text-neutral-900 dark:text-white">
+                  기존 데이터 일괄 동기화 확인
+                </h4>
+              </div>
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={() => setSyncPreviewModal(null)}
+                className="p-1.5 rounded-lg text-neutral-400 hover:text-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors cursor-pointer disabled:opacity-40"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="p-5 space-y-4">
+              <div className="p-3.5 rounded-xl bg-blue-50 dark:bg-blue-950/30 border border-blue-100 dark:border-blue-900/50 text-xs text-neutral-700 dark:text-neutral-300 space-y-1">
+                <p className="text-sm font-bold text-blue-900 dark:text-blue-200">
+                  총 {syncPreviewModal.items.length}건의 직접 연결된 업무 상태가 변경됩니다.
+                </p>
+                <p className="text-neutral-600 dark:text-neutral-400">
+                  구직자와 직접 연결된 업무(taskId·업무번호·jobSeekerId)만 대상이며, 같은 고객의 다른 업무는 변경되지 않습니다.
+                </p>
+              </div>
+
+              <div className="max-h-60 overflow-y-auto border border-neutral-200 dark:border-neutral-800 rounded-xl divide-y divide-neutral-100 dark:divide-neutral-800">
+                {syncPreviewModal.items.map((item) => (
+                  <div
+                    key={item.taskId}
+                    className="px-3.5 py-2.5 flex items-center justify-between gap-3 text-xs bg-white dark:bg-neutral-900"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-neutral-800 dark:text-neutral-200 truncate">
+                        {item.seekerName}
+                        <span className="ml-1.5 text-[11px] font-medium text-neutral-500 dark:text-neutral-400">
+                          (유형: {item.seekerStatus})
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-neutral-400 truncate">
+                        {item.taskSerialNumber || item.taskId}
+                        {item.taskContent ? ` · ${item.taskContent}` : ''}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1.5 shrink-0 font-semibold">
+                      <span className="px-2 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+                        {item.fromLabel}
+                      </span>
+                      <ArrowRight size={12} className="text-neutral-400" />
+                      <span className="px-2 py-0.5 rounded-md bg-blue-100 dark:bg-blue-900/50 text-blue-700 dark:text-blue-300">
+                        {item.toLabel}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="px-5 py-3.5 bg-neutral-50 dark:bg-neutral-800/40 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={() => setSyncPreviewModal(null)}
+                className="px-4 py-2 text-xs font-semibold text-neutral-600 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-xl transition-colors cursor-pointer disabled:opacity-50"
+              >
+                취소
+              </button>
+              <button
+                type="button"
+                disabled={isSyncing}
+                onClick={handleConfirmManualSyncAll}
+                className="flex items-center gap-1.5 px-4 py-2 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl shadow-xs transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {isSyncing ? (
+                  <div className="w-3.5 h-3.5 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                ) : (
+                  <Check size={14} />
+                )}
+                <span>{isSyncing ? '동기화 중...' : `${syncPreviewModal.items.length}건 동기화 실행`}</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

@@ -116,6 +116,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { useData } from "../contexts/DataContext";
 import { firestoreReadManager } from "../services/firestoreReadManager";
+import { isTestAccountUser } from "../utils/testAccount";
 import {
   UserProfile,
   UserRole,
@@ -1300,7 +1301,7 @@ const SortableVisaTaskContentItem = ({
 
 export default function AdminSettings({ profile, initialTab }: AdminSettingsProps) {
   const {
-    users,
+    allUsers: users,
     visaTypes,
     setVisaTypes,
     reloadVisaTypes,
@@ -4488,6 +4489,32 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     }
   };
 
+  const [togglingTestAccountUid, setTogglingTestAccountUid] = useState<string | null>(null);
+
+  const handleToggleTestAccount = async (targetUser: UserProfile) => {
+    if (profile.role !== "admin") return;
+    if (togglingTestAccountUid === targetUser.uid) return;
+    const nextValue = !isTestAccountUser(targetUser);
+    setTogglingTestAccountUid(targetUser.uid);
+    try {
+      await updateDoc(doc(db, "users", targetUser.uid), {
+        isTestAccount: nextValue,
+      });
+      setToast({
+        message: nextValue
+          ? `${targetUser.displayName || targetUser.email} 계정을 테스트 계정으로 지정했습니다.`
+          : `${targetUser.displayName || targetUser.email} 계정의 테스트 계정 지정을 해제했습니다.`,
+        type: "success",
+      });
+    } catch (error) {
+      console.error("Error toggling test account:", error);
+      handleFirestoreError(error, OperationType.UPDATE, `users/${targetUser.uid}`);
+      setToast({ message: "테스트 계정 설정 저장 중 오류가 발생했습니다.", type: "error" });
+    } finally {
+      setTogglingTestAccountUid(null);
+    }
+  };
+
   const handleClearTestData = async () => {
     setIsClearingData(true);
     setIsClearDataConfirmOpen(false);
@@ -6316,13 +6343,19 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                   <th className="py-4 px-4 text-xs font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
                     권한
                   </th>
+                  <th className="py-4 px-4 text-xs font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
+                    테스트 계정
+                  </th>
                   <th className="py-4 px-4 text-xs font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider text-right">
                     관리
                   </th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-neutral-50 dark:divide-neutral-800">
-                {sortedUsers.map((user, uIdx) => (
+                {sortedUsers.map((user, uIdx) => {
+                  const isTest = isTestAccountUser(user);
+                  const isToggling = togglingTestAccountUid === user.uid;
+                  return (
                   <tr
                     key={user.uid ? `usr-${user.uid}-${uIdx}` : `usr-${uIdx}`}
                     className="hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 transition-colors group"
@@ -6344,9 +6377,16 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           )}
                         </div>
                         <div>
-                          <span className="font-bold text-sm dark:text-white block">
-                            {user.displayName || "이름 없음"}
-                          </span>
+                          <div className="flex items-center gap-1.5">
+                            <span className="font-bold text-sm dark:text-white">
+                              {user.displayName || "이름 없음"}
+                            </span>
+                            {isTest && (
+                              <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-neutral-200 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">
+                                테스트
+                              </span>
+                            )}
+                          </div>
                           <span className="text-xs text-neutral-500 dark:text-neutral-400">
                             {user.email}
                           </span>
@@ -6377,6 +6417,39 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             : "사원"}
                       </span>
                     </td>
+                    <td className="py-4 px-4">
+                      <button
+                        type="button"
+                        role="switch"
+                        aria-checked={isTest}
+                        aria-label={`${user.displayName || user.email} 테스트 계정 토글`}
+                        disabled={profile.role !== "admin" || isToggling}
+                        onClick={() => handleToggleTestAccount(user)}
+                        className={cn(
+                          "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors focus:outline-none",
+                          isTest
+                            ? "bg-neutral-600 dark:bg-neutral-400"
+                            : "bg-neutral-200 dark:bg-neutral-700",
+                          profile.role !== "admin" || isToggling
+                            ? "opacity-50 cursor-not-allowed"
+                            : "cursor-pointer",
+                        )}
+                        title={
+                          profile.role === "admin"
+                            ? isTest
+                              ? "테스트 계정 해제"
+                              : "테스트 계정으로 설정"
+                            : "관리자만 변경할 수 있습니다"
+                        }
+                      >
+                        <span
+                          className={cn(
+                            "inline-block h-3.5 w-3.5 transform rounded-full bg-white dark:bg-neutral-900 transition-transform shadow-sm",
+                            isTest ? "translate-x-4" : "translate-x-1",
+                          )}
+                        />
+                      </button>
+                    </td>
                     <td className="py-4 px-4 text-right">
                       <div className="flex items-center justify-end gap-2 opacity-0 group-hover:opacity-100 transition-opacity">
                         <button
@@ -6396,7 +6469,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>

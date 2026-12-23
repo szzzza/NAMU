@@ -85,6 +85,7 @@ import {
 } from '../services/jobSeekerStatusMappingService';
 import { RolePermissionsMap, hasAnyFinanceAccess } from '../utils/menuPermissionUtils';
 import { getTaskContentLabel } from '../utils/taskContentUtils';
+import { getTestAccountUids, isTestRecord } from '../utils/testAccount';
 
 interface DashboardProps {
   profile: UserProfile;
@@ -106,6 +107,7 @@ let cachedServerAggregateStats: CachedServerAggregateStats | null = null;
 export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskClick, onCustomerClick, onViewAllTasks, setActiveNav }: DashboardProps) {
   const { 
     users, 
+    allUsers,
     tasks: allTasks, 
     customers, 
     jobSeekers,
@@ -120,6 +122,32 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     loadDashboardSummary,
     subscribeTasks
   } = useData();
+
+  const testAccountUids = useMemo(() => getTestAccountUids(allUsers), [allUsers]);
+  const nonTestTasks = useMemo(
+    () => allTasks.filter((t) => !isTestRecord(t as any, testAccountUids)),
+    [allTasks, testAccountUids]
+  );
+  const nonTestSummaryTasks = useMemo(
+    () => dashboardSummaryTasks.filter((t) => !isTestRecord(t as any, testAccountUids)),
+    [dashboardSummaryTasks, testAccountUids]
+  );
+  const nonTestJobSeekers = useMemo(
+    () => (jobSeekers || []).filter((s) => !isTestRecord(s as any, testAccountUids)),
+    [jobSeekers, testAccountUids]
+  );
+  const nonTestSummaryJobSeekers = useMemo(
+    () => (dashboardSummaryJobSeekers || []).filter((s) => !isTestRecord(s as any, testAccountUids)),
+    [dashboardSummaryJobSeekers, testAccountUids]
+  );
+  const nonTestCustomers = useMemo(
+    () => customers.filter((c) => !isTestRecord(c as any, testAccountUids)),
+    [customers, testAccountUids]
+  );
+  const nonTestSummaryCustomers = useMemo(
+    () => dashboardSummaryCustomers.filter((c) => !isTestRecord(c as any, testAccountUids)),
+    [dashboardSummaryCustomers, testAccountUids]
+  );
 
   // 대시보드 마운트 시 요약 데이터 로드 및 화면 설정
   useEffect(() => {
@@ -141,7 +169,6 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
   });
   const [recentTasks, setRecentTasks] = useState<Task[]>([]);
   const [expiringVisas, setExpiringVisas] = useState<Customer[]>([]);
-  const [upcomingDeadlines, setUpcomingDeadlines] = useState<Task[]>([]);
   const [upcomingSubmissionDeadlines, setUpcomingSubmissionDeadlines] = useState<Task[]>([]);
   const [upcomingSNS, setUpcomingSNS] = useState<SNSPost[]>([]);
   const [taskStatusData, setTaskStatusData] = useState<any[]>([]);
@@ -291,8 +318,9 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     const existingSourceFeeIds = new Set<string>();
     const existingFeeSignatures = new Set<string>();
 
-    // 1. Process dbTransactions
+    // 1. Process dbTransactions (excluding test account records)
     dbTransactions.forEach(tx => {
+      if (isTestRecord(tx as any, testAccountUids)) return;
       const status = (tx.status as string) || '';
       if (
         tx.isDeleted ||
@@ -324,9 +352,9 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       return String(dStr).trim().replace(/\./g, '-');
     };
 
-    // 2. Tasks itemized fees
-    if (Array.isArray(allTasks)) {
-      allTasks.forEach(t => {
+    // 2. Tasks itemized fees (excluding test account tasks)
+    if (Array.isArray(nonTestTasks)) {
+      nonTestTasks.forEach(t => {
         if (t.isDeleted) return;
         if (Array.isArray(t.itemizedFees)) {
           t.itemizedFees.forEach((it: any, idx: number) => {
@@ -398,9 +426,9 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       });
     }
 
-    // 3. JobSeekers itemized fees
-    if (Array.isArray(jobSeekers)) {
-      jobSeekers.forEach(s => {
+    // 3. JobSeekers itemized fees (excluding test account job seekers)
+    if (Array.isArray(nonTestJobSeekers)) {
+      nonTestJobSeekers.forEach(s => {
         if (s.isDeleted) return;
         if (Array.isArray(s.itemizedFees)) {
           s.itemizedFees.forEach((it: any, idx: number) => {
@@ -471,7 +499,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     }
 
     return result;
-  }, [dbTransactions, allTasks, jobSeekers]);
+  }, [dbTransactions, nonTestTasks, nonTestJobSeekers, testAccountUids]);
 
   // Recalculate monthly financial stats whenever combinedFinanceTransactions or selectedMonth changes
   useEffect(() => {
@@ -569,7 +597,6 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
   const [selectedSeekerIdForModal, setSelectedSeekerIdForModal] = useState<string | null>(null);
 
   const [isVisaExpanded, setIsVisaExpanded] = useState(false);
-  const [isDeadlineExpanded, setIsDeadlineExpanded] = useState(false);
   const [isSubmissionDeadlineExpanded, setIsSubmissionDeadlineExpanded] = useState(false);
   const [isSNSExpanded, setIsSNSExpanded] = useState(false);
   
@@ -1077,7 +1104,9 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
           promises.push(
             getDocs(qCurMonth).then(snap => {
               if (isMounted) {
-                const curTasks = snap.docs.map(d => d.data() as Task).filter(t => !t.isDeleted);
+                const curTasks = snap.docs
+                  .map(d => d.data() as Task)
+                  .filter(t => !t.isDeleted && !isTestRecord(t as any, testAccountUids));
                 const curComp = curTasks.filter(t => {
                   const compDate = t.completedAt || t.contractDate || '';
                   const normStatus = normalizeTaskStatus(t.status);
@@ -1091,7 +1120,9 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
           promises.push(
             getDocs(qLastMonth).then(snap => {
               if (isMounted) {
-                const lastTasks = snap.docs.map(d => d.data() as Task).filter(t => !t.isDeleted);
+                const lastTasks = snap.docs
+                  .map(d => d.data() as Task)
+                  .filter(t => !t.isDeleted && !isTestRecord(t as any, testAccountUids));
                 const lastComp = lastTasks.filter(t => {
                   const compDate = t.completedAt || t.contractDate || '';
                   const normStatus = normalizeTaskStatus(t.status);
@@ -1134,18 +1165,18 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     };
   }, [customersIsFull, tasksIsFull, selectedMonth]);
 
-  // 2. 고객 통계 (customersIsFull 일 때만 인메모리 통계 갱신)
+  // 2. 고객 통계 (customersIsFull 일 때만 인메모리 통계 갱신, 테스트 계정 기록 제외)
   useEffect(() => {
     if (!customersIsFull) return;
 
     const customersViewMode = profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
-    let viewableCustomers = customers;
+    let viewableCustomers = nonTestCustomers;
     
     if (customersViewMode === 'own') {
-      const ownCustomerKeys = allTasks
+      const ownCustomerKeys = nonTestTasks
         .filter(t => t.assignedStaffId === profile.uid)
         .map(t => `${t.customerName}_${t.customerContact}`);
-      viewableCustomers = customers.filter(c => ownCustomerKeys.includes(`${c.name}_${c.contact}`));
+      viewableCustomers = nonTestCustomers.filter(c => ownCustomerKeys.includes(`${c.name}_${c.contact}`));
     }
 
     const monthlyCount = viewableCustomers.filter(c => c.createdAt && isDateInMonth(c.createdAt, selectedMonth)).length;
@@ -1170,16 +1201,16 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       monthlyCustomers: monthlyCount,
       lastMonthCustomers: lastMonthCount
     }));
-  }, [customers, allTasks, profile, selectedMonth, customersIsFull]);
+  }, [nonTestCustomers, nonTestTasks, profile, selectedMonth, customersIsFull]);
 
-  // 3. 만료 예정 비자 목록 (요약 또는 전체 고객 데이터 사용)
+  // 3. 만료 예정 비자 목록 (요약 또는 전체 고객 데이터 사용, 테스트 계정 기록 제외)
   useEffect(() => {
-    const sourceCustomers = customersIsFull ? customers : dashboardSummaryCustomers;
+    const sourceCustomers = customersIsFull ? nonTestCustomers : nonTestSummaryCustomers;
     const customersViewMode = profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
     let viewableCustomers = sourceCustomers;
     
     if (customersViewMode === 'own') {
-      const ownCustomerKeys = allTasks
+      const ownCustomerKeys = nonTestTasks
         .filter(t => t.assignedStaffId === profile.uid)
         .map(t => `${t.customerName}_${t.customerContact}`);
       viewableCustomers = sourceCustomers.filter(c => ownCustomerKeys.includes(`${c.name}_${c.contact}`));
@@ -1196,14 +1227,14 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     ).sort((a, b) => new Date(a.visaExpiryDate!).getTime() - new Date(b.visaExpiryDate!).getTime());
     
     setExpiringVisas(expiring);
-  }, [customers, dashboardSummaryCustomers, customersIsFull, allTasks, profile, dashboardSettings.visaExpiryMonths]);
+  }, [nonTestCustomers, nonTestSummaryCustomers, customersIsFull, nonTestTasks, profile, dashboardSettings.visaExpiryMonths]);
 
-  // 4. 업무 전체 통계 (tasksIsFull 일 때만 인메모리 통계 갱신)
+  // 4. 업무 전체 통계 (tasksIsFull 일 때만 인메모리 통계 갱신, 테스트 계정 기록 제외)
   useEffect(() => {
     if (!tasksIsFull) return;
 
     const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
-    const viewableTasks = tasksViewMode === 'all' ? allTasks : allTasks.filter(t => t.assignedStaffId === profile.uid);
+    const viewableTasks = tasksViewMode === 'all' ? nonTestTasks : nonTestTasks.filter(t => t.assignedStaffId === profile.uid);
     const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
 
     const active = viewableTasks.filter(
@@ -1309,27 +1340,19 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       completedTasks: completed,
       lastMonthCompletedTasks: lastMonthCompleted
     }));
-  }, [allTasks, profile, taskStatuses, statusConfig, jobSeekers, selectedMonth, tasksIsFull]);
+  }, [nonTestTasks, profile, taskStatuses, statusConfig, jobSeekers, selectedMonth, tasksIsFull]);
 
-  // 5. 최근 업무, 마감일정, 상태 분포 (요약 데이터 또는 전체 데이터 사용)
+  // 5. 최근 업무, 마감일정, 상태 분포 (요약 데이터 또는 전체 데이터 사용, 테스트 계정 기록 제외)
   useEffect(() => {
-    const sourceTasks = tasksIsFull ? allTasks : dashboardSummaryTasks;
+    const sourceTasks = tasksIsFull ? nonTestTasks : nonTestSummaryTasks;
     const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
     const viewableTasks = tasksViewMode === 'all' ? sourceTasks : sourceTasks.filter(t => t.assignedStaffId === profile.uid);
     const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
 
-    // Upcoming Deadlines
+    // Submission Deadlines
     const threeDaysFromNow = new Date();
     threeDaysFromNow.setDate(threeDaysFromNow.getDate() + (dashboardSettings.deadlineDays || 3));
-    
-    const deadlines = viewableTasks.filter(t => {
-      if (!t.submissionDeadline || t.isDeleted) return false;
-      const deadlineDate = new Date(t.submissionDeadline);
-      return deadlineDate >= new Date() && deadlineDate <= threeDaysFromNow;
-    }).sort((a, b) => new Date(a.submissionDeadline!).getTime() - new Date(b.submissionDeadline!).getTime());
-    setUpcomingDeadlines(deadlines);
 
-    // Submission Deadlines
     const submissionDeadlines = viewableTasks.filter(t => {
       if (t.isDeleted) return false;
       
@@ -1394,11 +1417,11 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       name,
       value
     })));
-  }, [allTasks, dashboardSummaryTasks, tasksIsFull, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays, taskStatuses, jobSeekers, statusConfig]);
+  }, [nonTestTasks, nonTestSummaryTasks, tasksIsFull, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays, taskStatuses, jobSeekers, statusConfig]);
 
-  // 5-1. 연락 요망 알림 (예정일 1일 전 / 당일 / 경과)
+  // 5-1. 연락 요망 알림 (예정일 1일 전 / 당일 / 경과, 테스트 계정 기록 제외)
   useEffect(() => {
-    const sourceTasks = tasksIsFull ? allTasks : dashboardSummaryTasks;
+    const sourceTasks = tasksIsFull ? nonTestTasks : nonTestSummaryTasks;
     const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
     const viewableTasks = tasksViewMode === 'all' ? sourceTasks : sourceTasks.filter(t => t.assignedStaffId === profile.uid);
 
@@ -1449,8 +1472,8 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       }
     });
 
-    // 2) From Foreign Job Seekers
-    const sourceSeekers = jobSeekersIsFull ? jobSeekers : (jobSeekers && jobSeekers.length > 0 ? jobSeekers : dashboardSummaryJobSeekers);
+    // 2) From Foreign Job Seekers (excluding test account job seekers)
+    const sourceSeekers = jobSeekersIsFull ? nonTestJobSeekers : (nonTestJobSeekers && nonTestJobSeekers.length > 0 ? nonTestJobSeekers : nonTestSummaryJobSeekers);
     (sourceSeekers || []).forEach((s: any) => {
       if (!s || s.isDeleted) return;
       if (s.isContactRequired && s.nextContactDate) {
@@ -1502,7 +1525,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       return a.dDay - b.dDay;
     });
     setContactReminders(reminders);
-  }, [allTasks, dashboardSummaryTasks, tasksIsFull, jobSeekers, dashboardSummaryJobSeekers, jobSeekersIsFull, customers, profile]);
+  }, [nonTestTasks, nonTestSummaryTasks, tasksIsFull, nonTestJobSeekers, nonTestSummaryJobSeekers, jobSeekersIsFull, customers, profile]);
 
   const handleToggleContactComplete = async (item: any) => {
     const newStatus = !item.isContactCompleted;
@@ -1571,7 +1594,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
   }, [snsPosts, dashboardSettings.snsDays]);
 
   const displayedRecentTasks = useMemo(() => {
-    const sourceTasks = (allTasks && allTasks.length > 0) ? allTasks : (dashboardSummaryTasks || []);
+    const sourceTasks = (nonTestTasks && nonTestTasks.length > 0) ? nonTestTasks : (nonTestSummaryTasks || []);
     const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
     const viewableTasks = tasksViewMode === 'all' ? sourceTasks : sourceTasks.filter(t => t.assignedStaffId === profile.uid);
     const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
@@ -1596,14 +1619,14 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       const label = matched ? matched.label : (rawStatus || '상담');
       return label.toLowerCase() === selectedStatusFilter.toLowerCase();
     });
-  }, [selectedStatusFilter, allTasks, dashboardSummaryTasks, profile, taskStatuses]);
+  }, [selectedStatusFilter, nonTestTasks, nonTestSummaryTasks, profile, taskStatuses]);
 
   const filteredTasksForCalendar = useMemo(() => {
     const viewMode = profile.permissions?.calendarViewMode || (profile.role === 'admin' ? 'all' : 'own');
-    if (viewMode === 'all') return allTasks;
+    if (viewMode === 'all') return nonTestTasks;
     // 'own' mode: Staff sees their own tasks
-    return allTasks.filter(t => t.assignedStaffId === profile.uid);
-  }, [allTasks, profile]);
+    return nonTestTasks.filter(t => t.assignedStaffId === profile.uid);
+  }, [nonTestTasks, profile]);
 
   const expectedSalary = useMemo(() => {
     const baseSalary = profile.baseSalary || 0;
@@ -2473,78 +2496,6 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                       )}>
                         예정: {item.nextContactDate}
                       </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </motion.div>
-      )}
-
-      {/* Upcoming Deadlines Alerts */}
-      {upcomingDeadlines.length > 0 && (
-        <motion.div 
-          initial={{ opacity: 0, y: 20 }}
-          animate={{ opacity: 1, y: 0 }}
-          className="bg-amber-50 dark:bg-amber-900/10 border border-amber-100 dark:border-amber-900/20 rounded-2xl overflow-hidden mb-6"
-        >
-          <button 
-            onClick={() => setIsDeadlineExpanded(!isDeadlineExpanded)}
-            className="w-full p-6 flex items-center justify-between text-left hover:bg-amber-100/50 dark:hover:bg-amber-900/20 transition-colors"
-          >
-            <div className="flex items-center gap-2 text-amber-600 dark:text-amber-400">
-              <Clock size={20} />
-              <h3 className="font-bold">제출마감일 임박 업무 ({dashboardSettings.deadlineDays}일 이내) - {upcomingDeadlines.length}건</h3>
-            </div>
-            <div className="text-amber-600 dark:text-amber-400">
-              {isDeadlineExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
-            </div>
-          </button>
-          
-          {isDeadlineExpanded && (
-            <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-              {upcomingDeadlines.map((task, idx) => {
-                const deadlineInfo = (() => {
-                  const items: { date: Date, isAllDay: boolean }[] = [];
-                  if (task.submissionDeadline) {
-                    items.push({ date: new Date(task.submissionDeadline), isAllDay: true });
-                  }
-                  task.schedules?.forEach(s => {
-                    if (s.type === 'deadline' && !s.completed) {
-                      const d = new Date(s.date);
-                      if (s.time && !s.isAllDay) {
-                        const [hours, minutes] = s.time.split(':').map(Number);
-                        d.setHours(hours, minutes);
-                      } else {
-                        d.setHours(0, 0, 0, 0);
-                      }
-                      items.push({ date: d, isAllDay: s.isAllDay });
-                    }
-                  });
-                  if (items.length === 0) return null;
-                  return items.sort((a, b) => a.date.getTime() - b.date.getTime())[0];
-                })();
-
-                const deadlineDate = deadlineInfo?.date;
-                const isAllDay = deadlineInfo?.isAllDay;
-                const dDay = deadlineDate ? Math.ceil((deadlineDate.getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24)) : NaN;
-                
-                return (
-                  <div 
-                    key={task.id ? `dl-${task.id}-${idx}` : `dl-${idx}`} 
-                    onClick={() => onTaskClick(task.id)}
-                    className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-amber-100 dark:border-amber-900/20 shadow-sm flex items-center justify-between cursor-pointer hover:border-amber-400 dark:hover:border-amber-500 transition-all group"
-                  >
-                    <div className="flex-1 min-w-0">
-                      <p className="font-bold text-sm dark:text-white truncate group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors">{getTaskCustomerDisplayName(task, customers)}</p>
-                      <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{getTaskContentLabel(task.taskContent, task.customTaskContent) || task.type}</p>
-                    </div>
-                    <div className="text-right ml-4 shrink-0">
-                      <p className="text-xs font-bold text-amber-600 dark:text-amber-400">
-                        마감: {deadlineDate ? (isAllDay ? formatDate(deadlineDate) : formatDateTime(deadlineDate)) : '-'}
-                      </p>
-                      <p className="text-[10px] text-neutral-400 dark:text-neutral-500">D-{isNaN(dDay) ? '?' : dDay}</p>
                     </div>
                   </div>
                 );

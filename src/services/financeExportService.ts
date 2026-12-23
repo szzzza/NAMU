@@ -13,6 +13,7 @@ import {
   resolveExpensePayerAttribution,
   summarizeUnidentifiedExpenses,
 } from './expensePayerService';
+import { isTestAccountUser, isTestRecord } from '../utils/testAccount';
 
 export interface UnifiedFinanceExportItem {
   id: string;
@@ -96,24 +97,38 @@ export function buildEmployeeSettlementSummary({
   netProfit,
   expenseTransactions,
   mode = 'TRANSITION_COMPAT',
+  excludedTestUids,
 }: {
   users: ExpensePayerUser[];
   netProfit: number;
   expenseTransactions: ExpensePayerTransactionLike[];
   mode?: ExpenseSettlementMode;
+  excludedTestUids?: ReadonlySet<string>;
 }): EmployeeSettlementSummary {
-  const allUsers = users || [];
+  const testUidSet = new Set<string>(excludedTestUids ? Array.from(excludedTestUids) : []);
+  (users || []).forEach((u) => {
+    if (u?.uid && isTestAccountUser(u)) {
+      testUidSet.add(u.uid);
+    }
+  });
+
+  const allUsers = (users || []).filter((u) => u && !isTestAccountUser(u) && !testUidSet.has(u.uid));
   const activeUsers = allUsers.filter((u) => !isUserDisabled(u));
   const userByUid = new Map<string, ExpensePayerUser>();
   allUsers.forEach((u) => {
     if (u.uid) userByUid.set(u.uid, u);
   });
 
+  const eligibleExpenses = (expenseTransactions || []).filter(
+    (tx) => !isTestRecord(tx as any, testUidSet)
+  );
+
   // Resolve each expense transaction ONCE -> guarantees zero multi-employee double reimbursement
   const expensesByUid = new Map<string, { amount: number; count: number; fallbackName?: string }>();
-  for (const tx of expenseTransactions || []) {
+  for (const tx of eligibleExpenses) {
     const attr = resolveExpensePayerAttribution(tx, allUsers, mode);
     if (attr.reimbursable && attr.employeeUid) {
+      if (testUidSet.has(attr.employeeUid)) continue;
       const prev = expensesByUid.get(attr.employeeUid) || { amount: 0, count: 0 };
       expensesByUid.set(attr.employeeUid, {
         amount: prev.amount + Math.abs(Number(tx.amount) || 0),
@@ -123,14 +138,16 @@ export function buildEmployeeSettlementSummary({
     }
   }
 
-  // Include active users PLUS any retired/disabled/deleted employee who has attributed expenses in this period
+  // Include active users PLUS any retired/disabled/deleted employee who has attributed expenses in this period (never test accounts)
   const targetUserMap = new Map<string, ExpensePayerUser>();
   activeUsers.forEach((u) => {
     if (u.uid) targetUserMap.set(u.uid, u);
   });
   expensesByUid.forEach((entry, uid) => {
+    if (testUidSet.has(uid)) return;
     if (!targetUserMap.has(uid)) {
       const historical = userByUid.get(uid);
+      if (historical && isTestAccountUser(historical)) return;
       targetUserMap.set(
         uid,
         historical || {
@@ -188,7 +205,7 @@ export function buildEmployeeSettlementSummary({
 
   const roundedRate = Math.round(totalDistributionRate * 100) / 100;
   const isRateValid = Math.abs(roundedRate - 100) < 0.01;
-  const unidentified = summarizeUnidentifiedExpenses(expenseTransactions || [], allUsers);
+  const unidentified = summarizeUnidentifiedExpenses(eligibleExpenses, allUsers);
 
   return {
     employees,

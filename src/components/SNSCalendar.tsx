@@ -30,7 +30,8 @@ import {
 import { motion, AnimatePresence } from 'motion/react';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import { ko } from 'date-fns/locale';
-import { db, handleFirestoreError, OperationType } from '../firebase';
+import { auth, db, handleFirestoreError, OperationType } from '../firebase';
+import { isPersonalCacheWriteBlocked } from '../utils/personalCache';
 import { SNSPost, UserProfile, SNSChannel, SNSPostStatus } from '../types';
 import { formatDate, parseDate, cn } from '../lib/utils';
 import ConfirmModal from './ConfirmModal';
@@ -123,6 +124,7 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
     }
 
     const unsubscribe = onSnapshot(q, (snap: any) => {
+      if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
       const allPosts = snap.docs.map((d: any) => ({ id: d.id, ...d.data() } as SNSPost));
       allPosts.sort((a: SNSPost, b: SNSPost) => {
         const dateA = a.uploadDate || '';
@@ -134,6 +136,7 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
         localStorage.setItem('cached_sns_posts', JSON.stringify(allPosts));
       } catch (e) {}
     }, (error) => {
+      if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
       handleFirestoreError(error, OperationType.LIST, 'sns_posts');
     });
 

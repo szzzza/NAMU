@@ -67,6 +67,12 @@ import { motion, AnimatePresence } from 'motion/react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType, subscribeQuotaExceeded, getQuotaExceeded, resetQuotaExceeded } from './firebase';
 import { cn, formatCurrency, formatDate } from './lib/utils';
 import { retryPendingOrphanUploads } from './services/unifiedFileService';
+import {
+  hasOtherAccountPersonalCache,
+  getPendingOrphanUploadsCount,
+  setPersonalCacheWriteBlocked,
+  isPersonalCacheWriteBlocked,
+} from './utils/personalCache';
 import { 
   UserProfile, 
   Customer, 
@@ -89,6 +95,8 @@ import {
   WORK_FIELDS,
   WorkField,
   WorkFieldId,
+  TaskListFieldSelection,
+  TaskListRecruitmentTab,
   getWorkFieldById,
   getWorkFieldByToolNavId,
   getWorkFieldToolTrail,
@@ -165,7 +173,7 @@ type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' 
 const isItemActive = (
   item: any,
   currentNav: string,
-  currentTaskListField: WorkFieldId | null,
+  currentTaskListField: TaskListFieldSelection,
 ): boolean => {
   if (item.workFields && Array.isArray(item.workFields)) {
     const fields: WorkField[] = item.workFields;
@@ -179,7 +187,10 @@ const isItemActive = (
     );
   }
   if (item.id === 'task-list') {
-    return (currentNav === 'task-list' || currentNav === 'tasks') && currentTaskListField === null;
+    return (
+      (currentNav === 'task-list' || currentNav === 'tasks') &&
+      (currentTaskListField === null || currentTaskListField === 'recruitment')
+    );
   }
   if (item.id === 'tasks') {
     if (currentNav === 'tasks' || currentNav === 'task-list') return true;
@@ -195,9 +206,12 @@ const isItemActive = (
 const getNavBreadcrumbs = (
   items: any[],
   currentNav: string,
-  currentTaskListField: WorkFieldId | null,
+  currentTaskListField: TaskListFieldSelection,
 ): string[] => {
   if (currentNav === 'task-list' || currentNav === 'tasks') {
+    if (currentTaskListField === 'recruitment') {
+      return ['업무관리', '구인구직'];
+    }
     if (currentTaskListField) {
       const field = getWorkFieldById(currentTaskListField);
       if (field) {
@@ -247,8 +261,8 @@ export default function App() {
   const [isFinanceOpen, setIsFinanceOpen] = useState(false);
   const [isTasksOpen, setIsTasksOpen] = useState(false);
   const [isTaskGuideOpen, setIsTaskGuideOpen] = useState(false);
-  const [taskListField, setTaskListField] = useState<WorkFieldId | null>(null);
-  const [taskListTab, setTaskListTab] = useState<'all' | 'jobSeeker'>('all');
+  const [taskListField, setTaskListField] = useState<TaskListFieldSelection>(null);
+  const [taskListTab, setTaskListTab] = useState<TaskListRecruitmentTab>('jobSeeker');
   const [isWorkFieldsOpen, setIsWorkFieldsOpen] = useState(false);
   const [openWorkFieldId, setOpenWorkFieldId] = useState<WorkFieldId | null>(null);
   const [workFieldTriggerEl, setWorkFieldTriggerEl] = useState<HTMLElement | null>(null);
@@ -296,10 +310,18 @@ export default function App() {
   const [isProfileSettingsOpen, setIsProfileSettingsOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
   const [logoutConfirm, setLogoutConfirm] = useState(false);
+  const [orphanLogoutCount, setOrphanLogoutCount] = useState(0);
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(() => getQuotaExceeded());
-  const { isRealtimeDisconnected, reconnectRealtimeListeners } = useData();
+  const { isRealtimeDisconnected, reconnectRealtimeListeners, clearSessionAndPersonalCache } = useData();
+  const clearSessionAndPersonalCacheRef = useRef(clearSessionAndPersonalCache);
+  clearSessionAndPersonalCacheRef.current = clearSessionAndPersonalCache;
+  const unsubProfileDocRef = useRef<(() => void) | null>(null);
+  const unsubRolePermsRef = useRef<(() => void) | null>(null);
+  const unsubNotificationsRef = useRef<(() => void) | null>(null);
+  const lastAppUidRef = useRef<string | null>(null);
   const [isQuotaDismissed, setIsQuotaDismissed] = useState(() => {
     try {
       const dismissedUntil = localStorage.getItem('quota_notice_dismissed_until');
@@ -353,6 +375,63 @@ export default function App() {
     return () => clearTimeout(idleTimer);
   }, []);
 
+  const teardownAppListeners = () => {
+    if (unsubProfileDocRef.current) {
+      try { unsubProfileDocRef.current(); } catch {}
+      unsubProfileDocRef.current = null;
+    }
+    if (unsubRolePermsRef.current) {
+      try { unsubRolePermsRef.current(); } catch {}
+      unsubRolePermsRef.current = null;
+    }
+    if (unsubNotificationsRef.current) {
+      try { unsubNotificationsRef.current(); } catch {}
+      unsubNotificationsRef.current = null;
+    }
+  };
+
+  const resetAppUiStateOnLogout = () => {
+    setLogoutConfirm(false);
+    setOrphanLogoutCount(0);
+    setRolePermissionsMap({});
+    setNotifications([]);
+    prevNotificationsRef.current = [];
+    setActiveNav('dashboard');
+    setIsTasksOpen(false);
+    setTaskListField(null);
+    setTaskListTab('jobSeeker');
+    setIsWorkFieldsOpen(false);
+    setOpenWorkFieldId(null);
+    setIsCustomersOpen(false);
+    setIsSettingsOpen(false);
+    setIsPromotionOpen(false);
+    setIsTaskGuideOpen(false);
+    setIsProfileSettingsOpen(false);
+    setIsNotificationsOpen(false);
+    setTaskToOpen(null);
+    setLogTaskIdToOpen(null);
+    setSelectedCustomerId(null);
+  };
+
+  const performForcedLogout = async (toastMessage?: string) => {
+    setPersonalCacheWriteBlocked(true);
+    teardownAppListeners();
+    clearSessionAndPersonalCacheRef.current(null);
+    lastAppUidRef.current = null;
+    try {
+      await signOut(auth);
+    } catch (e) {
+      console.error('Forced signOut failed:', e);
+    }
+    setUser(null);
+    setProfile(null);
+    setLoading(false);
+    resetAppUiStateOnLogout();
+    if (toastMessage) {
+      setToast({ message: toastMessage, type: 'error' });
+    }
+  };
+
   // Subscribe live to global rolePermissions settings so role-level changes reflect immediately
   useEffect(() => {
     if (!user) {
@@ -363,6 +442,7 @@ export default function App() {
     const unsubRolePerms = onSnapshot(
       doc(db, 'settings', 'rolePermissions'),
       (snap) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         if (snap.exists()) {
           setRolePermissionsMap((snap.data() || {}) as RolePermissionsMap);
         } else {
@@ -370,28 +450,40 @@ export default function App() {
         }
       },
       (err) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         handleFirestoreError(err, OperationType.GET, 'settings/rolePermissions');
       }
     );
+    unsubRolePermsRef.current = unsubRolePerms;
 
-    return () => unsubRolePerms();
+    return () => {
+      if (unsubRolePermsRef.current === unsubRolePerms) {
+        unsubRolePermsRef.current = null;
+      }
+      unsubRolePerms();
+    };
   }, [user]);
 
   // Guarded navigation handler blocking unauthorized routes and bypass links
   const handleNavigate = (
     targetNav: string,
-    options?: { silent?: boolean; field?: WorkFieldId | null; listTab?: 'all' | 'jobSeeker' },
+    options?: { silent?: boolean; field?: TaskListFieldSelection; listTab?: TaskListRecruitmentTab },
   ) => {
     if (!profile) {
       if (targetNav === 'immigration-tasks-foreigners') {
-        setTaskListField('visa');
+        setTaskListField('recruitment');
         setTaskListTab('jobSeeker');
         setActiveNav('task-list');
         return true;
       }
       if (targetNav === 'task-list' || targetNav === 'tasks') {
-        setTaskListField(options && 'field' in options ? (options.field ?? null) : null);
-        setTaskListTab(options?.listTab ?? 'all');
+        if (options?.field === 'recruitment' || options?.listTab === 'jobSeeker' || options?.listTab === 'jobs') {
+          setTaskListField('recruitment');
+          setTaskListTab(options?.listTab ?? 'jobSeeker');
+        } else {
+          setTaskListField(options && 'field' in options ? (options.field ?? null) : null);
+          setTaskListTab('jobSeeker');
+        }
       }
       setActiveNav(targetNav as NavItem);
       return true;
@@ -409,15 +501,20 @@ export default function App() {
       resolvedTarget === 'immigration-tasks-foreigners' &&
       canAccessNavItem(profile, 'task-list', rolePermissionsMap)
     ) {
-      setTaskListField('visa');
+      setTaskListField('recruitment');
       setTaskListTab('jobSeeker');
       setActiveNav('task-list');
       return true;
     }
 
     if (resolvedTarget === 'task-list' || resolvedTarget === 'tasks') {
-      setTaskListField(options && 'field' in options ? (options.field ?? null) : null);
-      setTaskListTab(options?.listTab ?? 'all');
+      if (options?.field === 'recruitment' || options?.listTab === 'jobSeeker' || options?.listTab === 'jobs') {
+        setTaskListField('recruitment');
+        setTaskListTab(options?.listTab ?? 'jobSeeker');
+      } else {
+        setTaskListField(options && 'field' in options ? (options.field ?? null) : null);
+        setTaskListTab('jobSeeker');
+      }
     }
     setActiveNav(resolvedTarget as NavItem);
     return true;
@@ -466,26 +563,35 @@ export default function App() {
   }, [user, profile, activeNav, rolePermissionsMap]);
 
   useEffect(() => {
-    let unsubProfileDoc: (() => void) | null = null;
-
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
-      if (unsubProfileDoc) {
-        unsubProfileDoc();
-        unsubProfileDoc = null;
+      if (unsubProfileDocRef.current) {
+        try { unsubProfileDocRef.current(); } catch {}
+        unsubProfileDocRef.current = null;
       }
-      setUser(firebaseUser);
 
       if (firebaseUser) {
+        const prevUid = lastAppUidRef.current;
+        const isSwitchedAccount =
+          (prevUid !== null && prevUid !== firebaseUser.uid) ||
+          hasOtherAccountPersonalCache(firebaseUser.uid);
+
+        if (isSwitchedAccount) {
+          teardownAppListeners();
+          setNotifications([]);
+          prevNotificationsRef.current = [];
+          clearSessionAndPersonalCacheRef.current(firebaseUser.uid);
+        }
+        lastAppUidRef.current = firebaseUser.uid;
+        setPersonalCacheWriteBlocked(false);
+        setUser(firebaseUser);
+
         try {
-          unsubProfileDoc = onSnapshot(doc(db, 'users', firebaseUser.uid), (docSnap) => {
+          unsubProfileDocRef.current = onSnapshot(doc(db, 'users', firebaseUser.uid), (docSnap) => {
+            if (!auth.currentUser || auth.currentUser.uid !== firebaseUser.uid || isPersonalCacheWriteBlocked()) return;
             if (docSnap.exists()) {
               const data = docSnap.data() as UserProfile;
               if (data.approved === false || data.status === 'disabled') {
-                signOut(auth);
-                setUser(null);
-                setProfile(null);
-                setLoading(false);
-                setToast({ message: '⏳ 승인 대기 중: 관리자의 승인이 필요한 계정입니다.', type: 'error' });
+                void performForcedLogout('⏳ 승인 대기 중: 관리자의 승인이 필요한 계정입니다.');
                 return;
               }
               setProfile(data);
@@ -500,6 +606,7 @@ export default function App() {
               setLoading(false);
             }
           }, (err) => {
+            if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
             handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`);
           });
 
@@ -540,11 +647,7 @@ export default function App() {
               const existingDoc = emailSnap.docs[0];
               const existingData = existingDoc.data() as UserProfile;
               if (existingData.approved === false || existingData.status === 'disabled') {
-                await signOut(auth);
-                setUser(null);
-                setProfile(null);
-                setLoading(false);
-                setToast({ message: '⏳ 승인 대기 중: 관리자의 승인이 필요한 계정입니다.', type: 'error' });
+                await performForcedLogout('⏳ 승인 대기 중: 관리자의 승인이 필요한 계정입니다.');
                 return;
               }
               const newProfile: UserProfile = {
@@ -570,11 +673,7 @@ export default function App() {
             }
 
             // Not registered by Admin
-            await signOut(auth);
-            setUser(null);
-            setProfile(null);
-            setLoading(false);
-            setToast({ message: '🛑 접근 권한 거부: 관리자 설정에 등록되지 않은 이메일(아이디)입니다. 관리자에게 직원 등록을 요청하세요.', type: 'error' });
+            await performForcedLogout('🛑 접근 권한 거부: 관리자 설정에 등록되지 않은 이메일(아이디)입니다. 관리자에게 직원 등록을 요청하세요.');
           }
         } catch (error) {
           handleFirestoreError(error, OperationType.GET, `users/${firebaseUser.uid}`);
@@ -610,28 +709,22 @@ export default function App() {
           }
         }
       } else {
+        setPersonalCacheWriteBlocked(true);
+        teardownAppListeners();
+        clearSessionAndPersonalCacheRef.current(null);
+        lastAppUidRef.current = null;
+        setUser(null);
         setProfile(null);
         setLoading(false);
-        setActiveNav('dashboard');
-        setIsTasksOpen(false);
-        setTaskListField(null);
-        setTaskListTab('all');
-        setIsWorkFieldsOpen(false);
-        setOpenWorkFieldId(null);
-        setIsCustomersOpen(false);
-        setIsSettingsOpen(false);
-        setIsPromotionOpen(false);
-        setIsTaskGuideOpen(false);
-        setIsProfileSettingsOpen(false);
-        setIsNotificationsOpen(false);
-        setTaskToOpen(null);
-        setLogTaskIdToOpen(null);
-        setSelectedCustomerId(null);
+        resetAppUiStateOnLogout();
       }
     });
 
     return () => {
-      if (unsubProfileDoc) unsubProfileDoc();
+      if (unsubProfileDocRef.current) {
+        try { unsubProfileDocRef.current(); } catch {}
+        unsubProfileDocRef.current = null;
+      }
       unsubscribe();
     };
   }, []);
@@ -669,7 +762,7 @@ export default function App() {
     setProfile(prev => {
       if (!prev) return null;
       const updated = { ...prev, ...updatedFields };
-      if (user?.uid) {
+      if (user?.uid && auth.currentUser?.uid === user.uid && !isPersonalCacheWriteBlocked()) {
         try {
           localStorage.setItem(`cached_profile_${user.uid}`, JSON.stringify(updated));
         } catch (e) {
@@ -697,6 +790,7 @@ export default function App() {
         limit(20)
       );
       const unsubscribe = onSnapshot(q, (snap) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         const newNotifications = snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Notification));
         const prevList = prevNotificationsRef.current;
         
@@ -708,9 +802,16 @@ export default function App() {
         prevNotificationsRef.current = newNotifications;
         setNotifications(newNotifications);
       }, (error) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         handleFirestoreError(error, OperationType.LIST, 'notifications');
       });
-      return () => unsubscribe();
+      unsubNotificationsRef.current = unsubscribe;
+      return () => {
+        if (unsubNotificationsRef.current === unsubscribe) {
+          unsubNotificationsRef.current = null;
+        }
+        unsubscribe();
+      };
     }
   }, [user]);
 
@@ -779,16 +880,25 @@ export default function App() {
     if (isLoggingIn) return;
     setIsLoggingIn(true);
     try {
+      const prevUid = auth.currentUser?.uid || lastAppUidRef.current;
       googleProvider.setCustomParameters({ prompt: 'select_account' });
       const result = await signInWithPopup(auth, googleProvider);
-      
+      const firebaseUser = result.user;
+
+      if ((prevUid && prevUid !== firebaseUser.uid) || hasOtherAccountPersonalCache(firebaseUser.uid)) {
+        teardownAppListeners();
+        setNotifications([]);
+        prevNotificationsRef.current = [];
+        clearSessionAndPersonalCacheRef.current(firebaseUser.uid);
+      }
+      lastAppUidRef.current = firebaseUser.uid;
+      setPersonalCacheWriteBlocked(false);
+
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (credential?.accessToken) {
         localStorage.setItem('googleAccessToken', credential.accessToken);
         localStorage.setItem('googleTokenTimestamp', Date.now().toString());
       }
-      
-      const firebaseUser = result.user;
       
       // Check if user is registered in 'users' collection
       const profileDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
@@ -817,16 +927,14 @@ export default function App() {
             setIsLoggingIn(false);
             return;
           }
-          await signOut(auth);
-          setToast({ message: '🛑 접근 권한 거부: 관리자 설정에 등록되지 않은 이메일(아이디)입니다.', type: 'error' });
+          await performForcedLogout('🛑 접근 권한 거부: 관리자 설정에 등록되지 않은 이메일(아이디)입니다.');
           setIsLoggingIn(false);
           return;
         } else {
           const existingDoc = emailSnap.docs[0];
           const existingData = existingDoc.data();
           if (existingData.approved === false || existingData.status === 'disabled') {
-            await signOut(auth);
-            setToast({ message: '⏳ 승인 대기 중: 관리자의 승인이 필요합니다.', type: 'error' });
+            await performForcedLogout('⏳ 승인 대기 중: 관리자의 승인이 필요합니다.');
             setIsLoggingIn(false);
             return;
           }
@@ -862,28 +970,50 @@ export default function App() {
     }
   };
 
-  const handleLogout = async () => {
+  const finalizeLogout = async () => {
+    setIsLoggingOut(true);
     try {
+      setPersonalCacheWriteBlocked(true);
+      teardownAppListeners();
+      clearSessionAndPersonalCacheRef.current(null);
+      lastAppUidRef.current = null;
       await signOut(auth);
-      setLogoutConfirm(false);
-      setActiveNav('dashboard');
-      setIsTasksOpen(false);
-      setTaskListField(null);
-      setTaskListTab('all');
-      setIsWorkFieldsOpen(false);
-      setOpenWorkFieldId(null);
-      setIsCustomersOpen(false);
-      setIsSettingsOpen(false);
-      setIsPromotionOpen(false);
-      setIsTaskGuideOpen(false);
-      setIsProfileSettingsOpen(false);
-      setIsNotificationsOpen(false);
-      setTaskToOpen(null);
-      setLogTaskIdToOpen(null);
-      setSelectedCustomerId(null);
+      setUser(null);
+      setProfile(null);
+      setLoading(false);
+      resetAppUiStateOnLogout();
     } catch (error) {
       console.error('Logout failed:', error);
+      if (auth.currentUser) {
+        setPersonalCacheWriteBlocked(false);
+      }
+    } finally {
+      setIsLoggingOut(false);
     }
+  };
+
+  const handleLogout = async () => {
+    if (isLoggingOut) return;
+    const pendingCount = getPendingOrphanUploadsCount();
+    if (pendingCount > 0) {
+      setIsLoggingOut(true);
+      try {
+        await retryPendingOrphanUploads();
+      } catch (err) {
+        console.error('[Logout] Failed to retry pending orphan uploads:', err);
+      } finally {
+        setIsLoggingOut(false);
+      }
+
+      const remainingCount = getPendingOrphanUploadsCount();
+      if (remainingCount > 0) {
+        setLogoutConfirm(false);
+        setOrphanLogoutCount(remainingCount);
+        return;
+      }
+    }
+
+    await finalizeLogout();
   };
 
   if (loading || (user && !profile)) {
@@ -917,20 +1047,27 @@ export default function App() {
               {user && (
                 <button
                   type="button"
-                  onClick={async () => {
-                    await signOut(auth);
-                    setUser(null);
-                    setProfile(null);
-                    setLoading(false);
-                  }}
-                  className="px-3.5 py-1.5 text-xs font-semibold bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg transition-colors cursor-pointer"
+                  disabled={isLoggingOut}
+                  onClick={handleLogout}
+                  className="px-3.5 py-1.5 text-xs font-semibold bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  로그아웃 후 다시 로그인
+                  {isLoggingOut ? '로그아웃 중...' : '로그아웃 후 다시 로그인'}
                 </button>
               )}
             </div>
           </motion.div>
         )}
+        <ConfirmModal
+          isOpen={orphanLogoutCount > 0}
+          title="앱에 기록되지 않은 업로드 파일이 있어요"
+          message={`재시도 후에도 앱에 기록되지 않은 업로드 파일 ${orphanLogoutCount}건이 남아 있습니다. 지금 로그아웃하면 해당 임시 기록이 삭제됩니다. 계속 로그아웃하시겠습니까?`}
+          confirmText="로그아웃"
+          cancelText="취소"
+          onConfirm={finalizeLogout}
+          onCancel={() => setOrphanLogoutCount(0)}
+          type="warning"
+          isLoading={isLoggingOut}
+        />
       </div>
     );
   }
@@ -1409,6 +1546,19 @@ export default function App() {
         onConfirm={handleLogout}
         onCancel={() => setLogoutConfirm(false)}
         type="danger"
+        isLoading={isLoggingOut}
+      />
+
+      <ConfirmModal
+        isOpen={orphanLogoutCount > 0}
+        title="앱에 기록되지 않은 업로드 파일이 있어요"
+        message={`재시도 후에도 앱에 기록되지 않은 업로드 파일 ${orphanLogoutCount}건이 남아 있습니다. 지금 로그아웃하면 해당 임시 기록이 삭제됩니다. 계속 로그아웃하시겠습니까?`}
+        confirmText="로그아웃"
+        cancelText="취소"
+        onConfirm={finalizeLogout}
+        onCancel={() => setOrphanLogoutCount(0)}
+        type="warning"
+        isLoading={isLoggingOut}
       />
 
       {/* Main Content */}
@@ -1849,7 +1999,7 @@ export default function App() {
         onClose={() => setOpenWorkFieldId(null)}
         triggerElement={workFieldTriggerEl}
         activeNav={activeNav}
-        activeFieldId={taskListField}
+        activeFieldId={taskListField === 'recruitment' ? null : taskListField}
         canAccessTaskList={canAccessTaskList}
         canAccessTool={(navId) => canAccessNavItem(profile, navId, rolePermissionsMap)}
         onSelectFieldTaskList={(field) => {

@@ -12,6 +12,7 @@ export interface ExpensePayerUser {
   distributionRate?: number;
   bankName?: string;
   accountNumber?: string;
+  isTestAccount?: boolean;
 }
 
 export interface ExpensePayerTransactionLike {
@@ -932,15 +933,17 @@ export function buildLegacyVsStandardPayerAuditReport(
     }
   >();
 
-  // Include retired/historical employee UIDs referenced by saved transactions
+  // Include retired/historical employee UIDs referenced by saved transactions (excluding test accounts)
+  const testUserUids = new Set<string>(users.filter((u) => u && u.isTestAccount).map((u) => u.uid));
+  const nonTestUsers = users.filter((u) => u && !u.isTestAccount);
   const allUsersMap = new Map<string, ExpensePayerUser>();
-  for (const u of users) {
+  for (const u of nonTestUsers) {
     if (u.uid) allUsersMap.set(u.uid, u);
   }
 
   for (const tx of businessExpenses) {
     const amt = Math.abs(Number(tx.amount) || 0);
-    const matchRes = classifyLegacyExpensePayerMatch(tx, users);
+    const matchRes = classifyLegacyExpensePayerMatch(tx, nonTestUsers);
     items.push(matchRes);
     categoryCounts[matchRes.matchCategory]++;
     dispositionCounts[matchRes.disposition]++;
@@ -953,7 +956,7 @@ export function buildLegacyVsStandardPayerAuditReport(
     };
 
     // Legacy calculation (reproduces old bankAccount string matching per active user)
-    for (const u of users) {
+    for (const u of nonTestUsers) {
       if (isUserDisabled(u)) continue;
       if (matchesLegacyBankAccountForAudit(tx, u)) {
         const prev = empLegacyMap.get(u.uid) || { amount: 0, count: 0 };
@@ -963,8 +966,12 @@ export function buildLegacyVsStandardPayerAuditReport(
     }
 
     // New Standard UID-only calculation
-    const stdAttr = resolveExpensePayerAttribution(tx, users, 'STANDARD_UID_ONLY');
+    const stdAttr = resolveExpensePayerAttribution(tx, nonTestUsers, 'STANDARD_UID_ONLY');
     if (stdAttr.reimbursable && stdAttr.employeeUid) {
+      if (testUserUids.has(stdAttr.employeeUid)) {
+        monthMap.set(matchRes.month, monthEntry);
+        continue;
+      }
       if (!allUsersMap.has(stdAttr.employeeUid)) {
         allUsersMap.set(stdAttr.employeeUid, {
           uid: stdAttr.employeeUid,

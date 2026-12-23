@@ -11,6 +11,8 @@ import {
 } from 'lucide-react';
 
 export type WorkFieldId = 'visa' | 'permit' | 'cert' | 'land' | 'etc';
+export type TaskListFieldSelection = WorkFieldId | 'recruitment' | null;
+export type TaskListRecruitmentTab = 'jobSeeker' | 'jobs';
 
 export interface WorkFieldTool {
   navId: string;
@@ -41,7 +43,6 @@ export const WORK_FIELDS: WorkField[] = [
     icon: Globe,
     menuPermissionId: 'immigration-tasks',
     guideNavId: 'guide-visa',
-    listTabs: ['all', 'jobSeeker'],
     tools: [
       {
         navId: 'immigration-tasks-requirements',

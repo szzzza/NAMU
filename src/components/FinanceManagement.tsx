@@ -58,6 +58,7 @@ import {
 import { db, handleFirestoreError, OperationType } from '../firebase';
 import { useData } from '../contexts/DataContext';
 import { UserProfile, Task, Customer } from '../types';
+import { getTestAccountUids, isTestRecord, canSeeTestRecord } from '../utils/testAccount';
 import { getTaskContentLabel } from '../utils/taskContentUtils';
 import { FinancialTransaction, FinanceTab, ExpensePayerType } from '../types/finance';
 import { ExpensePayerSelect } from './ExpensePayerSelect';
@@ -120,6 +121,7 @@ export default function FinanceManagement({
     customers: contextCustomers, 
     jobSeekers: contextJobSeekers,
     users: contextUsers,
+    allUsers,
     tasksIsFull,
     customersIsFull,
     jobSeekersIsFull,
@@ -127,6 +129,8 @@ export default function FinanceManagement({
     subscribeCustomers,
     subscribeJobSeekers
   } = useData();
+
+  const testAccountUids = useMemo(() => getTestAccountUids(allUsers), [allUsers]);
 
   const allowedTabs = useMemo(
     () => getAllowedFinanceTabs(profile, rolePermissionsMap),
@@ -1012,8 +1016,9 @@ export default function FinanceManagement({
             sourceFeeId: feeId,
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
-            createdById: profile.uid,
-            createdByName: profile.displayName || '시스템'
+            createdById: (t as any).createdById || t.assignedStaffId || '',
+            createdByName: (t as any).createdByName || t.assignedStaffName || '시스템',
+            assignedStaffId: t.assignedStaffId || ''
           } as any;
 
           result.push(virtualTx);
@@ -1087,8 +1092,9 @@ export default function FinanceManagement({
             sourceFeeId: feeId,
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
-            createdById: profile.uid,
-            createdByName: profile.displayName || '시스템'
+            createdById: (s as any).createdById || (s as any).assignedStaffId || '',
+            createdByName: (s as any).createdByName || (s as any).assignedStaffName || '시스템',
+            assignedStaffId: (s as any).assignedStaffId || ''
           } as any;
 
           result.push(virtualTx);
@@ -1097,10 +1103,28 @@ export default function FinanceManagement({
     });
 
     return result;
-  }, [transactions, tasks, jobSeekers, profile]);
+  }, [transactions, tasks, jobSeekers]);
+
+  const nonTestCombinedTransactions = useMemo(
+    () => allCombinedTransactions.filter(tx => !isTestRecord(tx as any, testAccountUids)),
+    [allCombinedTransactions, testAccountUids]
+  );
+
+  const nonTestTasks = useMemo(
+    () => tasks.filter(t => !isTestRecord(t as any, testAccountUids)),
+    [tasks, testAccountUids]
+  );
+
+  const nonTestJobSeekers = useMemo(
+    () => jobSeekers.filter(s => !isTestRecord(s as any, testAccountUids)),
+    [jobSeekers, testAccountUids]
+  );
 
   const filteredTransactions = useMemo(() => {
     return allCombinedTransactions.filter(t => {
+      if (!canSeeTestRecord(t as any, testAccountUids, profile)) {
+        return false;
+      }
       const status = (t.status as string) || '';
       if (
         t.isDeleted ||
@@ -1166,7 +1190,7 @@ export default function FinanceManagement({
 
       return true;
     });
-  }, [allCombinedTransactions, currentTab, startDate, endDate, selectedCategory, selectedPaymentMethod, searchTerm]);
+  }, [allCombinedTransactions, testAccountUids, profile, currentTab, startDate, endDate, selectedCategory, selectedPaymentMethod, searchTerm]);
 
   // Sorted Filtered Transactions (Income / Expense)
   const sortedFilteredTransactions = useMemo(() => {
@@ -1232,11 +1256,14 @@ export default function FinanceManagement({
       feeItem: any;
       task?: Task;
       seeker?: any;
+      isTest?: boolean;
     }> = [];
     const processedFeeIds = new Set<string>();
 
     // 1. Collect from Tasks
     tasks.forEach(t => {
+      if (!canSeeTestRecord(t as any, testAccountUids, profile)) return;
+      const isTest = isTestRecord(t as any, testAccountUids);
       if (Array.isArray(t.itemizedFees)) {
         t.itemizedFees.forEach((it: any, idx: number) => {
           if (isReceivableFeeItem(it) && isFeeItemUnpaid(it)) {
@@ -1267,7 +1294,8 @@ export default function FinanceManagement({
               contractDate: t.contractDate || t.receptionDate || '',
               staffName: t.assignedStaffName || '미지정',
               feeItem: it,
-              task: t
+              task: t,
+              isTest
             });
           }
         });
@@ -1276,6 +1304,8 @@ export default function FinanceManagement({
 
     // 2. Collect from Foreign Job Seekers
     jobSeekers.forEach(s => {
+      if (!canSeeTestRecord(s as any, testAccountUids, profile)) return;
+      const isTest = isTestRecord(s as any, testAccountUids);
       if (Array.isArray(s.itemizedFees)) {
         s.itemizedFees.forEach((it: any, idx: number) => {
           const feeId = it.id || `seeker_${s.id}_item_${idx}`;
@@ -1308,7 +1338,8 @@ export default function FinanceManagement({
               contractDate: s.registrationDate || s.contractDate || '',
               staffName: s.assignedStaffName || s.assignedStaff || '미지정',
               feeItem: it,
-              seeker: s
+              seeker: s,
+              isTest
             });
           }
         });
@@ -1330,7 +1361,7 @@ export default function FinanceManagement({
       }
       return true;
     });
-  }, [tasks, jobSeekers, searchTerm]);
+  }, [tasks, jobSeekers, testAccountUids, profile, searchTerm]);
 
   // Sorted Receivables
   const sortedReceivablesData = useMemo(() => {
@@ -1360,10 +1391,10 @@ export default function FinanceManagement({
     }
   };
 
-  // Settlement (정산현황) Calculation
+  // Settlement (정산현황) Calculation (excludes test account records)
   const settlementStats = useMemo(() => {
     // Canonical summary for selected date range
-    const canonicalSummary = calculateCanonicalFinanceSummary(allCombinedTransactions, { startDate, endDate });
+    const canonicalSummary = calculateCanonicalFinanceSummary(nonTestCombinedTransactions, { startDate, endDate });
     const inRangeIncome = canonicalSummary.totalIncome;
     const inRangeExpense = canonicalSummary.totalExpense;
     const netProfit = canonicalSummary.netProfit;
@@ -1373,7 +1404,7 @@ export default function FinanceManagement({
     const processedFeeIds = new Set<string>();
     let totalReceivables = 0;
 
-    tasks.forEach(t => {
+    nonTestTasks.forEach(t => {
       if (Array.isArray(t.itemizedFees)) {
         t.itemizedFees.forEach((it: any, idx: number) => {
           if (isReceivableFeeItem(it) && isFeeItemUnpaid(it)) {
@@ -1387,7 +1418,7 @@ export default function FinanceManagement({
       }
     });
 
-    jobSeekers.forEach(s => {
+    nonTestJobSeekers.forEach(s => {
       if (Array.isArray(s.itemizedFees)) {
         s.itemizedFees.forEach((it: any, idx: number) => {
           const feeId = it.id || `seeker_${s.id}_item_${idx}`;
@@ -1410,7 +1441,7 @@ export default function FinanceManagement({
       const mm = String(d.getMonth() + 1).padStart(2, '0');
       const monthPrefix = `${yyyy}-${mm}`;
       
-      const mSummary = calculateCanonicalFinanceSummary(allCombinedTransactions, { monthStr: monthPrefix });
+      const mSummary = calculateCanonicalFinanceSummary(nonTestCombinedTransactions, { monthStr: monthPrefix });
 
       monthlyData.push({
         month: `${yyyy}.${mm}`,
@@ -1424,7 +1455,7 @@ export default function FinanceManagement({
     const incomeByCategory: Record<string, number> = {};
     const expenseByCategory: Record<string, number> = {};
 
-    allCombinedTransactions.forEach(t => {
+    nonTestCombinedTransactions.forEach(t => {
       const status = (t.status as string) || '';
       if (
         t.isDeleted ||
@@ -1466,7 +1497,7 @@ export default function FinanceManagement({
       incomeByCategory,
       expenseByCategory
     };
-  }, [allCombinedTransactions, tasks, jobSeekers, startDate, endDate]);
+  }, [nonTestCombinedTransactions, nonTestTasks, nonTestJobSeekers, startDate, endDate]);
 
   // Toggle individual type in unified filter
   const toggleUnifiedType = (type: 'income' | 'expense' | 'receivable') => {
@@ -1519,8 +1550,8 @@ export default function FinanceManagement({
       t.status === 'CANCEL' ||
       t.isActive === false;
 
-    // 1. Income Transactions in Range (환불/매출조정은 지출에 포함되므로 수입에서 제외)
-    const incomeTxList = allCombinedTransactions.filter(
+    // 1. Income Transactions in Range (환불/매출조정은 지출에 포함되므로 수입에서 제외, 테스트 계정 기록 제외)
+    const incomeTxList = nonTestCombinedTransactions.filter(
       t => !isTxCancelled(t) && t.type === 'income' && !isTxRefund(t) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
     );
     incomeTxList.forEach(t => {
@@ -1544,8 +1575,8 @@ export default function FinanceManagement({
       }
     });
 
-    // 2. Expense Transactions in Range (일반 지출 및 환불/매출조정 포함)
-    const expenseTxList = allCombinedTransactions.filter(
+    // 2. Expense Transactions in Range (일반 지출 및 환불/매출조정 포함, 테스트 계정 기록 제외)
+    const expenseTxList = nonTestCombinedTransactions.filter(
       t => !isTxCancelled(t) && (t.type === 'expense' || isTxRefund(t)) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
     );
     expenseTxList.forEach(t => {
@@ -1572,8 +1603,9 @@ export default function FinanceManagement({
       }
     });
 
-    // 3. Receivables in Range (from receivablesData)
+    // 3. Receivables in Range (from receivablesData, excluding test records)
     const receivableList = receivablesData.filter(r => {
+      if (r.isTest) return false;
       const rDate = r.dueDate || r.contractDate;
       if (!rDate) return true;
       return (!startDate || rDate >= startDate) && (!endDate || rDate <= endDate);
@@ -1638,9 +1670,9 @@ export default function FinanceManagement({
         receivableCount: receivableList.length,
       }
     };
-  }, [allCombinedTransactions, receivablesData, unifiedTypes, startDate, endDate, unifiedSortDirection, unifiedSearchTerm]);
+  }, [nonTestCombinedTransactions, receivablesData, unifiedTypes, startDate, endDate, unifiedSortDirection, unifiedSearchTerm]);
 
-  // Employee Settlement (사원별 정산) Summary Calculation
+  // Employee Settlement (사원별 정산) Summary Calculation (excludes test accounts & test records)
   const employeeSettlementSummary = useMemo(() => {
     const isTxRefund = (t: any) =>
       (t as any).type === 'refund' ||
@@ -1659,18 +1691,19 @@ export default function FinanceManagement({
       t.status === 'CANCEL' ||
       t.isActive === false;
 
-    const inRangeExpenseTxList = allCombinedTransactions.filter(
+    const inRangeExpenseTxList = nonTestCombinedTransactions.filter(
       t => !isTxCancelled(t) && (t.type === 'expense' || isTxRefund(t)) && (!startDate || t.date >= startDate) && (!endDate || t.date <= endDate)
     );
 
-    const canonicalSummary = calculateCanonicalFinanceSummary(allCombinedTransactions, { startDate, endDate });
+    const canonicalSummary = calculateCanonicalFinanceSummary(nonTestCombinedTransactions, { startDate, endDate });
 
     return buildEmployeeSettlementSummary({
       users: contextUsers,
       netProfit: canonicalSummary.netProfit,
-      expenseTransactions: inRangeExpenseTxList
+      expenseTransactions: inRangeExpenseTxList,
+      excludedTestUids: testAccountUids
     });
-  }, [contextUsers, allCombinedTransactions, startDate, endDate]);
+  }, [contextUsers, nonTestCombinedTransactions, testAccountUids, startDate, endDate]);
 
   // Export to PDF for Settlement tab
   const handleDownloadSettlementPdf = async () => {
@@ -2325,9 +2358,16 @@ export default function FinanceManagement({
                       {tx.date}
                     </td>
                     <td className="py-3.5 px-4">
-                      <span className="px-2.5 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-lg font-bold text-[11px]">
-                        {tx.category}
-                      </span>
+                      <div className="inline-flex items-center gap-1.5 flex-wrap">
+                        <span className="px-2.5 py-1 bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 rounded-lg font-bold text-[11px]">
+                          {tx.category}
+                        </span>
+                        {isTestRecord(tx as any, testAccountUids) && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-neutral-200 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">
+                            테스트
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white">
                       {getDisplayCounterpartyName(tx)}
@@ -2484,9 +2524,16 @@ export default function FinanceManagement({
                       {tx.date}
                     </td>
                     <td className="py-3.5 px-4">
-                      <span className="px-2.5 py-1 bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 rounded-lg font-bold text-[11px]">
-                        {tx.category}
-                      </span>
+                      <div className="inline-flex items-center gap-1.5 flex-wrap">
+                        <span className="px-2.5 py-1 bg-rose-50 dark:bg-rose-900/30 text-rose-700 dark:text-rose-300 rounded-lg font-bold text-[11px]">
+                          {tx.category}
+                        </span>
+                        {isTestRecord(tx as any, testAccountUids) && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-neutral-200 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">
+                            테스트
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3.5 px-4 font-bold text-neutral-900 dark:text-white">
                       {tx.counterpartyName?.trim() || tx.customerName || '-'}
@@ -2562,7 +2609,7 @@ export default function FinanceManagement({
             <div className="text-right">
               <span className="text-xs text-neutral-400 block">총 미수금액</span>
               <span className="text-lg font-extrabold text-amber-600 dark:text-amber-400">
-                {formatCurrency(receivablesData.reduce((acc, cur) => acc + cur.amount, 0))}
+                {formatCurrency(receivablesData.filter(cur => !cur.isTest).reduce((acc, cur) => acc + cur.amount, 0))}
               </span>
             </div>
           </div>
@@ -2643,14 +2690,21 @@ export default function FinanceManagement({
                 {sortedReceivablesData.map((item, iIdx) => (
                   <tr key={`rcv-${item.id}-${iIdx}`} className="hover:bg-neutral-50/70 dark:hover:bg-neutral-800/50 transition-colors">
                     <td className="py-3.5 px-4">
-                      <span className={cn(
-                        "px-2 py-0.5 rounded-md font-bold text-[10px]",
-                        item.sourceType === 'task' 
-                          ? "bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400 border border-blue-200 dark:border-blue-900/50"
-                          : "bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400 border border-purple-200 dark:border-purple-900/50"
-                      )}>
-                        {item.sourceType === 'task' ? '업무' : '구직자'}
-                      </span>
+                      <div className="inline-flex items-center gap-1 flex-wrap">
+                        <span className={cn(
+                          "px-2 py-0.5 rounded-md font-bold text-[10px]",
+                          item.sourceType === 'task' 
+                            ? "bg-blue-50 text-blue-700 dark:bg-blue-950/40 dark:text-blue-400 border border-blue-200 dark:border-blue-900/50"
+                            : "bg-purple-50 text-purple-700 dark:bg-purple-950/40 dark:text-purple-400 border border-purple-200 dark:border-purple-900/50"
+                        )}>
+                          {item.sourceType === 'task' ? '업무' : '구직자'}
+                        </span>
+                        {item.isTest && (
+                          <span className="inline-flex items-center px-1.5 py-0.5 rounded-full text-[10px] font-bold bg-neutral-200 text-neutral-600 dark:bg-neutral-700 dark:text-neutral-300">
+                            테스트
+                          </span>
+                        )}
+                      </div>
                     </td>
                     <td className="py-3.5 px-4 font-mono font-medium text-neutral-500">
                       {item.serialNumber || item.managementNo || '-'}
@@ -4006,10 +4060,11 @@ export default function FinanceManagement({
           onClose={() => setIsAuditModalOpen(false)}
           startDate={startDate}
           endDate={endDate}
-          tasks={contextTasks}
-          jobSeekers={contextJobSeekers as any[]}
+          tasks={nonTestTasks}
+          jobSeekers={nonTestJobSeekers as any[]}
           users={contextUsers}
           jobSeekersIsFull={jobSeekersIsFull}
+          excludedTestUids={testAccountUids}
         />
       )}
     </div>

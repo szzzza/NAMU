@@ -877,16 +877,11 @@ export async function syncJobSeekerStatusToTasks(
 
     const currentNormalized = normalizeTaskStatus(taskData.status);
 
-    // If seeker status has no mapping (e.g. '보류' or '완료(타사)' not mapped to task status):
-    // If the task was previously set to 'completion', revert it away from completion to 'consultation'
-    let targetStatus = matchedTaskStatus;
-    if (!targetStatus) {
-      if (currentNormalized === 'completion') {
-        targetStatus = 'consultation';
-      } else {
-        continue;
-      }
+    // 관리자 매핑 설정에 해당 구직자 유형의 매칭 규칙이 없으면 업무 상태를 임의로 변경하지 않음
+    if (!matchedTaskStatus) {
+      continue;
     }
+    const targetStatus = matchedTaskStatus;
     resolvedTaskStatus = targetStatus;
 
     // Find human-readable label
@@ -1291,8 +1286,12 @@ export async function syncTaskToJobSeeker(taskData: {
       // 2. Extract shared fields from taskData
       const seekerUpdates = extractCommonFieldsFromTask(taskData, existingSeekerData);
 
-      // Map task status to job seeker status if task status is provided
-      if (taskData.status !== undefined) {
+      // Map task status to job seeker status if task status or explicitSeekerStatus is provided
+      if (taskData.explicitSeekerStatus && typeof taskData.explicitSeekerStatus === 'string') {
+        if (taskData.explicitSeekerStatus !== existingSeekerData?.status) {
+          seekerUpdates.status = taskData.explicitSeekerStatus;
+        }
+      } else if (taskData.status !== undefined) {
         try {
           const config = await getFullStatusConfig();
           const matchedSeekerStatus = getMatchedSeekerStatus(
@@ -1388,62 +1387,167 @@ export async function syncTaskToJobSeeker(taskData: {
 }
 
 /**
- * Scans all foreign job seekers and ensures their linked tasks exist and match the mapped status.
- * Particularly ensures that active seekers ('진행', '면접', '서류' etc.) have tasks in active status ('contract', 'preparation' etc.).
+ * 구직자(seeker)와 업무(task)가 직접 연결되어 있는지 확인합니다.
+ * 오직 taskId, taskSerialNumber, jobSeekerId, foreignJobSeekerId 4가지 직접 연결 키만 검사합니다.
+ * (customerId·관리번호·등록번호만 같은 다른 업무는 절대 매칭하지 않음)
+ */
+export function isDirectSeekerTaskLink(
+  seeker: { id?: string; taskId?: string; taskSerialNumber?: string },
+  task: { id?: string; serialNumber?: string; jobSeekerId?: string; foreignJobSeekerId?: string; isDeleted?: boolean }
+): boolean {
+  if (!seeker || !task || task.isDeleted) return false;
+  if (seeker.taskId && task.id && task.id === seeker.taskId) return true;
+  if (seeker.taskSerialNumber && task.serialNumber && task.serialNumber === seeker.taskSerialNumber) return true;
+  if (seeker.id && task.jobSeekerId && task.jobSeekerId === seeker.id) return true;
+  if (seeker.id && task.foreignJobSeekerId && task.foreignJobSeekerId === seeker.id) return true;
+  return false;
+}
+
+export interface ReconcilePreviewItem {
+  taskId: string;
+  taskSerialNumber: string;
+  taskContent: string;
+  seekerId: string;
+  seekerName: string;
+  seekerStatus: string;
+  fromStatus: TaskStatus;
+  fromLabel: string;
+  toStatus: TaskStatus;
+  toLabel: string;
+}
+
+export interface ReconcilePreviewResult {
+  items: ReconcilePreviewItem[];
+  scannedSeekersCount: number;
+}
+
+async function computeDirectReconcilePlan(): Promise<ReconcilePreviewResult> {
+  const config = await getFullStatusConfig();
+  if (!config.mappings || config.mappings.length === 0) {
+    return { items: [], scannedSeekersCount: 0 };
+  }
+
+  const seekersSnap = await getDocs(collection(db, 'foreign_job_seekers'));
+  if (seekersSnap.empty) {
+    return { items: [], scannedSeekersCount: 0 };
+  }
+
+  const tasksSnap = await getDocs(collection(db, 'tasks'));
+  const allTasks = tasksSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Task));
+
+  const getTaskLabel = (statusKey: TaskStatus): string => {
+    const found = config.taskStatuses.find(
+      (s) => normalizeTaskStatus(s.key || s.id || s.label) === statusKey
+    );
+    return found?.label || statusKey;
+  };
+
+  const items: ReconcilePreviewItem[] = [];
+  const plannedTaskIds = new Set<string>();
+
+  for (const sDoc of seekersSnap.docs) {
+    const s = { id: sDoc.id, ...sDoc.data() } as any;
+    const sStatus = (s.status || '').trim();
+    if (!sStatus) continue;
+
+    // 직접 연결된 업무(taskId, taskSerialNumber, jobSeekerId, foreignJobSeekerId)만 대상
+    const directTasks = allTasks.filter((t) => isDirectSeekerTaskLink(s, t));
+    for (const linkedTask of directTasks) {
+      if (plannedTaskIds.has(linkedTask.id)) continue;
+
+      const expectedTaskStatus = getMatchedTaskStatus(
+        sStatus,
+        config.mappings,
+        config.taskStatuses,
+        linkedTask.status
+      );
+      if (!expectedTaskStatus) continue;
+
+      const currentNorm = normalizeTaskStatus(linkedTask.status);
+      if (currentNorm !== expectedTaskStatus) {
+        plannedTaskIds.add(linkedTask.id);
+        items.push({
+          taskId: linkedTask.id,
+          taskSerialNumber: linkedTask.serialNumber || '',
+          taskContent: linkedTask.taskContent || '',
+          seekerId: s.id,
+          seekerName: s.name || s.nameKor || linkedTask.customerName || '이름 없음',
+          seekerStatus: sStatus,
+          fromStatus: currentNorm,
+          fromLabel: getTaskLabel(currentNorm),
+          toStatus: expectedTaskStatus,
+          toLabel: getTaskLabel(expectedTaskStatus),
+        });
+      }
+    }
+  }
+
+  return {
+    items,
+    scannedSeekersCount: seekersSnap.size,
+  };
+}
+
+/**
+ * 일괄 동기화 실행 전 변경될 직접 연결 업무 목록과 건수를 미리 계산합니다 (Firestore 쓰기 없음).
+ */
+export async function previewReconcileAllJobSeekerTaskStatuses(): Promise<ReconcilePreviewResult> {
+  try {
+    return await computeDirectReconcilePlan();
+  } catch (err) {
+    console.warn('[previewReconcileAllJobSeekerTaskStatuses] error:', err);
+    throw err;
+  }
+}
+
+/**
+ * 구직자와 직접 연결된 업무(taskId, taskSerialNumber, jobSeekerId, foreignJobSeekerId)만 대상으로
+ * 관리자 상태 매칭 설정에 따라 업무 상태를 일괄 동기화합니다.
+ * (customerId·관리번호·등록번호만 같은 다른 업무는 절대 건드리지 않습니다.)
  */
 export async function reconcileAllJobSeekerTaskStatuses(): Promise<{ reconciledCount: number; createdCount: number }> {
   let reconciledCount = 0;
-  let createdCount = 0;
   try {
-    const config = await getFullStatusConfig();
-    const seekersSnap = await getDocs(collection(db, 'foreign_job_seekers'));
-    if (seekersSnap.empty) return { reconciledCount: 0, createdCount: 0 };
+    const plan = await computeDirectReconcilePlan();
+    if (plan.items.length === 0) {
+      return { reconciledCount: 0, createdCount: 0 };
+    }
 
-    const tasksSnap = await getDocs(collection(db, 'tasks'));
-    const allTasks = tasksSnap.docs.map(d => ({ id: d.id, ...d.data() } as Task));
+    const nowIso = new Date().toISOString();
+    const todayStr = nowIso.split('T')[0];
 
-    for (const sDoc of seekersSnap.docs) {
-      const s = { id: sDoc.id, ...sDoc.data() } as any;
-      const sStatus = s.status || '등록';
+    for (const item of plan.items) {
+      try {
+        const taskRef = doc(db, 'tasks', item.taskId);
+        const taskSnap = await getDoc(taskRef);
+        if (!taskSnap.exists()) continue;
+        const taskData = taskSnap.data() as any;
+        if (taskData.isDeleted) continue;
 
-      // Find linked task among allTasks
-      const linkedTask = allTasks.find(t =>
-        !t.isDeleted && (
-          (s.taskId && t.id === s.taskId) ||
-          (s.taskSerialNumber && t.serialNumber === s.taskSerialNumber) ||
-          (t.jobSeekerId && t.jobSeekerId === s.id) ||
-          (t.foreignJobSeekerId && t.foreignJobSeekerId === s.id) ||
-          (s.managementNo && t.managementNo === s.managementNo) ||
-          (s.customerId && t.customerId === s.customerId && t.isJobSeeker) ||
-          (s.registrationNumber && t.registrationNumber && t.registrationNumber.trim() === s.registrationNumber.trim())
-        )
-      );
-
-      const expectedTaskStatus = getMatchedTaskStatus(sStatus, config.mappings, config.taskStatuses, linkedTask?.status);
-
-      if (linkedTask) {
-        const currentNorm = normalizeTaskStatus(linkedTask.status);
-        const shouldReconcile = expectedTaskStatus
-          ? (currentNorm !== expectedTaskStatus)
-          : (currentNorm === 'completion');
-        if (shouldReconcile) {
-          console.log(`[reconcileAll] Updating task ${linkedTask.id} from ${currentNorm} (seeker ${s.name} is ${sStatus})`);
-          await syncJobSeekerStatusToTasks(s, sStatus);
-          reconciledCount++;
+        const updates: Record<string, any> = {
+          status: item.toStatus,
+          updatedAt: nowIso,
+        };
+        if (item.toStatus === 'contract' && !taskData.contractDate) {
+          updates.contractDate = todayStr;
         }
-      } else {
-        // If seeker is in an active state and has no task, create one!
-        if (sStatus === '진행' || sStatus === '면접' || sStatus === '서류') {
-          console.log(`[reconcileAll] Creating missing task for active seeker ${s.name} (${sStatus})`);
-          await syncJobSeekerStatusToTasks(s, sStatus);
-          createdCount++;
+        if (item.toStatus === 'completion' && !taskData.completedAt) {
+          updates.completedAt = todayStr;
         }
+        if (item.toStatus !== 'completion' && taskData.completedAt) {
+          updates.completedAt = '';
+        }
+
+        await updateDoc(taskRef, updates);
+        reconciledCount++;
+      } catch (itemErr) {
+        console.warn(`[reconcileAllJobSeekerTaskStatuses] Failed updating task ${item.taskId}:`, itemErr);
       }
     }
   } catch (err) {
     console.warn('[reconcileAllJobSeekerTaskStatuses] error:', err);
   }
-  return { reconciledCount, createdCount };
+  return { reconciledCount, createdCount: 0 };
 }
 
 /**

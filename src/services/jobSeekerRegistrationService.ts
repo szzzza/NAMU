@@ -580,6 +580,7 @@ export const saveOrUpdateJobSeeker = async (
     accounts: cleanedAccounts,
   };
   delete dataToSave.id;
+  delete (dataToSave as any).downPaymentDateChanged;
 
   let savedSeekerId = seekerId || '';
   if (isEditMode) {
@@ -1174,7 +1175,7 @@ export const saveOrUpdateJobSeeker = async (
         taskContent: mainContent,
         additionalTasks: additionalTasks,
         status: initialTaskStatus as any,
-        contractDate: formData.consultationDate || todayStr,
+        contractDate: formData.consultationDate || formData.downPaymentDate || todayStr,
         receptionDate: formData.consultationDate || todayStr,
         totalFee: formData.totalFee || 0,
         downPayment: formData.downPayment || 0,
@@ -1382,6 +1383,7 @@ export const saveOrUpdateJobSeeker = async (
     totalFee: formData.totalFee || 0,
     downPayment: formData.downPayment || 0,
     downPaymentDate: formData.downPaymentDate || '',
+    downPaymentDateChanged: Boolean(formData.downPaymentDateChanged),
     isDownPaymentPaid: !!formData.downPaymentDate,
     balance: formData.balance || 0,
     balanceDate: formData.balanceDate || '',

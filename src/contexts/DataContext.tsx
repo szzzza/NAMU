@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useCallback, useMemo } from 'react';
 import { 
   collection, 
   doc,
@@ -10,6 +10,13 @@ import {
 import { onAuthStateChanged, User } from 'firebase/auth';
 import { db, handleFirestoreError, OperationType, auth, subscribeQuotaExceeded, getQuotaExceeded } from '../firebase';
 import { firestoreReadManager } from '../services/firestoreReadManager';
+import {
+  clearPersonalCache,
+  hasOtherAccountPersonalCache,
+  setPersonalCacheWriteBlocked,
+  isPersonalCacheWriteBlocked,
+} from '../utils/personalCache';
+import { isTestAccountUser } from '../utils/testAccount';
 import { 
   UserProfile, 
   VisaType,
@@ -24,6 +31,7 @@ import {
 
 interface DataContextType {
   users: UserProfile[];
+  allUsers: UserProfile[];
   visaTypes: VisaType[];
   nationalities: Nationality[];
   visaTaskContents: VisaTaskContent[];
@@ -66,6 +74,7 @@ interface DataContextType {
   getOrFetchCustomer: (customerId: string) => Promise<Customer | null>;
   supplementalTasks: Record<string, Task>;
   supplementalCustomers: Record<string, Customer>;
+  clearSessionAndPersonalCache: (nextUid?: string | null) => void;
 }
 
 const DataContext = createContext<DataContextType | undefined>(undefined);
@@ -92,7 +101,7 @@ export const sortVisaTypes = (docs: VisaType[]): VisaType[] => {
 };
 
 export function DataProvider({ children }: { children: ReactNode }) {
-  const [users, setUsers] = useState<UserProfile[]>(() => {
+  const [allUsers, setAllUsers] = useState<UserProfile[]>(() => {
     try {
       const cached = localStorage.getItem('cached_users_list');
       return cached ? JSON.parse(cached) : [];
@@ -250,58 +259,95 @@ export function DataProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const masterDataFetchedRef = useRef<string | null>(null);
+  const lastAuthenticatedUidRef = useRef<string | null>(null);
+
+  // Singleton Persistent Listeners for Core Collections (Session-level Lazy Persistent)
+  const tasksListenerStartedRef = useRef(false);
+  const tasksUnsubRef = useRef<(() => void) | null>(null);
+
+  const customersListenerStartedRef = useRef(false);
+  const customersUnsubRef = useRef<(() => void) | null>(null);
+
+  const jobSeekersListenerStartedRef = useRef(false);
+  const jobSeekersUnsubRef = useRef<(() => void) | null>(null);
+
+  const clearSessionAndPersonalCache = useCallback((nextUid?: string | null) => {
+    masterDataFetchedRef.current = null;
+    clearAllStreamRetryTimers();
+    disconnectedStreamsRef.current = { tasks: false, customers: false, jobSeekers: false };
+    timerRetriedRef.current = { tasks: false, customers: false, jobSeekers: false };
+    visibilityRetriedRef.current = { tasks: false, customers: false, jobSeekers: false };
+    setDisconnectedStreams({ tasks: false, customers: false, jobSeekers: false });
+
+    // 1. Unsubscribe all Firestore real-time listeners first so nothing writes back after clearing
+    if (tasksUnsubRef.current) {
+      try { tasksUnsubRef.current(); } catch {}
+      tasksUnsubRef.current = null;
+    }
+    if (customersUnsubRef.current) {
+      try { customersUnsubRef.current(); } catch {}
+      customersUnsubRef.current = null;
+    }
+    if (jobSeekersUnsubRef.current) {
+      try { jobSeekersUnsubRef.current(); } catch {}
+      jobSeekersUnsubRef.current = null;
+    }
+    tasksListenerStartedRef.current = false;
+    customersListenerStartedRef.current = false;
+    jobSeekersListenerStartedRef.current = false;
+    firestoreReadManager.cleanupSessionListeners();
+
+    // 2. Clear personal/customer lists and derived caches in memory
+    setTasksIsFull(false);
+    setCustomersIsFull(false);
+    setJobSeekersIsFull(false);
+    setTasksLastLoadedAt(null);
+    setCustomersLastLoadedAt(null);
+    setJobSeekersLastLoadedAt(null);
+    setAllUsers([]);
+    setTasks([]);
+    setCustomers([]);
+    setJobSeekers([]);
+    setDashboardSummaryTasks([]);
+    setDashboardSummaryCustomers([]);
+    setDashboardSummaryJobSeekers([]);
+    setSupplementalTasks({});
+    setSupplementalCustomers({});
+    setAnnouncements([]);
+    setSnsPosts([]);
+
+    // 3. Clear personal/customer localStorage cache (preserving UI settings & master reference caches)
+    clearPersonalCache();
+
+    lastAuthenticatedUidRef.current = nextUid ?? null;
+  }, [clearAllStreamRetryTimers]);
 
   useEffect(() => {
     const unsubscribeAuth = onAuthStateChanged(auth, (user) => {
-      setCurrentUser(user);
       if (!user) {
-        masterDataFetchedRef.current = null;
+        setPersonalCacheWriteBlocked(true);
         setLoading(false);
-        clearAllStreamRetryTimers();
-        disconnectedStreamsRef.current = { tasks: false, customers: false, jobSeekers: false };
-        timerRetriedRef.current = { tasks: false, customers: false, jobSeekers: false };
-        visibilityRetriedRef.current = { tasks: false, customers: false, jobSeekers: false };
-        setDisconnectedStreams({ tasks: false, customers: false, jobSeekers: false });
-        // Clean up all persistent singleton listeners in read manager on logout
-        firestoreReadManager.cleanupSessionListeners();
-        if (tasksUnsubRef.current) {
-          tasksUnsubRef.current();
-          tasksUnsubRef.current = null;
-        }
-        if (customersUnsubRef.current) {
-          customersUnsubRef.current();
-          customersUnsubRef.current = null;
-        }
-        if (jobSeekersUnsubRef.current) {
-          jobSeekersUnsubRef.current();
-          jobSeekersUnsubRef.current = null;
-        }
-        tasksListenerStartedRef.current = false;
-        customersListenerStartedRef.current = false;
-        jobSeekersListenerStartedRef.current = false;
-        setTasksIsFull(false);
-        setCustomersIsFull(false);
-        setJobSeekersIsFull(false);
-
-        // Clear data if logged out
-        setUsers([]);
-        setVisaTypes([]);
-        setNationalities([]);
-        setVisaTaskContents([]);
-        setTaskChecklists([]);
-        setTemplates([]);
-        setTasks([]);
-        setCustomers([]);
-        setJobSeekers([]);
-        setAnnouncements([]);
-        setSnsPosts([]);
-        setCategoryTaskOrder({});
-        setTaskChecklistOrder({});
-        setBadgeDescriptions({});
+        clearSessionAndPersonalCache(null);
+        setCurrentUser(null);
+        return;
       }
+
+      const prevUid = lastAuthenticatedUidRef.current;
+      const isSwitchedAccount =
+        (prevUid !== null && prevUid !== user.uid) ||
+        hasOtherAccountPersonalCache(user.uid);
+
+      if (isSwitchedAccount) {
+        clearSessionAndPersonalCache(user.uid);
+      } else {
+        lastAuthenticatedUidRef.current = user.uid;
+      }
+
+      setPersonalCacheWriteBlocked(false);
+      setCurrentUser(user);
     });
     return () => unsubscribeAuth();
-  }, [clearAllStreamRetryTimers]);
+  }, [clearSessionAndPersonalCache]);
 
   // Live subscription for users collection (single source of truth for users) via firestoreReadManager
   useEffect(() => {
@@ -310,13 +356,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
       'users:list',
       collection(db, 'users'),
       (docs) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         const sorted = [...docs].sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
-        setUsers(sorted);
+        setAllUsers(sorted);
         try {
           localStorage.setItem('cached_users_list', JSON.stringify(sorted));
         } catch (e) {}
       },
       (error) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         handleFirestoreError(error, OperationType.LIST, 'users');
       },
       { source: 'DataContext:users', isSessionPersistent: true }
@@ -609,20 +657,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return () => unsub();
   }, [currentUser]);
 
-  // Singleton Persistent Listeners for Core Collections (Session-level Lazy Persistent)
-  const tasksListenerStartedRef = useRef(false);
-  const tasksUnsubRef = useRef<(() => void) | null>(null);
-
-  const customersListenerStartedRef = useRef(false);
-  const customersUnsubRef = useRef<(() => void) | null>(null);
-
-  const jobSeekersListenerStartedRef = useRef(false);
-  const jobSeekersUnsubRef = useRef<(() => void) | null>(null);
-
   const scheduleSingleRetryRef = useRef<(key: CoreStreamKey) => void>(() => {});
 
   // 1. Tasks On-Demand Lazy Persistent Subscription via firestoreReadManager
   const subscribeTasks = useCallback(() => {
+    if (!auth.currentUser || isPersonalCacheWriteBlocked()) {
+      return () => {};
+    }
     if (tasksListenerStartedRef.current) {
       return () => {};
     }
@@ -633,6 +674,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       'tasks:list',
       qTasks,
       (docs) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         clearStreamRetryTimer('tasks');
         timerRetriedRef.current.tasks = false;
         visibilityRetriedRef.current.tasks = false;
@@ -652,6 +694,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       (error) => {
         tasksListenerStartedRef.current = false;
         tasksUnsubRef.current = null;
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         setStreamDisconnected('tasks', true);
         scheduleSingleRetryRef.current('tasks');
         handleFirestoreError(error, OperationType.LIST, 'tasks');
@@ -668,6 +711,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // 2. Customers On-Demand Lazy Persistent Subscription via firestoreReadManager
   const subscribeCustomers = useCallback(() => {
+    if (!auth.currentUser || isPersonalCacheWriteBlocked()) {
+      return () => {};
+    }
     if (customersListenerStartedRef.current) {
       return () => {};
     }
@@ -678,6 +724,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       'customers:list',
       qCust,
       (docs) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         clearStreamRetryTimer('customers');
         timerRetriedRef.current.customers = false;
         visibilityRetriedRef.current.customers = false;
@@ -693,6 +740,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       (error) => {
         customersListenerStartedRef.current = false;
         customersUnsubRef.current = null;
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         setStreamDisconnected('customers', true);
         scheduleSingleRetryRef.current('customers');
         handleFirestoreError(error, OperationType.LIST, 'customers');
@@ -709,6 +757,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // 3. Job Seekers On-Demand Lazy Persistent Subscription via firestoreReadManager
   const subscribeJobSeekers = useCallback(() => {
+    if (!auth.currentUser || isPersonalCacheWriteBlocked()) {
+      return () => {};
+    }
     if (jobSeekersListenerStartedRef.current) {
       return () => {};
     }
@@ -719,6 +770,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       'jobseekers:list',
       qJobSeekers,
       (docs) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         clearStreamRetryTimer('jobSeekers');
         timerRetriedRef.current.jobSeekers = false;
         visibilityRetriedRef.current.jobSeekers = false;
@@ -733,6 +785,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       (error) => {
         jobSeekersListenerStartedRef.current = false;
         jobSeekersUnsubRef.current = null;
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         setStreamDisconnected('jobSeekers', true);
         scheduleSingleRetryRef.current('jobSeekers');
         handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
@@ -905,9 +958,15 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return null;
   }, [customers, dashboardSummaryCustomers, supplementalCustomers]);
 
+  const users = useMemo(() => {
+    const selfUid = currentUser?.uid || null;
+    return allUsers.filter((u) => !isTestAccountUser(u) || (selfUid !== null && u.uid === selfUid));
+  }, [allUsers, currentUser?.uid]);
+
   return (
     <DataContext.Provider value={{
       users,
+      allUsers,
       visaTypes,
       nationalities,
       visaTaskContents,
@@ -949,7 +1008,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       getOrFetchTask,
       getOrFetchCustomer,
       supplementalTasks,
-      supplementalCustomers
+      supplementalCustomers,
+      clearSessionAndPersonalCache
     }}>
       {children}
     </DataContext.Provider>
