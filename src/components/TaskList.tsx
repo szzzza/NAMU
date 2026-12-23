@@ -36,6 +36,7 @@ import {
   moveDriveFile,
   getDriveFileStreamUrl,
 } from "../services/googleApiService";
+import { openAuthenticatedDriveFile, downloadAuthenticatedDriveFile } from "../utils/apiAuthClient";
 import {
   collection,
   onSnapshot,
@@ -3418,7 +3419,7 @@ export default function TaskList({
     const fileId = file.driveFileId || (file.id && typeof file.id === "string" && !file.id.startsWith("temp") && file.id.length > 20 ? file.id : null);
     if (!forceDownload) {
       if (fileId) {
-        window.open(getDriveFileStreamUrl(fileId, false), "_blank", "noopener,noreferrer");
+        await openAuthenticatedDriveFile(fileId, file.webViewLink);
         return;
       }
       const viewUrl =
@@ -3441,7 +3442,7 @@ export default function TaskList({
     }
 
     if (fileId) {
-      window.open(getDriveFileStreamUrl(fileId, true), "_blank");
+      await downloadAuthenticatedDriveFile(fileId, file.name, file.webViewLink);
       return;
     }
 
@@ -3488,7 +3489,8 @@ export default function TaskList({
         template.files[0];
 
       if (fileToDownload.driveFileId) {
-        window.open(getDriveFileStreamUrl(fileToDownload.driveFileId, true), "_blank");
+        downloadAuthenticatedDriveFile(fileToDownload.driveFileId, fileToDownload.fileName, fileToDownload.webViewLink)
+          .catch((err) => console.error("[TaskList] template download failed:", err));
         return;
       } else if (fileToDownload.fileData) {
         const link = document.createElement("a");
@@ -3507,7 +3509,8 @@ export default function TaskList({
     }
 
     if (template.driveFileId) {
-      window.open(getDriveFileStreamUrl(template.driveFileId, true), "_blank");
+      downloadAuthenticatedDriveFile(template.driveFileId, template.fileName, template.webViewLink)
+        .catch((err) => console.error("[TaskList] template download failed:", err));
       return;
     }
 
@@ -15678,28 +15681,25 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                             {/* Preview */}
                             {(doc.driveFileId || doc.webViewLink) && (
-                              <a
-                                href={doc.driveFileId ? getDriveFileStreamUrl(doc.driveFileId, false) : doc.webViewLink}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                className="p-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition bg-white dark:bg-neutral-900"
+                              <button
+                                type="button"
+                                onClick={() => openAuthenticatedDriveFile(doc.driveFileId, doc.webViewLink)}
+                                className="p-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition bg-white dark:bg-neutral-900 cursor-pointer"
                                 title="미리보기"
                               >
                                 <Eye className="w-4 h-4" />
-                              </a>
+                              </button>
                             )}
                             {/* Download */}
                             {(doc.driveFileId || doc.webViewLink) && (
-                              <a
-                                href={doc.driveFileId ? getDriveFileStreamUrl(doc.driveFileId, true) : doc.webViewLink}
-                                target="_blank"
-                                rel="noopener noreferrer"
-                                download
-                                className="p-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition bg-white dark:bg-neutral-900"
+                              <button
+                                type="button"
+                                onClick={() => downloadAuthenticatedDriveFile(doc.driveFileId, doc.fileName, doc.webViewLink).catch((err) => console.error("[TaskList] doc download failed:", err))}
+                                className="p-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition bg-white dark:bg-neutral-900 cursor-pointer"
                                 title="다운로드"
                               >
                                 <Download className="w-4 h-4" />
-                              </a>
+                              </button>
                             )}
                             {/* Set as Current */}
                             {!isCurrent && (

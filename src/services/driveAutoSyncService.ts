@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import type { User as FirebaseUser } from 'firebase/auth';
+import { fetchAuthenticatedApi } from '../utils/apiAuthClient';
 
 export type DriveSyncStatus = 'IDLE' | 'RUNNING' | 'SUCCESS' | 'ERROR';
 
@@ -141,25 +142,24 @@ export async function runDriveAutoSync(user?: FirebaseUser | null): Promise<Driv
   notifyStateChange();
 
   try {
-    const headers: Record<string, string> = {
-      'Content-Type': 'application/json',
-    };
-
+    let res: Response;
     if (user) {
-      try {
-        const idToken = await user.getIdToken();
-        if (idToken) {
-          headers['Authorization'] = `Bearer ${idToken}`;
-        }
-      } catch (tokenErr) {
-        console.warn('[DriveAutoSync] Firebase ID Token 조회 실패 (인증 헤더 없이 시도):', tokenErr);
-      }
+      const idToken = await user.getIdToken();
+      res = await fetch('/api/drive-changes-sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+    } else {
+      res = await fetchAuthenticatedApi('/api/drive-changes-sync', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+        },
+      });
     }
-
-    const res = await fetch('/api/drive-changes-sync', {
-      method: 'POST',
-      headers,
-    });
 
     // 구글 API Rate Limit(429) 또는 서버 일시 대기(503) 시 5분 쿨다운 적용
     if (res.status === 429 || res.status === 503) {

@@ -353,3 +353,54 @@ export function sendStaffAuthError(res: any, authResult: StaffAuthFailure): void
   res.statusCode = authResult.status;
   res.end(JSON.stringify(payload));
 }
+
+export function requireStaffRole(
+  res: any,
+  authResult: StaffAuthSuccess,
+  allowedRoles: string[]
+): boolean {
+  const normalizedRole = (authResult.role || "").trim().toLowerCase();
+  if (allowedRoles.map((r) => r.trim().toLowerCase()).includes(normalizedRole)) {
+    return true;
+  }
+  sendStaffAuthError(res, {
+    ok: false,
+    status: 403,
+    code: "FORBIDDEN",
+    message: "관리자 권한이 필요합니다",
+  });
+  return false;
+}
+
+function timingSafeSecretEqual(provided: string, expected: string): boolean {
+  const a = Buffer.from(provided, "utf-8");
+  const b = Buffer.from(expected, "utf-8");
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+/**
+ * Authorizes automated cron triggers using CRON_SECRET (Bearer header or x-cron-secret),
+ * or falls back to verifying an approved staff Firebase ID token.
+ * Fails closed if CRON_SECRET is not configured and no valid staff token is provided.
+ */
+export async function verifyCronOrStaffRequest(
+  req: any
+): Promise<StaffAuthResult | { ok: true; uid: "cron"; email: "cron"; role: "cron" }> {
+  const configuredSecret = (process.env.CRON_SECRET || "").trim();
+  if (configuredSecret) {
+    const bearerToken = extractBearerToken(req);
+    const headerSecretRaw =
+      req?.headers?.["x-cron-secret"] || req?.headers?.["X-Cron-Secret"] || "";
+    const headerSecret = typeof headerSecretRaw === "string" ? headerSecretRaw.trim() : "";
+
+    if (bearerToken && timingSafeSecretEqual(bearerToken, configuredSecret)) {
+      return { ok: true, uid: "cron", email: "cron", role: "cron" };
+    }
+    if (headerSecret && timingSafeSecretEqual(headerSecret, configuredSecret)) {
+      return { ok: true, uid: "cron", email: "cron", role: "cron" };
+    }
+  }
+  return verifyStaffRequest(req);
+}
+

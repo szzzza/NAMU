@@ -1,6 +1,7 @@
 import { signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import axios from 'axios';
+import { fetchAuthenticatedApi, getAuthHeaders } from '../utils/apiAuthClient';
 
 export const getGoogleAccessToken = () => {
   const token = localStorage.getItem('googleAccessToken');
@@ -17,7 +18,7 @@ export const getGoogleAccessToken = () => {
 
 export const checkDriveStatus = async (): Promise<boolean> => {
   try {
-    const res = await fetch('/api/drive-action?action=STATUS');
+    const res = await fetchAuthenticatedApi('/api/drive-action?action=STATUS');
     if (res.ok) {
       const data = await res.json();
       if (typeof data?.connected === 'boolean') {
@@ -191,7 +192,7 @@ export const uploadFileToDrive = async (
     if (!folderId) {
       // 1. Prepare folder structure through server (using admin credentials)
       if (onProgress) onProgress(10);
-      const folderRes = await fetch('/api/ensure-folder', {
+      const folderRes = await fetchAuthenticatedApi('/api/ensure-folder', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ 
@@ -221,7 +222,7 @@ export const uploadFileToDrive = async (
     if (onProgress) onProgress(30);
 
     // 2. Get a resumable upload session URL from the server
-    const sessionRes = await fetch('/api/drive-action', {
+    const sessionRes = await fetchAuthenticatedApi('/api/drive-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -310,7 +311,7 @@ const uploadDirectlyToGoogle = async (
           const response = JSON.parse(xhr.responseText);
           const fileId = response.id || 'done';
           if (fileId && fileId !== 'done') {
-            fetch('/api/drive-action', {
+            fetchAuthenticatedApi('/api/drive-action', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ action: 'SHARE_FILE', fileId }),
@@ -359,9 +360,9 @@ const uploadThroughServerProxy = async (
   formData.append('folderId', folderId);
   formData.append('filename', file.name);
 
-  // Note: /api/drive-upload should be implemented in server.ts as a standard multipart upload
+  const authHeaders = await getAuthHeaders({ 'Content-Type': 'multipart/form-data' });
   const res = await axios.post('/api/drive-upload', formData, {
-    headers: { 'Content-Type': 'multipart/form-data' },
+    headers: authHeaders,
     onUploadProgress: (progressEvent) => {
       if (onProgress && progressEvent.total) {
         const percent = 40 + Math.round((progressEvent.loaded * 60) / progressEvent.total);
@@ -376,7 +377,7 @@ const uploadThroughServerProxy = async (
 
 export const deleteFileFromDrive = async (fileId: string) => {
   try {
-    const res = await fetch('/api/drive-action', {
+    const res = await fetchAuthenticatedApi('/api/drive-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'DELETE_FILE', fileId }),
@@ -394,7 +395,7 @@ export const deleteFileFromDrive = async (fileId: string) => {
 
 export const deleteFolderFromDrive = async (folderId: string) => {
   try {
-    const res = await fetch('/api/drive-action', {
+    const res = await fetchAuthenticatedApi('/api/drive-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'DELETE_FOLDER', folderId }),
@@ -412,7 +413,7 @@ export const deleteFolderFromDrive = async (folderId: string) => {
 
 export const deleteRootDriveFolder = async () => {
   try {
-    const res = await fetch('/api/drive-root-folder', {
+    const res = await fetchAuthenticatedApi('/api/drive-root-folder', {
       method: 'DELETE',
     });
     if (!res.ok) {
@@ -427,7 +428,7 @@ export const deleteRootDriveFolder = async () => {
 
 export const renameDriveFolder = async (folderId: string, newName: string) => {
   try {
-    const res = await fetch('/api/rename-drive-folder', {
+    const res = await fetchAuthenticatedApi('/api/rename-drive-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ folderId, newName })
@@ -444,7 +445,7 @@ export const renameDriveFolder = async (folderId: string, newName: string) => {
 
 export const renameDriveFile = async (fileId: string, newName: string) => {
   try {
-    const res = await fetch('/api/rename-drive-file', {
+    const res = await fetchAuthenticatedApi('/api/rename-drive-file', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ fileId, newName })
@@ -460,7 +461,7 @@ export const renameDriveFile = async (fileId: string, newName: string) => {
 };
 
 export const fetchTemplatesFromDrive = async () => {
-  const res = await fetch('/api/drive-action?action=GET_TEMPLATES');
+  const res = await fetchAuthenticatedApi('/api/drive-action?action=GET_TEMPLATES');
   if (!res.ok) {
     const errData = await res.json().catch(() => ({}));
     throw new Error(errData.error || 'Failed to fetch templates from Drive');
@@ -477,7 +478,7 @@ export const uploadMarkdownImageToDrive = async (
   paths?: string[]
 ): Promise<string> => {
   try {
-    const folderRes = await fetch('/api/ensure-markdown-images-folder', {
+    const folderRes = await fetchAuthenticatedApi('/api/ensure-markdown-images-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ subFolder: title, paths }),
@@ -493,7 +494,7 @@ export const uploadMarkdownImageToDrive = async (
     const baseName = title ? `${title}_${Date.now()}` : `markdown_${Date.now()}`;
     const filename = `${baseName}_${file.name}`;
 
-    const sessionRes = await fetch('/api/drive-action', {
+    const sessionRes = await fetchAuthenticatedApi('/api/drive-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -560,7 +561,7 @@ export const extractDriveImageIds = (markdown: string): string[] => {
 export const cleanupMarkdownImages = async (deletedFileIds: string[], title?: string, paths?: string[]) => {
   if (!deletedFileIds || deletedFileIds.length === 0) return;
   try {
-    const res = await fetch('/api/cleanup-markdown-images', {
+    const res = await fetchAuthenticatedApi('/api/cleanup-markdown-images', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ deletedFileIds, title, paths })
@@ -582,7 +583,7 @@ export const uploadTemplateToDrive = async (
 ): Promise<{ id: string, webViewLink: string, folderId: string }> => {
   try {
     // 1. Ensure category folder in Templates
-    const folderRes = await fetch('/api/ensure-template-folder', {
+    const folderRes = await fetchAuthenticatedApi('/api/ensure-template-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ category, templateName }),
@@ -602,8 +603,9 @@ export const uploadTemplateToDrive = async (
     formData.append('filename', file.name);
     formData.append('makePublic', 'true');
 
+    const uploadAuthHeaders = await getAuthHeaders({ 'Content-Type': 'multipart/form-data' });
     const uploadRes = await axios.post('/api/drive-upload', formData, {
-      headers: { 'Content-Type': 'multipart/form-data' },
+      headers: uploadAuthHeaders,
       onUploadProgress: (progressEvent) => {
         if (onProgress && progressEvent.total) {
           onProgress(Math.round((progressEvent.loaded * 100) / progressEvent.total));
@@ -643,7 +645,7 @@ export const ensureCustomerFolder = async (
       Object.assign(payload, customerData);
     }
 
-    const res = await fetch('/api/ensure-folder', {
+    const res = await fetchAuthenticatedApi('/api/ensure-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ ...payload, type: 'CUSTOMER' }),
@@ -687,7 +689,7 @@ export const ensureJobSeekerFolder = async (
       Object.assign(payload, customerData);
     }
 
-    const res = await fetch('/api/ensure-folder', {
+    const res = await fetchAuthenticatedApi('/api/ensure-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -707,7 +709,7 @@ export type TrashDriveFileResult = 'SUCCESS' | 'NOT_FOUND' | 'ERROR';
 
 export const trashDriveFile = async (fileId: string): Promise<TrashDriveFileResult> => {
   try {
-    const res = await fetch('/api/drive-action', {
+    const res = await fetchAuthenticatedApi('/api/drive-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ action: 'TRASH', fileId }),
@@ -747,7 +749,7 @@ export const ensureTaskFolderInDrive = async (params: {
   customerName?: string;
 }): Promise<EnsureTaskFolderResult> => {
   try {
-    const res = await fetch('/api/ensure-folder', {
+    const res = await fetchAuthenticatedApi('/api/ensure-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -773,7 +775,7 @@ export const moveDriveFile = async (
   removeParents?: string
 ): Promise<{ success: boolean; file: any }> => {
   try {
-    const res = await fetch('/api/drive-action', {
+    const res = await fetchAuthenticatedApi('/api/drive-action', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -806,7 +808,7 @@ export interface DriveFileInfo {
 
 export const listDriveFolder = async (folderId: string): Promise<DriveFileInfo[]> => {
   try {
-    const res = await fetch(`/api/drive-action?action=LIST_FOLDER&folderId=${encodeURIComponent(folderId)}`);
+    const res = await fetchAuthenticatedApi(`/api/drive-action?action=LIST_FOLDER&folderId=${encodeURIComponent(folderId)}`);
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || '폴더 목록 조회에 실패했습니다.');
@@ -842,7 +844,7 @@ export const ensureCompanyFolder = async (
       ...extraData,
     };
 
-    const res = await fetch('/api/ensure-folder', {
+    const res = await fetchAuthenticatedApi('/api/ensure-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -926,7 +928,7 @@ export const ensureGuidePostFolder = async (
       };
     }
 
-    const res = await fetch('/api/ensure-folder', {
+    const res = await fetchAuthenticatedApi('/api/ensure-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -965,7 +967,7 @@ export const uploadGuideContentImageToDrive = async (
   const filename = `${baseName}_${file.name}`;
   const folderId = folderRes.contentImageFolderId || folderRes.folderId;
 
-  const sessionRes = await fetch('/api/drive-action', {
+  const sessionRes = await fetchAuthenticatedApi('/api/drive-action', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({

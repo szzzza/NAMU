@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { X, User } from 'lucide-react';
+import { AuthDriveImage } from './common/AuthDriveImage';
 
 interface PhotoPreviewModalProps {
   isOpen: boolean;
@@ -83,7 +84,7 @@ export const PhotoPreviewModal: React.FC<PhotoPreviewModalProps> = ({
         {/* 이미지 표기 영역 */}
         <div className="flex items-center justify-center w-full overflow-hidden min-w-[220px] min-h-[220px] max-w-[90vw] max-h-[75vh] p-2">
           {!hasError ? (
-            <img
+            <AuthDriveImage
               src={photoUrl}
               alt={title || '프로필 사진 확대'}
               onError={() => setHasError(true)}

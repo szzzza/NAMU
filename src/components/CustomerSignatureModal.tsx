@@ -7,6 +7,8 @@ import { db } from '../firebase';
 import { getDriveFileStreamUrl } from '../services/googleApiService';
 import { getPublicSignatureUrl } from '../services/pdfSignatureService';
 import { Customer, CustomerActiveSignature } from '../types';
+import { fetchAuthenticatedApi } from '../utils/apiAuthClient';
+import { AuthDriveImage } from './common/AuthDriveImage';
 
 interface CustomerSignatureModalProps {
   customer: Customer;
@@ -128,7 +130,7 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
     setErrorMessage('');
     setCompletedSignature(null);
     try {
-      const res = await fetch('/api/drive-action', {
+      const res = await fetchAuthenticatedApi('/api/drive-action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
@@ -510,7 +512,7 @@ export const CustomerSignatureModal: React.FC<CustomerSignatureModalProps> = ({
 
               {/* Signature Preview */}
               <div className="p-4 bg-neutral-100 dark:bg-neutral-800 rounded-2xl border border-neutral-200 dark:border-neutral-700 flex items-center justify-center min-h-[120px] bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:12px_12px] dark:bg-[radial-gradient(#374151_1px,transparent_1px)]">
-                <img
+                <AuthDriveImage
                   src={getDriveFileStreamUrl(completedSignature.fileId, false)}
                   alt="등록된 전자서명"
                   className="max-h-24 max-w-full object-contain filter drop-shadow-xs"

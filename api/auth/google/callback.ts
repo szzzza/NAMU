@@ -6,6 +6,12 @@ const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
+  if (process.env.NODE_ENV === "production" && process.env.ALLOW_DRIVE_OAUTH_SETUP !== "true") {
+    res.statusCode = 403;
+    res.setHeader("Content-Type", "application/json; charset=utf-8");
+    res.end(JSON.stringify({ success: false, code: "FORBIDDEN", error: "OAuth 설정 경로가 비활성화되어 있습니다." }));
+    return;
+  }
   try {
     const host = req.headers["x-forwarded-host"] || req.headers.host || "localhost:3000";
     const proto = (req.headers["x-forwarded-proto"] as string) || "https";

@@ -3,6 +3,7 @@ import path from "path";
 import fs from "fs";
 import axios from "axios";
 import * as cheerio from "cheerio";
+import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
 
 let cachedAdminApp: any = null;
 let cachedAdminDb: any = null;
@@ -415,7 +416,20 @@ async function handleImmigrationPress(
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
   try {
     // CORS & Security Headers
-    res.setHeader("Access-Control-Allow-Origin", "*");
+    const origin = (req.headers.origin as string) || "";
+    const appOrigin = (process.env.APP_URL || "https://mp-namu.vercel.app").trim().replace(/\/+$/, "");
+    const allowedOrigins = [
+      appOrigin,
+      "https://mp-namu.vercel.app",
+      "http://localhost:3000",
+      "http://localhost:5173",
+      "http://127.0.0.1:3000",
+      "http://127.0.0.1:5173",
+    ];
+    if (origin && allowedOrigins.includes(origin)) {
+      res.setHeader("Access-Control-Allow-Origin", origin);
+      res.setHeader("Access-Control-Allow-Credentials", "true");
+    }
     res.setHeader("Access-Control-Allow-Methods", "GET, OPTIONS");
     res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
     res.setHeader("Content-Type", "application/json; charset=utf-8");
@@ -423,6 +437,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     if (req.method === "OPTIONS") {
       res.statusCode = 204;
       res.end();
+      return;
+    }
+
+    const authResult = await verifyStaffRequest(req);
+    if (!authResult.ok) {
+      sendStaffAuthError(res, authResult);
       return;
     }
 

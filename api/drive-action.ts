@@ -3,6 +3,7 @@ import path from "path";
 import fs from "fs";
 import { Readable } from "stream";
 import crypto from "crypto";
+import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
 
 const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
@@ -380,7 +381,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     "http://127.0.0.1:5173",
   ];
 
-  if (origin && (allowedOrigins.includes(origin) || origin.endsWith(".vercel.app") || origin.includes("ais-dev") || origin.includes("ais-pre") || origin.includes("run.app"))) {
+  if (origin && allowedOrigins.includes(origin)) {
     res.setHeader("Access-Control-Allow-Origin", origin);
     res.setHeader("Access-Control-Allow-Credentials", "true");
   } else if (!origin) {
@@ -442,12 +443,24 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         ? "DELETE_FOLDER"
         : (req.method === "GET" || req.method === "POST") && (urlObj.searchParams.get("folderId") || req.url?.includes("/api/drive-list-folder"))
         ? "LIST_FOLDER"
-        : (req.method === "POST" || req.method === "GET") && (urlObj.searchParams.get("fileId") || req.url?.includes("/api/drive-trash"))
+        : req.url?.includes("/api/drive-trash")
         ? "TRASH"
         : req.method === "GET"
         ? "STATUS"
         : ""
     );
+
+    // Public customer signature endpoints ONLY: validated strictly by unexpired signature token below
+    const isPublicSignatureAction =
+      resolvedAction === "GET_SIGNATURE_TOKEN" || resolvedAction === "SUBMIT_SIGNATURE";
+
+    if (!isPublicSignatureAction) {
+      const authResult = await verifyStaffRequest(req);
+      if (!authResult.ok) {
+        sendStaffAuthError(res, authResult);
+        return;
+      }
+    }
 
     // 1. STATUS
     if (resolvedAction === "STATUS") {
@@ -610,10 +623,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // 1.2 GET_SIGNATURE_TOKEN
     else if (resolvedAction === "GET_SIGNATURE_TOKEN") {
-      const token = body.token || urlObj.searchParams.get("token");
-      if (!token) {
+      const rawToken = body.token || urlObj.searchParams.get("token");
+      const token = typeof rawToken === "string" ? rawToken.trim() : "";
+      if (!token || token.length > 256) {
         res.statusCode = 400;
-        res.end(JSON.stringify({ error: "Missing token" }));
+        res.end(JSON.stringify({ error: "Missing or invalid token" }));
         return;
       }
 
@@ -732,7 +746,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         res.setHeader("Content-Type", mimeType);
         res.setHeader(
           "Cache-Control",
-          "public, max-age=86400, stale-while-revalidate=604800"
+          "private, max-age=300"
         );
 
         const isForceDownload =
@@ -1151,15 +1165,29 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // 6. SUBMIT_SIGNATURE
     else if (resolvedAction === "SUBMIT_SIGNATURE") {
-      const { token, pngBase64, consent } = body;
-      if (!token || !pngBase64) {
+      const { token: rawToken, pngBase64, consent } = body;
+      const token = typeof rawToken === "string" ? rawToken.trim() : "";
+      if (!token || token.length > 256 || typeof pngBase64 !== "string" || !pngBase64.trim()) {
         res.statusCode = 400;
-        res.end(JSON.stringify({ error: "Missing token or signature image" }));
+        res.end(JSON.stringify({ error: "Missing or invalid token or signature image" }));
         return;
       }
       if (!consent) {
         res.statusCode = 400;
         res.end(JSON.stringify({ error: "Consent is required" }));
+        return;
+      }
+
+      const base64Data = pngBase64.replace(/^data:image\/png;base64,/, "");
+      const buffer = Buffer.from(base64Data, "base64");
+      const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+      if (
+        buffer.length < 8 ||
+        buffer.length > 2 * 1024 * 1024 ||
+        !buffer.subarray(0, 8).equals(PNG_MAGIC)
+      ) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Invalid PNG signature image" }));
         return;
       }
 
@@ -1193,13 +1221,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
 
       const tokenData = tokenSnap.data();
-      if (tokenData.status === "COMPLETED") {
+      if (tokenData.status !== "PENDING") {
         res.statusCode = 400;
-        res.end(JSON.stringify({ error: "Token has already been used", status: "COMPLETED" }));
+        res.end(JSON.stringify({ error: "Token is no longer valid", status: tokenData.status || "INVALID" }));
         return;
       }
 
-      if (Date.now() > tokenData.expiresAt) {
+      if (typeof tokenData.expiresAt !== "number" || Date.now() > tokenData.expiresAt) {
         await tokenRef.update({ status: "EXPIRED" });
         res.statusCode = 400;
         res.end(JSON.stringify({ error: "Token has expired", status: "EXPIRED" }));
@@ -1207,6 +1235,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
 
       const { customerId, customerName } = tokenData;
+      if (!customerId || typeof customerId !== "string") {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Token is missing target customer" }));
+        return;
+      }
 
       const customerRef = db.collection("customers").doc(customerId);
       const customerSnap = await customerRef.get();
@@ -1229,9 +1262,6 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
       const yyyymmdd = new Date().toISOString().slice(0, 10).replace(/-/g, "");
       const fileName = `전자서명_v${nextVersion}_${yyyymmdd}.png`;
-
-      const base64Data = pngBase64.replace(/^data:image\/png;base64,/, "");
-      const buffer = Buffer.from(base64Data, "base64");
 
       const fileRes = await drive.files.create({
         requestBody: {

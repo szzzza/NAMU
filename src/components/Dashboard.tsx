@@ -1,4 +1,5 @@
 import React, { useEffect, useState, useMemo } from 'react';
+import { fetchAuthenticatedApi } from '../utils/apiAuthClient';
 import { 
   collection, 
   query, 
@@ -735,7 +736,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
         }
       }
       
-      const res = await fetch(`/api/hikorea-notices${force ? '?force=true' : ''}`);
+      const res = await fetchAuthenticatedApi(`/api/hikorea-notices${force ? '?force=true' : ''}`);
       if (res.ok) {
         const text = await res.text();
         let data: any = null;
@@ -864,7 +865,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       }
 
       // 3. Fetch from API endpoint /api/hikorea-notices?source=immigrationPress
-      const res = await fetch(`/api/hikorea-notices?source=immigrationPress${force ? '&force=true' : ''}`);
+      const res = await fetchAuthenticatedApi(`/api/hikorea-notices?source=immigrationPress${force ? '&force=true' : ''}`);
       if (res.ok) {
         const text = await res.text();
         let data: any = null;

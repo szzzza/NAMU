@@ -1,6 +1,11 @@
 import React, { useState, useEffect } from "react";
 import { motion, AnimatePresence } from "motion/react";
 import { X, ChevronLeft, ChevronRight, FileText, Download } from "lucide-react";
+import {
+  useAuthenticatedDriveUrl,
+  isProtectedDriveUrl,
+  downloadAuthenticatedDriveFile,
+} from "../utils/apiAuthClient";
 
 interface DocumentViewerModalProps {
   files: any[];
@@ -28,14 +33,13 @@ export default function DocumentViewerModal({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [files.length]);
 
-  if (!files || files.length === 0) return null;
-
-  const currentFile = files[currentIndex];
-  const hasMultiple = files.length > 1;
+  const safeFiles = files || [];
+  const currentFile = safeFiles[currentIndex] || {};
+  const hasMultiple = safeFiles.length > 1;
 
   const navigateTo = (e: React.MouseEvent, offset: number) => {
     e.stopPropagation();
-    setCurrentIndex((prev) => (prev + offset + files.length) % files.length);
+    setCurrentIndex((prev) => (prev + offset + safeFiles.length) % safeFiles.length);
   };
 
   const driveFileId = currentFile.driveFileId;
@@ -65,8 +69,11 @@ export default function DocumentViewerModal({
     ? `/api/drive-action?action=GET_IMAGE&fileId=${encodeURIComponent(driveFileId)}&download=1`
     : (currentFile.webViewLink || currentFile.data || currentFile.fileData);
 
+  const { resolvedSrc: resolvedViewerUrl } = useAuthenticatedDriveUrl(viewerUrl);
   const isDownloadOnly = currentFile.useFor === "download";
   const isPreviewOnly = currentFile.useFor === "preview";
+
+  if (!files || files.length === 0) return null;
 
   return (
     <motion.div
@@ -105,16 +112,33 @@ export default function DocumentViewerModal({
           </div>
           <div className="flex items-center gap-2">
             {!isPreviewOnly && downloadUrl && (
-              <a
-                href={downloadUrl}
-                target="_blank"
-                rel="noopener noreferrer"
-                download={currentFile.name}
-                className="px-3 py-1.5 flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-lg transition-colors"
-              >
-                <Download size={16} />
-                다운로드
-              </a>
+              isProtectedDriveUrl(downloadUrl) ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    downloadAuthenticatedDriveFile(
+                      driveFileId || downloadUrl,
+                      currentFile.name,
+                      currentFile.webViewLink
+                    ).catch((err) => console.error("[DocumentViewerModal] download failed:", err));
+                  }}
+                  className="px-3 py-1.5 flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-lg transition-colors cursor-pointer"
+                >
+                  <Download size={16} />
+                  다운로드
+                </button>
+              ) : (
+                <a
+                  href={downloadUrl}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  download={currentFile.name}
+                  className="px-3 py-1.5 flex items-center gap-1.5 bg-blue-600 hover:bg-blue-700 text-white text-sm font-bold rounded-lg transition-colors"
+                >
+                  <Download size={16} />
+                  다운로드
+                </a>
+              )
             )}
             <button
               onClick={onClose}
@@ -137,13 +161,18 @@ export default function DocumentViewerModal({
                 상단의 다운로드 버튼을 이용해 주세요.
               </p>
             </div>
-          ) : viewerUrl ? (
+          ) : resolvedViewerUrl ? (
             <iframe
-              src={viewerUrl}
+              src={resolvedViewerUrl}
               className="w-full h-full border-0 rounded-b-2xl bg-white"
               allow="autoplay"
               sandbox="allow-scripts allow-same-origin allow-popups allow-forms"
             />
+          ) : viewerUrl ? (
+            <div className="flex flex-col items-center justify-center gap-4 text-neutral-400">
+              <FileText size={48} className="opacity-50 animate-pulse" />
+              <p className="text-sm">파일을 불러오는 중...</p>
+            </div>
           ) : (
             <div className="flex flex-col items-center justify-center gap-4 text-neutral-400">
               <FileText size={64} className="opacity-50" />

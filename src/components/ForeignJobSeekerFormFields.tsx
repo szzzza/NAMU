@@ -45,6 +45,7 @@ import DriveSyncStatusBadge from './DriveSyncStatusBadge';
 import { useData } from '../contexts/DataContext';
 import { useDriveSyncState } from '../services/driveAutoSyncService';
 import { checkDriveStatus, getDriveFileStreamUrl } from '../services/googleApiService';
+import { openAuthenticatedDriveFile } from '../utils/apiAuthClient';
 import { auth, db } from '../firebase';
 import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { syncJobSeekerFeesToIncome } from '../services/incomeSyncService';
@@ -686,7 +687,7 @@ export default function ForeignJobSeekerFormFields({
   const handlePreviewFileItem = (fileItem: any) => {
     if (!fileItem) return;
     if (fileItem.driveFileId) {
-      window.open(getDriveFileStreamUrl(fileItem.driveFileId, false), '_blank', 'noopener,noreferrer');
+      openAuthenticatedDriveFile(fileItem.driveFileId, fileItem.webViewLink);
       return;
     }
     const driveUrl = fileItem.webViewLink;

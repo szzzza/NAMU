@@ -16,6 +16,7 @@ import {
   cleanupMarkdownImages,
   getDriveFileStreamUrl,
 } from "../services/googleApiService";
+import { downloadAuthenticatedDriveFile } from "../utils/apiAuthClient";
 import {
   collection,
   onSnapshot,
@@ -5280,7 +5281,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         template.files[0];
 
       if (fileToDownload.driveFileId) {
-        window.open(getDriveFileStreamUrl(fileToDownload.driveFileId, true), "_blank");
+        downloadAuthenticatedDriveFile(fileToDownload.driveFileId, fileToDownload.fileName, fileToDownload.webViewLink)
+          .catch((err) => console.error("[AdminSettings] template download failed:", err));
         return;
       } else if (
         fileToDownload.fileData &&
@@ -5298,7 +5300,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     }
 
     if (template.driveFileId) {
-      window.open(getDriveFileStreamUrl(template.driveFileId, true), "_blank");
+      downloadAuthenticatedDriveFile(template.driveFileId, template.fileName, template.webViewLink)
+        .catch((err) => console.error("[AdminSettings] template download failed:", err));
       return;
     }
 

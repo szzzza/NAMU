@@ -4,6 +4,7 @@ import { db } from "../firebase";
 import { Customer, CustomerActiveSignature } from "../types";
 import { PdfFieldMapping, PdfSignatureUsage } from "../types/pdfMapping";
 import { getDriveFileStreamUrl } from "./googleApiService";
+import { fetchAuthenticatedApi } from "../utils/apiAuthClient";
 
 /**
  * Extracts raw signature token from the current URL if visiting a signature route.
@@ -156,7 +157,7 @@ export async function resolveCustomerActiveSignature(
 export async function fetchSignaturePngBytes(fileId: string): Promise<Uint8Array> {
   if (!fileId) throw new Error("Missing signature fileId");
   const url = getDriveFileStreamUrl(fileId, false);
-  const res = await fetch(url);
+  const res = await fetchAuthenticatedApi(url);
   if (!res.ok) {
     throw new Error(`Failed to fetch signature image from Drive (${res.status})`);
   }

@@ -11,6 +11,8 @@ import {
   ensureGuidePostFolder,
   getYYMMDD
 } from '../services/googleApiService';
+import { openAuthenticatedDriveFile, downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
+import { AuthDriveImage } from './common/AuthDriveImage';
 import { 
   collection, 
   onSnapshot, 
@@ -248,7 +250,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
   const handleFileDownload = async (file: GuideAttachment, forceDownload = false) => {
     if (!forceDownload) {
       if (file.driveFileId) {
-        window.open(getDriveFileStreamUrl(file.driveFileId, false), '_blank', 'noopener,noreferrer');
+        await openAuthenticatedDriveFile(file.driveFileId, file.webViewLink);
         return;
       }
       const viewUrl = file.webViewLink || (file.data?.startsWith('http') ? file.data : '');
@@ -269,7 +271,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     }
     
     if (file.driveFileId) {
-      window.open(getDriveFileStreamUrl(file.driveFileId, true), '_blank');
+      await downloadAuthenticatedDriveFile(file.driveFileId, file.name, file.webViewLink);
       return;
     }
 
@@ -807,7 +809,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                             remarkPlugins={[[remarkGfm, { singleTilde: false }], remarkBreaks]}
                             components={{
                               img: ({node, ...props}) => props.src ? (
-                                <img 
+                                <AuthDriveImage 
                                   {...props} 
                                   src={props.src} 
                                   referrerPolicy="no-referrer" 
@@ -815,7 +817,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                                   onClick={(e) => {
                                     const markdownContainer = e.currentTarget.closest('.prose');
                                     const allImages = Array.from(markdownContainer?.querySelectorAll('img') || []).map(img => img.src);
-                                    const src = props.src || '';
+                                    const src = e.currentTarget.src || props.src || '';
                                     const index = allImages.indexOf(src);
                                     setSelectedImage({
                                       src,
@@ -865,7 +867,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                                   });
                                 }}
                               >
-                                <img src={imgSrc} alt={file.name} className="w-full h-auto max-h-[500px] object-contain bg-neutral-50 dark:bg-neutral-900" referrerPolicy="no-referrer" />
+                                <AuthDriveImage src={imgSrc} alt={file.name} className="w-full h-auto max-h-[500px] object-contain bg-neutral-50 dark:bg-neutral-900" referrerPolicy="no-referrer" />
                               </div>
                             ) : null;
                           })}

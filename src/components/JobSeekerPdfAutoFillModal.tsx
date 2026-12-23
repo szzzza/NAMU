@@ -49,6 +49,7 @@ import { resolveInitialTemplateKeyForTask } from "../services/taskTemplateDefaul
 import { getJobSeekerTemplateConfig, JobSeekerTemplateConfig } from "../services/jobSeekerTemplateConfigService";
 import PdfCoordinateEditorModal from "./admin/PdfCoordinateEditorModal";
 import { getDriveFileStreamUrl } from "../services/googleApiService";
+import { openAuthenticatedDriveFile } from "../utils/apiAuthClient";
 import { PdfSignatureOptionBanner } from "./PdfSignatureOptionBanner";
 
 // PDF.js worker configuration
@@ -1239,16 +1240,15 @@ export default function JobSeekerPdfAutoFillModal({
                     <CheckCircle2 size={14} className="text-emerald-600 dark:text-emerald-400 shrink-0" />
                     <span className="font-bold hidden sm:inline">Drive 저장 완료</span>
                     {(savedDriveInfo.driveFileId || savedDriveInfo.webViewLink) && (
-                      <a
-                        href={savedDriveInfo.driveFileId ? getDriveFileStreamUrl(savedDriveInfo.driveFileId, false) : savedDriveInfo.webViewLink}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="ml-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-[11px] flex items-center gap-1 transition-colors"
+                      <button
+                        type="button"
+                        onClick={() => openAuthenticatedDriveFile(savedDriveInfo.driveFileId, savedDriveInfo.webViewLink)}
+                        className="ml-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
                         title="파일 바로 열기"
                       >
                         <ExternalLink size={11} />
                         <span>열기</span>
-                      </a>
+                      </button>
                     )}
                   </div>
                 ) : (
@@ -1307,14 +1307,13 @@ export default function JobSeekerPdfAutoFillModal({
                   </span>
                 </div>
                 {(savedDriveInfo.driveFileId || savedDriveInfo.webViewLink) && (
-                  <a
-                    href={savedDriveInfo.driveFileId ? getDriveFileStreamUrl(savedDriveInfo.driveFileId, false) : savedDriveInfo.webViewLink}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="shrink-0 text-[11px] underline font-semibold hover:text-emerald-950 dark:hover:text-white flex items-center gap-1"
+                  <button
+                    type="button"
+                    onClick={() => openAuthenticatedDriveFile(savedDriveInfo.driveFileId, savedDriveInfo.webViewLink)}
+                    className="shrink-0 text-[11px] underline font-semibold hover:text-emerald-950 dark:hover:text-white flex items-center gap-1 cursor-pointer"
                   >
                     파일 바로 확인 <ExternalLink size={11} />
-                  </a>
+                  </button>
                 )}
               </div>
             )}

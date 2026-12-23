@@ -1,5 +1,6 @@
 import { findTemplateDocument, getTemplateVersion } from "./pdfTemplateMappingService";
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
+import { fetchAuthenticatedApi, isProtectedDriveUrl } from "../utils/apiAuthClient";
 
 export interface ResolvedPdfSource {
   bytes: Uint8Array;
@@ -128,7 +129,9 @@ export async function resolveProductionPdfSource(
                 bytes[i] = binaryStr.charCodeAt(i);
               }
             } else if (rawData.startsWith("http") || rawData.startsWith("/")) {
-              const res = await fetch(rawData);
+              const res = isProtectedDriveUrl(rawData)
+                ? await fetchAuthenticatedApi(rawData)
+                : await fetch(rawData);
               if (!res.ok) throw new Error(`HTTP status: ${res.status}`);
               const buf = await res.arrayBuffer();
               bytes = new Uint8Array(buf);
@@ -148,7 +151,9 @@ export async function resolveProductionPdfSource(
                 bytes[i] = binaryStr.charCodeAt(i);
               }
             } else {
-              const response = await fetch(fetchUrl);
+              const response = isProtectedDriveUrl(fetchUrl)
+                ? await fetchAuthenticatedApi(fetchUrl)
+                : await fetch(fetchUrl);
               if (!response.ok) {
                 throw new Error(`HTTP status: ${response.status}`);
               }

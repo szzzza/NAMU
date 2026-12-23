@@ -49,6 +49,7 @@ import { onAuthStateChanged } from 'firebase/auth';
 import { SNSPost } from '../types';
 import { useData } from '../contexts/DataContext';
 import { ensureCompanyFolder, uploadFileToDrive, trashDriveFile, getDriveFileStreamUrl } from '../services/googleApiService';
+import { downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
 import { firestoreReadManager } from '../services/firestoreReadManager';
 import DocumentViewerModal from './DocumentViewerModal';
 import ForeignJobSeekerDetailModal from './ForeignJobSeekerDetailModal';
@@ -738,13 +739,11 @@ export default function ImmigrationTasksJobs({
 
   const handleDownloadCompanyFile = (file: CompanyFile) => {
     if (file.driveFileId) {
-      const streamUrl = getDriveFileStreamUrl(file.driveFileId, true);
-      const a = document.createElement('a');
-      a.href = streamUrl;
-      a.download = file.fileName || file.originalName || 'download';
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
+      downloadAuthenticatedDriveFile(
+        file.driveFileId,
+        file.fileName || file.originalName || 'download',
+        file.webViewLink
+      ).catch((err) => console.error('[ImmigrationTasksJobs] download failed:', err));
     } else if (file.webViewLink) {
       window.open(file.webViewLink, '_blank');
     }

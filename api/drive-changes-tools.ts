@@ -1,5 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import { getAdminDb } from "../server/firebaseAdmin.ts";
+import { verifyStaffRequest, requireStaffRole, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
 
 const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
@@ -103,6 +104,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   if (req.method !== "GET" && req.method !== "POST") {
     res.statusCode = 405;
     res.end(JSON.stringify({ error: "Method not allowed. Use GET or POST." }));
+    return;
+  }
+
+  const authResult = await verifyStaffRequest(req);
+  if (!authResult.ok) {
+    sendStaffAuthError(res, authResult);
+    return;
+  }
+  if (!requireStaffRole(res, authResult, ["admin"])) {
     return;
   }
 

@@ -14,6 +14,7 @@ import { ko } from 'date-fns/locale';
 import { useData } from '../contexts/DataContext';
 import { getTestAccountUids, canSeeTestRecord } from '../utils/testAccount';
 import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus, ensureTaskFolderInDrive, getDriveFileStreamUrl } from '../services/googleApiService';
+import { openAuthenticatedDriveFile } from '../utils/apiAuthClient';
 import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, reconcileDriveFolder } from '../services/unifiedFileService';
 import { parseBilingualName, mapDormitory } from '../utils/checklistOcrMapper';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
@@ -987,7 +988,7 @@ export default function ImmigrationTasksForeigners({
   const handleOpenFilePreview = (fileItem: any) => {
     if (!fileItem) return;
     if (fileItem.driveFileId) {
-      window.open(getDriveFileStreamUrl(fileItem.driveFileId, false), '_blank', 'noopener,noreferrer');
+      openAuthenticatedDriveFile(fileItem.driveFileId, fileItem.webViewLink);
       return;
     }
     const driveUrl = fileItem.webViewLink;

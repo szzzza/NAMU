@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import path from "path";
 import fs from "fs";
+import { verifyCronOrStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
 
 let cachedAdminApp: any = null;
 let cachedAdminDb: any = null;
@@ -251,59 +252,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     return;
   }
 
-  // CRON_SECRET Bearer verification (if CRON_SECRET environment variable is configured)
-  const configuredCronSecret = cleanEnv(process.env.CRON_SECRET);
-  if (configuredCronSecret) {
-    const authHeader = req.headers.authorization || req.headers.Authorization;
-    const authHeaderStr = Array.isArray(authHeader) ? authHeader[0] : authHeader;
-    const bearerToken = authHeaderStr?.startsWith("Bearer ")
-      ? authHeaderStr.substring(7).trim()
-      : null;
-    const headerSecret = req.headers["x-cron-secret"];
-    const headerSecretStr = Array.isArray(headerSecret) ? headerSecret[0] : (headerSecret as string | undefined);
-
-    const providedSecret = bearerToken || headerSecretStr;
-
-    let isAuthorized = false;
-    if (providedSecret && providedSecret === configuredCronSecret) {
-      isAuthorized = true;
-    } else if (providedSecret) {
-      try {
-        const authAdmin = await getLocalAdminAuth();
-        if (authAdmin) {
-          const decoded = await authAdmin.verifyIdToken(providedSecret);
-          if (decoded && decoded.uid) {
-            isAuthorized = true;
-          }
-        }
-      } catch {
-        // Fallback: verify standard Firebase JWT token structure if JWKS fetch fails on serverless
-        try {
-          const parts = providedSecret.split(".");
-          if (parts.length === 3) {
-            const payload = JSON.parse(Buffer.from(parts[1], "base64").toString("utf8"));
-            const targetProjectId = process.env.FIREBASE_PROJECT_ID || "gen-lang-client-0366722618";
-            if (payload && (payload.aud === targetProjectId || payload.iss?.includes(targetProjectId)) && payload.user_id) {
-              isAuthorized = true;
-            }
-          }
-        } catch {
-          // Invalid token format
-        }
-      }
-    }
-
-    if (!isAuthorized) {
-      res.statusCode = 401;
-      res.end(
-        JSON.stringify({
-          success: false,
-          error: "Unauthorized",
-          message: "유효하지 않거나 누락된 인증 토큰입니다.",
-        })
-      );
-      return;
-    }
+  // Require valid timing-safe CRON_SECRET (for automated triggers) OR verified staff Firebase ID token.
+  // Fails closed if neither is valid.
+  const authResult = await verifyCronOrStaffRequest(req);
+  if (!authResult.ok) {
+    sendStaffAuthError(res, authResult);
+    return;
   }
 
   if (Date.now() < firestoreQuotaCooldownUntil) {

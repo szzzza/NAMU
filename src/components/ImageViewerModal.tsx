@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { X, ChevronLeft, ChevronRight, ZoomIn, ZoomOut, RotateCcw } from 'lucide-react';
+import { AuthDriveImage } from './common/AuthDriveImage';
 
 interface ImageViewerModalProps {
   selectedImage: { src: string; index: number; images: string[] } | null;
@@ -217,7 +218,7 @@ export default function ImageViewerModal({ selectedImage, onClose, onNavigate }:
             onMouseDown={handleMouseDown}
             onDoubleClick={handleDoubleClick}
           >
-            <img 
+            <AuthDriveImage 
               src={selectedImage.src} 
               alt="Enlarged" 
               className="max-w-full max-h-[85vh] object-contain rounded-xl select-none marker"

@@ -3,6 +3,7 @@ import { PenTool, CheckCircle, QrCode, Eye, RefreshCw, X, ShieldCheck } from 'lu
 import { Customer, CustomerActiveSignature } from '../types';
 import { getDriveFileStreamUrl } from '../services/googleApiService';
 import { CustomerSignatureModal } from './CustomerSignatureModal';
+import { AuthDriveImage } from './common/AuthDriveImage';
 
 interface CustomerSignatureSectionProps {
   customer: Customer;
@@ -104,7 +105,7 @@ export const CustomerSignatureSection: React.FC<CustomerSignatureSectionProps> =
               className="w-32 h-16 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 flex items-center justify-center p-2 cursor-pointer hover:border-blue-400 dark:hover:border-blue-500 transition-colors shadow-2xs group relative shrink-0 bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:8px_8px] dark:bg-[radial-gradient(#374151_1px,transparent_1px)]"
               title="클릭하여 원본 서명 보기"
             >
-              <img
+              <AuthDriveImage
                 src={getDriveFileStreamUrl(activeSig.fileId, false)}
                 alt="고객 전자서명"
                 className="max-h-full max-w-full object-contain filter drop-shadow-2xs group-hover:scale-105 transition-transform"
@@ -198,7 +199,7 @@ export const CustomerSignatureSection: React.FC<CustomerSignatureSectionProps> =
             </div>
 
             <div className="p-8 rounded-2xl bg-neutral-100 dark:bg-neutral-950 flex items-center justify-center min-h-[180px] bg-[radial-gradient(#e5e7eb_1px,transparent_1px)] [background-size:12px_12px] dark:bg-[radial-gradient(#374151_1px,transparent_1px)]">
-              <img
+              <AuthDriveImage
                 src={getDriveFileStreamUrl(activeSig.fileId, false)}
                 alt="고객 전자서명 원본"
                 className="max-h-48 max-w-full object-contain filter drop-shadow-sm"

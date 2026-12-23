@@ -26,7 +26,9 @@ import driveActionHandler from "./api/drive-action.ts";
 import ensureFolderHandler from "./api/ensure-folder.ts";
 import ocrHandler from "./api/ocr.ts";
 import hikoreaNoticesHandler from "./api/hikorea-notices.ts";
-import { verifyStaffRequest, sendStaffAuthError } from "./server/auth/verifyStaffRequest.ts";
+import dns from "dns/promises";
+import net from "net";
+import { verifyStaffRequest, requireStaffRole, sendStaffAuthError } from "./server/auth/verifyStaffRequest.ts";
 
 
 const getDirname = () => {
@@ -49,6 +51,58 @@ const PORT = 3000;
 
 app.use(express.json({ limit: "500mb" }));
 app.use(express.urlencoded({ limit: "500mb", extended: true }));
+
+// Centralized fail-closed staff authentication for /api/* routes.
+// Only health, public client config, customer signature token endpoints (strictly validated inside
+// driveActionHandler), and cron-capable drive-changes-sync (validated via CRON_SECRET or staff token)
+// bypass this middleware.
+app.use("/api", async (req, res, next) => {
+  if (req.method === "OPTIONS") {
+    return next();
+  }
+
+  const reqPath = (req.path || "").replace(/\/+$/, "") || "/";
+  if (reqPath === "/health" || reqPath === "/config") {
+    return next();
+  }
+
+  // drive-changes-sync performs its own timing-safe CRON_SECRET or verified staff ID token check
+  if (reqPath === "/drive-changes-sync") {
+    return next();
+  }
+
+  // Public customer signature endpoints ONLY: strictly scoped to valid unexpired signature token
+  if (reqPath === "/drive-action") {
+    const rawAction =
+      (typeof req.body?.action === "string" ? req.body.action : "") ||
+      (typeof req.query?.action === "string" ? req.query.action : "");
+    const normalizedAction = rawAction.trim().toUpperCase();
+    if (normalizedAction === "GET_SIGNATURE_TOKEN" || normalizedAction === "SUBMIT_SIGNATURE") {
+      return next();
+    }
+  }
+
+  // One-time browser OAuth setup flow: require explicit env flag in production
+  if (reqPath === "/auth/google" || reqPath === "/auth/google/callback") {
+    if (process.env.NODE_ENV === "production" && process.env.ALLOW_DRIVE_OAUTH_SETUP !== "true") {
+      return res.status(403).json({
+        success: false,
+        code: "FORBIDDEN",
+        error: "OAuth 설정 경로가 비활성화되어 있습니다.",
+      });
+    }
+    return next();
+  }
+
+  const authResult = await verifyStaffRequest(req);
+  if (!authResult.ok) {
+    sendStaffAuthError(res, authResult);
+    return;
+  }
+
+  (req as any).staffAuth = authResult;
+  next();
+});
 
   const cleanEnv = (val?: string) =>
     val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
@@ -435,29 +489,11 @@ app.use(express.urlencoded({ limit: "500mb", extended: true }));
     const tempFilePath: string | null = req.file?.path || null;
 
     try {
-      // 1. Check Authentication & Permission
-      const authHeader = req.headers.authorization;
-      const customGoogleToken = req.headers["x-google-access-token"] as string | undefined;
-
-      let isAuthed = false;
-      if (customGoogleToken || (authHeader && authHeader.startsWith("Bearer ya29."))) {
-        isAuthed = true;
-      } else if (authHeader && authHeader.startsWith("Bearer ")) {
-        try {
-          const idToken = authHeader.split("Bearer ")[1];
-          await getAdminAuth().verifyIdToken(idToken);
-          isAuthed = true;
-        } catch (authErr) {
-          isAuthed = false;
-        }
-      }
-
-      if (!isAuthed) {
-        return res.status(401).json({
-          status: "error",
-          code: "UNAUTHORIZED",
-          message: "인증되지 않은 요청입니다.",
-        });
+      // 1. Staff authentication is enforced by /api middleware; verify directly as defense-in-depth
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth?.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
       }
 
       // 2. Resolve Drive Client
@@ -2513,6 +2549,14 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
   app.delete("/api/drive-root-folder", async (req, res) => {
     try {
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth?.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+      if (!requireStaffRole(res, staffAuth, ["admin"])) {
+        return;
+      }
       const client = getOAuth2Client();
       const drive = google.drive({ version: "v3", auth: client });
       const rootRes = await drive.files.list({
@@ -3634,18 +3678,71 @@ const CACHE_TTL_MS = 1000 * 60 * 15; // 15 minutes
 const jobContactCache = new Map<string, { data: any; timestamp: number }>();
 const jobsCache = new Map<string, { data: any; timestamp: number }>();
 
+function isBlockedIpAddress(ip: string): boolean {
+  const normalized = ip.toLowerCase();
+  if (normalized === "::1" || normalized === "0.0.0.0") return true;
+  if (normalized.startsWith("fe80:") || normalized.startsWith("fc") || normalized.startsWith("fd")) return true;
+  const v4 = normalized.startsWith("::ffff:") ? normalized.slice(7) : normalized;
+  if (net.isIP(v4) !== 4) {
+    return net.isIP(normalized) === 0;
+  }
+  const parts = v4.split(".").map((n) => parseInt(n, 10));
+  if (parts.length !== 4 || parts.some((n) => Number.isNaN(n))) return true;
+  const [a, b] = parts;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 169 && b === 254) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;
+  return false;
+}
+
+async function isSafeExternalJobUrl(rawUrl: string): Promise<boolean> {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    const host = parsed.hostname.toLowerCase();
+    if (!host || host === "localhost" || host.endsWith(".local") || host.endsWith(".internal")) {
+      return false;
+    }
+    if (net.isIP(host) !== 0) {
+      return !isBlockedIpAddress(host);
+    }
+    const resolved = await dns.lookup(host, { all: true });
+    if (!resolved.length) return false;
+    return resolved.every((entry) => !isBlockedIpAddress(entry.address));
+  } catch {
+    return false;
+  }
+}
+
 app.get("/api/job-contact", async (req, res) => {
   try {
     const url = req.query.url;
     if (!url || typeof url !== 'string') return res.json({ contact: '', address: '' });
+
+    const isSafe = await isSafeExternalJobUrl(url);
+    if (!isSafe) {
+      return res.status(400).json({ error: '허용되지 않는 URL입니다.' });
+    }
     
     const cached = jobContactCache.get(url);
     if (cached && (Date.now() - cached.timestamp < CACHE_TTL_MS)) {
       return res.json(cached.data);
     }
 
-    // fetch the page
-    const response = await axios.get(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, timeout: 12000 });
+    // fetch the page (with redirect limit and SSRF guard)
+    const response = await axios.get(url, {
+      headers: { 'User-Agent': 'Mozilla/5.0' },
+      timeout: 12000,
+      maxRedirects: 3,
+      beforeRedirect: (options: any) => {
+        const nextHost = String(options?.hostname || "").toLowerCase();
+        if (!nextHost || nextHost === "localhost" || (net.isIP(nextHost) !== 0 && isBlockedIpAddress(nextHost))) {
+          throw new Error("Blocked redirect target");
+        }
+      },
+    });
     const $ = cheerio.load(response.data);
     
     let contact = '';

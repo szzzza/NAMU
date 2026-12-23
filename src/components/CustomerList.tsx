@@ -55,6 +55,8 @@ import { format } from 'date-fns';
 import { ko } from 'date-fns/locale';
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { uploadFileToDrive, ensureCustomerFolder, getDriveFileStreamUrl } from '../services/googleApiService';
+import { openAuthenticatedDriveFile, downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
+import { AuthDriveImage } from './common/AuthDriveImage';
 import { 
   subscribeUnifiedFiles, 
   addUnifiedFile, 
@@ -985,7 +987,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                     )}
                   >
                     {displayPhoto && !imageErrorIds.has(customer.id) ? (
-                      <img
+                      <AuthDriveImage
                         src={getSafeImageUrl(displayPhoto)}
                         alt={customer.name}
                         referrerPolicy="no-referrer"
@@ -995,13 +997,12 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                           setZoomedPhotoUrl(getSafeImageUrl(displayPhoto));
                         }}
                         onError={(e) => {
-                          const target = e.currentTarget as HTMLImageElement;
-                          const fileIdMatch = target.src.match(/fileId=([^&]+)/) || target.src.match(/\/api\/drive-image\/([^?]+)/);
-                          if (fileIdMatch && fileIdMatch[1]) {
-                            const fileId = fileIdMatch[1];
-                            if (!target.dataset.triedFallback) {
+                          const target = e?.currentTarget as HTMLImageElement | undefined;
+                          if (target?.src && !target.src.startsWith("blob:")) {
+                            const fileIdMatch = target.src.match(/fileId=([^&]+)/) || target.src.match(/\/api\/drive-image\/([^?]+)/);
+                            if (fileIdMatch && fileIdMatch[1] && !target.dataset.triedFallback) {
                               target.dataset.triedFallback = "true";
-                              target.src = `https://lh3.googleusercontent.com/d/${fileId}`;
+                              target.src = `https://lh3.googleusercontent.com/d/${fileIdMatch[1]}`;
                               return;
                             }
                           }
@@ -1141,20 +1142,19 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                       : "bg-neutral-100 dark:bg-neutral-800"
                   )}>
                     {formData.photoUrl && !imageErrorIds.has('form') ? (
-                      <img 
+                      <AuthDriveImage 
                         src={getSafeImageUrl(formData.photoUrl)} 
                         alt="고객 사진" 
                         referrerPolicy="no-referrer" 
                         className="w-full h-full object-cover cursor-pointer" 
                         onClick={(e) => { e.stopPropagation(); setZoomedPhotoUrl(getSafeImageUrl(formData.photoUrl!)); }} 
                         onError={(e) => {
-                          const target = e.currentTarget as HTMLImageElement;
-                          const fileIdMatch = target.src.match(/fileId=([^&]+)/) || target.src.match(/\/api\/drive-image\/([^?]+)/);
-                          if (fileIdMatch && fileIdMatch[1]) {
-                            const fileId = fileIdMatch[1];
-                            if (!target.dataset.triedFallback) {
+                          const target = e?.currentTarget as HTMLImageElement | undefined;
+                          if (target?.src && !target.src.startsWith('blob:')) {
+                            const fileIdMatch = target.src.match(/fileId=([^&]+)/) || target.src.match(/\/api\/drive-image\/([^?]+)/);
+                            if (fileIdMatch && fileIdMatch[1] && !target.dataset.triedFallback) {
                               target.dataset.triedFallback = 'true';
-                              target.src = `https://lh3.googleusercontent.com/d/${fileId}`;
+                              target.src = `https://lh3.googleusercontent.com/d/${fileIdMatch[1]}`;
                               return;
                             }
                           }
@@ -1685,25 +1685,24 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
 
                                   <div className="flex items-center gap-1 shrink-0">
                                     {(file.driveFileId || file.webViewLink) && (
-                                      <a
-                                        href={file.driveFileId ? getDriveFileStreamUrl(file.driveFileId, false) : file.webViewLink}
-                                        target="_blank"
-                                        rel="noreferrer"
-                                        className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors"
+                                      <button
+                                        type="button"
+                                        onClick={() => openAuthenticatedDriveFile(file.driveFileId, file.webViewLink)}
+                                        className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
                                         title="미리보기 / 열기"
                                       >
                                         <Eye size={14} />
-                                      </a>
+                                      </button>
                                     )}
                                     {file.driveFileId && (
-                                      <a
-                                        href={getDriveFileStreamUrl(file.driveFileId, true)}
-                                        download={file.name}
-                                        className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors"
+                                      <button
+                                        type="button"
+                                        onClick={() => downloadAuthenticatedDriveFile(file.driveFileId, file.name, file.webViewLink)}
+                                        className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
                                         title="다운로드"
                                       >
                                         <Download size={14} />
-                                      </a>
+                                      </button>
                                     )}
                                   {!isViewMode && (
                                     <>

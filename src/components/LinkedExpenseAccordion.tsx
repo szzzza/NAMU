@@ -4,6 +4,7 @@ import { db } from '../firebase';
 import { collection, query, where, onSnapshot, doc } from 'firebase/firestore';
 import { cn } from '../lib/utils';
 import { getDriveFileStreamUrl } from '../services/googleApiService';
+import { openAuthenticatedDriveFile } from '../utils/apiAuthClient';
 import { FinancialTransaction } from '../types/finance';
 
 const formatWithCommas = (num?: number | null) => {
@@ -517,15 +518,14 @@ export default function LinkedExpenseAccordion({
                       </td>
                       <td className="py-2.5 px-3 text-center whitespace-nowrap">
                         {exp.receiptUrl ? (
-                          <a
-                            href={exp.receiptUrl.startsWith('http') || exp.receiptUrl.startsWith('/api') ? exp.receiptUrl : getDriveFileStreamUrl(exp.receiptUrl, false)}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 hover:underline"
+                          <button
+                            type="button"
+                            onClick={() => openAuthenticatedDriveFile(exp.receiptUrl)}
+                            className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                             title="증빙/영수증 보기"
                           >
                             <FileText size={13} />
-                          </a>
+                          </button>
                         ) : (
                           <span className="text-neutral-300 dark:text-neutral-600">-</span>
                         )}

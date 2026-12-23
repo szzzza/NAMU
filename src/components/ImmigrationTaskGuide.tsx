@@ -21,6 +21,7 @@ import {
 } from "../lib/utils";
 import DetailDescriptionRenderer from "./DetailDescriptionRenderer";
 import { getDriveFileStreamUrl } from "../services/googleApiService";
+import { downloadAuthenticatedDriveFile } from "../utils/apiAuthClient";
 import {
   calculateActiveGroupIds,
   checkVisibility,
@@ -260,10 +261,11 @@ export default function ImmigrationTaskGuide({
         template.files[0];
 
       if (fileToDownload.driveFileId) {
-        window.open(
-          getDriveFileStreamUrl(fileToDownload.driveFileId, true),
-          "_blank",
-        );
+        downloadAuthenticatedDriveFile(
+          fileToDownload.driveFileId,
+          fileToDownload.fileName,
+          fileToDownload.webViewLink
+        ).catch((err) => console.error("[ImmigrationTaskGuide] download failed:", err));
         return;
       } else if (fileToDownload.fileData) {
         const link = document.createElement("a");

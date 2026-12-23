@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import path from "path";
 import fs from "fs";
+import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
 
 export interface CustomerFolderInputData {
   name?: string;
@@ -488,6 +489,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     res.statusCode = 405;
     res.setHeader("Content-Type", "application/json; charset=utf-8");
     res.end(JSON.stringify({ error: "Method not allowed. Use POST." }));
+    return;
+  }
+
+  const authResult = await verifyStaffRequest(req);
+  if (!authResult.ok) {
+    sendStaffAuthError(res, authResult);
     return;
   }
 
