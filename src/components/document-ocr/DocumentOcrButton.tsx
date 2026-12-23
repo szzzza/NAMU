@@ -229,7 +229,7 @@ export const DocumentOcrButton: React.FC<DocumentOcrButtonProps> = ({
       {/* Review/comparison modal */}
       {showReview && (
         <OcrReviewModal
-        isAdmin={isAdmin}
+          isAdmin={isAdmin}
           isOpen={showReview}
           onClose={() => setShowReview(false)}
           documentType={documentType as any}
@@ -237,7 +237,10 @@ export const DocumentOcrButton: React.FC<DocumentOcrButtonProps> = ({
           ocrData={ocrData}
           diagnostic={localDiagnostic || ocrDiagnostic}
           customerData={customerData}
+          sourceFile={file}
           onApply={handleApply}
+          onReRecognize={handleStartOcr}
+          isRecognizing={isAnalyzing}
         />
       )}
     </div>

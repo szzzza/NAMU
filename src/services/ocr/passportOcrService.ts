@@ -7,8 +7,8 @@ import {
   cleanupChnRecoveryCrops,
   ChnRecoveryCropResult,
 } from "./imagePreprocessing";
-import { OcrSession, OcrProgressUpdate } from "./ocrWorkerService";
-import { OcrStatus, PassportOcrData } from "../../types/ocr";
+import { OcrSession, OcrProgressUpdate, OcrLayoutBox } from "./ocrWorkerService";
+import { OcrStatus, PassportOcrData, OcrFieldLocation, normalizeBox2d } from "../../types/ocr";
 import {
   extractPassportIssueDate,
   extractGlobalEnglishIssueDate,
@@ -443,6 +443,141 @@ function extractLocalIssueDateFromText(
   return { value: "", confidence: "low", warnings: [] };
 }
 
+function offsetLayoutBoxes(
+  boxes: OcrLayoutBox[],
+  yOffsetPx: number
+): OcrLayoutBox[] {
+  if (yOffsetPx === 0) return boxes;
+  return boxes.map((b) => ({
+    text: b.text,
+    bbox: {
+      x0: b.bbox.x0,
+      y0: b.bbox.y0 + yOffsetPx,
+      x1: b.bbox.x1,
+      y1: b.bbox.y1 + yOffsetPx,
+    },
+  }));
+}
+
+function bboxToNormalized2d(
+  bbox: { x0: number; y0: number; x1: number; y1: number },
+  imgW: number,
+  imgH: number
+): [number, number, number, number] | null {
+  if (imgW <= 0 || imgH <= 0) return null;
+  return normalizeBox2d([
+    (bbox.y0 / imgH) * 1000,
+    (bbox.x0 / imgW) * 1000,
+    (bbox.y1 / imgH) * 1000,
+    (bbox.x1 / imgW) * 1000,
+  ]);
+}
+
+function buildLocalPassportFieldLocations(
+  parsed: ParsedMrz,
+  issueDate: string,
+  lines: OcrLayoutBox[],
+  words: OcrLayoutBox[],
+  imgW: number,
+  imgH: number
+): Record<string, OcrFieldLocation> {
+  const out: Record<string, OcrFieldLocation> = {};
+  const cleanAlphaNum = (s: string) => s.toUpperCase().replace(/[^A-Z0-9<]/g, "");
+
+  // 1. Find real MRZ line1 and line2 bboxes
+  const mrzRawParts = (parsed.mrzRaw || "").split(/\r?\n/).map(cleanAlphaNum).filter(Boolean);
+  const mrz1Prefix = mrzRawParts[0]?.slice(0, 8) || "";
+  const mrz2Key = parsed.passportNumber ? cleanAlphaNum(parsed.passportNumber).slice(0, 6) : "";
+
+  let mrz1Line: OcrLayoutBox | null = null;
+  let mrz2Line: OcrLayoutBox | null = null;
+
+  for (const l of lines) {
+    const c = cleanAlphaNum(l.text);
+    if (!mrz1Line && mrz1Prefix.length >= 5 && c.includes(mrz1Prefix.slice(0, 5)) && c.includes("<<")) {
+      mrz1Line = l;
+    } else if (!mrz2Line && c.length >= 20 && ((mrz2Key.length >= 5 && c.includes(mrz2Key)) || /<[0-9]{6}[0-9][MF<][0-9]{6}/.test(c))) {
+      mrz2Line = l;
+    }
+  }
+
+  const mrz1Box = mrz1Line ? bboxToNormalized2d(mrz1Line.bbox, imgW, imgH) : null;
+  const mrz2Box = mrz2Line ? bboxToNormalized2d(mrz2Line.bbox, imgW, imgH) : null;
+
+  if (mrz1Box) {
+    out.mrzLine1 = { imageIndex: 0, box_2d: mrz1Box };
+    out.customerName = { imageIndex: 0, box_2d: mrz1Box };
+  }
+  if (mrz2Box) {
+    out.mrzLine2 = { imageIndex: 0, box_2d: mrz2Box };
+    out.passportNumber = { imageIndex: 0, box_2d: mrz2Box };
+    out.nationality = { imageIndex: 0, box_2d: mrz2Box };
+    out.customerBirthDate = { imageIndex: 0, box_2d: mrz2Box };
+    out.customerGender = { imageIndex: 0, box_2d: mrz2Box };
+    out.passportExpiryDate = { imageIndex: 0, box_2d: mrz2Box };
+  }
+
+  // 2. Refine passportNumber / issueDate using exact visual-zone word/line match if found
+  const cleanDigits = (s: string) => s.replace(/\D/g, "");
+  if (parsed.passportNumber) {
+    const targetPNo = cleanAlphaNum(parsed.passportNumber);
+    const hit = words.find((w) => {
+      const cw = cleanAlphaNum(w.text);
+      return cw.length >= 6 && (cw === targetPNo || cw.includes(targetPNo)) && (!mrz2Line || w.bbox.y1 < mrz2Line.bbox.y0 - 4);
+    });
+    const hitBox = hit ? bboxToNormalized2d(hit.bbox, imgW, imgH) : null;
+    if (hitBox) out.passportNumber = { imageIndex: 0, box_2d: hitBox };
+  }
+
+  if (issueDate) {
+    const parts = issueDate.split("-");
+    if (parts.length === 3) {
+      const [y, m, d] = parts;
+      const monthNames = ["JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"];
+      const mName = monthNames[parseInt(m, 10) - 1] || "";
+      const hitLine = lines.find((l) => {
+        if (mrz1Line && l.bbox.y0 >= mrz1Line.bbox.y0 - 4) return false;
+        const up = l.text.toUpperCase();
+        const dig = cleanDigits(l.text);
+        return (
+          dig.includes(`${y}${m}${d}`) ||
+          dig.includes(`${d}${m}${y}`) ||
+          (mName && up.includes(mName) && up.includes(y) && (up.includes(String(parseInt(d, 10))) || up.includes(d)))
+        );
+      });
+      const hitBox = hitLine ? bboxToNormalized2d(hitLine.bbox, imgW, imgH) : null;
+      if (hitBox) out.passportIssueDate = { imageIndex: 0, box_2d: hitBox };
+    }
+  }
+
+  return out;
+}
+
+function normalizeAiFieldLocations(
+  raw: any,
+  maxImageCount: number
+): Record<string, OcrFieldLocation> {
+  const out: Record<string, OcrFieldLocation> = {};
+  if (!raw || typeof raw !== "object") return out;
+  const keyMap: Record<string, string> = {
+    fullName: "customerName",
+    birthDate: "customerBirthDate",
+    sex: "customerGender",
+  };
+  for (const [k, v] of Object.entries(raw)) {
+    if (!v || typeof v !== "object") continue;
+    const box = normalizeBox2d((v as any).box_2d);
+    const idx =
+      typeof (v as any).imageIndex === "number" && Number.isFinite((v as any).imageIndex)
+        ? Math.floor((v as any).imageIndex)
+        : 0;
+    if (!box || idx < 0 || idx >= Math.max(1, maxImageCount)) continue;
+    const mappedKey = keyMap[k] || k;
+    out[mappedKey] = { imageIndex: idx, box_2d: box };
+  }
+  return out;
+}
+
 function buildUncertainFieldsFromMrz(
   parsed: ParsedMrz | null,
   issueDate: string
@@ -521,6 +656,8 @@ export async function processPassportOcr(
     let bestScore = -1;
     let bestVisualText = "";
     let bestMatchedCanvas: HTMLCanvasElement = canvases[0];
+    let bestMatchedLines: OcrLayoutBox[] = [];
+    let bestMatchedWords: OcrLayoutBox[] = [];
     let matchedOrientation = 0;
 
     const primaryAngles = [0, 90, 180, 270];
@@ -543,7 +680,8 @@ export async function processPassportOcr(
         // Full-image pass (never restricted to bottom 30%)
         const fullEnhanced = createEnhancedOcrCanvas(rotated, 0, 1);
         const fullBlob = await canvasToBlob(fullEnhanced);
-        const fullText = await session.recognize(fullBlob, {}, abortSignal);
+        const fullRes = await session.recognizeWithLayout(fullBlob, {}, abortSignal);
+        const fullText = fullRes.text;
         const fullParsed = parseTd3Mrz(fullText);
         const fullScore = scoreParsedMrz(fullParsed);
 
@@ -552,6 +690,8 @@ export async function processPassportOcr(
           bestParsed = fullParsed;
           bestVisualText = fullText;
           bestMatchedCanvas = rotated;
+          bestMatchedLines = fullRes.lines;
+          bestMatchedWords = fullRes.words;
           matchedOrientation = angle;
         }
         if (fullParsed?.isValid) {
@@ -570,15 +710,19 @@ export async function processPassportOcr(
             if (abortSignal?.aborted) throw new Error("OCR cancelled");
             const bandCanvas = createEnhancedOcrCanvas(rotated, y0, y1);
             const bandBlob = await canvasToBlob(bandCanvas);
-            const bandText = await session.recognize(bandBlob, {}, abortSignal);
+            const bandRes = await session.recognizeWithLayout(bandBlob, {}, abortSignal);
+            const bandText = bandRes.text;
             const bandParsed = parseTd3Mrz(bandText);
             const bandScore = scoreParsedMrz(bandParsed);
+            const bandYOffset = Math.floor(rotated.height * y0);
 
             if (bandScore > bestScore) {
               bestScore = bandScore;
               bestParsed = bandParsed;
               bestVisualText = fullText + "\n" + bandText;
               bestMatchedCanvas = rotated;
+              bestMatchedLines = [...fullRes.lines, ...offsetLayoutBoxes(bandRes.lines, bandYOffset)];
+              bestMatchedWords = [...fullRes.words, ...offsetLayoutBoxes(bandRes.words, bandYOffset)];
               matchedOrientation = angle;
             }
             if (bandParsed?.isValid) {
@@ -596,7 +740,8 @@ export async function processPassportOcr(
           const skewed = rotateCanvas(pageCanvas, skew);
           const enhanced = createEnhancedOcrCanvas(skewed, 0, 1);
           const blob = await canvasToBlob(enhanced);
-          const text = await session.recognize(blob, {}, abortSignal);
+          const skewRes = await session.recognizeWithLayout(blob, {}, abortSignal);
+          const text = skewRes.text;
           const parsed = parseTd3Mrz(text);
           const score = scoreParsedMrz(parsed);
           if (score > bestScore) {
@@ -604,6 +749,8 @@ export async function processPassportOcr(
             bestParsed = parsed;
             bestVisualText = text;
             bestMatchedCanvas = skewed;
+            bestMatchedLines = skewRes.lines;
+            bestMatchedWords = skewRes.words;
             matchedOrientation = skew;
           }
           if (parsed?.isValid) {
@@ -681,6 +828,15 @@ export async function processPassportOcr(
           ? canvasToDataUrl(bestMatchedCanvas, 1200, 0.82)
           : previewDataUrl;
 
+      const localFieldLocations = buildLocalPassportFieldLocations(
+        bestParsed,
+        issueDateResult.value,
+        bestMatchedLines,
+        bestMatchedWords,
+        bestMatchedCanvas.width,
+        bestMatchedCanvas.height
+      );
+
       const uncertainFields = buildUncertainFieldsFromMrz(bestParsed, issueDateResult.value);
       diagnostics.completed = true;
       diagnostics.recognitionSource = "local";
@@ -706,9 +862,11 @@ export async function processPassportOcr(
           mrzValid: true,
           fieldValidation: bestParsed.fieldValidation,
           fieldConfidence: bestParsed.fieldConfidence,
+          fieldLocations: localFieldLocations,
           recognitionSource: "local",
           uncertainFields,
           previewDataUrl: orientedPreview,
+          previewImages: [orientedPreview],
         },
         ocrConfidence: 95,
         validationErrors: [],
@@ -861,6 +1019,12 @@ export async function processPassportOcr(
       diagnostics.mrzValid = allCheckDigitsValid;
       onProgress?.("AI 인식 완료", 1.0);
 
+      const aiFieldLocations = normalizeAiFieldLocations(
+        aiResponseData.fieldLocations,
+        aiImages.length
+      );
+      const aiPreviewImages = canvases.map((c) => canvasToDataUrl(c, 1400, 0.84));
+
       return {
         ocrStatus: allCheckDigitsValid ? "completed" : "needs_review",
         ocrDiagnostic: diagnostics,
@@ -882,10 +1046,12 @@ export async function processPassportOcr(
           mrzValid: allCheckDigitsValid,
           fieldValidation,
           fieldConfidence: activeMrz?.fieldConfidence,
+          fieldLocations: aiFieldLocations,
           recognitionSource: "ai",
           uncertainFields,
           failureReason: allCheckDigitsValid ? undefined : "checksum_mismatch",
-          previewDataUrl,
+          previewDataUrl: aiPreviewImages[0] || previewDataUrl,
+          previewImages: aiPreviewImages,
         },
         ocrConfidence: allCheckDigitsValid ? 92 : 55,
         validationErrors,
@@ -910,6 +1076,19 @@ export async function processPassportOcr(
       diagnostics.recognitionSource = "local";
       onProgress?.("부분 인식 결과 준비 완료", 1.0);
 
+      const partialLocations = buildLocalPassportFieldLocations(
+        bestParsed,
+        localIssue.value,
+        bestMatchedLines,
+        bestMatchedWords,
+        bestMatchedCanvas.width,
+        bestMatchedCanvas.height
+      );
+      const partialPreview =
+        matchedOrientation !== 0
+          ? canvasToDataUrl(bestMatchedCanvas, 1200, 0.82)
+          : previewDataUrl;
+
       return {
         ocrStatus: "needs_review",
         ocrDiagnostic: diagnostics,
@@ -929,11 +1108,13 @@ export async function processPassportOcr(
           mrzValid: false,
           fieldValidation: bestParsed.fieldValidation,
           fieldConfidence: bestParsed.fieldConfidence,
+          fieldLocations: partialLocations,
           recognitionSource: "local",
           uncertainFields,
           failureReason: aiFailureReason || "checksum_mismatch",
           aiErrorMessage: aiFailureMsg || undefined,
-          previewDataUrl,
+          previewDataUrl: partialPreview,
+          previewImages: [partialPreview],
         },
         ocrConfidence: 40,
         validationErrors: errors,

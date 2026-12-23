@@ -5,6 +5,11 @@ export interface OcrProgressUpdate {
   status: string;
 }
 
+export interface OcrLayoutBox {
+  text: string;
+  bbox: { x0: number; y0: number; x1: number; y1: number };
+}
+
 export class OcrSession {
   private worker: Worker | null = null;
   private isTerminated = false;
@@ -59,6 +64,52 @@ export class OcrSession {
       });
       if (abortSignal?.aborted) throw new Error("OCR cancelled");
       return text;
+    } finally {
+      abortSignal?.removeEventListener("abort", abortHandler);
+    }
+  }
+
+  async recognizeWithLayout(
+    imageSource: File | Blob | string,
+    options: any = {},
+    abortSignal?: AbortSignal
+  ): Promise<{ text: string; lines: OcrLayoutBox[]; words: OcrLayoutBox[] }> {
+    if (!this.worker || this.isTerminated) throw new Error("Worker not initialized or already terminated");
+    if (abortSignal?.aborted) throw new Error("OCR cancelled");
+
+    const abortHandler = () => {
+      this.terminate().catch(console.error);
+    };
+    abortSignal?.addEventListener("abort", abortHandler);
+
+    try {
+      const { data } = await this.worker.recognize(imageSource, options, {
+        text: true,
+        blocks: true,
+      });
+      if (abortSignal?.aborted) throw new Error("OCR cancelled");
+
+      const lines: OcrLayoutBox[] = [];
+      const words: OcrLayoutBox[] = [];
+      const blocks: any[] = Array.isArray((data as any)?.blocks) ? (data as any).blocks : [];
+      for (const block of blocks) {
+        const paragraphs: any[] = Array.isArray(block?.paragraphs) ? block.paragraphs : [];
+        for (const p of paragraphs) {
+          const pLines: any[] = Array.isArray(p?.lines) ? p.lines : [];
+          for (const line of pLines) {
+            if (line?.bbox && line?.text) {
+              lines.push({ text: String(line.text), bbox: line.bbox });
+            }
+            const lWords: any[] = Array.isArray(line?.words) ? line.words : [];
+            for (const w of lWords) {
+              if (w?.bbox && w?.text) {
+                words.push({ text: String(w.text), bbox: w.bbox });
+              }
+            }
+          }
+        }
+      }
+      return { text: data.text || "", lines, words };
     } finally {
       abortSignal?.removeEventListener("abort", abortHandler);
     }

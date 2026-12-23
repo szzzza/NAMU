@@ -1192,6 +1192,7 @@ export default function TaskList({
   const [ocrResolvedGender, setOcrResolvedGender] = useState<"male" | "female" | null>(null);
   const [ocrFields, setOcrFields] = useState<OcrFieldReview[]>([]);
   const [ocrEditedValues, setOcrEditedValues] = useState<Record<string, string>>({});
+  const passportOcrBaselineRef = useRef<Record<string, string>>({});
 
   const resolveOcrNationality = (rawVal: string) => {
     const normalized = rawVal ? rawVal.trim().toUpperCase() : "";
@@ -2650,9 +2651,16 @@ export default function TaskList({
     return true;
   };
 
-  const handleStartPassportOcr = async () => {
+  const handleStartPassportOcr = async (preserveUserEdits: boolean = false) => {
     if (!passportFile) return;
 
+    const shouldPreserve = preserveUserEdits === true;
+    const prevEditedSnapshot = shouldPreserve ? { ...ocrEditedValues } : {};
+    const prevBaselineSnapshot = shouldPreserve ? { ...passportOcrBaselineRef.current } : {};
+
+    if (ocrAbortController) {
+      ocrAbortController.abort();
+    }
     const controller = new AbortController();
     setOcrAbortController(controller);
     setIsOcrAnalyzing(true);
@@ -2685,17 +2693,36 @@ export default function TaskList({
 
       if (result.ocrData) {
         const reviews = compareCustomerAndOcr(formData, result.ocrData, true);
-        setOcrFields(reviews);
+        const mergedEdits: Record<string, string> = {};
+        const nextBaseline: Record<string, string> = {};
 
-        const initialEdits: Record<string, string> = {};
-        reviews.forEach(f => {
-          initialEdits[f.key] = f.ocrValue;
+        const mergedReviews = reviews.map((f) => {
+          const wasUserEdited =
+            shouldPreserve &&
+            f.key in prevEditedSnapshot &&
+            prevEditedSnapshot[f.key] !== prevBaselineSnapshot[f.key];
+          if (wasUserEdited) {
+            const preservedVal = prevEditedSnapshot[f.key];
+            mergedEdits[f.key] = preservedVal;
+            nextBaseline[f.key] = prevBaselineSnapshot[f.key] ?? f.ocrValue;
+            return {
+              ...f,
+              ocrValue: preservedVal,
+              shouldApply: Boolean(preservedVal) && f.currentValue !== preservedVal,
+            };
+          }
+          mergedEdits[f.key] = f.ocrValue;
+          nextBaseline[f.key] = f.ocrValue;
+          return f;
         });
-        setOcrEditedValues(initialEdits);
 
-        const nationalityReview = reviews.find(r => r.key === "nationality");
-        const genderReview = reviews.find(r => r.key === "customerGender");
-        
+        passportOcrBaselineRef.current = nextBaseline;
+        setOcrFields(mergedReviews);
+        setOcrEditedValues(mergedEdits);
+
+        const nationalityReview = mergedReviews.find(r => r.key === "nationality");
+        const genderReview = mergedReviews.find(r => r.key === "customerGender");
+
         if (nationalityReview) {
           resolveOcrNationality(nationalityReview.ocrValue);
         }
@@ -10921,7 +10948,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           <button
                                             type="button"
                                             disabled={isOcrAnalyzing}
-                                            onClick={handleStartPassportOcr}
+                                            onClick={() => handleStartPassportOcr(false)}
                                             className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
                                               isOcrAnalyzing
                                                 ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
@@ -15825,6 +15852,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
           onOcrFieldsChange={setOcrFields}
           ocrEditedValues={ocrEditedValues}
           onOcrEditedValuesChange={setOcrEditedValues}
+          onReRecognize={() => handleStartPassportOcr(true)}
+          isRecognizing={isOcrAnalyzing}
           onApply={(selectedFields, saveOnlyOcr) => {
             if (saveOnlyOcr) {
               setToast({ message: "여권 OCR 원본 인식 결과가 보관되었습니다.", type: "info" });

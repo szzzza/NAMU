@@ -103,6 +103,9 @@ const CARD_BATCH_PROMPT = `당신은 대한민국 출입국 신분증(외국인�
    - customerAddress: 뒷면 체류지/거소지 표의 가장 최근(마지막) 주소 1개 (날짜/(신고) 제외 순수 주소, 없으면 "").
    - stayPeriodTable: 뒷면 체류기간 표의 각 행 문자열 배열 (예: ["2023.07.14 ~ 2026.06.15 (확인)"]).
    - addressHistoryTable: 뒷면 체류지/거소지 표의 각 행 문자열 배열 (예: ["2023.07.14 경기도 화성시 ... (신고)"]).
+5. 위치 좌표(fieldLocations):
+   - 각 항목 값을 실제로 읽은 정확한 영역의 box_2d를 [ymin, xmin, ymax, xmax] (0~1000 정수, 해당 이미지 기준) 형식으로 함께 반환하세요.
+   - 빈 값이거나 위치를 확실히 알 수 없는 항목은 fieldLocations에서 생략하세요. 절대로 추측해서 좌표를 넣지 마세요.
 
 [반환 JSON 형식 (마크다운 없이 순수 JSON 객체만)]
 {
@@ -123,7 +126,10 @@ const CARD_BATCH_PROMPT = `당신은 대한민국 출입국 신분증(외국인�
       "stayExpiryDate": "",
       "customerAddress": "",
       "stayPeriodTable": [],
-      "addressHistoryTable": []
+      "addressHistoryTable": [],
+      "fieldLocations": {
+        "fullName": [0, 0, 0, 0]
+      }
     }
   ]
 }`;
@@ -140,6 +146,9 @@ const PASSPORT_PROMPT = `당신은 국제표준(ICAO 9303 TD3) 여권 스캔본/
 3. 발급일(passportIssueDate)은 읽을 수 없으면 절대 추측하지 말고 빈 문자열 ""로 두세요.
 4. 날짜는 모두 YYYY-MM-DD 형식으로 반환하세요.
 5. 성별(sex)은 "male", "female", "other" 중 하나로 반환하세요.
+6. 위치 좌표(fieldLocations):
+   - 각 항목 값을 실제로 읽은 이미지 번호(imageIndex, 0부터 시작)와 box_2d [ymin, xmin, ymax, xmax] (0~1000 정수)를 함께 반환하세요.
+   - 빈 값이거나 위치를 확실히 알 수 없는 항목은 fieldLocations에서 생략하세요. 절대로 추측해서 좌표를 넣지 마세요.
 
 [반환 JSON 형식 (마크다운 없이 순수 JSON 객체만)]
 {
@@ -154,7 +163,18 @@ const PASSPORT_PROMPT = `당신은 국제표준(ICAO 9303 TD3) 여권 스캔본/
   "birthDate": "",
   "sex": "",
   "passportExpiryDate": "",
-  "passportIssueDate": ""
+  "passportIssueDate": "",
+  "fieldLocations": {
+    "fullName": { "imageIndex": 0, "box_2d": [0, 0, 0, 0] },
+    "passportNumber": { "imageIndex": 0, "box_2d": [0, 0, 0, 0] },
+    "nationality": { "imageIndex": 0, "box_2d": [0, 0, 0, 0] },
+    "birthDate": { "imageIndex": 0, "box_2d": [0, 0, 0, 0] },
+    "sex": { "imageIndex": 0, "box_2d": [0, 0, 0, 0] },
+    "passportExpiryDate": { "imageIndex": 0, "box_2d": [0, 0, 0, 0] },
+    "passportIssueDate": { "imageIndex": 0, "box_2d": [0, 0, 0, 0] },
+    "mrzLine1": { "imageIndex": 0, "box_2d": [0, 0, 0, 0] },
+    "mrzLine2": { "imageIndex": 0, "box_2d": [0, 0, 0, 0] }
+  }
 }`;
 
 function sendJson(res: any, statusCode: number, payload: any) {
@@ -426,6 +446,50 @@ function deriveFromRegistrationNumber(regDigits: string): {
   return { validFormat: true, expectedBirthDate, expectedGender };
 }
 
+type Box2D = [number, number, number, number];
+type FieldLocation = { imageIndex: number; box_2d: Box2D };
+
+function normalizeBox2dServer(raw: any): Box2D | null {
+  if (!Array.isArray(raw) || raw.length !== 4) return null;
+  const nums = raw.map((v) => Number(v));
+  if (nums.some((n) => !Number.isFinite(n))) return null;
+  const clamp = (n: number) => Math.max(0, Math.min(1000, Math.round(n)));
+  const ymin = clamp(nums[0]);
+  const xmin = clamp(nums[1]);
+  const ymax = clamp(nums[2]);
+  const xmax = clamp(nums[3]);
+  if (ymax <= ymin || xmax <= xmin) return null;
+  if (ymax - ymin < 4 || xmax - xmin < 4) return null;
+  return [ymin, xmin, ymax, xmax];
+}
+
+function normalizeFieldLocationsMap(
+  rawLocations: any,
+  defaultImageIndex: number,
+  maxImageCount: number
+): Record<string, FieldLocation> {
+  const out: Record<string, FieldLocation> = {};
+  if (!rawLocations || typeof rawLocations !== "object") return out;
+  for (const [k, v] of Object.entries(rawLocations)) {
+    if (!v) continue;
+    let boxRaw: any = v;
+    let idx = defaultImageIndex;
+    if (!Array.isArray(v) && typeof v === "object") {
+      boxRaw = (v as any).box_2d;
+      if (typeof (v as any).imageIndex === "number" && Number.isFinite((v as any).imageIndex)) {
+        idx = Math.floor((v as any).imageIndex);
+      } else if (typeof (v as any).pageIndex === "number" && Number.isFinite((v as any).pageIndex)) {
+        idx = Math.floor((v as any).pageIndex);
+      }
+    }
+    const box = normalizeBox2dServer(boxRaw);
+    if (!box) continue;
+    if (idx < 0 || idx >= Math.max(1, maxImageCount)) continue;
+    out[k] = { imageIndex: idx, box_2d: box };
+  }
+  return out;
+}
+
 function evaluateCardBatchResult(rawData: any, inputItems: Array<{ id: string }>) {
   const rawPages: any[] = Array.isArray(rawData?.pages)
     ? rawData.pages
@@ -456,6 +520,11 @@ function evaluateCardBatchResult(rawData: any, inputItems: Array<{ id: string }>
     const addressHistoryTable = Array.isArray(matched.addressHistoryTable)
       ? matched.addressHistoryTable.map((x: any) => String(x || "").trim()).filter(Boolean)
       : [];
+    const fieldLocations = normalizeFieldLocationsMap(
+      matched.fieldLocations,
+      idx,
+      inputItems.length
+    );
 
     return {
       id: item.id,
@@ -474,6 +543,7 @@ function evaluateCardBatchResult(rawData: any, inputItems: Array<{ id: string }>
       customerAddress: String(matched.customerAddress || "").trim(),
       stayPeriodTable,
       addressHistoryTable,
+      fieldLocations,
     };
   });
 
@@ -543,39 +613,79 @@ function evaluateCardBatchResult(rawData: any, inputItems: Array<{ id: string }>
     customerAddress: "",
     stayPeriodTable: [] as string[],
     addressHistoryTable: [] as string[],
+    fieldLocations: {} as Record<string, FieldLocation>,
   };
 
   if (!personMismatch) {
-    for (const p of pages) {
+    for (let idx = 0; idx < pages.length; idx++) {
+      const p = pages[idx];
       const includesFront = p.side === "앞면" || p.side === "앞뒤 모두";
       const includesBack = p.side === "뒷면" || p.side === "앞뒤 모두";
+      const assignLoc = (key: string) => {
+        if (!merged.fieldLocations[key] && p.fieldLocations?.[key]) {
+          merged.fieldLocations[key] = p.fieldLocations[key];
+        }
+      };
 
       if (includesFront) {
-        if (!merged.fullName && p.fullName) merged.fullName = p.fullName;
-        if (!merged.fullNameKor && p.fullNameKor) merged.fullNameKor = p.fullNameKor;
+        if (!merged.fullName && p.fullName) {
+          merged.fullName = p.fullName;
+          assignLoc("fullName");
+        }
+        if (!merged.fullNameKor && p.fullNameKor) {
+          merged.fullNameKor = p.fullNameKor;
+          assignLoc("fullNameKor");
+        }
         if (!merged.registrationNumber && p.registrationNumber) {
           merged.registrationNumber = p.registrationNumber;
+          assignLoc("registrationNumber");
         }
-        if (!merged.birthDate && p.birthDate) merged.birthDate = p.birthDate;
-        if (!merged.nationality && p.nationality) merged.nationality = p.nationality;
-        if (!merged.gender && p.gender) merged.gender = p.gender;
-        if (!merged.visaType && p.visaType) merged.visaType = p.visaType;
-        if (!merged.issueDate && p.issueDate) merged.issueDate = p.issueDate;
+        if (!merged.birthDate && p.birthDate) {
+          merged.birthDate = p.birthDate;
+          assignLoc("birthDate");
+        }
+        if (!merged.nationality && p.nationality) {
+          merged.nationality = p.nationality;
+          assignLoc("nationality");
+        }
+        if (!merged.gender && p.gender) {
+          merged.gender = p.gender;
+          assignLoc("gender");
+        }
+        if (!merged.visaType && p.visaType) {
+          merged.visaType = p.visaType;
+          assignLoc("visaType");
+        }
+        if (!merged.issueDate && p.issueDate) {
+          merged.issueDate = p.issueDate;
+          assignLoc("issueDate");
+        }
       }
 
       if (includesBack) {
-        if (!merged.stayStartDate && p.stayStartDate) merged.stayStartDate = p.stayStartDate;
-        if (!merged.stayExpiryDate && p.stayExpiryDate) merged.stayExpiryDate = p.stayExpiryDate;
-        if (!merged.customerAddress && p.customerAddress) merged.customerAddress = p.customerAddress;
+        if (!merged.stayStartDate && p.stayStartDate) {
+          merged.stayStartDate = p.stayStartDate;
+          assignLoc("stayStartDate");
+        }
+        if (!merged.stayExpiryDate && p.stayExpiryDate) {
+          merged.stayExpiryDate = p.stayExpiryDate;
+          assignLoc("stayExpiryDate");
+        }
+        if (!merged.customerAddress && p.customerAddress) {
+          merged.customerAddress = p.customerAddress;
+          assignLoc("customerAddress");
+        }
         if (p.stayPeriodTable.length > 0) {
           merged.stayPeriodTable = Array.from(
             new Set([...merged.stayPeriodTable, ...p.stayPeriodTable])
           );
+          assignLoc("stayPeriodTable");
         }
         if (p.addressHistoryTable.length > 0) {
           merged.addressHistoryTable = Array.from(
             new Set([...merged.addressHistoryTable, ...p.addressHistoryTable])
           );
+          assignLoc("addressHistoryTable");
         }
       }
     }
@@ -982,6 +1092,12 @@ export default async function handler(req: any, res: any) {
         `[Unified OCR: PASSPORT] Completed model=${modelUsed} pages=${images.length} mrzFound=${mrzCheck.hasMrz} mrzValid=${mrzCheck.allValid} elapsedMs=${elapsed}`
       );
 
+      const passportLocations = normalizeFieldLocationsMap(
+        passportData.fieldLocations,
+        0,
+        images.length
+      );
+
       return sendJson(res, 200, {
         success: true,
         status: "ok",
@@ -999,6 +1115,7 @@ export default async function handler(req: any, res: any) {
           sex: String(passportData.sex || "").trim(),
           passportExpiryDate: String(passportData.passportExpiryDate || "").trim(),
           passportIssueDate: String(passportData.passportIssueDate || "").trim(),
+          fieldLocations: passportLocations,
           usedHigherModel,
         },
         executionTimeMs: elapsed,
@@ -1025,7 +1142,10 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const prompt = `이 이미지는 한국 구직자 체크리스트 서식입니다. 46개 모든 항목을 정확하게 파싱하여 지정된 JSON 키로 반환하세요.\n[JSON 키]\n${CHECKLIST_PROMPT_KEYS}`;
+    const prompt = `이 이미지는 한국 구직자 체크리스트 서식입니다. 46개 모든 항목을 정확하게 파싱하여 지정된 JSON 키로 반환하세요.
+또한 각 항목 값을 실제로 읽은 정확한 위치가 확실한 경우에만 별도의 "_fieldLocations" 객체에 키별 [ymin, xmin, ymax, xmax] (0~1000 정수) 좌표를 넣어주세요. 빈 값이거나 위치를 확실히 알 수 없으면 "_fieldLocations"에서 생략하세요(추측 금지).
+[JSON 키]
+${CHECKLIST_PROMPT_KEYS}`;
 
     console.log(`[Unified OCR: CHECKLIST] Start model=${GEMINI_OCR_MODEL}`);
 
@@ -1042,8 +1162,11 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    const parsedData: Record<string, string> =
+    const rawChecklist: Record<string, any> =
       checklistRes.data && typeof checklistRes.data === "object" ? checklistRes.data : {};
+    const { _fieldLocations, ...restChecklistFields } = rawChecklist;
+    const checklistFieldLocations = normalizeFieldLocationsMap(_fieldLocations, 0, 1);
+    const parsedData: Record<string, string> = restChecklistFields as Record<string, string>;
 
     const elapsed = Date.now() - startTime;
     console.log(
@@ -1056,6 +1179,7 @@ export default async function handler(req: any, res: any) {
       engine: "ai_lite",
       engineName: `초고속 AI OCR (${GEMINI_OCR_MODEL})`,
       data: normalizeWorkShift(parsedData),
+      fieldLocations: checklistFieldLocations,
       executionTimeMs: elapsed,
       apiCalls: { vision: 0, gemini: 1, drive: 0 },
       modelUsed: GEMINI_OCR_MODEL,

@@ -8,12 +8,12 @@ import {
   ArrowLeft,
   RotateCw,
   RotateCcw,
-  Sparkles,
   Save,
   Plus,
   Trash2,
   AlertTriangle,
   Layers,
+  RefreshCw,
 } from "lucide-react";
 import { motion } from "motion/react";
 import { createPortal } from "react-dom";
@@ -22,6 +22,14 @@ import * as pdfjsLib from "pdfjs-dist";
 import pdfWorker from "pdfjs-dist/build/pdf.worker.min.mjs?url";
 import { useData } from "../../contexts/DataContext";
 import { fetchOcrApi, getOcrAuthErrorMessage } from "../../utils/ocrApiClient";
+import { OcrFieldLocation, normalizeBox2d } from "../../types/ocr";
+import {
+  OcrReviewSplitLayout,
+  OcrReviewFooter,
+  NoLocationBadge,
+  OcrViewerImage,
+  OcrHighlightBox,
+} from "./OcrReviewSplitLayout";
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = pdfWorker;
 
@@ -603,6 +611,7 @@ interface CardPageMeta {
   pageIndex: number;
   side: DetectedCardSide;
   cardType: DetectedCardType;
+  sideUnknown?: boolean;
 }
 
 interface CardSlot {
@@ -884,6 +893,13 @@ export function ResidenceCardUploadModal({
   const [personMismatch, setPersonMismatch] = useState(false);
   const [personMismatchReason, setPersonMismatchReason] = useState("");
   const [usedHigherModel, setUsedHigherModel] = useState(false);
+  const [ocrFailed, setOcrFailed] = useState(false);
+
+  const [viewerImages, setViewerImages] = useState<OcrViewerImage[]>([]);
+  const [activeImageIndex, setActiveImageIndex] = useState(0);
+  const [fieldLocations, setFieldLocations] = useState<Record<string, OcrFieldLocation>>({});
+  const [activeFieldKey, setActiveFieldKey] = useState<string | null>(null);
+  const [hoveredFieldKey, setHoveredFieldKey] = useState<string | null>(null);
 
   const [isPreparingFiles, setIsPreparingFiles] = useState(false);
   const [isRecognizing, setIsRecognizing] = useState(false);
@@ -898,19 +914,46 @@ export function ResidenceCardUploadModal({
   const [composeError, setComposeError] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceInputRef = useRef<HTMLInputElement | null>(null);
+  const replaceTargetIdRef = useRef<string | null>(null);
+  const ocrAbortRef = useRef<AbortController | null>(null);
+  const requestSeqRef = useRef<number>(0);
+  const userEditedKeysRef = useRef<Record<string, boolean>>({});
+  const isOpenRef = useRef<boolean>(isOpen);
+  isOpenRef.current = isOpen;
+
+  const cancelOngoingRecognition = () => {
+    requestSeqRef.current += 1;
+    if (ocrAbortRef.current) {
+      ocrAbortRef.current.abort();
+      ocrAbortRef.current = null;
+    }
+  };
 
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      cancelOngoingRecognition();
+      setIsRecognizing(false);
+      return;
+    }
+    cancelOngoingRecognition();
     setStep("selection");
     setUploadedItems([]);
     setDetectedCardType("외국인등록증");
     setReviewedFields({ ...EMPTY_REVIEW_FIELDS });
     setUserEditedKeys({});
+    userEditedKeysRef.current = {};
     setUncertainFields([]);
     setConsistencyWarnings([]);
     setPersonMismatch(false);
     setPersonMismatchReason("");
     setUsedHigherModel(false);
+    setOcrFailed(false);
+    setViewerImages([]);
+    setActiveImageIndex(0);
+    setFieldLocations({});
+    setActiveFieldKey(null);
+    setHoveredFieldKey(null);
     setErrorMessage(null);
     setOcrProgressVal(0);
     setOcrStepText("");
@@ -922,6 +965,10 @@ export function ResidenceCardUploadModal({
     });
     setIsComposingA4(false);
     setComposeError(null);
+
+    return () => {
+      cancelOngoingRecognition();
+    };
   }, [isOpen]);
 
   const mapNationalityToAdminValue = (rawNat: string): string => {
@@ -949,7 +996,15 @@ export function ResidenceCardUploadModal({
   const runAutoCardRecognition = async (itemsToAnalyze: UploadedCardFileItem[]) => {
     if (itemsToAnalyze.length === 0) return;
 
+    // Cancel any previous in-flight recognition to prevent duplicate/stale calls
+    cancelOngoingRecognition();
+    const mySeq = requestSeqRef.current;
+    const controller = new AbortController();
+    ocrAbortRef.current = controller;
+
+    setStep("review");
     setIsRecognizing(true);
+    setOcrFailed(false);
     setErrorMessage(null);
     setOcrProgressVal(12);
     setOcrStepText("신분증 종류와 앞/뒷면을 자동으로 판별하는 중...");
@@ -958,8 +1013,11 @@ export function ResidenceCardUploadModal({
       setOcrProgressVal((prev) => (prev < 86 ? prev + 6 : prev));
     }, 650);
 
-    const controller = new AbortController();
-    const timeoutId = window.setTimeout(() => controller.abort(), 55000);
+    let timedOut = false;
+    const timeoutId = window.setTimeout(() => {
+      timedOut = true;
+      controller.abort();
+    }, 55000);
 
     try {
       const apiItems: Array<{ id: string; dataUrl: string; label: string; fileItemId: string }> = [];
@@ -974,6 +1032,20 @@ export function ResidenceCardUploadModal({
           });
         }
       }
+
+      if (mySeq !== requestSeqRef.current || !isOpenRef.current) return;
+
+      // Keep viewer images strictly 1:1 with the exact images sent to AI
+      setViewerImages(
+        apiItems.map((it, idx) => ({
+          id: it.id,
+          url: it.dataUrl,
+          label: apiItems.length > 1 ? `${idx + 1}페이지` : it.label,
+          fileName: it.label,
+        }))
+      );
+      setActiveImageIndex((prev) => Math.min(prev, Math.max(0, apiItems.length - 1)));
+      setFieldLocations({});
 
       setOcrStepText(
         apiItems.length > 1
@@ -992,6 +1064,7 @@ export function ResidenceCardUploadModal({
       });
 
       window.clearTimeout(timeoutId);
+      if (mySeq !== requestSeqRef.current || !isOpenRef.current) return;
 
       if (res.status === 401 || res.status === 403) {
         throw new Error(getOcrAuthErrorMessage(res.status));
@@ -1017,10 +1090,11 @@ export function ResidenceCardUploadModal({
             (p) => String(p.id || "") === `${fileItem.id}__p${pIdx + 1}`
           );
           const rawSide = matched?.side;
-          const side: DetectedCardSide =
-            rawSide === "앞면" || rawSide === "뒷면" || rawSide === "앞뒤 모두"
-              ? rawSide
-              : fileItem.pagesMeta[pIdx]?.side || "앞면";
+          const isKnownSide =
+            rawSide === "앞면" || rawSide === "뒷면" || rawSide === "앞뒤 모두";
+          const side: DetectedCardSide = isKnownSide
+            ? rawSide
+            : fileItem.pagesMeta[pIdx]?.side || "앞면";
           const rawType = matched?.cardType;
           const cardType: DetectedCardType =
             rawType === "외국인등록증" ||
@@ -1029,7 +1103,7 @@ export function ResidenceCardUploadModal({
             rawType === "알 수 없음"
               ? rawType
               : "알 수 없음";
-          return { pageIndex: pIdx, side, cardType };
+          return { pageIndex: pIdx, side, cardType, sideUnknown: !isKnownSide };
         });
 
         const summary = summarizeItemFromPages(nextPagesMeta);
@@ -1043,6 +1117,31 @@ export function ResidenceCardUploadModal({
       });
 
       setUploadedItems(updatedItems);
+
+      // Update viewer labels with detected sides so tabs clearly say "앞면" / "뒷면"
+      const nextViewerLabels: OcrViewerImage[] = [];
+      let flatIdx = 0;
+      for (const fileItem of updatedItems) {
+        for (let pIdx = 0; pIdx < fileItem.pageDataUrls.length; pIdx++) {
+          const meta = fileItem.pagesMeta[pIdx];
+          const apiItem = apiItems[flatIdx];
+          if (apiItem) {
+            const sideTag = meta?.sideUnknown ? "구분 미확인" : meta?.side || "";
+            nextViewerLabels.push({
+              id: apiItem.id,
+              url: apiItem.dataUrl,
+              label: fileItem.isPdf
+                ? `${pIdx + 1}p (${sideTag})`
+                : `${sideTag || apiItem.label}`,
+              fileName: apiItem.label,
+            });
+          }
+          flatIdx += 1;
+        }
+      }
+      if (nextViewerLabels.length > 0) {
+        setViewerImages(nextViewerLabels);
+      }
 
       const nextCardType: DetectedCardType =
         (result.detectedCardType as DetectedCardType) ||
@@ -1084,11 +1183,55 @@ export function ResidenceCardUploadModal({
       if (genderVal === "M" || genderVal === "남" || genderVal === "male") genderVal = "남성";
       else if (genderVal === "F" || genderVal === "여" || genderVal === "female") genderVal = "여성";
 
+      const keyMap: Record<string, string> = {
+        fullName: "customerName",
+        birthDate: "customerBirthDate",
+        stayExpiryDate: "stayEndDate",
+      };
+
+      // Map fieldLocations to review input keys without guessing missing boxes
+      const mappedLocations: Record<string, OcrFieldLocation> = {};
+      if (result.fieldLocations && typeof result.fieldLocations === "object") {
+        for (const [rawKey, rawLoc] of Object.entries(result.fieldLocations)) {
+          if (!rawLoc || typeof rawLoc !== "object") continue;
+          const loc = rawLoc as any;
+          const normBox = normalizeBox2d(loc.box_2d);
+          if (!normBox) continue;
+          const targetKey = keyMap[rawKey] || rawKey;
+          const imgIdx =
+            typeof loc.imageIndex === "number" &&
+            loc.imageIndex >= 0 &&
+            loc.imageIndex < apiItems.length
+              ? loc.imageIndex
+              : 0;
+          mappedLocations[targetKey] = {
+            imageIndex: imgIdx,
+            box_2d: normBox,
+          };
+        }
+      }
+      setFieldLocations(mismatch ? {} : mappedLocations);
+
+      // Preserve any fields manually edited by staff when re-recognizing!
+      const edited = userEditedKeysRef.current;
       if (mismatch) {
-        // Do NOT merge conflicting people's fields
-        setReviewedFields({ ...EMPTY_REVIEW_FIELDS });
+        setReviewedFields((prev) => ({
+          customerName: edited.customerName ? prev.customerName : "",
+          customerNameKor: edited.customerNameKor ? prev.customerNameKor : "",
+          customerBirthDate: edited.customerBirthDate ? prev.customerBirthDate : "",
+          nationality: edited.nationality ? prev.nationality : "",
+          registrationNumber: edited.registrationNumber ? prev.registrationNumber : "",
+          gender: edited.gender ? prev.gender : "",
+          visaType: edited.visaType ? prev.visaType : "",
+          issueDate: edited.issueDate ? prev.issueDate : "",
+          stayStartDate: edited.stayStartDate ? prev.stayStartDate : "",
+          stayEndDate: edited.stayEndDate ? prev.stayEndDate : "",
+          customerAddress: edited.customerAddress ? prev.customerAddress : "",
+          stayPeriodTable: edited.stayPeriodTable ? prev.stayPeriodTable : [],
+          addressHistoryTable: edited.addressHistoryTable ? prev.addressHistoryTable : [],
+        }));
       } else {
-        setReviewedFields({
+        const recognized: OcrReviewFields = {
           customerName: String(result.fullName || "").trim(),
           customerNameKor: String(result.fullNameKor || "").trim(),
           customerBirthDate: cleanBirth,
@@ -1102,15 +1245,24 @@ export function ResidenceCardUploadModal({
           customerAddress: cleanAddr,
           stayPeriodTable: normalizedStay,
           addressHistoryTable: normalizedAddr,
-        });
+        };
+        setReviewedFields((prev) => ({
+          customerName: edited.customerName ? prev.customerName : recognized.customerName,
+          customerNameKor: edited.customerNameKor ? prev.customerNameKor : recognized.customerNameKor,
+          customerBirthDate: edited.customerBirthDate ? prev.customerBirthDate : recognized.customerBirthDate,
+          nationality: edited.nationality ? prev.nationality : recognized.nationality,
+          registrationNumber: edited.registrationNumber ? prev.registrationNumber : recognized.registrationNumber,
+          gender: edited.gender ? prev.gender : recognized.gender,
+          visaType: edited.visaType ? prev.visaType : recognized.visaType,
+          issueDate: edited.issueDate ? prev.issueDate : recognized.issueDate,
+          stayStartDate: edited.stayStartDate ? prev.stayStartDate : recognized.stayStartDate,
+          stayEndDate: edited.stayEndDate ? prev.stayEndDate : recognized.stayEndDate,
+          customerAddress: edited.customerAddress ? prev.customerAddress : recognized.customerAddress,
+          stayPeriodTable: edited.stayPeriodTable ? prev.stayPeriodTable : recognized.stayPeriodTable,
+          addressHistoryTable: edited.addressHistoryTable ? prev.addressHistoryTable : recognized.addressHistoryTable,
+        }));
       }
 
-      // Map server uncertain field keys to review input keys
-      const keyMap: Record<string, string> = {
-        fullName: "customerName",
-        birthDate: "customerBirthDate",
-        stayExpiryDate: "stayEndDate",
-      };
       const mappedUncertain: string[] = Array.isArray(result.uncertainFields)
         ? result.uncertainFields.map((k: string) => keyMap[k] || k)
         : [];
@@ -1118,7 +1270,6 @@ export function ResidenceCardUploadModal({
       setConsistencyWarnings(
         Array.isArray(result.consistencyWarnings) ? result.consistencyWarnings : []
       );
-      setUserEditedKeys({});
 
       const anyFront = updatedItems.some(
         (i) => i.detectedSide === "앞면" || i.detectedSide === "앞뒤 모두"
@@ -1129,10 +1280,15 @@ export function ResidenceCardUploadModal({
       if (anyFront) setFrontStatus("success");
       if (anyBack) setBackStatus("success");
 
+      setOcrFailed(false);
       setOcrProgressVal(100);
       setStep("review");
     } catch (err: any) {
       window.clearTimeout(timeoutId);
+      if (mySeq !== requestSeqRef.current || !isOpenRef.current) return;
+      if (err?.name === "AbortError" && !timedOut) return;
+
+      setOcrFailed(true);
       const msg =
         err?.name === "AbortError"
           ? "서버 응답 시간이 초과되었습니다. 다시 시도해 주세요."
@@ -1140,7 +1296,10 @@ export function ResidenceCardUploadModal({
       setErrorMessage(msg);
     } finally {
       if (progressTimer) window.clearInterval(progressTimer);
-      setIsRecognizing(false);
+      if (mySeq === requestSeqRef.current) {
+        ocrAbortRef.current = null;
+        setIsRecognizing(false);
+      }
     }
   };
 
@@ -1162,6 +1321,7 @@ export function ResidenceCardUploadModal({
       return;
     }
 
+    const isFreshUpload = uploadedItems.length === 0;
     setIsPreparingFiles(true);
     setErrorMessage(null);
     try {
@@ -1169,10 +1329,15 @@ export function ResidenceCardUploadModal({
       for (const f of incoming) {
         prepared.push(await prepareUploadedFile(f));
       }
+      if (isFreshUpload) {
+        setUserEditedKeys({});
+        userEditedKeysRef.current = {};
+      }
       const nextItems = [...uploadedItems, ...prepared];
       setUploadedItems(nextItems);
+      setStep("review");
       if (autoRecognize) {
-        await runAutoCardRecognition(nextItems);
+        void runAutoCardRecognition(nextItems);
       }
     } catch (err: any) {
       setErrorMessage(err?.message || "파일을 불러오는 중 오류가 발생했습니다.");
@@ -1182,15 +1347,57 @@ export function ResidenceCardUploadModal({
     }
   };
 
+  const handleReplaceFile = async (targetId: string, file: File) => {
+    const lower = file.name.toLowerCase();
+    const valid =
+      file.type.startsWith("image/") ||
+      file.type === "application/pdf" ||
+      lower.endsWith(".pdf") ||
+      lower.endsWith(".jpg") ||
+      lower.endsWith(".jpeg") ||
+      lower.endsWith(".png") ||
+      lower.endsWith(".webp");
+    if (!valid) {
+      setErrorMessage("JPG, PNG, WEBP 또는 PDF 파일만 업로드할 수 있습니다.");
+      return;
+    }
+
+    setIsPreparingFiles(true);
+    setErrorMessage(null);
+    try {
+      const prepared = await prepareUploadedFile(file);
+      const nextItems = uploadedItems.map((item) => (item.id === targetId ? prepared : item));
+      setUploadedItems(nextItems);
+      void runAutoCardRecognition(nextItems);
+    } catch (err: any) {
+      setErrorMessage(err?.message || "파일 교체 중 오류가 발생했습니다.");
+    } finally {
+      setIsPreparingFiles(false);
+      replaceTargetIdRef.current = null;
+      if (replaceInputRef.current) replaceInputRef.current.value = "";
+    }
+  };
+
   const handleRemoveFile = (id: string) => {
     const next = uploadedItems.filter((item) => item.id !== id);
     setUploadedItems(next);
     if (next.length === 0) {
+      cancelOngoingRecognition();
+      setIsRecognizing(false);
       setStep("selection");
       setPersonMismatch(false);
       setPersonMismatchReason("");
       setReviewedFields({ ...EMPTY_REVIEW_FIELDS });
+      setUserEditedKeys({});
+      userEditedKeysRef.current = {};
       setUncertainFields([]);
+      setFieldLocations({});
+      setViewerImages([]);
+      setActiveFieldKey(null);
+      setOcrFailed(false);
+      setErrorMessage(null);
+    } else {
+      void runAutoCardRecognition(next);
     }
   };
 
@@ -1198,7 +1405,7 @@ export function ResidenceCardUploadModal({
     setUploadedItems((prev) =>
       prev.map((item) => {
         if (item.id !== id) return item;
-        const nextPagesMeta = item.pagesMeta.map((p) => ({ ...p, side }));
+        const nextPagesMeta = item.pagesMeta.map((p) => ({ ...p, side, sideUnknown: false }));
         return {
           ...item,
           detectedSide: side,
@@ -1213,7 +1420,7 @@ export function ResidenceCardUploadModal({
       prev.map((item) => {
         if (item.id !== id) return item;
         const nextPagesMeta = item.pagesMeta.map((p) =>
-          p.pageIndex === pageIndex ? { ...p, side } : p
+          p.pageIndex === pageIndex ? { ...p, side, sideUnknown: false } : p
         );
         const summary = summarizeItemFromPages(nextPagesMeta);
         return {
@@ -1287,17 +1494,18 @@ export function ResidenceCardUploadModal({
   };
 
   const handleRotateFile = (id: string, delta: number) => {
-    setUploadedItems((prev) =>
-      prev.map((item) =>
-        item.id === id
-          ? { ...item, rotation: (item.rotation + delta + 360) % 360 }
-          : item
-      )
+    const nextItems = uploadedItems.map((item) =>
+      item.id === id
+        ? { ...item, rotation: (item.rotation + delta + 360) % 360 }
+        : item
     );
+    setUploadedItems(nextItems);
+    void runAutoCardRecognition(nextItems);
   };
 
   const handleFieldChange = (key: keyof OcrReviewFields, value: string) => {
     setReviewedFields((prev) => ({ ...prev, [key]: value }));
+    userEditedKeysRef.current = { ...userEditedKeysRef.current, [key]: true };
     setUserEditedKeys((prev) => ({ ...prev, [key]: true }));
   };
 
@@ -1680,16 +1888,91 @@ export function ResidenceCardUploadModal({
 
   if (!isOpen) return null;
 
+  const CARD_REVIEW_FIELDS: Array<{ key: keyof OcrReviewFields; label: string }> = [
+    { key: "customerName", label: "성명(영문)" },
+    { key: "customerNameKor", label: "성명(한글)" },
+    { key: "customerBirthDate", label: "생년월일" },
+    { key: "nationality", label: "국적" },
+    { key: "registrationNumber", label: "외국인등록번호" },
+    { key: "gender", label: "성별" },
+    { key: "visaType", label: "체류자격" },
+    { key: "issueDate", label: "발급일자" },
+    { key: "stayStartDate", label: "체류시작일" },
+    { key: "stayEndDate", label: "체류만료일" },
+    { key: "customerAddress", label: "체류지 주소" },
+  ];
+
+  const REQUIRED_CARD_KEYS: Array<keyof OcrReviewFields> = [
+    "customerName",
+    "customerBirthDate",
+    "nationality",
+    "registrationNumber",
+    "gender",
+    "visaType",
+    "issueDate",
+    "stayEndDate",
+  ];
+  const hasMissingRequired = REQUIRED_CARD_KEYS.some(
+    (k) => !String(reviewedFields[k] || "").trim()
+  );
+  const hasRegConsistencyMismatch = Boolean(
+    liveConsistency.regWarning || liveConsistency.birthWarning || liveConsistency.genderWarning
+  );
+  const hasUnknownSide = uploadedItems.some((item) =>
+    item.pagesMeta.some((p) => p.sideUnknown)
+  );
+  const showReRecognizeButton =
+    step === "review" &&
+    (ocrFailed ||
+      hasMissingRequired ||
+      hasRegConsistencyMismatch ||
+      uncertainFields.length > 0 ||
+      mergeInfo.effectiveCardType === "알 수 없음" ||
+      hasUnknownSide ||
+      personMismatch);
+
+  const highlightBoxes: OcrHighlightBox[] = Object.entries(fieldLocations).map(([key, loc]) => {
+    const def = CARD_REVIEW_FIELDS.find((f) => f.key === key);
+    const label =
+      def?.label ||
+      (key === "stayPeriodTable"
+        ? "체류기간"
+        : key === "addressHistoryTable"
+          ? "체류지"
+          : key);
+    const rawVal = reviewedFields[key as keyof OcrReviewFields];
+    const valuePreview = Array.isArray(rawVal) ? rawVal.join(" / ") : String(rawVal || "");
+    return {
+      fieldKey: key,
+      label,
+      valuePreview,
+      imageIndex: loc.imageIndex,
+      box_2d: loc.box_2d,
+    };
+  });
+
+  const resolvedViewerImages: OcrViewerImage[] =
+    viewerImages.length > 0
+      ? viewerImages
+      : uploadedItems.flatMap((item) =>
+          item.pagePreviews.map((url, pIdx) => ({
+            id: `${item.id}__p${pIdx + 1}`,
+            url,
+            label: item.isPdf ? `${pIdx + 1}p` : item.file.name,
+            fileName: item.isPdf ? `${item.file.name} (${pIdx + 1}p)` : item.file.name,
+          }))
+        );
+
   return createPortal(
     <div
-      className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm"
+      className="fixed inset-0 z-[200] flex items-center justify-center p-2 sm:p-4 bg-black/60 backdrop-blur-sm"
       onPointerDown={(e) => e.stopPropagation()}
       onMouseDown={(e) => e.stopPropagation()}
       onMouseUp={(e) => e.stopPropagation()}
       onTouchStart={(e) => e.stopPropagation()}
       onWheel={(e) => e.stopPropagation()}
       onClick={(e) => {
-        if (e.target === e.currentTarget && !isSubmitting && !isRecognizing) {
+        if (e.target === e.currentTarget && !isSubmitting) {
           onClose();
         }
       }}
@@ -1699,7 +1982,9 @@ export function ResidenceCardUploadModal({
         animate={{ opacity: 1, scale: 1 }}
         exit={{ opacity: 0, scale: 0.95 }}
         onClick={(e) => e.stopPropagation()}
-        className="bg-white dark:bg-neutral-900 rounded-3xl shadow-2xl w-full max-w-3xl overflow-hidden flex flex-col max-h-[90vh] relative"
+        className={`bg-white dark:bg-neutral-900 rounded-2xl shadow-2xl border border-neutral-200 dark:border-neutral-800 w-full overflow-hidden flex flex-col relative ${
+          step === "review" ? "max-w-7xl h-[94vh] max-h-[960px]" : "max-w-3xl max-h-[90vh]"
+        }`}
       >
         {/* Hidden Multi-file Input */}
         <input
@@ -1715,64 +2000,79 @@ export function ResidenceCardUploadModal({
           className="hidden"
         />
 
-        {/* Processing Overlay */}
-        {(isRecognizing || isPreparingFiles) && (
-          <div className="absolute inset-0 bg-white/85 dark:bg-neutral-900/85 z-50 flex flex-col items-center justify-center p-6 space-y-4">
-            <Loader2 className="w-10 h-10 text-blue-600 animate-spin" />
-            <div className="text-center space-y-1">
-              <p className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">
-                {isPreparingFiles ? "파일 및 PDF 페이지를 준비하는 중..." : ocrStepText}
-              </p>
-              {isRecognizing && (
-                <p className="text-xs text-neutral-400">{ocrProgressVal}% 완료</p>
-              )}
-            </div>
-            {isRecognizing && (
-              <div className="w-48 h-1.5 bg-neutral-100 dark:bg-neutral-800 rounded-full overflow-hidden">
-                <div
-                  className="h-full bg-blue-600 transition-all duration-300"
-                  style={{ width: `${ocrProgressVal}%` }}
-                />
-              </div>
-            )}
+        {/* Hidden Single-file Replace Input */}
+        <input
+          type="file"
+          ref={replaceInputRef}
+          onChange={(e) => {
+            const targetId = replaceTargetIdRef.current;
+            const f = e.target.files?.[0];
+            if (targetId && f) {
+              handleReplaceFile(targetId, f);
+            }
+          }}
+          accept="image/*,application/pdf"
+          className="hidden"
+        />
+
+        {/* Preparing files overlay */}
+        {isPreparingFiles && (
+          <div className="absolute inset-0 bg-white/85 dark:bg-neutral-900/85 z-50 flex flex-col items-center justify-center p-6 space-y-3">
+            <Loader2 className="w-10 h-10 text-amber-500 animate-spin" />
+            <p className="text-sm font-semibold text-neutral-800 dark:text-neutral-200">
+              파일 및 PDF 페이지를 준비하는 중...
+            </p>
           </div>
         )}
 
         {/* Header */}
-        <div className="p-5 border-b border-neutral-100 dark:border-neutral-800 flex justify-between items-center bg-neutral-50 dark:bg-neutral-900/50">
-          <div className="flex items-center gap-2.5">
-            <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100">
+        <div className="px-5 py-4 border-b border-neutral-100 dark:border-neutral-800 flex justify-between items-center bg-neutral-50 dark:bg-neutral-900/50 shrink-0">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100 truncate">
               {step === "review"
                 ? `${getCardBaseDocName(mergeInfo.effectiveCardType)} · 정보 검토`
                 : "신분증 자동 인식 (등록증·거소증·영주증)"}
             </h2>
             {step === "review" && usedHigherModel && (
-              <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800">
+              <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800 shrink-0">
                 정밀 재인식
               </span>
             )}
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={isSubmitting || isRecognizing}
-            className="p-1.5 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-lg text-neutral-500 dark:text-neutral-400 transition-colors disabled:opacity-40"
-            aria-label="신분증 창 닫기"
-          >
-            <X size={20} />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {step === "review" && (
+              <button
+                type="button"
+                onClick={() => fileInputRef.current?.click()}
+                disabled={isPreparingFiles}
+                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-700 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-700/50 transition-all shadow-sm cursor-pointer disabled:opacity-50"
+              >
+                <Plus size={14} />
+                <span>파일 추가</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              disabled={isSubmitting}
+              className="p-1.5 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-lg text-neutral-500 dark:text-neutral-400 transition-colors disabled:opacity-40 cursor-pointer"
+              aria-label="신분증 창 닫기"
+            >
+              <X size={20} />
+            </button>
+          </div>
         </div>
 
         {/* Body */}
-        <div className="p-6 overflow-y-auto flex-1 space-y-4">
-          {errorMessage && (
-            <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-              <span className="font-medium leading-relaxed">{errorMessage}</span>
-            </div>
-          )}
+        {step === "selection" ? (
+          <div className="p-6 overflow-y-auto flex-1 space-y-4">
+            {errorMessage && (
+              <div className="p-3.5 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span className="font-medium leading-relaxed">{errorMessage}</span>
+              </div>
+            )}
 
-          {step === "selection" ? (
             <div className="space-y-5">
               {/* Dropzone */}
               <div
@@ -1784,10 +2084,10 @@ export function ResidenceCardUploadModal({
                     handleAddFiles(e.dataTransfer.files, true);
                   }
                 }}
-                className="border-2 border-dashed border-neutral-200 dark:border-neutral-700 hover:border-blue-500 hover:bg-blue-50/20 dark:hover:bg-blue-950/10 rounded-2xl p-10 flex flex-col items-center justify-center cursor-pointer transition-all text-center group"
+                className="border-2 border-dashed border-neutral-200 dark:border-neutral-700 hover:border-amber-500 hover:bg-amber-50/20 dark:hover:bg-amber-950/10 rounded-2xl p-10 flex flex-col items-center justify-center cursor-pointer transition-all text-center group"
               >
-                <div className="p-4 bg-neutral-100 dark:bg-neutral-800 group-hover:bg-blue-100 dark:group-hover:bg-blue-950/50 rounded-2xl mb-3 transition-colors">
-                  <Upload className="w-8 h-8 text-neutral-400 group-hover:text-blue-600 dark:group-hover:text-blue-400 transition-colors" />
+                <div className="p-4 bg-neutral-100 dark:bg-neutral-800 group-hover:bg-amber-100 dark:group-hover:bg-amber-950/50 rounded-2xl mb-3 transition-colors">
+                  <Upload className="w-8 h-8 text-neutral-400 group-hover:text-amber-600 dark:group-hover:text-amber-400 transition-colors" />
                 </div>
                 <p className="text-sm font-bold text-neutral-800 dark:text-neutral-200">
                   신분증 파일 선택 또는 드래그 앤 드롭 (여러 장 가능)
@@ -1795,599 +2095,558 @@ export function ResidenceCardUploadModal({
                 <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-2 max-w-md leading-relaxed">
                   외국인등록증 · 국내거소신고증 · 영주증 (JPG, PNG, WEBP, PDF 모든 페이지 지원)
                   <br />
-                  <span className="text-blue-600 dark:text-blue-400 font-semibold">
-                    종류와 앞/뒷면을 고르지 않아도 업로드하면 자동으로 구분하고 인식합니다.
+                  <span className="text-amber-600 dark:text-amber-400 font-semibold">
+                    파일을 올리면 종류·앞뒷면 판별과 인식을 바로 시작합니다.
                   </span>
                 </p>
               </div>
-
-              {/* Uploaded file list (if user returned from review or had error) */}
-              {uploadedItems.length > 0 && (
-                <div className="space-y-2.5">
-                  <div className="flex items-center justify-between">
-                    <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
-                      선택된 파일 ({uploadedItems.length}개)
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      파일 추가
-                    </button>
-                  </div>
-                  {uploadedItems.map((item) => (
-                    <div
-                      key={item.id}
-                      className="border border-neutral-200 dark:border-neutral-700 rounded-xl p-3 bg-neutral-50/50 dark:bg-neutral-800/30 flex items-center justify-between gap-3"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <div className="p-2 bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 rounded-lg shrink-0">
-                          <FileText className="w-5 h-5" />
-                        </div>
-                        <div className="min-w-0">
-                          <p
-                            className="text-sm font-semibold text-neutral-800 dark:text-neutral-200 truncate"
-                            title={item.file.name}
-                          >
-                            {item.file.name}
-                          </p>
-                          <p className="text-xs text-neutral-400">
-                            {(item.file.size / 1024).toFixed(1)} KB
-                            {item.isPdf ? ` · PDF ${item.pageCount}페이지` : ""}
-                          </p>
-                        </div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveFile(item.id)}
-                        className="p-1.5 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-lg transition-colors"
-                        title="파일 삭제"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
             </div>
-          ) : (
-            <div className="space-y-4">
-              {/* Person mismatch warning */}
-              {personMismatch && (
-                <div className="p-4 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 flex items-start gap-2.5">
-                  <AlertTriangle className="w-5 h-5 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
-                  <div className="space-y-1 text-xs leading-relaxed">
-                    <p className="font-bold text-sm">다른 사람의 신분증이 함께 업로드되었습니다</p>
-                    <p>{personMismatchReason}</p>
-                    <p className="text-rose-600 dark:text-rose-300">
-                      잘못된 파일을 삭제한 뒤 [다시 인식]을 눌러 주세요.
-                    </p>
+          </div>
+        ) : (
+          <OcrReviewSplitLayout
+            images={resolvedViewerImages}
+            activeImageIndex={activeImageIndex}
+            onActiveImageIndexChange={setActiveImageIndex}
+            boxes={highlightBoxes}
+            activeFieldKey={activeFieldKey}
+            hoveredFieldKey={hoveredFieldKey}
+            onSelectField={(fieldKey) => setActiveFieldKey(fieldKey)}
+            onHoverField={setHoveredFieldKey}
+            isRecognizing={isRecognizing}
+            recognizingTitle={ocrStepText || "신분증 자동 인식 중..."}
+            recognizingMessage="인식 중에도 하단 [파일만 저장]으로 바로 저장할 수 있습니다."
+            recognizingProgress={ocrProgressVal}
+            errorOverlay={
+              ocrFailed && errorMessage
+                ? {
+                    title: "신분증 인식 오류",
+                    message: errorMessage,
+                    onRetry: () => void runAutoCardRecognition(uploadedItems),
+                    retryLabel: "재인식",
+                  }
+                : null
+            }
+            rightPaneHeader={
+              <div className="space-y-3">
+                {errorMessage && !ocrFailed && (
+                  <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span className="font-medium leading-relaxed">{errorMessage}</span>
                   </div>
-                </div>
-              )}
+                )}
 
-              {/* Merge Conflict Warning (duplicate side / mismatched card types) */}
-              {!personMismatch && (mergeInfo.hasCardTypeConflict || mergeInfo.hasDuplicateSideConflict) && (
-                <div className="p-3.5 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 flex items-start gap-2.5">
-                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                  <div className="space-y-1 text-xs leading-relaxed">
-                    <p className="font-bold">A4 합본으로 합치지 않았습니다</p>
-                    {mergeInfo.conflictReasons.map((reason, idx) => (
-                      <p key={idx} className="text-[11px]">
-                        • {reason}
+                {/* Person mismatch warning */}
+                {personMismatch && (
+                  <div className="p-3.5 rounded-2xl bg-rose-50 dark:bg-rose-950/30 border border-rose-300 dark:border-rose-800 text-rose-800 dark:text-rose-200 flex items-start gap-2.5">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-rose-600 dark:text-rose-400" />
+                    <div className="space-y-1 text-xs leading-relaxed">
+                      <p className="font-bold">다른 사람의 신분증이 함께 업로드되었습니다</p>
+                      <p>{personMismatchReason}</p>
+                      <p className="text-rose-600 dark:text-rose-300">
+                        잘못된 파일을 삭제하거나 교체하면 자동으로 다시 인식합니다.
                       </p>
-                    ))}
-                    <p className="text-[11px] text-amber-700 dark:text-amber-300">
-                      아래 각 파일/페이지의 면 구분과 신분증 종류를 고치면 자동으로 A4 한 장으로 합쳐집니다.
-                    </p>
-                  </div>
-                </div>
-              )}
-
-              {/* Detected Card Type Override Bar */}
-              <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/40 border border-neutral-200/70 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div>
-                  <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200 block">
-                    자동 구분된 신분증 종류
-                    {mergeInfo.hasCardTypeConflict && (
-                      <span className="ml-2 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
-                        (파일 간 종류 불일치)
-                      </span>
-                    )}
-                  </span>
-                  <span className="text-[11px] text-neutral-500 dark:text-neutral-400">
-                    선택 시 모든 파일에 일괄 적용되며 저장 파일명도 함께 바뀝니다.
-                  </span>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {CARD_TYPE_OPTIONS.map((opt) => (
-                    <button
-                      key={opt}
-                      type="button"
-                      onClick={() => handleApplyGlobalCardType(opt)}
-                      className={`px-3 py-1.5 text-xs font-bold rounded-lg border transition-colors ${
-                        !mergeInfo.hasCardTypeConflict && mergeInfo.effectiveCardType === opt
-                          ? "bg-blue-600 text-white border-blue-600 shadow-xs"
-                          : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                      }`}
-                    >
-                      {opt}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              {/* Consistency Warnings Banner */}
-              {(consistencyWarnings.length > 0 || uncertainFields.length > 0) && !personMismatch && (
-                <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
-                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
-                  <div className="space-y-0.5">
-                    <p className="font-semibold">
-                      노란색으로 표시된 항목은 직원 확인이 필요합니다.
-                    </p>
-                    {consistencyWarnings.map((w, idx) => (
-                      <p key={idx} className="text-[11px]">
-                        • {w}
-                      </p>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              {/* Main 2-column Review Layout */}
-              <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
-                {/* Left: Uploaded Files Preview + Side Override + Filename Preview */}
-                <div className="lg:col-span-5 space-y-3">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                      업로드 파일 ({uploadedItems.length})
-                    </h3>
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="text-xs font-semibold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                      파일 추가
-                    </button>
-                  </div>
-
-                  {/* Merged A4 Preview Card (when front + back valid without conflicts) */}
-                  {mergeInfo.shouldMergeToA4 && (
-                    <div className="border border-blue-200 dark:border-blue-800 rounded-xl p-3 bg-blue-50/40 dark:bg-blue-950/20 space-y-2.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-bold text-blue-800 dark:text-blue-300 inline-flex items-center gap-1.5">
-                          <Layers className="w-3.5 h-3.5" />
-                          A4 합본 미리보기 (위: 앞면 · 아래: 뒷면)
-                        </span>
-                        <span className="text-[11px] font-semibold text-blue-600 dark:text-blue-400">
-                          파일 1개로 저장
-                        </span>
-                      </div>
-                      <div className="min-h-[200px] max-h-[300px] bg-white dark:bg-neutral-900 rounded-lg overflow-hidden flex items-center justify-center border border-blue-200/70 dark:border-blue-900 p-2">
-                        {isComposingA4 ? (
-                          <div className="flex flex-col items-center gap-2 text-xs text-neutral-500">
-                            <Loader2 className="w-5 h-5 text-blue-600 animate-spin" />
-                            <span>A4 합본 생성 중...</span>
-                          </div>
-                        ) : mergedPreviewUrl ? (
-                          <img
-                            referrerPolicy="no-referrer"
-                            src={mergedPreviewUrl}
-                            alt="A4 합본 미리보기"
-                            className="max-w-full max-h-[280px] object-contain cursor-pointer shadow-sm"
-                            onClick={() =>
-                              setZoomedImage({ url: mergedPreviewUrl, rotation: 0 })
-                            }
-                          />
-                        ) : (
-                          <p className="text-xs text-rose-500">
-                            {composeError || "합본 이미지를 표시할 수 없습니다."}
-                          </p>
-                        )}
-                      </div>
-                      <div className="pt-1.5 border-t border-blue-200/60 dark:border-blue-900/60 flex items-center justify-between gap-2 text-[11px]">
-                        <span className="text-neutral-500 dark:text-neutral-400 shrink-0">
-                          저장 파일명 (앞·뒷면 동시 등록)
-                        </span>
-                        <span className="font-bold text-blue-700 dark:text-blue-400 truncate">
-                          {getCardBaseDocName(mergeInfo.effectiveCardType)}.jpg
-                        </span>
-                      </div>
                     </div>
-                  )}
+                  </div>
+                )}
 
-                  {uploadedItems.map((item) => {
-                    const ext = getFileExtension(item.file.name);
-                    const itemCardType =
-                      item.detectedCardType !== "알 수 없음"
-                        ? item.detectedCardType
-                        : mergeInfo.effectiveCardType;
-                    const saveDocName = buildCardSaveDocName(itemCardType, item.detectedSide);
-                    const previewUrl =
-                      item.pagePreviews[item.activePreviewPage] || item.pagePreviews[0];
-                    const activePageMeta =
-                      item.pagesMeta[item.activePreviewPage] || item.pagesMeta[0];
+                {/* Merge Conflict Warning */}
+                {!personMismatch && (mergeInfo.hasCardTypeConflict || mergeInfo.hasDuplicateSideConflict) && (
+                  <div className="p-3 rounded-2xl bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 text-amber-900 dark:text-amber-200 flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <div className="space-y-1 text-xs leading-relaxed">
+                      <p className="font-bold">A4 합본으로 합치지 않았습니다</p>
+                      {mergeInfo.conflictReasons.map((reason, idx) => (
+                        <p key={idx} className="text-[11px]">• {reason}</p>
+                      ))}
+                    </div>
+                  </div>
+                )}
 
-                    return (
-                      <div
-                        key={item.id}
-                        className="border border-neutral-200 dark:border-neutral-800 rounded-xl p-3 bg-neutral-50/50 dark:bg-neutral-800/30 space-y-2.5"
+                {/* Consistency Warnings Banner */}
+                {(consistencyWarnings.length > 0 || uncertainFields.length > 0) && !personMismatch && (
+                  <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800 text-xs text-amber-800 dark:text-amber-300 flex items-start gap-2">
+                    <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-600 dark:text-amber-400" />
+                    <div className="space-y-0.5">
+                      <p className="font-semibold">노란색으로 표시된 항목은 직원 확인이 필요합니다.</p>
+                      {consistencyWarnings.map((w, idx) => (
+                        <p key={idx} className="text-[11px]">• {w}</p>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Detected Card Type Override Bar */}
+                <div className="p-3 rounded-2xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-xs font-bold text-neutral-700 dark:text-neutral-200">
+                      자동 구분된 신분증 종류
+                      {mergeInfo.hasCardTypeConflict && (
+                        <span className="ml-2 text-[11px] font-semibold text-amber-600 dark:text-amber-400">
+                          (파일 간 종류 불일치)
+                        </span>
+                      )}
+                    </span>
+                    <span className="text-[11px] text-neutral-400">파일명 자동 반영</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {CARD_TYPE_OPTIONS.map((opt) => (
+                      <button
+                        key={opt}
+                        type="button"
+                        onClick={() => handleApplyGlobalCardType(opt)}
+                        className={`px-2.5 py-1 text-xs font-bold rounded-lg border transition-colors cursor-pointer ${
+                          !mergeInfo.hasCardTypeConflict && mergeInfo.effectiveCardType === opt
+                            ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                            : "bg-neutral-50 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-700"
+                        }`}
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span
-                            className="text-xs font-semibold text-neutral-700 dark:text-neutral-200 truncate"
-                            title={item.file.name}
-                          >
-                            {item.file.name}
-                          </span>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <button
-                              type="button"
-                              onClick={() => handleRotateFile(item.id, -90)}
-                              className="p-1 text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded"
-                              title="반시계 90° 회전"
-                            >
-                              <RotateCcw className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRotateFile(item.id, 90)}
-                              className="p-1 text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded"
-                              title="시계 90° 회전"
-                            >
-                              <RotateCw className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveFile(item.id)}
-                              className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded"
-                              title="파일 삭제"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Image Preview */}
-                        <div className="min-h-[160px] max-h-[240px] bg-neutral-100 dark:bg-neutral-800 rounded-lg overflow-hidden flex items-center justify-center border border-neutral-200/50 dark:border-neutral-700 p-2">
-                          {previewUrl ? (
-                            <img
-                              referrerPolicy="no-referrer"
-                              src={previewUrl}
-                              alt={item.file.name}
-                              style={{ transform: `rotate(${item.rotation}deg)` }}
-                              className="max-w-full max-h-[220px] object-contain cursor-pointer transition-transform duration-200"
-                              onClick={() =>
-                                setZoomedImage({ url: previewUrl, rotation: item.rotation })
-                              }
-                            />
-                          ) : (
-                            <FileText className="w-8 h-8 text-neutral-400" />
-                          )}
-                        </div>
-
-                        {/* PDF Page Selector */}
-                        {item.isPdf && item.pageCount > 1 && (
-                          <div className="flex items-center justify-between text-[11px] text-neutral-500">
-                            <span>PDF 총 {item.pageCount}페이지 ({item.activePreviewPage + 1}p 선택)</span>
-                            <div className="flex items-center gap-1">
-                              {Array.from({ length: item.pageCount }, (_, pIdx) => (
-                                <button
-                                  key={pIdx}
-                                  type="button"
-                                  onClick={() =>
-                                    setUploadedItems((prev) =>
-                                      prev.map((x) =>
-                                        x.id === item.id
-                                          ? { ...x, activePreviewPage: pIdx }
-                                          : x
-                                      )
-                                    )
-                                  }
-                                  className={`px-1.5 py-0.5 rounded font-semibold ${
-                                    item.activePreviewPage === pIdx
-                                      ? "bg-blue-600 text-white"
-                                      : "bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
-                                  }`}
-                                >
-                                  {pIdx + 1}p
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Side Selector (per-page for multi-page PDF, per-file otherwise) */}
-                        <div className="space-y-1.5">
-                          <span className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400 block">
-                            {item.isPdf && item.pageCount > 1
-                              ? `${item.activePreviewPage + 1}페이지 면 구분 (수정 가능)`
-                              : "면 구분 (자동 판별 · 수정 가능)"}
-                          </span>
-                          <div className="grid grid-cols-3 gap-1">
-                            {CARD_SIDE_OPTIONS.map((sideOpt) => {
-                              const currentSide =
-                                item.isPdf && item.pageCount > 1
-                                  ? activePageMeta?.side
-                                  : item.detectedSide;
-                              return (
-                                <button
-                                  key={sideOpt}
-                                  type="button"
-                                  onClick={() =>
-                                    item.isPdf && item.pageCount > 1
-                                      ? handleUpdatePageSide(
-                                          item.id,
-                                          item.activePreviewPage,
-                                          sideOpt
-                                        )
-                                      : handleUpdateFileSide(item.id, sideOpt)
-                                  }
-                                  className={`py-1 text-[11px] font-bold rounded-lg border transition-colors ${
-                                    currentSide === sideOpt
-                                      ? "bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 border-neutral-900 dark:border-neutral-100"
-                                      : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                                  }`}
-                                >
-                                  {sideOpt}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Per-file / Per-page Card Type Selector (so user can resolve mismatched types) */}
-                        <div className="space-y-1.5">
-                          <span className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400 block">
-                            {item.isPdf && item.pageCount > 1
-                              ? `${item.activePreviewPage + 1}페이지 종류`
-                              : "신분증 종류"}
-                          </span>
-                          <div className="grid grid-cols-2 gap-1">
-                            {CARD_TYPE_OPTIONS.map((typeOpt) => {
-                              const currentType =
-                                item.isPdf && item.pageCount > 1
-                                  ? activePageMeta?.cardType
-                                  : item.detectedCardType;
-                              return (
-                                <button
-                                  key={typeOpt}
-                                  type="button"
-                                  onClick={() =>
-                                    item.isPdf && item.pageCount > 1
-                                      ? handleUpdatePageCardType(
-                                          item.id,
-                                          item.activePreviewPage,
-                                          typeOpt
-                                        )
-                                      : handleUpdateFileCardType(item.id, typeOpt)
-                                  }
-                                  className={`py-1 text-[11px] font-semibold rounded-lg border transition-colors ${
-                                    currentType === typeOpt
-                                      ? "bg-blue-600 text-white border-blue-600"
-                                      : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
-                                  }`}
-                                >
-                                  {typeOpt === "국내거소신고증" ? "거소증" : typeOpt}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
-
-                        {/* Save filename / merge status */}
-                        <div className="pt-1.5 border-t border-neutral-200/70 dark:border-neutral-700/70 flex items-center justify-between gap-2 text-[11px]">
-                          {mergeInfo.shouldMergeToA4 ? (
-                            <>
-                              <span className="text-neutral-500 shrink-0">합본 반영</span>
-                              <span className="font-bold text-blue-700 dark:text-blue-400 truncate">
-                                {item.isPdf && item.pageCount > 1
-                                  ? `${item.pagesMeta
-                                      .map((p) =>
-                                        p.side === "앞면"
-                                          ? `${p.pageIndex + 1}p 위(앞면)`
-                                          : p.side === "뒷면"
-                                            ? `${p.pageIndex + 1}p 아래(뒷면)`
-                                            : `${p.pageIndex + 1}p`
-                                      )
-                                      .join(" · ")}`
-                                  : item.detectedSide === "앞면"
-                                    ? "위(앞면)"
-                                    : "아래(뒷면)"}
-                              </span>
-                            </>
-                          ) : (
-                            <>
-                              <span className="text-neutral-500 shrink-0">저장 파일명</span>
-                              <span className="font-bold text-blue-700 dark:text-blue-400 truncate">
-                                {saveDocName}
-                                {ext}
-                              </span>
-                            </>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
+                        {opt}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
-                {/* Right: Editable Fields */}
-                <div className="lg:col-span-7 space-y-4">
-                  <div className="flex items-center justify-between">
-                    <h3 className="text-xs font-bold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
-                      인식 정보 입력 및 검토
-                    </h3>
-                    <span className="text-[11px] text-neutral-400">
-                      빈 항목은 기존 저장 값을 덮어쓰지 않습니다
-                    </span>
+                {/* Merged A4 Preview Card */}
+                {mergeInfo.shouldMergeToA4 && (
+                  <div className="border border-blue-200 dark:border-blue-800 rounded-xl p-3 bg-blue-50/40 dark:bg-blue-950/20 flex items-center justify-between gap-3">
+                    <div className="min-w-0 space-y-1">
+                      <span className="text-xs font-bold text-blue-800 dark:text-blue-300 inline-flex items-center gap-1.5">
+                        <Layers className="w-3.5 h-3.5 shrink-0" />
+                        A4 합본 미리보기 (위: 앞면 · 아래: 뒷면)
+                      </span>
+                      <p className="text-[11px] text-blue-700 dark:text-blue-400 truncate font-semibold">
+                        파일 1개 저장: {getCardBaseDocName(mergeInfo.effectiveCardType)}.jpg
+                      </p>
+                      {composeError && (
+                        <p className="text-[11px] text-rose-500">{composeError}</p>
+                      )}
+                    </div>
+                    <div className="w-16 h-20 bg-white dark:bg-neutral-900 rounded border border-blue-200/70 dark:border-blue-900 overflow-hidden flex items-center justify-center shrink-0">
+                      {isComposingA4 ? (
+                        <Loader2 className="w-4 h-4 text-blue-600 animate-spin" />
+                      ) : mergedPreviewUrl ? (
+                        <img
+                          referrerPolicy="no-referrer"
+                          src={mergedPreviewUrl}
+                          alt="A4 합본 미리보기"
+                          className="w-full h-full object-contain cursor-pointer"
+                          onClick={() => setZoomedImage({ url: mergedPreviewUrl, rotation: 0 })}
+                        />
+                      ) : null}
+                    </div>
                   </div>
+                )}
 
-                  <div className="space-y-3 p-4 bg-neutral-50 dark:bg-neutral-800/30 border border-neutral-200/60 dark:border-neutral-800 rounded-2xl">
-                    {[
-                      { key: "customerName" as const, label: "성명(영문)" },
-                      { key: "customerNameKor" as const, label: "성명(한글)" },
-                      { key: "customerBirthDate" as const, label: "생년월일" },
-                      { key: "nationality" as const, label: "국적" },
-                      { key: "registrationNumber" as const, label: "외국인등록번호" },
-                      { key: "gender" as const, label: "성별" },
-                      { key: "visaType" as const, label: "체류자격" },
-                      { key: "issueDate" as const, label: "발급일자" },
-                      { key: "stayStartDate" as const, label: "체류시작일" },
-                      { key: "stayEndDate" as const, label: "체류만료일" },
-                      { key: "customerAddress" as const, label: "체류지 주소" },
-                    ].map((field) => {
-                      const value = (reviewedFields[field.key] as string) || "";
-                      const warning = getFieldWarning(field.key);
-                      const highlighted = isFieldHighlighted(field.key);
+                {/* Uploaded files management list (replace, rotate, delete, side/type override) */}
+                <details className="border border-neutral-200 dark:border-neutral-800 rounded-2xl bg-white dark:bg-neutral-900" open={mergeInfo.hasCardTypeConflict || mergeInfo.hasDuplicateSideConflict || hasUnknownSide || personMismatch}>
+                  <summary className="px-3.5 py-2.5 text-xs font-bold text-neutral-700 dark:text-neutral-200 cursor-pointer flex items-center justify-between select-none">
+                    <span>업로드 파일 관리 ({uploadedItems.length}개) · 교체 / 회전 / 면 구분</span>
+                    <span className="text-[11px] font-normal text-neutral-400">펼쳐서 수정</span>
+                  </summary>
+                  <div className="px-3 pb-3 space-y-2.5 border-t border-neutral-100 dark:border-neutral-800 pt-2.5">
+                    {uploadedItems.map((item) => {
+                      const ext = getFileExtension(item.file.name);
+                      const itemCardType =
+                        item.detectedCardType !== "알 수 없음"
+                          ? item.detectedCardType
+                          : mergeInfo.effectiveCardType;
+                      const saveDocName = buildCardSaveDocName(itemCardType, item.detectedSide);
+                      const activePageMeta =
+                        item.pagesMeta[item.activePreviewPage] || item.pagesMeta[0];
+
                       return (
-                        <div key={field.key} className="space-y-1">
-                          <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
-                            {field.label}
-                          </label>
-                          <input
-                            type="text"
-                            value={value}
-                            onChange={(e) => handleFieldChange(field.key, e.target.value)}
-                            className={`w-full px-3 py-1.5 text-sm border rounded-lg outline-none transition ${
-                              highlighted
-                                ? "bg-amber-50/70 dark:bg-amber-950/30 border-amber-400 focus:border-amber-500 focus:ring-1 focus:ring-amber-400"
-                                : "bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                            }`}
-                          />
-                          {warning && (
-                            <div className="text-[10px] text-amber-700 dark:text-amber-400 flex items-center gap-1.5 mt-0.5">
-                              <AlertCircle className="w-3 h-3 shrink-0" />
-                              <span>{warning}</span>
+                        <div
+                          key={item.id}
+                          className="border border-neutral-200 dark:border-neutral-800 rounded-xl p-2.5 bg-neutral-50/60 dark:bg-neutral-800/30 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span
+                              className="text-xs font-semibold text-neutral-700 dark:text-neutral-200 truncate"
+                              title={item.file.name}
+                            >
+                              {item.file.name}
+                            </span>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  replaceTargetIdRef.current = item.id;
+                                  replaceInputRef.current?.click();
+                                }}
+                                className="px-2 py-1 text-[11px] font-semibold text-neutral-700 dark:text-neutral-200 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded hover:bg-neutral-100 dark:hover:bg-neutral-700 inline-flex items-center gap-1 cursor-pointer"
+                                title="파일 교체 (교체 후 자동 재인식)"
+                              >
+                                <RefreshCw className="w-3 h-3" />
+                                교체
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRotateFile(item.id, -90)}
+                                className="p-1 text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded cursor-pointer"
+                                title="반시계 90° 회전 (회전 후 자동 재인식)"
+                              >
+                                <RotateCcw className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRotateFile(item.id, 90)}
+                                className="p-1 text-neutral-500 hover:text-neutral-800 dark:hover:text-neutral-200 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded cursor-pointer"
+                                title="시계 90° 회전 (회전 후 자동 재인식)"
+                              >
+                                <RotateCw className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveFile(item.id)}
+                                className="p-1 text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded cursor-pointer"
+                                title="파일 삭제"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
+                          </div>
+
+                          {item.isPdf && item.pageCount > 1 && (
+                            <div className="flex items-center justify-between text-[11px] text-neutral-500">
+                              <span>PDF {item.pageCount}페이지 ({item.activePreviewPage + 1}p)</span>
+                              <div className="flex items-center gap-1">
+                                {Array.from({ length: item.pageCount }, (_, pIdx) => (
+                                  <button
+                                    key={pIdx}
+                                    type="button"
+                                    onClick={() =>
+                                      setUploadedItems((prev) =>
+                                        prev.map((x) =>
+                                          x.id === item.id
+                                            ? { ...x, activePreviewPage: pIdx }
+                                            : x
+                                        )
+                                      )
+                                    }
+                                    className={`px-1.5 py-0.5 rounded font-semibold cursor-pointer ${
+                                      item.activePreviewPage === pIdx
+                                        ? "bg-blue-600 text-white"
+                                        : "bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
+                                    }`}
+                                  >
+                                    {pIdx + 1}p
+                                  </button>
+                                ))}
+                              </div>
                             </div>
                           )}
+
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                            <div className="grid grid-cols-3 gap-1">
+                              {CARD_SIDE_OPTIONS.map((sideOpt) => {
+                                const currentSide =
+                                  item.isPdf && item.pageCount > 1
+                                    ? activePageMeta?.side
+                                    : item.detectedSide;
+                                return (
+                                  <button
+                                    key={sideOpt}
+                                    type="button"
+                                    onClick={() =>
+                                      item.isPdf && item.pageCount > 1
+                                        ? handleUpdatePageSide(
+                                            item.id,
+                                            item.activePreviewPage,
+                                            sideOpt
+                                          )
+                                        : handleUpdateFileSide(item.id, sideOpt)
+                                    }
+                                    className={`py-1 text-[11px] font-bold rounded-lg border transition-colors cursor-pointer ${
+                                      currentSide === sideOpt
+                                        ? "bg-neutral-900 dark:bg-neutral-100 text-white dark:text-neutral-900 border-neutral-900 dark:border-neutral-100"
+                                        : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                                    }`}
+                                  >
+                                    {sideOpt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+
+                            <div className="grid grid-cols-4 gap-1">
+                              {CARD_TYPE_OPTIONS.map((typeOpt) => {
+                                const currentType =
+                                  item.isPdf && item.pageCount > 1
+                                    ? activePageMeta?.cardType
+                                    : item.detectedCardType;
+                                return (
+                                  <button
+                                    key={typeOpt}
+                                    type="button"
+                                    onClick={() =>
+                                      item.isPdf && item.pageCount > 1
+                                        ? handleUpdatePageCardType(
+                                            item.id,
+                                            item.activePreviewPage,
+                                            typeOpt
+                                          )
+                                        : handleUpdateFileCardType(item.id, typeOpt)
+                                    }
+                                    className={`py-1 text-[10px] font-semibold rounded-lg border transition-colors cursor-pointer ${
+                                      currentType === typeOpt
+                                        ? "bg-blue-600 text-white border-blue-600"
+                                        : "bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-300 border-neutral-200 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-800"
+                                    }`}
+                                  >
+                                    {typeOpt === "국내거소신고증"
+                                      ? "거소증"
+                                      : typeOpt === "외국인등록증"
+                                        ? "등록증"
+                                        : typeOpt === "알 수 없음"
+                                          ? "미상"
+                                          : typeOpt}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-2 text-[11px] pt-1 border-t border-neutral-200/60 dark:border-neutral-700/60">
+                            {mergeInfo.shouldMergeToA4 ? (
+                              <>
+                                <span className="text-neutral-500">합본 반영</span>
+                                <span className="font-bold text-blue-700 dark:text-blue-400">
+                                  {item.isPdf && item.pageCount > 1
+                                    ? item.pagesMeta
+                                        .map((p) =>
+                                          p.side === "앞면"
+                                            ? `${p.pageIndex + 1}p 위(앞면)`
+                                            : p.side === "뒷면"
+                                              ? `${p.pageIndex + 1}p 아래(뒷면)`
+                                              : `${p.pageIndex + 1}p`
+                                        )
+                                        .join(" · ")
+                                    : item.detectedSide === "앞면"
+                                      ? "위(앞면)"
+                                      : "아래(뒷면)"}
+                                </span>
+                              </>
+                            ) : (
+                              <>
+                                <span className="text-neutral-500">저장 파일명</span>
+                                <span className="font-bold text-blue-700 dark:text-blue-400 truncate">
+                                  {saveDocName}{ext}
+                                </span>
+                              </>
+                            )}
+                          </div>
                         </div>
                       );
                     })}
                   </div>
+                </details>
 
-                  <div className="space-y-3 p-4 bg-neutral-50 dark:bg-neutral-800/30 border border-neutral-200/60 dark:border-neutral-800 rounded-2xl">
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
-                        체류기간 (줄바꿈으로 구분)
-                      </label>
-                      <textarea
-                        value={reviewedFields.stayPeriodTable?.join("\n") || ""}
-                        onChange={(e) => {
-                          setReviewedFields((prev) => ({
-                            ...prev,
-                            stayPeriodTable: e.target.value.split("\n"),
-                          }));
-                          setUserEditedKeys((prev) => ({ ...prev, stayPeriodTable: true }));
-                        }}
-                        rows={3}
-                        className="w-full px-3 py-1.5 text-sm bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 rounded-lg outline-none transition resize-none"
-                      />
-                    </div>
-                    <div className="space-y-1">
-                      <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
-                        체류지 (줄바꿈으로 구분)
-                      </label>
-                      <textarea
-                        value={reviewedFields.addressHistoryTable?.join("\n") || ""}
-                        onChange={(e) => {
-                          setReviewedFields((prev) => ({
-                            ...prev,
-                            addressHistoryTable: e.target.value.split("\n"),
-                          }));
-                          setUserEditedKeys((prev) => ({ ...prev, addressHistoryTable: true }));
-                        }}
-                        rows={3}
-                        className="w-full px-3 py-1.5 text-sm bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 focus:border-blue-500 focus:ring-1 focus:ring-blue-500 rounded-lg outline-none transition resize-none"
-                      />
-                    </div>
-                  </div>
+                <div className="flex items-center justify-between pt-1">
+                  <h3 className="text-xs font-bold text-neutral-500 dark:text-neutral-400 uppercase tracking-wider">
+                    인식 정보 입력 및 검토
+                  </h3>
+                  <span className="text-[11px] text-neutral-400">
+                    빈 항목은 기존 저장 값을 덮어쓰지 않습니다
+                  </span>
                 </div>
               </div>
-            </div>
-          )}
-        </div>
+            }
+          >
+            {/* All 11 existing inputs */}
+            <div className="space-y-2.5">
+              {CARD_REVIEW_FIELDS.map((field) => {
+                const value = (reviewedFields[field.key] as string) || "";
+                const warning = getFieldWarning(field.key);
+                const highlighted = isFieldHighlighted(field.key);
+                const isActive = activeFieldKey === field.key || hoveredFieldKey === field.key;
+                const hasLoc = Boolean(fieldLocations[field.key]);
 
-        {/* Footer */}
-        <div className="p-4 border-t border-neutral-100 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/50 flex justify-between items-center gap-2">
-          {step === "selection" ? (
-            <>
-              <div />
-              <div className="flex gap-2">
+                return (
+                  <div
+                    key={field.key}
+                    id={`ocr-field-row-${field.key}`}
+                    onMouseEnter={() => setHoveredFieldKey(field.key)}
+                    onMouseLeave={() => setHoveredFieldKey(null)}
+                    onClick={() => setActiveFieldKey(field.key)}
+                    className={`p-3 rounded-2xl border transition-all bg-white dark:bg-neutral-900 shadow-sm space-y-1.5 ${
+                      isActive
+                        ? "border-amber-400 ring-2 ring-amber-400/25 bg-amber-50/15"
+                        : highlighted
+                          ? "border-amber-300 dark:border-amber-700/70 bg-amber-50/40 dark:bg-amber-950/20"
+                          : "border-neutral-200 dark:border-neutral-800"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-neutral-700 dark:text-neutral-200">
+                        {field.label}
+                      </label>
+                      {!hasLoc && <NoLocationBadge />}
+                    </div>
+                    <input
+                      type="text"
+                      value={value}
+                      onFocus={() => setActiveFieldKey(field.key)}
+                      onChange={(e) => handleFieldChange(field.key, e.target.value)}
+                      className={`w-full px-3 py-1.5 text-sm border rounded-lg outline-none transition ${
+                        highlighted
+                          ? "bg-amber-50/70 dark:bg-amber-950/30 border-amber-400 focus:border-amber-500 focus:ring-1 focus:ring-amber-400"
+                          : "bg-white dark:bg-neutral-900 border-neutral-300 dark:border-neutral-700 focus:border-amber-500 focus:ring-1 focus:ring-amber-400"
+                      }`}
+                    />
+                    {warning && (
+                      <div className="text-[11px] text-amber-700 dark:text-amber-400 flex items-center gap-1.5">
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                        <span>{warning}</span>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+
+              {/* stayPeriodTable textarea */}
+              <div
+                id="ocr-field-row-stayPeriodTable"
+                onMouseEnter={() => setHoveredFieldKey("stayPeriodTable")}
+                onMouseLeave={() => setHoveredFieldKey(null)}
+                onClick={() => setActiveFieldKey("stayPeriodTable")}
+                className={`p-3 rounded-2xl border transition-all bg-white dark:bg-neutral-900 shadow-sm space-y-1.5 ${
+                  activeFieldKey === "stayPeriodTable" || hoveredFieldKey === "stayPeriodTable"
+                    ? "border-amber-400 ring-2 ring-amber-400/25 bg-amber-50/15"
+                    : "border-neutral-200 dark:border-neutral-800"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-neutral-700 dark:text-neutral-200">
+                    체류기간 (줄바꿈으로 구분)
+                  </label>
+                  {!fieldLocations.stayPeriodTable && <NoLocationBadge />}
+                </div>
+                <textarea
+                  value={reviewedFields.stayPeriodTable?.join("\n") || ""}
+                  onFocus={() => setActiveFieldKey("stayPeriodTable")}
+                  onChange={(e) => {
+                    setReviewedFields((prev) => ({
+                      ...prev,
+                      stayPeriodTable: e.target.value.split("\n"),
+                    }));
+                    userEditedKeysRef.current = {
+                      ...userEditedKeysRef.current,
+                      stayPeriodTable: true,
+                    };
+                    setUserEditedKeys((prev) => ({ ...prev, stayPeriodTable: true }));
+                  }}
+                  rows={3}
+                  className="w-full px-3 py-1.5 text-sm bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 focus:border-amber-500 focus:ring-1 focus:ring-amber-400 rounded-lg outline-none transition resize-none"
+                />
+              </div>
+
+              {/* addressHistoryTable textarea */}
+              <div
+                id="ocr-field-row-addressHistoryTable"
+                onMouseEnter={() => setHoveredFieldKey("addressHistoryTable")}
+                onMouseLeave={() => setHoveredFieldKey(null)}
+                onClick={() => setActiveFieldKey("addressHistoryTable")}
+                className={`p-3 rounded-2xl border transition-all bg-white dark:bg-neutral-900 shadow-sm space-y-1.5 ${
+                  activeFieldKey === "addressHistoryTable" || hoveredFieldKey === "addressHistoryTable"
+                    ? "border-amber-400 ring-2 ring-amber-400/25 bg-amber-50/15"
+                    : "border-neutral-200 dark:border-neutral-800"
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-xs font-bold text-neutral-700 dark:text-neutral-200">
+                    체류지 (줄바꿈으로 구분)
+                  </label>
+                  {!fieldLocations.addressHistoryTable && <NoLocationBadge />}
+                </div>
+                <textarea
+                  value={reviewedFields.addressHistoryTable?.join("\n") || ""}
+                  onFocus={() => setActiveFieldKey("addressHistoryTable")}
+                  onChange={(e) => {
+                    setReviewedFields((prev) => ({
+                      ...prev,
+                      addressHistoryTable: e.target.value.split("\n"),
+                    }));
+                    userEditedKeysRef.current = {
+                      ...userEditedKeysRef.current,
+                      addressHistoryTable: true,
+                    };
+                    setUserEditedKeys((prev) => ({ ...prev, addressHistoryTable: true }));
+                  }}
+                  rows={3}
+                  className="w-full px-3 py-1.5 text-sm bg-white dark:bg-neutral-900 border border-neutral-300 dark:border-neutral-700 focus:border-amber-500 focus:ring-1 focus:ring-amber-400 rounded-lg outline-none transition resize-none"
+                />
+              </div>
+            </div>
+          </OcrReviewSplitLayout>
+        )}
+
+        {/* Unified Footer */}
+        {step === "selection" ? (
+          <OcrReviewFooter
+            leftContent={
+              <button
+                type="button"
+                onClick={handleSaveFilesOnly}
+                disabled={uploadedItems.length === 0 || isSubmitting || isPreparingFiles}
+                className="px-4 py-2 text-xs font-bold text-neutral-700 dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-xl disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Save size={14} />
+                <span>파일만 저장</span>
+              </button>
+            }
+            showReRecognize={false}
+            onCancel={onClose}
+            onSave={handleSaveFilesOnly}
+            saveDisabled={uploadedItems.length === 0 || isSubmitting || isPreparingFiles}
+            isSaving={isSubmitting}
+          />
+        ) : (
+          <OcrReviewFooter
+            leftContent={
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={() => runAutoCardRecognition(uploadedItems)}
-                  disabled={uploadedItems.length === 0 || isSubmitting || isRecognizing || isPreparingFiles}
-                  className="px-5 py-2.5 text-sm font-bold text-white bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 rounded-xl disabled:opacity-50 inline-flex items-center gap-1.5 shadow-md transition-all cursor-pointer"
+                  onClick={() => {
+                    cancelOngoingRecognition();
+                    setIsRecognizing(false);
+                    setStep("selection");
+                  }}
+                  disabled={isSubmitting}
+                  className="px-3 py-2 text-xs font-bold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl inline-flex items-center gap-1 transition-colors cursor-pointer disabled:opacity-50"
                 >
-                  <Sparkles size={16} className="text-amber-300 fill-amber-300" />
-                  <span>AI 자동 인식</span>
+                  <ArrowLeft size={14} />
+                  <span>이전</span>
                 </button>
                 <button
                   type="button"
                   onClick={handleSaveFilesOnly}
-                  disabled={uploadedItems.length === 0 || isSubmitting || isRecognizing || isPreparingFiles}
-                  className="px-5 py-2.5 text-sm font-bold text-neutral-700 dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-xl disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  disabled={uploadedItems.length === 0 || isSubmitting || isPreparingFiles}
+                  className="px-3.5 py-2 text-xs font-bold text-neutral-700 dark:text-neutral-200 bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 rounded-xl disabled:opacity-50 inline-flex items-center gap-1.5 transition-colors cursor-pointer"
+                  title="인식 완료 전에도 파일만 바로 저장할 수 있습니다"
                 >
-                  <Save size={16} />
-                  파일만 저장
+                  <Save size={14} />
+                  <span>파일만 저장</span>
                 </button>
               </div>
-            </>
-          ) : (
-            <>
-              <button
-                type="button"
-                onClick={() => setStep("selection")}
-                disabled={isSubmitting || isRecognizing}
-                className="px-4 py-2.5 text-sm font-bold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl inline-flex items-center gap-1.5 transition-colors"
-              >
-                <ArrowLeft size={16} />
-                이전
-              </button>
+            }
+            showReRecognize={showReRecognizeButton}
+            onReRecognize={() => void runAutoCardRecognition(uploadedItems)}
+            reRecognizeDisabled={uploadedItems.length === 0 || isSubmitting}
+            isRecognizing={isRecognizing}
+            onCancel={onClose}
+            onSave={handleReviewSave}
+            saveDisabled={
+              uploadedItems.length === 0 ||
+              isSubmitting ||
+              isRecognizing ||
+              isComposingA4 ||
+              personMismatch
+            }
+            isSaving={isSubmitting}
+          />
+        )}
 
-              <div className="flex gap-2">
-                <button
-                  type="button"
-                  onClick={() => runAutoCardRecognition(uploadedItems)}
-                  disabled={uploadedItems.length === 0 || isSubmitting || isRecognizing}
-                  className="px-4 py-2.5 text-sm font-bold text-neutral-700 dark:text-neutral-200 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-xl inline-flex items-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
-                >
-                  <RotateCw size={15} className={isRecognizing ? "animate-spin" : ""} />
-                  <span>다시 인식</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={handleReviewSave}
-                  disabled={
-                    uploadedItems.length === 0 ||
-                    isSubmitting ||
-                    isRecognizing ||
-                    isComposingA4 ||
-                    personMismatch
-                  }
-                  className="px-6 py-2.5 text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl disabled:opacity-50 inline-flex items-center gap-1.5 shadow-md transition-colors cursor-pointer"
-                >
-                  {isSubmitting ? (
-                    <>
-                      <Loader2 size={16} className="animate-spin" />
-                      <span>저장 중...</span>
-                    </>
-                  ) : (
-                    <>
-                      <Save size={16} />
-                      <span>확인 후 저장</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-
-        {/* Zoom Lightbox */}
+        {/* A4 Merged Preview Zoom Lightbox */}
         {zoomedImage && (
           <div
             className="fixed inset-0 z-[250] bg-black/85 flex items-center justify-center p-6"
@@ -2396,7 +2655,7 @@ export function ResidenceCardUploadModal({
             <button
               type="button"
               onClick={() => setZoomedImage(null)}
-              className="absolute top-4 right-4 p-2 rounded-full bg-white/15 text-white hover:bg-white/25"
+              className="absolute top-4 right-4 p-2 rounded-full bg-white/15 text-white hover:bg-white/25 cursor-pointer"
               aria-label="확대 닫기"
             >
               <X size={22} />
