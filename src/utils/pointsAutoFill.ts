@@ -222,7 +222,7 @@ export function collectPointsAutoInputs(
   }
 
   // 5. 연소득 (만원 단위)
-  const income = parseAnnualIncomeManwon(taskForm?.annualIncome);
+  const income = parseAnnualIncomeManwon(taskForm?.annualIncome || seekerForm?.annualIncome);
   if (income !== null) {
     values['연소득'] = income;
     sources['연소득'] = `연소득 ${income.toLocaleString('ko-KR')}만원`;

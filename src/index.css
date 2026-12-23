@@ -767,4 +767,10 @@ html, body {
   color: #A1A1AA !important;
 }
 
+/* Keep DatePicker popup above sticky modal tab bar (z-20) and below overlays/modals (z-50+) */
+.react-datepicker-popper {
+  z-index: 40 !important;
+}
+
+
 

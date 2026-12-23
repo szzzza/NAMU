@@ -178,6 +178,7 @@ import {
   getMatchedTaskStatus,
   getMatchedSeekerStatus,
   resolveDownPaymentStatusUpdate,
+  evaluateDownPaymentClear,
   DEFAULT_SEEKER_TYPES,
   type FullStatusConfig,
 } from "../services/jobSeekerStatusMappingService";
@@ -307,6 +308,8 @@ const extractTopSharedSnapshot = (taskObj: any): Record<string, any> => {
   for (const { taskKey } of SHARED_PERSON_FIELD_MAP) {
     snap[taskKey] = taskObj?.[taskKey] ?? "";
   }
+  snap.annualIncome = taskObj?.annualIncome ?? "";
+  snap.annualIncomePrevYear2 = taskObj?.annualIncomePrevYear2 ?? "";
   return snap;
 };
 
@@ -629,6 +632,13 @@ export default function TaskList({
     seekerTypes: DEFAULT_SEEKER_TYPES,
   });
   const downPaymentDateChangedRef = useRef<boolean>(false);
+  const modalScrollContainerRef = useRef<HTMLDivElement>(null);
+  const tabBarAnchorRef = useRef<HTMLDivElement>(null);
+  const [pendingDepositRevertConfirm, setPendingDepositRevertConfirm] = useState<{
+    source: "submit" | "feeOnly";
+    overrideItemizedFees?: any[];
+    feeOptions?: { successMessage?: string; exitFeeEditing?: boolean };
+  } | null>(null);
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
 
   const [showMoreCustomerInfo, setShowMoreCustomerInfo] = useState(false);
@@ -889,6 +899,8 @@ export default function TaskList({
     topikLevel: '',
     kiipLevel: '',
     koreanEvaluation: '',
+    annualIncome: '',
+    annualIncomePrevYear2: '',
     reasonForLeaving: '',
     experience: [],
     manualExperience: [],
@@ -1074,6 +1086,8 @@ export default function TaskList({
       workingHoursEnd: resolvedWorkingHoursEnd,
       holidays: resolvedHolidays,
       koreanEvaluation: resolvedKoreanEvaluation,
+      annualIncome: seekerData.annualIncome || fallbackTask?.annualIncome || '',
+      annualIncomePrevYear2: seekerData.annualIncomePrevYear2 || fallbackTask?.annualIncomePrevYear2 || '',
       consent: resolvedConsent,
       delegationDate: resolvedDelegationDate,
       delegatorName: resolvedDelegatorName,
@@ -2067,6 +2081,7 @@ export default function TaskList({
     nationalityId: "",
     job: "",
     annualIncome: "",
+    annualIncomePrevYear2: "",
     isJobSeeker: false,
     schoolStatus: "none",
     schoolType: "accredited",
@@ -3042,6 +3057,17 @@ export default function TaskList({
           changed = true;
         }
       }
+      for (const incomeKey of ["annualIncome", "annualIncomePrevYear2"] as const) {
+        const taskVal = nextTopSnap[incomeKey] ?? "";
+        const prevTaskVal = prevTop[incomeKey] ?? "";
+        const seekerVal = prevSeeker?.[incomeKey] ?? "";
+        const topChanged = taskVal !== prevTaskVal;
+        const fillBlankBottom = taskVal !== "" && seekerVal === "";
+        if ((topChanged || fillBlankBottom) && seekerVal !== taskVal) {
+          updates[incomeKey] = taskVal;
+          changed = true;
+        }
+      }
       const taskCustomerId = formData.customerId || "";
       if ((prevSeeker?.customerId || "") !== taskCustomerId) {
         updates.customerId = taskCustomerId;
@@ -3073,6 +3099,8 @@ export default function TaskList({
     formData.customerAddressDetail,
     formData.visaType,
     formData.stayEndDate,
+    formData.annualIncome,
+    formData.annualIncomePrevYear2,
   ]);
 
   // Bidirectional shared person sync: Bottom (seekerFormData) -> Top (formData)
@@ -3096,6 +3124,18 @@ export default function TaskList({
         prevTopSharedRef.current = {
           ...prevTopSharedRef.current,
           [taskKey]: nextVal,
+        };
+        hasTaskUpdate = true;
+      }
+    }
+    for (const incomeKey of ["annualIncome", "annualIncomePrevYear2"] as const) {
+      const prevVal = prevSeeker?.[incomeKey] ?? "";
+      const nextVal = nextSeeker?.[incomeKey] ?? "";
+      if (nextVal !== prevVal) {
+        taskUpdates[incomeKey] = nextVal;
+        prevTopSharedRef.current = {
+          ...prevTopSharedRef.current,
+          [incomeKey]: nextVal,
         };
         hasTaskUpdate = true;
       }
@@ -3483,6 +3523,8 @@ export default function TaskList({
           ...pickShared("task", "seeker", normalizedTask),
           managementNo: normalizedTask.managementNo || "",
           desiredVisaType: normalizedTask.jobSearchInfo?.desiredVisaType || normalizedTask.targetVisaType || "",
+          annualIncome: normalizedTask.annualIncome || "",
+          annualIncomePrevYear2: normalizedTask.annualIncomePrevYear2 || "",
         };
         seekerFormDataRef.current = immediateSeeker;
         setSeekerFormData(immediateSeeker);
@@ -3567,6 +3609,8 @@ export default function TaskList({
                 ...pickShared("task", "seeker", normalizedTask),
                 managementNo: task.managementNo || peekedNo,
                 desiredVisaType: task.jobSearchInfo?.desiredVisaType || task.targetVisaType || "",
+                annualIncome: task.annualIncome || "",
+                annualIncomePrevYear2: task.annualIncomePrevYear2 || "",
               };
               seekerFormDataRef.current = fallbackSeeker;
               setSeekerFormData(fallbackSeeker);
@@ -3638,6 +3682,7 @@ export default function TaskList({
           nationality: "",
           job: "",
           annualIncome: "",
+          annualIncomePrevYear2: "",
           isJobSeeker: isJobSeekerDraft,
           schoolStatus: "none",
           schoolType: "accredited",
@@ -3725,6 +3770,7 @@ export default function TaskList({
           nationality: "",
           job: "",
           annualIncome: "",
+          annualIncomePrevYear2: "",
           isJobSeeker: false,
           schoolStatus: "none",
           schoolType: "accredited",
@@ -3818,6 +3864,8 @@ export default function TaskList({
               fillDate: prev.fillDate || format(new Date(), "yyyy.MM.dd"),
               managementNo: prev.managementNo || peekedNo,
               desiredVisaType: prev.desiredVisaType || legacyFromTask.desiredVisaType || formData.targetVisaType || "",
+              annualIncome: prev.annualIncome || formData.annualIncome || "",
+              annualIncomePrevYear2: prev.annualIncomePrevYear2 || formData.annualIncomePrevYear2 || "",
               status: matchedSeekerStatus || prev.status || "등록",
             };
             seekerFormDataRef.current = next;
@@ -3983,8 +4031,38 @@ export default function TaskList({
     }
   };
 
+  const handleSelectFormTab = (nextTab: TaskFormTab) => {
+    const scrollEl = modalScrollContainerRef.current;
+    const anchorEl = tabBarAnchorRef.current;
+    let stuckScrollTop: number | null = null;
+    if (scrollEl && anchorEl) {
+      const anchorTop =
+        anchorEl.getBoundingClientRect().top -
+        scrollEl.getBoundingClientRect().top +
+        scrollEl.scrollTop;
+      if (scrollEl.scrollTop > anchorTop) {
+        stuckScrollTop = Math.max(0, anchorTop);
+      }
+    }
+
+    setActiveFormTab(nextTab);
+    if (nextTab === "jobSeeker") {
+      setIsJobSeekerNewlyAdded(false);
+    }
+
+    if (stuckScrollTop !== null && scrollEl) {
+      const targetTop = stuckScrollTop;
+      requestAnimationFrame(() => {
+        if (modalScrollContainerRef.current) {
+          modalScrollContainerRef.current.scrollTop = targetTop;
+        }
+      });
+    }
+  };
+
   const handleCloseModal = () => {
     downPaymentDateChangedRef.current = false;
+    setPendingDepositRevertConfirm(null);
     setPendingFiles([]);
     setPassportFile(null);
     setChecklistFile(null);
@@ -5082,7 +5160,10 @@ export default function TaskList({
     await uploadFile(renamedFile, docName);
   };
 
-  const handleSubmit = async (e?: React.FormEvent) => {
+  const handleSubmit = async (
+    e?: React.FormEvent,
+    depositClearDecision?: "revert" | "keep",
+  ) => {
     if (e) e.preventDefault();
 
     const isForeignerJobSeeker =
@@ -5269,10 +5350,59 @@ export default function TaskList({
     setRequiredFieldErrors({});
     setOtherTaskContentErrors({});
 
-    if (!saveConfirm) {
+    const hasLinkedSeekerForClear = Boolean(
+      isForeignerJobSeeker ||
+        seekerFormDataRef.current?.id ||
+        (selectedTask as any)?.jobSeekerId ||
+        (selectedTask as any)?.foreignJobSeekerId,
+    );
+    const depositClearEval = selectedTask
+      ? evaluateDownPaymentClear({
+          savedDownPaymentDate: selectedTask.downPaymentDate,
+          nextDownPaymentDate: formData.downPaymentDate,
+          currentTaskStatus: formData.status,
+          currentContractDate: formData.contractDate,
+          currentSeekerStatus: seekerFormDataRef.current?.status || seekerFormData?.status,
+          isLinkedSeeker: hasLinkedSeekerForClear,
+          mappings: isStatusConfigLoaded ? seekerStatusConfigRef.current.mappings : undefined,
+        })
+      : {
+          isClearedFromSaved: false,
+          needsConfirm: false,
+          shouldAutoRevert: false,
+          shouldClearContractDate: false,
+          clearedDate: "",
+        };
+
+    if (depositClearEval.needsConfirm && !depositClearDecision) {
+      setSaveConfirm(false);
+      setPendingDepositRevertConfirm({ source: "submit" });
+      return;
+    }
+
+    if (!depositClearDecision && !saveConfirm) {
       setSaveConfirm(true);
       return;
     }
+
+    const effectiveClearAction: "revert" | "keep" | undefined =
+      depositClearEval.isClearedFromSaved
+        ? depositClearDecision || (depositClearEval.shouldAutoRevert ? "revert" : "keep")
+        : undefined;
+    const effectiveSubmitTaskStatus =
+      effectiveClearAction === "revert"
+        ? "consultation"
+        : normalizeTaskStatus(formData.status, "consultation");
+    const effectiveSubmitContractDate =
+      effectiveClearAction === "revert" && depositClearEval.shouldClearContractDate
+        ? ""
+        : formData.contractDate;
+    const effectiveSubmitDownPaymentDate = effectiveClearAction
+      ? ""
+      : formData.downPaymentDate;
+    const effectiveSubmitIsDownPaymentPaid = effectiveClearAction
+      ? false
+      : !!formData.downPaymentDate;
 
     if (isSaving) return;
     setIsSaving(true);
@@ -5348,6 +5478,9 @@ export default function TaskList({
         "";
       const resolvedVisaType = (formData.visaType || "").trim();
 
+      const existingJobSearchInfo = formData.jobSearchInfo || selectedTask?.jobSearchInfo || {};
+      const existingDesiredCond = existingJobSearchInfo.desiredJobConditions || {};
+
       const baseCompiled = {
         ...seekerFormData,
         ...(overrides?.id !== undefined ? { id: overrides.id } : {}),
@@ -5366,15 +5499,35 @@ export default function TaskList({
         visaType: overrides?.forceBlankVisas ? "" : resolvedVisaType,
         desiredVisaType: overrides?.forceBlankVisas ? "" : resolvedDesiredVisa,
         visaExpiryDate: formData.stayEndDate || "",
-        desiredJobType: seekerFormData.desiredJobType ?? "",
-        workingHoursStart: seekerFormData.workingHoursStart ?? "",
-        workingHoursEnd: seekerFormData.workingHoursEnd ?? "",
-        consent: Boolean(seekerFormData.consent),
-        delegationDate: seekerFormData.delegationDate ?? "",
-        delegatorName: seekerFormData.delegatorName ?? "",
+        annualIncome: (formData.annualIncome || seekerFormData.annualIncome || "").trim(),
+        annualIncomePrevYear2: (formData.annualIncomePrevYear2 || seekerFormData.annualIncomePrevYear2 || "").trim(),
+        desiredJobType: seekerFormData.desiredJobType || existingDesiredCond.desiredJobType || "",
+        workingHoursStart: seekerFormData.workingHoursStart || existingDesiredCond.workingHoursStart || "",
+        workingHoursEnd: seekerFormData.workingHoursEnd || existingDesiredCond.workingHoursEnd || "",
+        consent: Boolean(seekerFormData.consent || existingJobSearchInfo.consent),
+        delegationDate: seekerFormData.delegationDate || existingJobSearchInfo.delegationDate || "",
+        delegatorName: seekerFormData.delegatorName || existingJobSearchInfo.delegatorName || "",
         totalFee: formData.totalFee ?? seekerFormData.totalFee ?? 0,
         downPayment: formData.downPayment ?? seekerFormData.downPayment ?? 0,
-        downPaymentDate: formData.downPaymentDate ?? seekerFormData.downPaymentDate ?? "",
+        downPaymentDate: effectiveClearAction
+          ? ""
+          : (formData.downPaymentDate ?? seekerFormData.downPaymentDate ?? ""),
+        isDownPaymentPaid: effectiveClearAction
+          ? false
+          : !!(formData.downPaymentDate ?? seekerFormData.downPaymentDate),
+        ...(effectiveClearAction === "revert"
+          ? {
+              status: "등록",
+              statusUpdatedAt: new Date().toISOString(),
+              downPaymentClearAction: "revert" as const,
+              clearedDownPaymentDate: depositClearEval.clearedDate,
+            }
+          : effectiveClearAction === "keep"
+            ? {
+                downPaymentClearAction: "keep" as const,
+                clearedDownPaymentDate: depositClearEval.clearedDate,
+              }
+            : {}),
         balance: formData.balance ?? seekerFormData.balance ?? 0,
         balanceDate: formData.balanceDate ?? seekerFormData.balanceDate ?? "",
         itemizedFees:
@@ -5390,11 +5543,14 @@ export default function TaskList({
           : {}),
       };
 
-      const freshJobSearchInfo = getSharedJobSeekerTaskFields({
-        ...baseCompiled,
-        visaType: resolvedVisaType,
-        desiredVisaType: resolvedDesiredVisa,
-      }).jobSearchInfo;
+      const freshJobSearchInfo = getSharedJobSeekerTaskFields(
+        {
+          ...baseCompiled,
+          visaType: resolvedVisaType,
+          desiredVisaType: resolvedDesiredVisa,
+        },
+        selectedTask || (formData.jobSearchInfo ? formData : undefined),
+      ).jobSearchInfo;
 
       return {
         ...baseCompiled,
@@ -5587,13 +5743,16 @@ export default function TaskList({
           { folderCache: saveFolderCache },
         );
 
-        const sharedFieldsForTask = getSharedJobSeekerTaskFields({
-          ...compiledSeekerFormData,
-          id: result.savedSeekerId,
-          managementNo: result.managementNo,
-          visaType: normalizeVisaType(compiledSeekerFormData.visaType || ""),
-          desiredVisaType: normalizeVisaType(compiledSeekerFormData.desiredVisaType || ""),
-        });
+        const sharedFieldsForTask = getSharedJobSeekerTaskFields(
+          {
+            ...compiledSeekerFormData,
+            id: result.savedSeekerId,
+            managementNo: result.managementNo,
+            visaType: normalizeVisaType(compiledSeekerFormData.visaType || ""),
+            desiredVisaType: normalizeVisaType(compiledSeekerFormData.desiredVisaType || ""),
+          },
+          formData.jobSearchInfo ? formData : undefined,
+        );
 
         let finalTaskId = "";
         let finalSerialNumber = "";
@@ -6028,7 +6187,10 @@ export default function TaskList({
               ? { additionalTasks: normalizedAdditionalTasks }
               : {}),
             itemizedFees: cleanedTaskItemizedFees,
-            status: normalizeTaskStatus(formData.status, "consultation"),
+            status: effectiveSubmitTaskStatus,
+            contractDate: effectiveSubmitContractDate,
+            downPaymentDate: effectiveSubmitDownPaymentDate,
+            isDownPaymentPaid: effectiveSubmitIsDownPaymentPaid,
             checklistProgress: updatedChecklistProgress,
             linkedDocuments: Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
           }),
@@ -6463,13 +6625,16 @@ export default function TaskList({
               }),
             );
 
-            const sharedFieldsForTask = getSharedJobSeekerTaskFields({
-              ...compiledForSave,
-              id: resolvedSeekerId,
-              managementNo: resolvedManagementNo,
-              visaType: normalizedCurrentVisa,
-              desiredVisaType: normalizedDesiredVisa,
-            });
+            const sharedFieldsForTask = getSharedJobSeekerTaskFields(
+              {
+                ...compiledForSave,
+                id: resolvedSeekerId,
+                managementNo: resolvedManagementNo,
+                visaType: normalizedCurrentVisa,
+                desiredVisaType: normalizedDesiredVisa,
+              },
+              selectedTask || (formData.jobSearchInfo ? formData : undefined),
+            );
 
             const taskLinkUpdate = removeUndefinedDeep({
               jobSeekerId: resolvedSeekerId,
@@ -6506,7 +6671,7 @@ export default function TaskList({
           if (!isUnlinkingSeeker) {
             try {
               const finalTaskId = selectedTask ? selectedTask.id : (taskId || '');
-              const syncPayload = {
+              const syncPayload: any = {
                 id: finalTaskId,
                 ...savedData,
                 ...updatedTaskExtraFields,
@@ -6514,6 +6679,11 @@ export default function TaskList({
                 foreignJobSeekerId: resolvedSeekerId || undefined,
                 managementNo: resolvedManagementNo || undefined,
                 customerId: matchedCustomerId || formData.customerId || selectedTask?.customerId,
+                ...(effectiveClearAction === "revert"
+                  ? { explicitSeekerStatus: "등록" }
+                  : effectiveClearAction === "keep"
+                    ? { skipSeekerStatusSync: true }
+                    : {}),
               };
               await syncTaskToJobSeeker(syncPayload);
               await syncFromTask(syncPayload);
@@ -7359,7 +7529,11 @@ export default function TaskList({
 
   const handleSaveFee = async (
     overrideItemizedFees?: any[],
-    options?: { successMessage?: string; exitFeeEditing?: boolean }
+    options?: {
+      successMessage?: string;
+      exitFeeEditing?: boolean;
+      depositClearDecision?: "revert" | "keep";
+    }
   ): Promise<boolean> => {
     if (!selectedTask) return false;
     const targetFees = Array.isArray(overrideItemizedFees)
@@ -7393,6 +7567,40 @@ export default function TaskList({
       return false;
     }
 
+    const isLinkedSeeker = Boolean(
+      (formData.customerType === "foreigner" && formData.isJobSeeker) ||
+        seekerFormDataRef.current?.id ||
+        (selectedTask as any)?.jobSeekerId ||
+        (selectedTask as any)?.foreignJobSeekerId,
+    );
+    const depositClearEval = evaluateDownPaymentClear({
+      savedDownPaymentDate: selectedTask.downPaymentDate,
+      nextDownPaymentDate: formData.downPaymentDate,
+      currentTaskStatus: formData.status || selectedTask.status,
+      currentContractDate: formData.contractDate ?? selectedTask.contractDate,
+      currentSeekerStatus: seekerFormDataRef.current?.status || seekerFormData?.status,
+      isLinkedSeeker,
+      mappings: isStatusConfigLoaded ? seekerStatusConfigRef.current.mappings : undefined,
+    });
+
+    if (depositClearEval.needsConfirm && !options?.depositClearDecision) {
+      setPendingDepositRevertConfirm({
+        source: "feeOnly",
+        overrideItemizedFees,
+        feeOptions: {
+          successMessage: options?.successMessage,
+          exitFeeEditing: options?.exitFeeEditing,
+        },
+      });
+      return false;
+    }
+
+    const effectiveClearAction: "revert" | "keep" | undefined =
+      depositClearEval.isClearedFromSaved
+        ? options?.depositClearDecision ||
+          (depositClearEval.shouldAutoRevert ? "revert" : "keep")
+        : undefined;
+
     try {
       const cleanedItemizedFees = targetFees.map((item: any) => {
         const { _isNewExpense, ...rest } = item;
@@ -7413,21 +7621,26 @@ export default function TaskList({
       const feeUpdates: any = {
         totalFee: formData.totalFee || 0,
         downPayment: formData.downPayment || 0,
-        downPaymentDate: formData.downPaymentDate || "",
-        isDownPaymentPaid: !!formData.downPaymentDate,
+        downPaymentDate: effectiveClearAction ? "" : (formData.downPaymentDate || ""),
+        isDownPaymentPaid: effectiveClearAction ? false : !!formData.downPaymentDate,
         itemizedFees: cleanedItemizedFees,
         balance: nextBalance,
         balanceDate: formData.balanceDate || "",
         isBalancePaid: !!formData.balanceDate,
       };
 
-      const nextNormalizedStatus = formData.status
-        ? normalizeTaskStatus(formData.status, "consultation")
-        : normalizeTaskStatus(selectedTask.status, "consultation");
+      const nextNormalizedStatus =
+        effectiveClearAction === "revert"
+          ? "consultation"
+          : formData.status
+            ? normalizeTaskStatus(formData.status, "consultation")
+            : normalizeTaskStatus(selectedTask.status, "consultation");
       if (nextNormalizedStatus !== normalizeTaskStatus(selectedTask.status, "consultation")) {
         feeUpdates.status = nextNormalizedStatus;
       }
-      if (formData.contractDate && formData.contractDate !== selectedTask.contractDate) {
+      if (effectiveClearAction === "revert" && depositClearEval.shouldClearContractDate) {
+        feeUpdates.contractDate = "";
+      } else if (formData.contractDate && formData.contractDate !== selectedTask.contractDate) {
         feeUpdates.contractDate = formData.contractDate;
       }
 
@@ -7445,14 +7658,31 @@ export default function TaskList({
           foreignJobSeekerId: (selectedTask as any)?.jobSeekerId || (selectedTask as any)?.foreignJobSeekerId || formData.jobSeekerId,
           managementNo: (selectedTask as any)?.managementNo || formData.managementNo,
           customerId: (selectedTask as any)?.customerId || formData.customerId,
-          ...(downPaymentDateChangedRef.current && formData.downPaymentDate && currentSeekerStatus
-            ? { explicitSeekerStatus: currentSeekerStatus }
-            : {}),
+          ...(effectiveClearAction === "revert"
+            ? { explicitSeekerStatus: "등록" }
+            : effectiveClearAction === "keep"
+              ? { skipSeekerStatusSync: true }
+              : downPaymentDateChangedRef.current && formData.downPaymentDate && currentSeekerStatus
+                ? { explicitSeekerStatus: currentSeekerStatus }
+                : {}),
         };
         await syncTaskToJobSeeker(syncPayload);
         await syncFromTask(syncPayload);
       } catch (syncErr) {
         console.error("Failed to sync fee updates from task:", syncErr);
+      }
+
+      if (effectiveClearAction === "revert" && isLinkedSeeker) {
+        setSeekerFormData((prev: any) => {
+          const next = {
+            ...prev,
+            status: "등록",
+            downPaymentDate: "",
+            isDownPaymentPaid: false,
+          };
+          seekerFormDataRef.current = next;
+          return next;
+        });
       }
 
       downPaymentDateChangedRef.current = false;
@@ -7465,8 +7695,10 @@ export default function TaskList({
         ...prev,
         itemizedFees: cleanedItemizedFees,
         balance: nextBalance,
+        downPaymentDate: feeUpdates.downPaymentDate,
+        isDownPaymentPaid: feeUpdates.isDownPaymentPaid,
         ...(feeUpdates.status ? { status: feeUpdates.status as TaskStatus } : {}),
-        ...(feeUpdates.contractDate ? { contractDate: feeUpdates.contractDate } : {}),
+        ...(feeUpdates.contractDate !== undefined ? { contractDate: feeUpdates.contractDate } : {}),
       }));
       if (options?.exitFeeEditing !== false) {
         setIsFeeEditing(false);
@@ -10202,7 +10434,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   </div>
                 )}
 
-                <div className="flex-1 overflow-y-auto p-6 space-y-5">
+                <div
+                  ref={modalScrollContainerRef}
+                  className="flex-1 overflow-y-auto p-6 space-y-5"
+                >
                 {formData.isDeleted && (
                   <div className="bg-rose-50 dark:bg-rose-900/20 border border-rose-100 dark:border-rose-800 p-4 rounded-2xl flex items-center gap-3 text-rose-600 dark:text-rose-400">
                     <AlertCircle size={20} />
@@ -11778,14 +12013,13 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   const scheduleItemCount = (formData.schedules || []).length;
 
                   return (
-                    <div className="border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-1.5 pt-2 overflow-x-auto">
+                    <>
+                      <div ref={tabBarAnchorRef} className="h-0 !mb-0" aria-hidden="true" />
+                      <div className="sticky top-0 !mt-0 z-20 -mx-6 px-6 bg-white dark:bg-neutral-900 border-b border-neutral-200 dark:border-neutral-800 flex items-center gap-1.5 pt-2 overflow-x-auto">
                       {showJobSeekerTab && (
                         <button
                           type="button"
-                          onClick={() => {
-                            setActiveFormTab("jobSeeker");
-                            setIsJobSeekerNewlyAdded(false);
-                          }}
+                          onClick={() => handleSelectFormTab("jobSeeker")}
                           className={cn(
                             "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0",
                             activeFormTab === "jobSeeker"
@@ -11816,7 +12050,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                       <button
                         type="button"
-                        onClick={() => setActiveFormTab("task")}
+                        onClick={() => handleSelectFormTab("task")}
                         className={cn(
                           "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0",
                           activeFormTab === "task"
@@ -11836,7 +12070,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                       <button
                         type="button"
-                        onClick={() => setActiveFormTab("fee")}
+                        onClick={() => handleSelectFormTab("fee")}
                         className={cn(
                           "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0",
                           activeFormTab === "fee"
@@ -11861,7 +12095,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
                       <button
                         type="button"
-                        onClick={() => setActiveFormTab("schedule")}
+                        onClick={() => handleSelectFormTab("schedule")}
                         className={cn(
                           "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0",
                           activeFormTab === "schedule"
@@ -11883,7 +12117,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           />
                         )}
                       </button>
-                    </div>
+                      </div>
+                    </>
                   );
                 })()}
 
@@ -11917,6 +12152,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         showCustomerSelect={true}
                         onExternalCustomerSelect={handleSelectCustomerFromSeekerForm}
                         linkedPostalCode={formData.customerPostalCode || ""}
+                        linkedTaskContent={formData.taskContent || ""}
+                        linkedTargetVisaType={formData.targetVisaType || ""}
                         seekerTypes={seekerStatusConfig.seekerTypes}
                         onSeekerStatusChange={handleSeekerStatusChange}
                         onDownPaymentDateChange={handleDownPaymentDateChange}
@@ -11945,135 +12182,6 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         }}
                         onOpenChecklistOcr={() => setIsChecklistOcrModalOpen(true)}
                       />
-
-                      {/* 추가 구직 정보 (기존 task.jobSearchInfo 전용 항목) */}
-                      <fieldset
-                        disabled={isReadOnly || isSaving || Boolean(formData.isDeleted)}
-                        className="border-0 p-0 m-0 min-w-0"
-                      >
-                        <div className="bg-neutral-50/70 dark:bg-neutral-800/40 border border-neutral-200 dark:border-neutral-700/80 rounded-2xl p-4 sm:p-5 space-y-5">
-                          <div className="flex items-center gap-2 pb-2 border-b border-neutral-200/80 dark:border-neutral-700/70">
-                            <span className="w-1.5 h-4 rounded-full bg-indigo-500" />
-                            <h4 className="text-sm font-bold text-neutral-900 dark:text-white">
-                              추가 구직 정보
-                            </h4>
-                          </div>
-
-                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-                            <div className="space-y-1.5">
-                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">
-                                희망직종
-                              </label>
-                              <input
-                                type="text"
-                                placeholder="예: 제조업, 금속 가공, 조선업 등"
-                                value={seekerFormData.desiredJobType || ""}
-                                onChange={(e) =>
-                                  setSeekerFormData((prev: any) => ({
-                                    ...prev,
-                                    desiredJobType: e.target.value,
-                                  }))
-                                }
-                                className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-60"
-                              />
-                            </div>
-
-                            <div className="space-y-1.5">
-                              <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">
-                                근무시간
-                              </label>
-                              <div className="flex items-center gap-2">
-                                <input
-                                  type="time"
-                                  aria-label="근무시간 시작"
-                                  value={seekerFormData.workingHoursStart || ""}
-                                  onChange={(e) =>
-                                    setSeekerFormData((prev: any) => ({
-                                      ...prev,
-                                      workingHoursStart: e.target.value,
-                                    }))
-                                  }
-                                  className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-60"
-                                />
-                                <span className="text-neutral-400 text-sm font-medium shrink-0">~</span>
-                                <input
-                                  type="time"
-                                  aria-label="근무시간 종료"
-                                  value={seekerFormData.workingHoursEnd || ""}
-                                  onChange={(e) =>
-                                    setSeekerFormData((prev: any) => ({
-                                      ...prev,
-                                      workingHoursEnd: e.target.value,
-                                    }))
-                                  }
-                                  className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-60"
-                                />
-                              </div>
-                            </div>
-                          </div>
-
-                          {/* 구직상담 대행 동의 / 위임 정보 */}
-                          <div className="p-4 bg-white dark:bg-neutral-900/60 rounded-xl border border-amber-200/80 dark:border-amber-900/40 space-y-4">
-                            <p className="text-xs text-neutral-600 dark:text-neutral-400 leading-relaxed font-medium">
-                              본인은 기재내용이 정확함을 확인하며, 언어문제(통역)로 체류자격 변경신청 업무, 하이코리아 및 각종 구직사이트 회원가입 등의 절차를 통해 구직상담을 대행하여 줄 것을 위임·의뢰합니다.
-                            </p>
-
-                            <div className="pt-3 border-t border-amber-100 dark:border-amber-900/30">
-                              <label className="inline-flex items-center gap-2 text-xs font-bold text-amber-800 dark:text-amber-400 cursor-pointer select-none">
-                                <input
-                                  type="checkbox"
-                                  checked={Boolean(seekerFormData.consent)}
-                                  onChange={(e) =>
-                                    setSeekerFormData((prev: any) => ({
-                                      ...prev,
-                                      consent: e.target.checked,
-                                    }))
-                                  }
-                                  className="w-4 h-4 rounded border-amber-300 dark:border-amber-700 text-amber-600 focus:ring-amber-500 cursor-pointer"
-                                />
-                                위 내용을 확인했으며 구직상담 대행에 동의합니다.
-                              </label>
-                            </div>
-
-                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
-                              <div className="space-y-1.5">
-                                <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">
-                                  위임일자
-                                </label>
-                                <input
-                                  type="date"
-                                  value={seekerFormData.delegationDate || ""}
-                                  onChange={(e) =>
-                                    setSeekerFormData((prev: any) => ({
-                                      ...prev,
-                                      delegationDate: e.target.value,
-                                    }))
-                                  }
-                                  className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-60"
-                                />
-                              </div>
-
-                              <div className="space-y-1.5">
-                                <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300">
-                                  위임인(성명)
-                                </label>
-                                <input
-                                  type="text"
-                                  placeholder="성명"
-                                  value={seekerFormData.delegatorName || ""}
-                                  onChange={(e) =>
-                                    setSeekerFormData((prev: any) => ({
-                                      ...prev,
-                                      delegatorName: e.target.value,
-                                    }))
-                                  }
-                                  className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-indigo-500 outline-none disabled:opacity-60"
-                                />
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      </fieldset>
                     </div>
                   )}
 
@@ -14940,6 +15048,42 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         onConfirm={() => handleSubmit()}
         onCancel={() => setSaveConfirm(false)}
         type="info"
+        isLoading={isSaving}
+      />
+
+      <ConfirmModal
+        isOpen={Boolean(pendingDepositRevertConfirm)}
+        title="계약금 입금일 삭제"
+        message="업무를 상담, 구직자를 등록으로 되돌릴까요?"
+        confirmText="예"
+        cancelText="아니오"
+        onConfirm={() => {
+          const pending = pendingDepositRevertConfirm;
+          setPendingDepositRevertConfirm(null);
+          if (!pending) return;
+          if (pending.source === "feeOnly") {
+            handleSaveFee(pending.overrideItemizedFees, {
+              ...pending.feeOptions,
+              depositClearDecision: "revert",
+            });
+          } else {
+            handleSubmit(undefined, "revert");
+          }
+        }}
+        onCancel={() => {
+          const pending = pendingDepositRevertConfirm;
+          setPendingDepositRevertConfirm(null);
+          if (!pending) return;
+          if (pending.source === "feeOnly") {
+            handleSaveFee(pending.overrideItemizedFees, {
+              ...pending.feeOptions,
+              depositClearDecision: "keep",
+            });
+          } else {
+            handleSubmit(undefined, "keep");
+          }
+        }}
+        type="warning"
         isLoading={isSaving}
       />
 

@@ -27,12 +27,14 @@ import {
   getMatchedTaskStatus, 
   normalizeTaskStatus,
   resolveDownPaymentStatusUpdate,
+  evaluateDownPaymentClear,
   type FullStatusConfig,
 } from '../services/jobSeekerStatusMappingService';
 import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks, isDirectSeekerTaskLink } from '../services/jobSeekerTaskSyncService';
 import { getJobSeekerTemplateConfig } from '../services/jobSeekerTemplateConfigService';
 import { findTemplateDocument } from '../services/pdfTemplateMappingService';
 import Toast from './Toast';
+import ConfirmModal from './ConfirmModal';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 import { getTaskContentLabel } from '../utils/taskContentUtils';
 
@@ -134,6 +136,8 @@ interface JobSeeker {
   topikLevel?: string;
   kiipLevel?: string;
   koreanEvaluation?: string; // 'high' | 'mid' | 'low'
+  annualIncome?: string;
+  annualIncomePrevYear2?: string;
 
   reasonForLeaving?: string;
   experience?: ExperienceEntry[];
@@ -568,6 +572,8 @@ export default function ImmigrationTasksForeigners({
     topikLevel: '',
     kiipLevel: '',
     koreanEvaluation: '',
+    annualIncome: '',
+    annualIncomePrevYear2: '',
     reasonForLeaving: '',
     experience: [] as ExperienceEntry[],
     manualExperience: [] as ExperienceEntry[],
@@ -749,9 +755,16 @@ export default function ImmigrationTasksForeigners({
 
   const statusConfigRef = React.useRef<FullStatusConfig | null>(null);
   const downPaymentDateChangedRef = React.useRef<boolean>(false);
+  const savedDownPaymentDateRef = React.useRef<string>('');
+  const [pendingDepositRevertConfirm, setPendingDepositRevertConfirm] = useState<{
+    source: 'submit' | 'fee';
+  } | null>(null);
 
   useEffect(() => {
     downPaymentDateChangedRef.current = false;
+    if (!isModalOpen) {
+      setPendingDepositRevertConfirm(null);
+    }
   }, [isModalOpen]);
 
   useEffect(() => {
@@ -792,7 +805,7 @@ export default function ImmigrationTasksForeigners({
     }));
   };
 
-  const handleSaveFee = async () => {
+  const handleSaveFee = async (depositClearDecision?: 'revert' | 'keep') => {
     const seekerId = (formData as any).id;
     if (!seekerId) return;
     const missingExpensePayer = (formData.itemizedFees || []).find(
@@ -805,35 +818,70 @@ export default function ImmigrationTasksForeigners({
       setToast({ message: '신규 지출/정산 항목의 비용 부담자를 선택해주세요.', type: 'error' });
       return;
     }
+
+    const matchedTask = (allContextTasks || []).find(t =>
+      isDirectSeekerTaskLink({ ...(formData as any), id: seekerId }, t)
+    );
+    const clearEval = evaluateDownPaymentClear({
+      savedDownPaymentDate: savedDownPaymentDateRef.current,
+      nextDownPaymentDate: formData.downPaymentDate,
+      currentTaskStatus: matchedTask?.status,
+      currentContractDate: matchedTask?.contractDate,
+      currentSeekerStatus: formData.status,
+      isLinkedSeeker: true,
+      mappings: statusConfigRef.current?.mappings,
+    });
+
+    if (clearEval.needsConfirm && !depositClearDecision) {
+      setPendingDepositRevertConfirm({ source: 'fee' });
+      return;
+    }
+
+    const clearAction: 'revert' | 'keep' | undefined = clearEval.isClearedFromSaved
+      ? (depositClearDecision || (clearEval.shouldAutoRevert ? 'revert' : 'keep'))
+      : undefined;
+
     try {
       const cleanedItemizedFees = (formData.itemizedFees || []).map((item: any) => {
         const { _isNewExpense, ...rest } = item;
         return rest;
       });
       const existingSeeker = seekers.find((s) => s.id === seekerId);
+      const effectiveSeekerStatus = clearAction === 'revert' ? '등록' : formData.status;
       const statusChanged =
-        downPaymentDateChangedRef.current &&
-        Boolean(formData.status) &&
-        formData.status !== existingSeeker?.status;
+        clearAction === 'revert'
+          ? effectiveSeekerStatus !== existingSeeker?.status
+          : clearAction === 'keep'
+            ? false
+            : downPaymentDateChangedRef.current &&
+              Boolean(effectiveSeekerStatus) &&
+              effectiveSeekerStatus !== existingSeeker?.status;
 
       const feeUpdates: Record<string, any> = {
         totalFee: formData.totalFee || 0,
         downPayment: formData.downPayment || 0,
-        downPaymentDate: formData.downPaymentDate || '',
-        isDownPaymentPaid: !!formData.downPaymentDate,
+        downPaymentDate: clearAction ? '' : (formData.downPaymentDate || ''),
+        isDownPaymentPaid: clearAction ? false : !!formData.downPaymentDate,
         balance: formData.balance || 0,
         balanceDate: formData.balanceDate || '',
         isBalancePaid: !!formData.balanceDate,
         itemizedFees: cleanedItemizedFees,
         ...(statusChanged
-          ? { status: formData.status, statusUpdatedAt: new Date().toISOString() }
+          ? { status: effectiveSeekerStatus, statusUpdatedAt: new Date().toISOString() }
           : {}),
         updatedAt: serverTimestamp(),
       };
       await updateDoc(doc(db, 'foreign_job_seekers', seekerId), feeUpdates);
       setSeekers(prev => prev.map(s => s.id === seekerId ? { ...s, ...feeUpdates } : s));
+      if (clearAction === 'revert' && formData.status !== '등록') {
+        setFormData((prev) => ({
+          ...prev,
+          status: '등록',
+          downPaymentDate: '',
+          isDownPaymentPaid: false,
+        }));
+      }
 
-      const matchedTask = (allContextTasks || []).find(t => isDirectSeekerTaskLink({ ...(formData as any), id: seekerId }, t));
       const currentTaskId = (formData as any).taskId || matchedTask?.id;
 
       // Sync fee to linked task & customer
@@ -841,6 +889,12 @@ export default function ImmigrationTasksForeigners({
         ...formData,
         ...feeUpdates,
         downPaymentDateChanged: downPaymentDateChangedRef.current,
+        ...(clearAction
+          ? {
+              downPaymentClearAction: clearAction,
+              clearedDownPaymentDate: clearEval.clearedDate,
+            }
+          : {}),
         id: seekerId,
         customerId: formData.customerId,
         managementNo: formData.managementNo,
@@ -848,17 +902,18 @@ export default function ImmigrationTasksForeigners({
         name: formData.name,
       });
 
-      if (statusChanged && formData.status) {
+      if (!clearAction && statusChanged && effectiveSeekerStatus) {
         try {
           await syncJobSeekerStatusToTasks(
-            { ...formData, id: seekerId, taskId: currentTaskId, status: formData.status },
-            formData.status
+            { ...formData, id: seekerId, taskId: currentTaskId, status: effectiveSeekerStatus },
+            effectiveSeekerStatus
           );
         } catch (stErr) {
           console.warn('Failed to sync seeker status on fee save:', stErr);
         }
       }
 
+      savedDownPaymentDateRef.current = clearAction ? '' : (formData.downPaymentDate || '').trim();
       downPaymentDateChangedRef.current = false;
       setIsFeeEditing(false);
       setToast({ message: '수임료 정보가 연동된 업무카드와 함께 성공적으로 저장되었습니다.', type: 'success' });
@@ -1854,8 +1909,11 @@ export default function ImmigrationTasksForeigners({
     }
   };
 
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleSubmit = async (
+    e?: React.FormEvent,
+    depositClearDecision?: 'revert' | 'keep'
+  ) => {
+    if (e) e.preventDefault();
     const missingExpensePayer = (formData.itemizedFees || []).find(
       (item: any) =>
         item.feeType === 'EXPENSE' &&
@@ -1866,8 +1924,40 @@ export default function ImmigrationTasksForeigners({
       setToast({ message: '신규 지출/정산 항목의 비용 부담자를 선택해주세요.', type: 'error' });
       return;
     }
-    setSubmitting(true);
+
     const isEdit = !!(formData as any).id;
+    const directLinkedTask = isEdit
+      ? (allContextTasks || []).find((t) => isDirectSeekerTaskLink(formData as any, t))
+      : undefined;
+
+    const clearEval = isEdit
+      ? evaluateDownPaymentClear({
+          savedDownPaymentDate: savedDownPaymentDateRef.current,
+          nextDownPaymentDate: formData.downPaymentDate,
+          currentTaskStatus: directLinkedTask?.status,
+          currentContractDate: directLinkedTask?.contractDate,
+          currentSeekerStatus: formData.status,
+          isLinkedSeeker: true,
+          mappings: statusConfigRef.current?.mappings,
+        })
+      : {
+          isClearedFromSaved: false,
+          needsConfirm: false,
+          shouldAutoRevert: false,
+          shouldClearContractDate: false,
+          clearedDate: '',
+        };
+
+    if (clearEval.needsConfirm && !depositClearDecision) {
+      setPendingDepositRevertConfirm({ source: 'submit' });
+      return;
+    }
+
+    const clearAction: 'revert' | 'keep' | undefined = clearEval.isClearedFromSaved
+      ? (depositClearDecision || (clearEval.shouldAutoRevert ? 'revert' : 'keep'))
+      : undefined;
+
+    setSubmitting(true);
     setUploadStatusMsg('구직자 정보 저장 중');
     try {
       const currentUser = auth.currentUser;
@@ -1894,6 +1984,23 @@ export default function ImmigrationTasksForeigners({
 
       const fullFormData = {
         ...formData,
+        ...(clearAction === 'revert'
+          ? {
+              status: '등록',
+              statusUpdatedAt: new Date().toISOString(),
+              downPaymentDate: '',
+              isDownPaymentPaid: false,
+              downPaymentClearAction: 'revert' as const,
+              clearedDownPaymentDate: clearEval.clearedDate,
+            }
+          : clearAction === 'keep'
+            ? {
+                downPaymentDate: '',
+                isDownPaymentPaid: false,
+                downPaymentClearAction: 'keep' as const,
+                clearedDownPaymentDate: clearEval.clearedDate,
+              }
+            : {}),
         itemizedFees: cleanedItemizedFees,
         experience: combinedCareers,
         downPaymentDateChanged: downPaymentDateChangedRef.current,
@@ -1937,6 +2044,11 @@ export default function ImmigrationTasksForeigners({
         // Bind saved seeker & linked task IDs so retrying Save becomes an UPDATE (never duplicate seeker/task)
         const boundFormData = {
           ...formData,
+          ...(clearAction === 'revert'
+            ? { status: '등록', downPaymentDate: '', isDownPaymentPaid: false }
+            : clearAction === 'keep'
+              ? { downPaymentDate: '', isDownPaymentPaid: false }
+              : {}),
           id: result.savedSeekerId || (formData as any).id,
           customerId: result.customerId || formData.customerId || '',
           managementNo: result.managementNo || formData.managementNo || '',
@@ -1951,6 +2063,7 @@ export default function ImmigrationTasksForeigners({
               }
             : {}),
         };
+        savedDownPaymentDateRef.current = (boundFormData.downPaymentDate || '').trim();
         setFormData(boundFormData as any);
         setInitialSnapshot(JSON.stringify(boundFormData));
 
@@ -1993,6 +2106,7 @@ export default function ImmigrationTasksForeigners({
         return;
       }
 
+      savedDownPaymentDateRef.current = '';
       downPaymentDateChangedRef.current = false;
       setIsModalOpen(false);
       setFormData(initialFormState);
@@ -2226,6 +2340,10 @@ export default function ImmigrationTasksForeigners({
             nationality: formData.nationality || '',
             job: formData.desiredJob1 || '',
             workplace: formData.currentWorkplace || '',
+            ...(formData.annualIncome ? { annualIncome: String(formData.annualIncome).trim() } : {}),
+            ...(formData.annualIncomePrevYear2
+              ? { annualIncomePrevYear2: String(formData.annualIncomePrevYear2).trim() }
+              : {}),
             customerPhotoUrl: initialPhotoUrl || existingCustomerData?.photoUrl || '',
             photoUrl: initialPhotoUrl || existingCustomerData?.photoUrl || '',
             isJobSeeker: true,
@@ -2810,6 +2928,7 @@ export default function ImmigrationTasksForeigners({
   };
 
   const handleOpenRegistrationModal = async () => {
+    savedDownPaymentDateRef.current = '';
     setFormData(initialFormState);
     setInitialSnapshot('');
     setIsFeeEditing(false);
@@ -3141,8 +3260,11 @@ export default function ImmigrationTasksForeigners({
                   prevWorkplaces: loadedPrevWorkplaces,
                   manualExperience: manualExps,
                   accounts: loadedAccounts,
+                  annualIncome: seeker.annualIncome || linkedTask?.annualIncome || '',
+                  annualIncomePrevYear2: seeker.annualIncomePrevYear2 || linkedTask?.annualIncomePrevYear2 || '',
                   consent: seeker.consent ?? (seeker as any).jobSearchInfo?.consent ?? linkedTask?.jobSearchInfo?.consent ?? false,
                 };
+                savedDownPaymentDateRef.current = finalDownPaymentDate.trim();
                 setFormData(seekerPayload as any);
                 setInitialSnapshot(JSON.stringify(seekerPayload));
                 setIsFeeEditing(false);
@@ -3549,6 +3671,35 @@ export default function ImmigrationTasksForeigners({
           />
         )}
       </React.Suspense>
+
+      <ConfirmModal
+        isOpen={Boolean(pendingDepositRevertConfirm)}
+        title="계약금 입금일 삭제"
+        message="업무를 상담, 구직자를 등록으로 되돌릴까요?"
+        confirmText="예"
+        cancelText="아니오"
+        type="warning"
+        onConfirm={() => {
+          const pending = pendingDepositRevertConfirm;
+          setPendingDepositRevertConfirm(null);
+          if (!pending) return;
+          if (pending.source === 'fee') {
+            handleSaveFee('revert');
+          } else {
+            handleSubmit(undefined, 'revert');
+          }
+        }}
+        onCancel={() => {
+          const pending = pendingDepositRevertConfirm;
+          setPendingDepositRevertConfirm(null);
+          if (!pending) return;
+          if (pending.source === 'fee') {
+            handleSaveFee('keep');
+          } else {
+            handleSubmit(undefined, 'keep');
+          }
+        }}
+      />
 
       {toast && (
         <Toast

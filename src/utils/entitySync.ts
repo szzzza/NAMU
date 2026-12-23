@@ -1,7 +1,7 @@
 import { db } from '../firebase';
 import { collection, query, where, getDocs, doc, updateDoc, writeBatch, serverTimestamp, getDoc, addDoc } from 'firebase/firestore';
 import { getJobSeekerStatusMappings } from '../services/jobSeekerStatusMappingService';
-import { isTaskCompleted, applyIfValid, updateLinkedActiveTasks, getSharedJobSeekerTaskFields } from '../services/jobSeekerTaskSyncService';
+import { isTaskCompleted, applyIfValid, updateLinkedActiveTasks, getSharedJobSeekerTaskFields, isDirectSeekerTaskLink } from '../services/jobSeekerTaskSyncService';
 import { syncJobSeekerFeesToIncome, syncTaskFeesToIncome } from '../services/incomeSyncService';
 import { removeUndefinedDeep } from '../lib/utils';
 import { normalizeVisaType } from './visaNormalizer';
@@ -32,6 +32,8 @@ export async function syncFromJobSeeker(seekerData: {
   nationality?: string;
   currentWorkplace?: string;
   desiredJob1?: string;
+  annualIncome?: string;
+  annualIncomePrevYear2?: string;
   totalFee?: number;
   downPayment?: number;
   downPaymentDate?: string;
@@ -122,8 +124,41 @@ export async function syncFromJobSeeker(seekerData: {
         if (!firstMatchedTaskId) firstMatchedTaskId = tId;
         if (!firstMatchedTaskSerial && existingTaskData?.serialNumber) firstMatchedTaskSerial = existingTaskData.serialNumber;
 
-        // Skip completed tasks to preserve history!
+        const isDirectlyLinkedTask = isDirectSeekerTaskLink(
+          {
+            id: seekerId,
+            taskId,
+            taskSerialNumber: seekerData.taskSerialNumber,
+          },
+          {
+            id: tId,
+            serialNumber: existingTaskData?.serialNumber,
+            jobSeekerId: existingTaskData?.jobSeekerId,
+            foreignJobSeekerId: existingTaskData?.foreignJobSeekerId,
+            isDeleted: existingTaskData?.isDeleted,
+          }
+        );
+
+        const clearAction = seekerData.downPaymentClearAction as 'revert' | 'keep' | undefined;
+        const clearedDateKey = String(seekerData.clearedDownPaymentDate || '').trim().replace(/\./g, '-');
+        const existingContractKey = String(existingTaskData?.contractDate || '').trim().replace(/\./g, '-');
+
+        // Skip completed tasks to preserve history, EXCEPT when directly linked task has an explicit deposit date clear/revert
         if (existingTaskData && isTaskCompleted(existingTaskData.status)) {
+          if (isDirectlyLinkedTask && clearAction) {
+            const completedClearUpdates: any = {
+              downPaymentDate: '',
+              isDownPaymentPaid: false,
+              updatedAt: new Date().toISOString(),
+            };
+            if (clearAction === 'revert') {
+              completedClearUpdates.status = 'consultation';
+              if (clearedDateKey && existingContractKey === clearedDateKey) {
+                completedClearUpdates.contractDate = '';
+              }
+            }
+            batch.update(doc(db, 'tasks', tId), removeUndefinedDeep(completedClearUpdates));
+          }
           continue;
         }
 
@@ -148,6 +183,17 @@ export async function syncFromJobSeeker(seekerData: {
         if (seekerData.desiredVisaType) {
           updates.targetVisaType = normalizeVisaType(seekerData.desiredVisaType);
         }
+        const syncedAnnualIncome = applyIfValid(seekerData.annualIncome, existingTaskData?.annualIncome);
+        if (syncedAnnualIncome !== undefined) {
+          updates.annualIncome = syncedAnnualIncome;
+        }
+        const syncedAnnualIncomePrevYear2 = applyIfValid(
+          seekerData.annualIncomePrevYear2,
+          existingTaskData?.annualIncomePrevYear2
+        );
+        if (syncedAnnualIncomePrevYear2 !== undefined) {
+          updates.annualIncomePrevYear2 = syncedAnnualIncomePrevYear2;
+        }
         if (managementNo) {
           updates.managementNo = managementNo;
         }
@@ -159,30 +205,44 @@ export async function syncFromJobSeeker(seekerData: {
           updates.customerId = customerId;
         }
 
-        // Fee updates sync
+        // Fee updates sync (strictly on directly linked task when clearing/updating deposit status)
         if (seekerData.totalFee !== undefined) {
-          updates.totalFee = seekerData.totalFee || 0;
-          updates.downPayment = seekerData.downPayment || 0;
-          updates.downPaymentDate = seekerData.downPaymentDate || '';
-          updates.isDownPaymentPaid = !!seekerData.downPaymentDate;
-          updates.balance = seekerData.balance || 0;
-          updates.balanceDate = seekerData.balanceDate || '';
-          updates.isBalancePaid = !!seekerData.balanceDate;
-          updates.itemizedFees = seekerData.itemizedFees || [];
+          if (isDirectlyLinkedTask || !clearAction) {
+            updates.totalFee = seekerData.totalFee || 0;
+            updates.downPayment = seekerData.downPayment || 0;
+            updates.downPaymentDate = seekerData.downPaymentDate || '';
+            updates.isDownPaymentPaid = !!seekerData.downPaymentDate;
+            updates.balance = seekerData.balance || 0;
+            updates.balanceDate = seekerData.balanceDate || '';
+            updates.isBalancePaid = !!seekerData.balanceDate;
+            updates.itemizedFees = seekerData.itemizedFees || [];
+          }
 
-          const prevDownPaymentDate = (existingTaskData?.downPaymentDate || '').trim();
-          const nextDownPaymentDate = (seekerData.downPaymentDate || '').trim();
-          const isDownPaymentNewlyChanged =
-            Boolean(nextDownPaymentDate) &&
-            (seekerData.downPaymentDateChanged === true || nextDownPaymentDate !== prevDownPaymentDate);
-
-          if (isDownPaymentNewlyChanged) {
-            if (!existingTaskData?.contractDate) {
-              updates.contractDate = nextDownPaymentDate;
+          if (isDirectlyLinkedTask && clearAction === 'revert') {
+            updates.downPaymentDate = '';
+            updates.isDownPaymentPaid = false;
+            updates.status = 'consultation';
+            if (clearedDateKey && existingContractKey === clearedDateKey) {
+              updates.contractDate = '';
             }
-            const existingStatusNorm = (existingTaskData?.status || '').trim().toLowerCase();
-            if (existingStatusNorm === 'consultation' || existingStatusNorm === '상담') {
-              updates.status = 'contract';
+          } else if (isDirectlyLinkedTask && clearAction === 'keep') {
+            updates.downPaymentDate = '';
+            updates.isDownPaymentPaid = false;
+          } else if (isDirectlyLinkedTask) {
+            const prevDownPaymentDate = (existingTaskData?.downPaymentDate || '').trim();
+            const nextDownPaymentDate = (seekerData.downPaymentDate || '').trim();
+            const isDownPaymentNewlyChanged =
+              Boolean(nextDownPaymentDate) &&
+              (seekerData.downPaymentDateChanged === true || nextDownPaymentDate !== prevDownPaymentDate);
+
+            if (isDownPaymentNewlyChanged) {
+              if (!existingTaskData?.contractDate) {
+                updates.contractDate = nextDownPaymentDate;
+              }
+              const existingStatusNorm = (existingTaskData?.status || '').trim().toLowerCase();
+              if (existingStatusNorm === 'consultation' || existingStatusNorm === '상담') {
+                updates.status = 'contract';
+              }
             }
           }
         }
@@ -225,6 +285,7 @@ export async function syncFromJobSeeker(seekerData: {
         if (seekerData.currentWorkplace) custUpdates.workplace = applyIfValid(seekerData.currentWorkplace, existingCustData?.workplace);
         if (seekerData.desiredJob1) custUpdates.job = applyIfValid(seekerData.desiredJob1, existingCustData?.job);
         if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
+        if (seekerData.annualIncome) custUpdates.annualIncome = applyIfValid(seekerData.annualIncome, existingCustData?.annualIncome);
         if (seekerData.photoUrl) custUpdates.photoUrl = applyIfValid(seekerData.photoUrl, existingCustData?.photoUrl);
 
         await updateDoc(custRef, removeUndefinedDeep(custUpdates));
@@ -272,6 +333,8 @@ export async function syncFromTask(taskData: {
   nationality?: string;
   workplace?: string;
   job?: string;
+  annualIncome?: string;
+  annualIncomePrevYear2?: string;
   foreignJobSeekerId?: string;
   jobSeekerId?: string;
   managementNo?: string;
@@ -374,7 +437,19 @@ export async function syncFromTask(taskData: {
           updatedAt: serverTimestamp(),
         };
 
-        if (taskData.status !== undefined && statusMappings.length > 0) {
+        const isCurrentLinkedTask =
+          (existingSeekerData?.taskId && existingSeekerData.taskId === taskId) ||
+          (existingSeekerData?.taskSerialNumber && taskData.serialNumber && existingSeekerData.taskSerialNumber === taskData.serialNumber) ||
+          (taskData.jobSeekerId && taskData.jobSeekerId === sId) ||
+          (taskData.foreignJobSeekerId && taskData.foreignJobSeekerId === sId);
+
+        if (taskData.skipSeekerStatusSync) {
+          // Keep seeker status unchanged
+        } else if (taskData.explicitSeekerStatus && typeof taskData.explicitSeekerStatus === 'string') {
+          if (isCurrentLinkedTask && taskData.explicitSeekerStatus !== existingSeekerData?.status) {
+            updates.status = taskData.explicitSeekerStatus;
+          }
+        } else if (taskData.status !== undefined && statusMappings.length > 0 && isCurrentLinkedTask) {
           const normTaskStatus = (taskData.status || '').trim().toLowerCase();
           const matchedRule = statusMappings.find((m: any) =>
             (m.taskStatus || '').toLowerCase() === normTaskStatus ||
@@ -413,12 +488,17 @@ export async function syncFromTask(taskData: {
           updates.desiredJobNotes = taskData.jobSearchInfo.desiredJobConditions.desiredJobType;
           updates.desiredJob1 = taskData.jobSearchInfo.desiredJobConditions.desiredJobType;
         }
-
-        const isCurrentLinkedTask = 
-          (existingSeekerData?.taskId && existingSeekerData.taskId === taskId) ||
-          (existingSeekerData?.taskSerialNumber && taskData.serialNumber && existingSeekerData.taskSerialNumber === taskData.serialNumber) ||
-          (taskData.jobSeekerId && taskData.jobSeekerId === sId) ||
-          (taskData.foreignJobSeekerId && taskData.foreignJobSeekerId === sId);
+        const syncedAnnualIncome = applyIfValid(taskData.annualIncome, existingSeekerData?.annualIncome);
+        if (syncedAnnualIncome !== undefined) {
+          updates.annualIncome = syncedAnnualIncome;
+        }
+        const syncedAnnualIncomePrevYear2 = applyIfValid(
+          taskData.annualIncomePrevYear2,
+          existingSeekerData?.annualIncomePrevYear2
+        );
+        if (syncedAnnualIncomePrevYear2 !== undefined) {
+          updates.annualIncomePrevYear2 = syncedAnnualIncomePrevYear2;
+        }
 
         const hasNoLinkedTask = !existingSeekerData?.taskId && !existingSeekerData?.taskSerialNumber;
 

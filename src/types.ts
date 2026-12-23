@@ -619,6 +619,7 @@ export interface Task {
   nationalityId?: string;
   job?: string;
   annualIncome?: string;
+  annualIncomePrevYear2?: string;
   schoolStatus?: 'none' | 'preschool' | 'elementary' | 'middle' | 'high';
   schoolType?: 'accredited' | 'non-accredited';
   workplace?: string;

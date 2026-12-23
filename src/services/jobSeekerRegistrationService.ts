@@ -581,6 +581,8 @@ export const saveOrUpdateJobSeeker = async (
   };
   delete dataToSave.id;
   delete (dataToSave as any).downPaymentDateChanged;
+  delete (dataToSave as any).downPaymentClearAction;
+  delete (dataToSave as any).clearedDownPaymentDate;
 
   let savedSeekerId = seekerId || '';
   if (isEditMode) {
@@ -1170,6 +1172,10 @@ export const saveOrUpdateJobSeeker = async (
         foreignJobSeekerId: savedSeekerId,
         managementNo: finalManagementNo,
         targetVisaType: formData.desiredVisaType || '',
+        ...(formData.annualIncome ? { annualIncome: String(formData.annualIncome).trim() } : {}),
+        ...(formData.annualIncomePrevYear2
+          ? { annualIncomePrevYear2: String(formData.annualIncomePrevYear2).trim() }
+          : {}),
 
         type: '출입국(VISA)' as const,
         taskContent: mainContent,
@@ -1384,6 +1390,8 @@ export const saveOrUpdateJobSeeker = async (
     downPayment: formData.downPayment || 0,
     downPaymentDate: formData.downPaymentDate || '',
     downPaymentDateChanged: Boolean(formData.downPaymentDateChanged),
+    downPaymentClearAction: formData.downPaymentClearAction,
+    clearedDownPaymentDate: formData.clearedDownPaymentDate || '',
     isDownPaymentPaid: !!formData.downPaymentDate,
     balance: formData.balance || 0,
     balanceDate: formData.balanceDate || '',

@@ -57,6 +57,7 @@ import { TaskSchedule, Customer, UserProfile } from '../types';
 import { normalizeVisaType } from '../utils/visaNormalizer';
 import { getTaskContentLabel } from '../utils/taskContentUtils';
 import { DEFAULT_SEEKER_TYPES, resolveDownPaymentStatusUpdate } from '../services/jobSeekerStatusMappingService';
+import { isDirectSeekerTaskLink } from '../services/jobSeekerTaskSyncService';
 import {
   findAllMatchingCustomers,
   CustomerMatchCandidate,
@@ -127,6 +128,8 @@ interface ForeignJobSeekerFormFieldsProps {
   showCustomerSelect?: boolean;
   onExternalCustomerSelect?: (customerId: string) => void;
   linkedPostalCode?: string;
+  linkedTaskContent?: string;
+  linkedTargetVisaType?: string;
   seekerTypes?: { id: string; name: string; color?: string }[];
   onSeekerStatusChange?: (status: string) => void;
   onDownPaymentDateChange?: (dateStr: string) => void;
@@ -263,6 +266,8 @@ export default function ForeignJobSeekerFormFields({
   showCustomerSelect,
   onExternalCustomerSelect,
   linkedPostalCode,
+  linkedTaskContent,
+  linkedTargetVisaType,
   seekerTypes,
   onSeekerStatusChange,
   onDownPaymentDateChange,
@@ -346,6 +351,7 @@ export default function ForeignJobSeekerFormFields({
     canUsePointsCalc,
     standaloneCalcMatches,
     formData.birthDate,
+    formData.annualIncome,
     formData.educationLevel,
     formData.topikLevel,
     formData.kiipLevel,
@@ -353,6 +359,47 @@ export default function ForeignJobSeekerFormFields({
     formData.residencePeriod,
     formData.hasDriverLicense,
   ]);
+
+  const matchedLinkedTaskForIncome = React.useMemo(() => {
+    if (linkedTaskContent !== undefined) return null;
+    const list = tasks || [];
+    return list.find((t: any) => isDirectSeekerTaskLink(formData, t)) || null;
+  }, [
+    linkedTaskContent,
+    tasks,
+    formData.id,
+    formData.taskId,
+    formData.taskSerialNumber,
+    formData.managementNo,
+  ]);
+
+  const effectiveTaskContentForIncome = (
+    linkedTaskContent !== undefined
+      ? linkedTaskContent
+      : (matchedLinkedTaskForIncome?.taskContent || formData.taskContent || '')
+  ).trim();
+  const normalizedCurrentVisaForIncome = normalizeVisaType((formData.visaType || '').trim());
+  const normalizedLinkedTargetVisa = normalizeVisaType((linkedTargetVisaType || '').trim());
+  const normalizedDesiredVisaForIncome = normalizeVisaType((formData.desiredVisaType || '').trim());
+  const normalizedMatchedTaskTargetVisa = normalizeVisaType((matchedLinkedTaskForIncome?.targetVisaType || '').trim());
+  const effectiveTargetVisaForIncome =
+    linkedTaskContent !== undefined
+      ? (normalizedLinkedTargetVisa || normalizedDesiredVisaForIncome)
+      : (normalizedDesiredVisaForIncome || normalizedMatchedTaskTargetVisa);
+  const isTargetE74 =
+    effectiveTargetVisaForIncome === 'E-7-4' || effectiveTargetVisaForIncome === 'E-7-4R';
+  const showTwoYearIncomeFields =
+    isTargetE74 &&
+    (effectiveTaskContentForIncome
+      ? effectiveTaskContentForIncome.includes('체류자격 변경')
+      : !normalizedCurrentVisaForIncome ||
+        normalizedCurrentVisaForIncome !== effectiveTargetVisaForIncome);
+
+  const formatIncomeDisplay = (val?: string | number) => {
+    const digits = String(val ?? '').replace(/[^\d]/g, '');
+    if (!digits) return '';
+    return Number(digits).toLocaleString();
+  };
 
   const [standalonePointsModal, setStandalonePointsModal] = useState<{
     match: PointsCalculatorMatch;
@@ -1982,27 +2029,85 @@ export default function ForeignJobSeekerFormFields({
             </select>
           </div>
 
+          {showTwoYearIncomeFields && (
+            <div className="md:col-span-12 grid grid-cols-1 sm:grid-cols-2 gap-4 min-w-0">
+              <div className="min-w-0">
+                <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">
+                  전년도 소득
+                </label>
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex-1 min-w-0">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      name="annualIncome"
+                      placeholder="금액 입력"
+                      value={formatIncomeDisplay(formData.annualIncome)}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/[^\d]/g, '');
+                        setFormData((prev: any) => ({ ...prev, annualIncome: digits }));
+                      }}
+                      disabled={isFormDisabled}
+                      className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 dark:text-white text-sm text-right focus:ring-2 focus:ring-blue-500 outline-none disabled:opacity-60"
+                    />
+                  </div>
+                  <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400 shrink-0">
+                    만원
+                  </span>
+                </div>
+              </div>
+
+              <div className="min-w-0">
+                <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1.5">
+                  전전년도 소득
+                </label>
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="flex-1 min-w-0">
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      name="annualIncomePrevYear2"
+                      placeholder="금액 입력"
+                      value={formatIncomeDisplay(formData.annualIncomePrevYear2)}
+                      onChange={(e) => {
+                        const digits = e.target.value.replace(/[^\d]/g, '');
+                        setFormData((prev: any) => ({ ...prev, annualIncomePrevYear2: digits }));
+                      }}
+                      disabled={isFormDisabled}
+                      className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 dark:text-white text-sm text-right focus:ring-2 focus:ring-blue-500 outline-none disabled:opacity-60"
+                    />
+                  </div>
+                  <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400 shrink-0">
+                    만원
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* 8행: 거주지 주소 */}
           {!hideSharedPersonFields && (
-          <div className="md:col-span-12 border border-neutral-200 dark:border-neutral-700 rounded-xl p-4 space-y-4 bg-neutral-50/50 dark:bg-neutral-800/30">
+          <div className="md:col-span-12 min-w-0 border border-neutral-200 dark:border-neutral-700 rounded-xl p-4 space-y-4 bg-neutral-50/50 dark:bg-neutral-800/30">
             <div>
               <label {...getFieldLabelProps('residence')}>거주지 주소</label>
-              <div className="flex gap-2">
+              <div className="flex items-center gap-2 min-w-0">
                 {linkedPostalCode !== undefined && (
-                  <input
-                    type="text"
-                    name="postalCode"
-                    placeholder="우편번호"
-                    value={formData.postalCode ?? linkedPostalCode ?? ''}
-                    onChange={handleInputChange}
-                    disabled={isFormDisabled}
-                    title={linkedFieldNames?.includes('postalCode') ? "위 고객 정보와 연결된 칸이에요" : undefined}
-                    className="w-24 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-blue-500 outline-none shrink-0"
-                  />
+                  <div className="w-24 shrink-0">
+                    <input
+                      type="text"
+                      name="postalCode"
+                      placeholder="우편번호"
+                      value={formData.postalCode ?? linkedPostalCode ?? ''}
+                      onChange={handleInputChange}
+                      disabled={isFormDisabled}
+                      title={linkedFieldNames?.includes('postalCode') ? "위 고객 정보와 연결된 칸이에요" : undefined}
+                      className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg bg-white dark:bg-neutral-900 dark:text-white text-sm focus:ring-2 focus:ring-blue-500 outline-none"
+                    />
+                  </div>
                 )}
-                <div className="relative flex-1">
+                <div className="relative flex-1 min-w-0">
                   {linkedPostalCode !== undefined && (
-                    <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600" size={16} />
+                    <MapPin className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-300 dark:text-neutral-600 pointer-events-none" size={16} />
                   )}
                   <input
                     type="text"
@@ -2020,9 +2125,11 @@ export default function ForeignJobSeekerFormFields({
                   type="button"
                   disabled={isFormDisabled}
                   onClick={() => onOpenPostcode({ type: 'residence' })}
-                  className="shrink-0 px-4 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors font-medium text-sm whitespace-nowrap h-[42px]"
+                  title="주소 검색"
+                  aria-label="주소 검색"
+                  className="w-[42px] h-[42px] shrink-0 flex items-center justify-center bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
                 >
-                  주소 검색
+                  <Search size={18} />
                 </button>
               </div>
             </div>
@@ -2089,24 +2196,28 @@ export default function ForeignJobSeekerFormFields({
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">급여 (만원)</label>
             <input type="text" disabled={isViewMode} name="currentSalary" value={formData.currentSalary || ''} onChange={handleInputChange} className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white" />
           </div>
-          <div className="md:col-span-2">
+          <div className="md:col-span-2 min-w-0">
             <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">소재지 (주소)</label>
-            <div className="flex gap-2">
-              <input
-                type="text"
-                disabled={isViewMode}
-                name="currentWorkplaceAddress"
-                value={formData.currentWorkplaceAddress || ''}
-                onChange={handleInputChange}
-                className="flex-1 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
-              />
+            <div className="flex items-center gap-2 min-w-0">
+              <div className="flex-1 min-w-0">
+                <input
+                  type="text"
+                  disabled={isViewMode}
+                  name="currentWorkplaceAddress"
+                  value={formData.currentWorkplaceAddress || ''}
+                  onChange={handleInputChange}
+                  className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                />
+              </div>
               {!isViewMode && (
                 <button
                   type="button"
                   onClick={() => onOpenPostcode({ type: 'currentWorkplace' })}
-                  className="shrink-0 px-3.5 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors font-medium text-xs whitespace-nowrap"
+                  title="주소 검색"
+                  aria-label="주소 검색"
+                  className="w-[42px] h-[42px] shrink-0 flex items-center justify-center bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
                 >
-                  주소 검색
+                  <Search size={18} />
                 </button>
               )}
             </div>
@@ -2241,23 +2352,27 @@ export default function ForeignJobSeekerFormFields({
                     className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
                   />
                 </div>
-                <div className="md:col-span-2">
+                <div className="md:col-span-2 min-w-0">
                   <label className="block text-[13px] font-medium text-neutral-700 dark:text-neutral-300 mb-1">소재지 (주소)</label>
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      disabled={isViewMode}
-                      value={pw.address || pw.location || ''}
-                      onChange={(e) => handlePrevWorkplaceChange(idx, 'address', e.target.value)}
-                      className="flex-1 px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
-                    />
+                  <div className="flex items-center gap-2 min-w-0">
+                    <div className="flex-1 min-w-0">
+                      <input
+                        type="text"
+                        disabled={isViewMode}
+                        value={pw.address || pw.location || ''}
+                        onChange={(e) => handlePrevWorkplaceChange(idx, 'address', e.target.value)}
+                        className="w-full px-3 py-2.5 border border-neutral-200 dark:border-neutral-700 rounded-lg text-sm focus:ring-2 focus:ring-blue-500 dark:bg-neutral-900 dark:text-white"
+                      />
+                    </div>
                     {!isViewMode && (
                       <button
                         type="button"
                         onClick={() => onOpenPostcode({ type: 'prevWorkplace', index: idx })}
-                        className="shrink-0 px-3.5 py-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors font-medium text-xs whitespace-nowrap"
+                        title="주소 검색"
+                        aria-label="주소 검색"
+                        className="w-[42px] h-[42px] shrink-0 flex items-center justify-center bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors cursor-pointer"
                       >
-                        주소 검색
+                        <Search size={18} />
                       </button>
                     )}
                   </div>

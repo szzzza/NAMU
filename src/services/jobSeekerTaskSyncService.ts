@@ -343,6 +343,18 @@ export function getSharedJobSeekerTaskFields(
     jobSearchInfo: removeUndefinedDeep(compiledJobSearchInfo) as JobSearchInfo,
   };
 
+  const resolvedAnnualIncome = applyIfValid(seekerData.annualIncome, existingTaskData?.annualIncome);
+  if (resolvedAnnualIncome !== undefined) {
+    sharedTaskUpdates.annualIncome = resolvedAnnualIncome;
+  }
+  const resolvedAnnualIncomePrevYear2 = applyIfValid(
+    seekerData.annualIncomePrevYear2,
+    existingTaskData?.annualIncomePrevYear2
+  );
+  if (resolvedAnnualIncomePrevYear2 !== undefined) {
+    sharedTaskUpdates.annualIncomePrevYear2 = resolvedAnnualIncomePrevYear2;
+  }
+
   // Connection keys (must be maintained)
   const jobSeekerIdVal = seekerData.id || seekerData.jobSeekerId || seekerData.foreignJobSeekerId;
   if (jobSeekerIdVal) {
@@ -427,6 +439,17 @@ export function extractCommonFieldsFromTask(
     if (taskData.job && !existingSeekerData?.currentJobDescription) {
       commonUpdates.currentJobDescription = taskData.job;
     }
+  }
+
+  // 전년도 / 전전년도 소득 (만원)
+  if (taskData.annualIncome !== undefined) {
+    commonUpdates.annualIncome = applyIfValid(taskData.annualIncome, existingSeekerData?.annualIncome);
+  }
+  if (taskData.annualIncomePrevYear2 !== undefined) {
+    commonUpdates.annualIncomePrevYear2 = applyIfValid(
+      taskData.annualIncomePrevYear2,
+      existingSeekerData?.annualIncomePrevYear2
+    );
   }
 
   // 13. 한국어 수준
@@ -814,6 +837,10 @@ export async function syncJobSeekerStatusToTasks(
           nationality: seekerData.nationality || '',
           job: seekerData.desiredJob1 || '',
           workplace: seekerData.currentWorkplace || '',
+          ...(seekerData.annualIncome ? { annualIncome: String(seekerData.annualIncome).trim() } : {}),
+          ...(seekerData.annualIncomePrevYear2
+            ? { annualIncomePrevYear2: String(seekerData.annualIncomePrevYear2).trim() }
+            : {}),
           isJobSeeker: true,
           jobSeekerId: seekerData.id,
           foreignJobSeekerId: seekerData.id,
@@ -1287,7 +1314,9 @@ export async function syncTaskToJobSeeker(taskData: {
       const seekerUpdates = extractCommonFieldsFromTask(taskData, existingSeekerData);
 
       // Map task status to job seeker status if task status or explicitSeekerStatus is provided
-      if (taskData.explicitSeekerStatus && typeof taskData.explicitSeekerStatus === 'string') {
+      if (taskData.skipSeekerStatusSync) {
+        // User explicitly chose to keep seeker status unchanged (e.g. deposit date clear -> '아니오')
+      } else if (taskData.explicitSeekerStatus && typeof taskData.explicitSeekerStatus === 'string') {
         if (taskData.explicitSeekerStatus !== existingSeekerData?.status) {
           seekerUpdates.status = taskData.explicitSeekerStatus;
         }

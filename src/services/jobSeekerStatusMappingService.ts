@@ -483,9 +483,87 @@ export interface DownPaymentStatusUpdateResult {
   seekerStatusChanged: boolean;
 }
 
+export interface DownPaymentClearEvalInput {
+  savedDownPaymentDate?: string | null;
+  nextDownPaymentDate?: string | null;
+  currentTaskStatus?: string | null;
+  currentContractDate?: string | null;
+  currentSeekerStatus?: string | null;
+  isLinkedSeeker?: boolean;
+  mappings?: StatusMappingItem[] | null;
+}
+
+export interface DownPaymentClearEvalResult {
+  isClearedFromSaved: boolean;
+  needsConfirm: boolean;
+  shouldAutoRevert: boolean;
+  shouldClearContractDate: boolean;
+  clearedDate: string;
+}
+
+const normalizeDateKey = (value?: string | null): string =>
+  String(value || '').trim().replace(/\./g, '-');
+
+/**
+ * 저장돼 있던 계약금 입금일을 사용자가 비우고 저장할 때의 되돌림 여부 판정
+ * - 원래 비어 있었거나 저장 전에 다시 입력한 경우: 아무것도 변경하지 않음
+ * - 업무 상태가 '계약'(contract)이면 '상담' / 구직자 '등록'으로 자동 되돌림
+ * - 서류준비·접수·보완·완료 단계면 저장 시 확인창 필요(needsConfirm: true)
+ * - 계약일이 지운 입금일과 같으면 계약일도 함께 비움
+ */
+export function evaluateDownPaymentClear(
+  input: DownPaymentClearEvalInput
+): DownPaymentClearEvalResult {
+  const savedDate = String(input.savedDownPaymentDate || '').trim();
+  const nextDate = String(input.nextDownPaymentDate || '').trim();
+  const isClearedFromSaved = Boolean(savedDate) && !nextDate;
+
+  if (!isClearedFromSaved) {
+    return {
+      isClearedFromSaved: false,
+      needsConfirm: false,
+      shouldAutoRevert: false,
+      shouldClearContractDate: false,
+      clearedDate: '',
+    };
+  }
+
+  const shouldClearContractDate = Boolean(
+    input.currentContractDate &&
+      normalizeDateKey(input.currentContractDate) === normalizeDateKey(savedDate)
+  );
+
+  const hasTaskStatus = Boolean(
+    input.currentTaskStatus && String(input.currentTaskStatus).trim()
+  );
+  const normTaskStatus = hasTaskStatus
+    ? normalizeTaskStatus(input.currentTaskStatus, 'consultation')
+    : null;
+  const taskIsLater = normTaskStatus ? isLaterTaskStage(normTaskStatus) : false;
+  const seekerIsLater = Boolean(
+    input.isLinkedSeeker && isLaterSeekerStage(input.currentSeekerStatus, input.mappings)
+  );
+  const needsConfirm = taskIsLater || seekerIsLater;
+
+  const shouldAutoRevert =
+    !needsConfirm &&
+    (normTaskStatus === 'contract' ||
+      (!hasTaskStatus &&
+        Boolean(input.isLinkedSeeker) &&
+        (input.currentSeekerStatus || '').trim() !== '등록'));
+
+  return {
+    isClearedFromSaved: true,
+    needsConfirm,
+    shouldAutoRevert,
+    shouldClearContractDate,
+    clearedDate: savedDate,
+  };
+}
+
 /**
  * 계약금 입금일을 사용자가 새로 입력하거나 변경했을 때의 공통 상태·계약일 계산
- * - 입금일을 지운 경우(''): 상태와 계약일은 그대로 유지
+ * - 입금일을 지운 경우(''): 입력 중에는 즉시 변경하지 않고 저장 시 evaluateDownPaymentClear로 처리
  * - 업무 상태가 '상담'(consultation)이면 '계약'(contract)으로 승격
  * - 계약일(contractDate)이 비어 있을 때만 입금일로 채움 (기존 계약일 덮어쓰지 않음)
  * - 이미 서류준비·접수·보완·완료 단계면 업무 상태와 구직자 유형 모두 낮추지 않음
