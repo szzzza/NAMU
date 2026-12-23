@@ -6,9 +6,7 @@ import {
   Layers,
   FileText,
   Calculator,
-  UserPlus,
   Briefcase,
-  Users,
   type LucideIcon,
 } from 'lucide-react';
 
@@ -56,21 +54,9 @@ export const WORK_FIELDS: WorkField[] = [
         icon: Calculator,
       },
       {
-        navId: 'immigration-tasks-jobs-category',
-        label: '구인구직',
-        icon: UserPlus,
-        children: [
-          {
-            navId: 'immigration-tasks-jobs',
-            label: '채용정보',
-            icon: Briefcase,
-          },
-          {
-            navId: 'immigration-tasks-foreigners',
-            label: '구직 외국인',
-            icon: Users,
-          },
-        ],
+        navId: 'immigration-tasks-jobs',
+        label: '채용정보',
+        icon: Briefcase,
       },
     ],
     showInMenu: true,

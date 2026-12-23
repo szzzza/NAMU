@@ -1,9 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useRef, useCallback } from 'react';
 import { 
   collection, 
-  onSnapshot, 
   doc,
-  getDoc,
   getDocs,
   query,
   orderBy,
@@ -50,6 +48,8 @@ interface DataContextType {
   badgeDescriptions: Record<string, string>;
   loading: boolean;
   quotaExceeded: boolean;
+  isRealtimeDisconnected: boolean;
+  reconnectRealtimeListeners: () => void;
   reloadVisaTypes: (options?: { throwOnError?: boolean }) => Promise<VisaType[]>;
   setVisaTypes: React.Dispatch<React.SetStateAction<VisaType[]>>;
   reloadTaskChecklists: (options?: { throwOnError?: boolean }) => Promise<TaskChecklist[]>;
@@ -186,6 +186,64 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [quotaExceeded, setQuotaExceeded] = useState(() => getQuotaExceeded());
   const [currentUser, setCurrentUser] = useState<User | null>(null);
 
+  type CoreStreamKey = 'tasks' | 'customers' | 'jobSeekers';
+  const [disconnectedStreams, setDisconnectedStreams] = useState<Record<CoreStreamKey, boolean>>({
+    tasks: false,
+    customers: false,
+    jobSeekers: false,
+  });
+  const disconnectedStreamsRef = useRef<Record<CoreStreamKey, boolean>>({
+    tasks: false,
+    customers: false,
+    jobSeekers: false,
+  });
+  const retryTimersRef = useRef<Record<CoreStreamKey, ReturnType<typeof setTimeout> | null>>({
+    tasks: null,
+    customers: null,
+    jobSeekers: null,
+  });
+  const timerRetriedRef = useRef<Record<CoreStreamKey, boolean>>({
+    tasks: false,
+    customers: false,
+    jobSeekers: false,
+  });
+  const visibilityRetriedRef = useRef<Record<CoreStreamKey, boolean>>({
+    tasks: false,
+    customers: false,
+    jobSeekers: false,
+  });
+
+  const isRealtimeDisconnected =
+    disconnectedStreams.tasks || disconnectedStreams.customers || disconnectedStreams.jobSeekers;
+
+  const clearStreamRetryTimer = useCallback((key: CoreStreamKey) => {
+    const timer = retryTimersRef.current[key];
+    if (timer) {
+      clearTimeout(timer);
+      retryTimersRef.current[key] = null;
+    }
+  }, []);
+
+  const clearAllStreamRetryTimers = useCallback(() => {
+    (['tasks', 'customers', 'jobSeekers'] as CoreStreamKey[]).forEach((key) => {
+      const timer = retryTimersRef.current[key];
+      if (timer) {
+        clearTimeout(timer);
+        retryTimersRef.current[key] = null;
+      }
+    });
+  }, []);
+
+  const setStreamDisconnected = useCallback((key: CoreStreamKey, disconnected: boolean) => {
+    disconnectedStreamsRef.current = {
+      ...disconnectedStreamsRef.current,
+      [key]: disconnected,
+    };
+    setDisconnectedStreams((prev) =>
+      prev[key] === disconnected ? prev : { ...prev, [key]: disconnected }
+    );
+  }, []);
+
   useEffect(() => {
     const unsub = subscribeQuotaExceeded(setQuotaExceeded);
     return () => unsub();
@@ -199,6 +257,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       if (!user) {
         masterDataFetchedRef.current = null;
         setLoading(false);
+        clearAllStreamRetryTimers();
+        disconnectedStreamsRef.current = { tasks: false, customers: false, jobSeekers: false };
+        timerRetriedRef.current = { tasks: false, customers: false, jobSeekers: false };
+        visibilityRetriedRef.current = { tasks: false, customers: false, jobSeekers: false };
+        setDisconnectedStreams({ tasks: false, customers: false, jobSeekers: false });
         // Clean up all persistent singleton listeners in read manager on logout
         firestoreReadManager.cleanupSessionListeners();
         if (tasksUnsubRef.current) {
@@ -238,7 +301,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       }
     });
     return () => unsubscribeAuth();
-  }, []);
+  }, [clearAllStreamRetryTimers]);
 
   // Live subscription for users collection (single source of truth for users) via firestoreReadManager
   useEffect(() => {
@@ -262,7 +325,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     return () => unsub();
   }, [currentUser]);
 
-  // Fetch 1-time master data (users and document_templates are handled by their own single live subscriptions)
+  // Fetch 1-time master data (users, visa_types, nationalities, and document_templates are handled by their own single live subscriptions)
   useEffect(() => {
     if (!currentUser) return;
     if (masterDataFetchedRef.current === currentUser.uid) return;
@@ -288,61 +351,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
           if (cached) {
             try { setAnnouncements(JSON.parse(cached)); } catch (e) {}
           }
-        }
-      };
-
-      const fetchVisaTypes = async () => {
-        try {
-          const docs = await firestoreReadManager.getQueryOrFetch<VisaType>(
-            'master:visa_types',
-            collection(db, 'visa_types'),
-            { source: 'DataContext:masterData' }
-          );
-          const sorted = [...docs].sort((a, b) => {
-            const codeA = a.code || '';
-            const codeB = b.code || '';
-            const partsA = codeA.match(/([a-zA-Z]+|[0-9]+)/g) || [];
-            const partsB = codeB.match(/([a-zA-Z]+|[0-9]+)/g) || [];
-            for (let i = 0; i < Math.max(partsA.length, partsB.length); i++) {
-              const pA = partsA[i] || '';
-              const pB = partsB[i] || '';
-              if (pA === pB) continue;
-              const isNumA = /^[0-9]+$/.test(pA);
-              const isNumB = /^[0-9]+$/.test(pB);
-              if (isNumA && isNumB) {
-                return parseInt(pA, 10) - parseInt(pB, 10);
-              }
-              return pA.localeCompare(pB);
-            }
-            return 0;
-          });
-          setVisaTypes(sorted);
-          try { localStorage.setItem('cached_visa_types', JSON.stringify(sorted)); } catch (e) {}
-        } catch (error) {
-          handleFirestoreError(error, OperationType.LIST, 'visa_types');
-          try {
-            const cached = localStorage.getItem('cached_visa_types');
-            if (cached) setVisaTypes(JSON.parse(cached));
-          } catch (e) {}
-        }
-      };
-
-      const fetchNationalities = async () => {
-        try {
-          const docs = await firestoreReadManager.getQueryOrFetch<Nationality>(
-            'master:nationalities',
-            collection(db, 'nationalities'),
-            { source: 'DataContext:masterData' }
-          );
-          const sorted = [...docs].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
-          setNationalities(sorted);
-          try { localStorage.setItem('cached_nationalities', JSON.stringify(sorted)); } catch (e) {}
-        } catch (error) {
-          handleFirestoreError(error, OperationType.LIST, 'nationalities');
-          try {
-            const cached = localStorage.getItem('cached_nationalities');
-            if (cached) setNationalities(JSON.parse(cached));
-          } catch (e) {}
         }
       };
 
@@ -436,8 +444,6 @@ export function DataProvider({ children }: { children: ReactNode }) {
       try {
         await Promise.allSettled([
           fetchAnnouncements(),
-          fetchVisaTypes(),
-          fetchNationalities(),
           fetchVisaTaskContents(),
           fetchTaskChecklists(),
           fetchChecklistOrders(),
@@ -518,13 +524,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Real-time listener for visa_types changes
+  // Real-time listener for visa_types (single source of truth; initial state uses localStorage cache)
   useEffect(() => {
     if (!currentUser) return;
-    const unsub = onSnapshot(
+    const unsub = firestoreReadManager.registerQueryListener<VisaType>(
+      'visa_types:list',
       collection(db, 'visa_types'),
-      (snap) => {
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as VisaType[];
+      (docs) => {
         const sorted = sortVisaTypes(docs);
         setVisaTypes(sorted);
         firestoreReadManager.invalidate('master:visa_types');
@@ -532,18 +538,19 @@ export function DataProvider({ children }: { children: ReactNode }) {
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'visa_types');
-      }
+      },
+      { source: 'DataContext:visaTypes', isSessionPersistent: true }
     );
     return () => unsub();
   }, [currentUser]);
 
-  // Real-time listener for nationalities changes
+  // Real-time listener for nationalities (single source of truth; initial state uses localStorage cache)
   useEffect(() => {
     if (!currentUser) return;
-    const unsub = onSnapshot(
+    const unsub = firestoreReadManager.registerQueryListener<Nationality>(
+      'nationalities:list',
       collection(db, 'nationalities'),
-      (snap) => {
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as Nationality[];
+      (docs) => {
         const sorted = [...docs].sort((a, b) => (a.name || '').localeCompare(b.name || '', 'ko-KR'));
         setNationalities(sorted);
         firestoreReadManager.invalidate('master:nationalities');
@@ -551,7 +558,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'nationalities');
-      }
+      },
+      { source: 'DataContext:nationalities', isSessionPersistent: true }
     );
     return () => unsub();
   }, [currentUser]);
@@ -575,14 +583,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
-  // Real-time listener for document templates changes
+  // Real-time listener for document_templates (single source of truth; initial state uses localStorage cache)
   useEffect(() => {
     if (!currentUser) return;
-    const unsub = onSnapshot(
+    const unsub = firestoreReadManager.registerQueryListener<any>(
+      'document_templates:list',
       collection(db, 'document_templates'),
-      (snap) => {
-        const docs = snap.docs.map(doc => ({ ...doc.data(), id: doc.id }));
-        docs.sort((a: any, b: any) => {
+      (docs) => {
+        const sorted = [...docs].sort((a: any, b: any) => {
           if (a.order !== b.order) {
             return (a.order || 0) - (b.order || 0);
           }
@@ -590,12 +598,13 @@ export function DataProvider({ children }: { children: ReactNode }) {
           const dateB = b.createdAt || '';
           return dateB.localeCompare(dateA);
         });
-        setTemplates(docs);
-        try { localStorage.setItem('cached_document_templates', JSON.stringify(docs)); } catch (e) {}
+        setTemplates(sorted);
+        try { localStorage.setItem('cached_document_templates', JSON.stringify(sorted)); } catch (e) {}
       },
       (error) => {
         handleFirestoreError(error, OperationType.LIST, 'document_templates');
-      }
+      },
+      { source: 'DataContext:documentTemplates', isSessionPersistent: true }
     );
     return () => unsub();
   }, [currentUser]);
@@ -610,6 +619,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const jobSeekersListenerStartedRef = useRef(false);
   const jobSeekersUnsubRef = useRef<(() => void) | null>(null);
 
+  const scheduleSingleRetryRef = useRef<(key: CoreStreamKey) => void>(() => {});
+
   // 1. Tasks On-Demand Lazy Persistent Subscription via firestoreReadManager
   const subscribeTasks = useCallback(() => {
     if (tasksListenerStartedRef.current) {
@@ -622,6 +633,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
       'tasks:list',
       qTasks,
       (docs) => {
+        clearStreamRetryTimer('tasks');
+        timerRetriedRef.current.tasks = false;
+        visibilityRetriedRef.current.tasks = false;
+        setStreamDisconnected('tasks', false);
         const sorted = [...docs].sort((a, b) => {
           const valA = a.createdAt || a.serialNumber || '';
           const valB = b.createdAt || b.serialNumber || '';
@@ -637,6 +652,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       (error) => {
         tasksListenerStartedRef.current = false;
         tasksUnsubRef.current = null;
+        setStreamDisconnected('tasks', true);
+        scheduleSingleRetryRef.current('tasks');
         handleFirestoreError(error, OperationType.LIST, 'tasks');
         try {
           const cached = localStorage.getItem('cached_tasks_list');
@@ -647,7 +664,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     );
 
     return () => {};
-  }, []);
+  }, [clearStreamRetryTimer, setStreamDisconnected]);
 
   // 2. Customers On-Demand Lazy Persistent Subscription via firestoreReadManager
   const subscribeCustomers = useCallback(() => {
@@ -661,6 +678,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
       'customers:list',
       qCust,
       (docs) => {
+        clearStreamRetryTimer('customers');
+        timerRetriedRef.current.customers = false;
+        visibilityRetriedRef.current.customers = false;
+        setStreamDisconnected('customers', false);
         const sorted = [...docs].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
         setCustomers(sorted);
         setCustomersIsFull(true);
@@ -672,6 +693,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       (error) => {
         customersListenerStartedRef.current = false;
         customersUnsubRef.current = null;
+        setStreamDisconnected('customers', true);
+        scheduleSingleRetryRef.current('customers');
         handleFirestoreError(error, OperationType.LIST, 'customers');
         try {
           const cached = localStorage.getItem('cached_customers_list');
@@ -682,7 +705,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     );
 
     return () => {};
-  }, []);
+  }, [clearStreamRetryTimer, setStreamDisconnected]);
 
   // 3. Job Seekers On-Demand Lazy Persistent Subscription via firestoreReadManager
   const subscribeJobSeekers = useCallback(() => {
@@ -696,6 +719,10 @@ export function DataProvider({ children }: { children: ReactNode }) {
       'jobseekers:list',
       qJobSeekers,
       (docs) => {
+        clearStreamRetryTimer('jobSeekers');
+        timerRetriedRef.current.jobSeekers = false;
+        visibilityRetriedRef.current.jobSeekers = false;
+        setStreamDisconnected('jobSeekers', false);
         setJobSeekers(docs);
         setJobSeekersIsFull(true);
         setJobSeekersLastLoadedAt(Date.now());
@@ -706,6 +733,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       (error) => {
         jobSeekersListenerStartedRef.current = false;
         jobSeekersUnsubRef.current = null;
+        setStreamDisconnected('jobSeekers', true);
+        scheduleSingleRetryRef.current('jobSeekers');
         handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
         try {
           const cached = localStorage.getItem('cached_job_seekers_list');
@@ -716,7 +745,63 @@ export function DataProvider({ children }: { children: ReactNode }) {
     );
 
     return () => {};
-  }, []);
+  }, [clearStreamRetryTimer, setStreamDisconnected]);
+
+  const reconnectSingleStream = useCallback((key: CoreStreamKey) => {
+    if (!auth.currentUser) return;
+    if (key === 'tasks') {
+      subscribeTasks();
+    } else if (key === 'customers') {
+      subscribeCustomers();
+    } else if (key === 'jobSeekers') {
+      subscribeJobSeekers();
+    }
+  }, [subscribeTasks, subscribeCustomers, subscribeJobSeekers]);
+
+  // Schedule at most one automatic reconnect 60s after disconnect (no infinite retry loop)
+  scheduleSingleRetryRef.current = (key: CoreStreamKey) => {
+    if (timerRetriedRef.current[key] || retryTimersRef.current[key]) {
+      return;
+    }
+    retryTimersRef.current[key] = setTimeout(() => {
+      retryTimersRef.current[key] = null;
+      if (!auth.currentUser || !disconnectedStreamsRef.current[key]) return;
+      timerRetriedRef.current[key] = true;
+      reconnectSingleStream(key);
+    }, 60_000);
+  };
+
+  // Reconnect disconnected core listeners once when the tab becomes visible again
+  useEffect(() => {
+    const handleVisibilityChange = () => {
+      if (document.visibilityState !== 'visible' || !auth.currentUser) return;
+      (['tasks', 'customers', 'jobSeekers'] as CoreStreamKey[]).forEach((key) => {
+        if (disconnectedStreamsRef.current[key] && !visibilityRetriedRef.current[key]) {
+          visibilityRetriedRef.current[key] = true;
+          reconnectSingleStream(key);
+        }
+      });
+    };
+
+    document.addEventListener('visibilitychange', handleVisibilityChange);
+    return () => {
+      document.removeEventListener('visibilitychange', handleVisibilityChange);
+      clearAllStreamRetryTimers();
+    };
+  }, [reconnectSingleStream, clearAllStreamRetryTimers]);
+
+  // Manual reconnect triggered by the banner [다시 연결] button
+  const reconnectRealtimeListeners = useCallback(() => {
+    if (!auth.currentUser) return;
+    (['tasks', 'customers', 'jobSeekers'] as CoreStreamKey[]).forEach((key) => {
+      if (disconnectedStreamsRef.current[key]) {
+        clearStreamRetryTimer(key);
+        timerRetriedRef.current[key] = false;
+        visibilityRetriedRef.current[key] = false;
+        reconnectSingleStream(key);
+      }
+    });
+  }, [clearStreamRetryTimer, reconnectSingleStream]);
 
   // 4. Dashboard Summary On-Demand Reader
   const loadDashboardSummary = useCallback(async () => {
@@ -847,6 +932,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
       badgeDescriptions,
       loading,
       quotaExceeded,
+      isRealtimeDisconnected,
+      reconnectRealtimeListeners,
       reloadVisaTypes,
       setVisaTypes,
       reloadTaskChecklists,

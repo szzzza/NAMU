@@ -42,6 +42,7 @@ interface ActiveListener {
   queryKey: string;
   unsubscribe: Unsubscribe;
   callbacks: Set<(data: any) => void>;
+  errorCallbacks: Set<(err: any) => void>;
   refCount: number;
   startedAt: number;
   lastDocCount: number;
@@ -379,6 +380,7 @@ class FirestoreReadManager {
       const active = this.listenerRegistry.get(queryKey)!;
       active.refCount += 1;
       active.callbacks.add(onData);
+      if (onError) active.errorCallbacks.add(onError);
 
       this.recordDiagnostics({
         queryKey,
@@ -400,9 +402,12 @@ class FirestoreReadManager {
       return () => {
         active.refCount = Math.max(0, active.refCount - 1);
         active.callbacks.delete(onData);
+        if (onError) active.errorCallbacks.delete(onError);
         if (!active.isSessionPersistent && active.refCount === 0) {
-          active.unsubscribe();
-          this.listenerRegistry.delete(queryKey);
+          if (this.listenerRegistry.get(queryKey) === active) {
+            try { active.unsubscribe(); } catch {}
+            this.listenerRegistry.delete(queryKey);
+          }
         }
       };
     }
@@ -411,8 +416,13 @@ class FirestoreReadManager {
     let isInitialSnapshot = true;
     const callbacks = new Set<(data: any) => void>();
     callbacks.add(onData);
+    const errorCallbacks = new Set<(err: any) => void>();
+    if (onError) errorCallbacks.add(onError);
 
-    const unsub = onSnapshot(
+    let failedDuringInit = false;
+    let unsub: Unsubscribe = () => {};
+
+    unsub = onSnapshot(
       queryRef,
       (snap: QuerySnapshot) => {
         const docs = snap.docs.map(doc => ({ id: doc.id, ...(doc.data() as any) } as T));
@@ -466,9 +476,19 @@ class FirestoreReadManager {
       },
       (error) => {
         console.error(`[FirestoreReadManager] Listener error on ${queryKey}:`, error);
-        if (onError) {
-          try { onError(error); } catch {}
+        failedDuringInit = true;
+        const current = this.listenerRegistry.get(queryKey);
+        if (current && current.callbacks === callbacks) {
+          this.listenerRegistry.delete(queryKey);
         }
+        try {
+          unsub();
+        } catch (unsubErr) {
+          console.warn(`[FirestoreReadManager] Failed to unsubscribe errored listener ${queryKey}:`, unsubErr);
+        }
+        errorCallbacks.forEach(errCb => {
+          try { errCb(error); } catch {}
+        });
       }
     );
 
@@ -476,20 +496,26 @@ class FirestoreReadManager {
       queryKey,
       unsubscribe: unsub,
       callbacks,
+      errorCallbacks,
       refCount: 1,
       startedAt: Date.now(),
       lastDocCount: 0,
       isSessionPersistent,
     };
 
-    this.listenerRegistry.set(queryKey, activeListener);
+    if (!failedDuringInit) {
+      this.listenerRegistry.set(queryKey, activeListener);
+    }
 
     return () => {
       activeListener.refCount = Math.max(0, activeListener.refCount - 1);
       activeListener.callbacks.delete(onData);
+      if (onError) activeListener.errorCallbacks.delete(onError);
       if (!activeListener.isSessionPersistent && activeListener.refCount === 0) {
-        activeListener.unsubscribe();
-        this.listenerRegistry.delete(queryKey);
+        if (this.listenerRegistry.get(queryKey) === activeListener) {
+          try { activeListener.unsubscribe(); } catch {}
+          this.listenerRegistry.delete(queryKey);
+        }
       }
     };
   }
@@ -512,6 +538,7 @@ class FirestoreReadManager {
       const active = this.listenerRegistry.get(queryKey)!;
       active.refCount += 1;
       active.callbacks.add(onData);
+      if (onError) active.errorCallbacks.add(onError);
 
       this.recordDiagnostics({
         queryKey,
@@ -532,9 +559,12 @@ class FirestoreReadManager {
       return () => {
         active.refCount = Math.max(0, active.refCount - 1);
         active.callbacks.delete(onData);
+        if (onError) active.errorCallbacks.delete(onError);
         if (!active.isSessionPersistent && active.refCount === 0) {
-          active.unsubscribe();
-          this.listenerRegistry.delete(queryKey);
+          if (this.listenerRegistry.get(queryKey) === active) {
+            try { active.unsubscribe(); } catch {}
+            this.listenerRegistry.delete(queryKey);
+          }
         }
       };
     }
@@ -542,8 +572,13 @@ class FirestoreReadManager {
     let isInitial = true;
     const callbacks = new Set<(data: any) => void>();
     callbacks.add(onData);
+    const errorCallbacks = new Set<(err: any) => void>();
+    if (onError) errorCallbacks.add(onError);
 
-    const unsub = onSnapshot(
+    let failedDuringInit = false;
+    let unsub: Unsubscribe = () => {};
+
+    unsub = onSnapshot(
       docRef,
       (snap: DocumentSnapshot) => {
         const exists = snap.exists();
@@ -576,9 +611,19 @@ class FirestoreReadManager {
       },
       (error) => {
         console.error(`[FirestoreReadManager] Doc listener error on ${queryKey}:`, error);
-        if (onError) {
-          try { onError(error); } catch {}
+        failedDuringInit = true;
+        const current = this.listenerRegistry.get(queryKey);
+        if (current && current.callbacks === callbacks) {
+          this.listenerRegistry.delete(queryKey);
         }
+        try {
+          unsub();
+        } catch (unsubErr) {
+          console.warn(`[FirestoreReadManager] Failed to unsubscribe errored doc listener ${queryKey}:`, unsubErr);
+        }
+        errorCallbacks.forEach(errCb => {
+          try { errCb(error); } catch {}
+        });
       }
     );
 
@@ -586,20 +631,26 @@ class FirestoreReadManager {
       queryKey,
       unsubscribe: unsub,
       callbacks,
+      errorCallbacks,
       refCount: 1,
       startedAt: Date.now(),
       lastDocCount: 1,
       isSessionPersistent,
     };
 
-    this.listenerRegistry.set(queryKey, activeListener);
+    if (!failedDuringInit) {
+      this.listenerRegistry.set(queryKey, activeListener);
+    }
 
     return () => {
       activeListener.refCount = Math.max(0, activeListener.refCount - 1);
       activeListener.callbacks.delete(onData);
+      if (onError) activeListener.errorCallbacks.delete(onError);
       if (!activeListener.isSessionPersistent && activeListener.refCount === 0) {
-        activeListener.unsubscribe();
-        this.listenerRegistry.delete(queryKey);
+        if (this.listenerRegistry.get(queryKey) === activeListener) {
+          try { activeListener.unsubscribe(); } catch {}
+          this.listenerRegistry.delete(queryKey);
+        }
       }
     };
   }

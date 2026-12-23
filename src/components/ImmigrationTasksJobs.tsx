@@ -3881,7 +3881,7 @@ export default function ImmigrationTasksJobs() {
 
                       {linked.length === 0 ? (
                         <div className="p-3.5 bg-neutral-50 dark:bg-neutral-800/40 rounded-xl border border-dashed border-neutral-200 dark:border-neutral-700 text-center text-xs text-neutral-400">
-                          연동된 구직 외국인이 없습니다. [구직자 관리]의 [구직회사] 메뉴에서 이 회사를 연동할 수 있습니다.
+                          연동된 구직 외국인이 없습니다. 업무목록의 구직자 탭의 [구직회사] 메뉴에서 이 회사를 연동할 수 있습니다.
                         </div>
                       ) : (
                         <div className="space-y-2">

@@ -9,7 +9,11 @@ import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormaliz
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
 import { findExistingCustomer, findAllMatchingCustomers, mergeCustomerPayload, cleanDigits, cleanAlphaNum, compactName, CustomerMatchCandidate } from "../utils/customerMatcher";
 import { parseBilingualName, mapDormitory } from "../utils/checklistOcrMapper";
-import { saveOrUpdateJobSeeker, generateJobSeekerManagementNo } from "../services/jobSeekerRegistrationService";
+import {
+  saveOrUpdateJobSeeker,
+  generateJobSeekerManagementNo,
+  uploadOrReplaceCustomerStandardFile,
+} from "../services/jobSeekerRegistrationService";
 import { isFileDirty } from "../utils/fileDirtyUtils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
@@ -225,12 +229,15 @@ registerLocale("ko", ko);
 
 const ResidenceCardUploadModal = React.lazy(() => import("./document-ocr/ResidenceCardUploadModal").then(m => ({ default: m.ResidenceCardUploadModal })));
 const WorkChecklistUploadOcrModal = React.lazy(() => import("./document-ocr/WorkChecklistUploadOcrModal").then(m => ({ default: m.WorkChecklistUploadOcrModal })));
+const ImmigrationTasksForeigners = React.lazy(() => import("./ImmigrationTasksForeigners"));
 
 interface TaskListProps {
   profile: UserProfile;
   rolePermissionsMap?: RolePermissionsMap;
   selectedFieldId?: WorkFieldId | null;
   onChangeFieldId?: (fieldId: WorkFieldId | null) => void;
+  selectedListTab?: "all" | "jobSeeker";
+  onChangeListTab?: (tab: "all" | "jobSeeker") => void;
   taskToOpen?: string | null;
   taskToOpenOptions?: TaskOpenOptions | null;
   onTaskOpened?: () => void;
@@ -391,6 +398,8 @@ export default function TaskList({
   rolePermissionsMap,
   selectedFieldId,
   onChangeFieldId,
+  selectedListTab,
+  onChangeListTab,
   taskToOpen,
   taskToOpenOptions,
   onTaskOpened,
@@ -407,6 +416,11 @@ export default function TaskList({
   const canUsePointsCalc = canAccessNavItem(
     profile,
     "immigration-tasks-points-calculator",
+    rolePermissionsMap,
+  );
+  const canViewJobSeekersScreen = canAccessNavItem(
+    profile,
+    "immigration-tasks-foreigners",
     rolePermissionsMap,
   );
   const [pointsCalcModalState, setPointsCalcModalState] = useState<{
@@ -501,7 +515,9 @@ export default function TaskList({
     const initialField = getWorkFieldById(selectedFieldId);
     return initialField ? initialField.taskType : "all";
   });
-  const [filterJobSeekerOnly, setFilterJobSeekerOnly] = useState<boolean>(false);
+  const [filterJobSeekerOnly, setFilterJobSeekerOnly] = useState<boolean>(
+    () => selectedListTab === "jobSeeker",
+  );
 
   useEffect(() => {
     if (selectedFieldId === undefined) return;
@@ -510,8 +526,10 @@ export default function TaskList({
     setFilterType(nextType);
     if (!nextField?.listTabs?.includes("jobSeeker")) {
       setFilterJobSeekerOnly(false);
+    } else if (selectedListTab !== undefined) {
+      setFilterJobSeekerOnly(selectedListTab === "jobSeeker");
     }
-  }, [selectedFieldId]);
+  }, [selectedFieldId, selectedListTab]);
 
   const handleSelectFieldChip = (fieldId: WorkFieldId | null) => {
     const nextField = getWorkFieldById(fieldId);
@@ -519,8 +537,14 @@ export default function TaskList({
     setFilterType(nextType);
     if (!nextField?.listTabs?.includes("jobSeeker")) {
       setFilterJobSeekerOnly(false);
+      onChangeListTab?.("all");
     }
     onChangeFieldId?.(nextField ? nextField.id : null);
+  };
+
+  const handleSelectListTab = (tab: "all" | "jobSeeker") => {
+    setFilterJobSeekerOnly(tab === "jobSeeker");
+    onChangeListTab?.(tab);
   };
   const [activeFormTab, setActiveFormTab] = useState<TaskFormTab>("task");
   const [isJobSeekerNewlyAdded, setIsJobSeekerNewlyAdded] = useState<boolean>(false);
@@ -2072,8 +2096,10 @@ export default function TaskList({
         }
       });
       setCustomerDocs(docsObj);
+      return docsObj;
     } catch (err) {
       console.error("Failed to fetch customer documents:", err);
+      return null;
     }
   };
 
@@ -5105,6 +5131,123 @@ export default function TaskList({
       };
     };
 
+    // Helper: upload selected passportFile / arcFile once after customerId is confirmed
+    const uploadSelectedCustomerDocs = async (params: {
+      customerId: string;
+      taskId?: string;
+      jobSeekerId?: string;
+      managementNo?: string;
+      customerName: string;
+      customerNameKor?: string;
+      customerContact?: string;
+    }): Promise<{
+      failedLabels: string[];
+      uploadedPassport: boolean;
+      uploadedArc: boolean;
+      updatedLinkedDocuments?: any;
+    }> => {
+      const failedLabels: string[] = [];
+      let uploadedPassport = false;
+      let uploadedArc = false;
+
+      if (passportFile) {
+        try {
+          setToast({ message: "여권 파일을 업로드하는 중...", type: "info" });
+          await uploadOrReplaceCustomerStandardFile({
+            file: passportFile,
+            category: "여권",
+            customerId: params.customerId,
+            customerName: params.customerName,
+            customerNameKor: params.customerNameKor,
+            customerContact: params.customerContact,
+            taskId: params.taskId,
+            jobSeekerId: params.jobSeekerId,
+            managementNo: params.managementNo,
+            currentUserId: profile.uid || "system",
+            currentUserName: profile.displayName || "담당자",
+          });
+          uploadedPassport = true;
+          setPassportFile(null);
+          setOcrResult(null);
+          setShowOcrReview(false);
+        } catch (err) {
+          console.error("Failed to upload passport file:", err);
+          failedLabels.push("여권");
+        }
+      }
+
+      if (arcFile) {
+        try {
+          setToast({ message: "외국인등록증 파일을 업로드하는 중...", type: "info" });
+          await uploadOrReplaceCustomerStandardFile({
+            file: arcFile,
+            category: "외국인등록증",
+            customerId: params.customerId,
+            customerName: params.customerName,
+            customerNameKor: params.customerNameKor,
+            customerContact: params.customerContact,
+            taskId: params.taskId,
+            jobSeekerId: params.jobSeekerId,
+            managementNo: params.managementNo,
+            currentUserId: profile.uid || "system",
+            currentUserName: profile.displayName || "담당자",
+          });
+          uploadedArc = true;
+          setArcFile(null);
+        } catch (err) {
+          console.error("Failed to upload ARC file:", err);
+          failedLabels.push("외국인등록증");
+        }
+      }
+
+      let updatedLinkedDocuments: any = undefined;
+
+      if ((uploadedPassport || uploadedArc) && params.customerId) {
+        const latestCustomerDocs = await fetchCustomerDocuments(params.customerId);
+        if (latestCustomerDocs && params.taskId) {
+          const nextLinkedDocs: any = { ...(formData.linkedDocuments || {}) };
+          let linkedChanged = false;
+          if (uploadedPassport && latestCustomerDocs.passport) {
+            nextLinkedDocs.passport = {
+              customerDocumentId: latestCustomerDocs.passport.id,
+              version: latestCustomerDocs.passport.version,
+              linkedAt: latestCustomerDocs.passport.uploadedAt || new Date().toISOString(),
+            };
+            linkedChanged = true;
+          }
+          const latestArc =
+            latestCustomerDocs.alien_registration_card ||
+            latestCustomerDocs.alien_registration_card_back;
+          if (uploadedArc && latestArc) {
+            nextLinkedDocs.alien_registration_card = {
+              customerDocumentId: latestArc.id,
+              version: latestArc.version,
+              linkedAt: latestArc.uploadedAt || new Date().toISOString(),
+            };
+            linkedChanged = true;
+          }
+          if (linkedChanged) {
+            try {
+              await updateDoc(doc(db, "tasks", params.taskId), {
+                linkedDocuments: nextLinkedDocs,
+              });
+              updatedLinkedDocuments = nextLinkedDocs;
+              setFormData((prev) => ({ ...prev, linkedDocuments: nextLinkedDocs }));
+              setSelectedTask((prev) =>
+                prev && prev.id === params.taskId
+                  ? { ...prev, linkedDocuments: nextLinkedDocs }
+                  : prev
+              );
+            } catch (linkErr) {
+              console.warn("Failed to update linkedDocuments after customer doc upload:", linkErr);
+            }
+          }
+        }
+      }
+
+      return { failedLabels, uploadedPassport, uploadedArc, updatedLinkedDocuments };
+    };
+
     // CASE A: New task + 외국인 + 구직자로도 등록 (1 task + 1 job seeker, NEVER 2 tasks)
     if (isForeignerJobSeeker && !selectedTask) {
       try {
@@ -5113,10 +5256,10 @@ export default function TaskList({
         const compiledSeekerFormData = buildCompiledSeekerPayload();
         const seekerFilesPayload = {
           profilePhotoFile,
-          passportFile,
+          passportFile: null, // uploaded once below after customerId & finalTaskId are confirmed
           arcFrontFile,
           arcBackFile,
-          arcFile,
+          arcFile: null, // uploaded once below after customerId & finalTaskId are confirmed
           checklistFile,
           commonFiles,
           additionalFiles,
@@ -5350,6 +5493,89 @@ export default function TaskList({
           await syncFromTask(syncPayload);
         } catch (syncErr) {
           console.error("Failed to sync unified registration:", syncErr);
+        }
+
+        // Upload selected passportFile / arcFile once after customerId & taskId are finalized
+        const caseACustomerId = result.customerId || formData.customerId || "";
+        let caseADocUploadResult: {
+          failedLabels: string[];
+          uploadedPassport: boolean;
+          uploadedArc: boolean;
+          updatedLinkedDocuments?: any;
+        } = {
+          failedLabels: [],
+          uploadedPassport: false,
+          uploadedArc: false,
+        };
+        if (passportFile || arcFile) {
+          if (caseACustomerId) {
+            caseADocUploadResult = await uploadSelectedCustomerDocs({
+              customerId: caseACustomerId,
+              taskId: finalTaskId,
+              jobSeekerId: result.savedSeekerId,
+              managementNo: result.managementNo,
+              customerName: (formData.customerName || "").trim(),
+              customerNameKor: (formData.customerNameKor || "").trim(),
+              customerContact: formData.customerContact || "",
+            });
+          } else {
+            caseADocUploadResult.failedLabels = [
+              ...(passportFile ? ["여권"] : []),
+              ...(arcFile ? ["외국인등록증"] : []),
+            ];
+          }
+        }
+
+        if (caseADocUploadResult.failedLabels.length > 0) {
+          // Keep the newly created task & seeker bound so retry updates instead of duplicating, and preserve failed file(s)
+          const savedTaskSnapshot = {
+            id: finalTaskId,
+            ...finalSavedTaskData,
+            customerId: caseACustomerId,
+            jobSeekerId: result.savedSeekerId,
+            foreignJobSeekerId: result.savedSeekerId,
+            managementNo: result.managementNo,
+            serialNumber: finalSerialNumber,
+            ...(caseADocUploadResult.updatedLinkedDocuments
+              ? { linkedDocuments: caseADocUploadResult.updatedLinkedDocuments }
+              : {}),
+          } as Task;
+          setSelectedTask(savedTaskSnapshot);
+          setFormData((prev) => ({
+            ...prev,
+            customerId: caseACustomerId,
+            jobSeekerId: result.savedSeekerId,
+            foreignJobSeekerId: result.savedSeekerId,
+            managementNo: result.managementNo,
+            serialNumber: finalSerialNumber,
+          }));
+          setSeekerFormData((prev: any) => ({
+            ...prev,
+            id: result.savedSeekerId,
+            customerId: caseACustomerId,
+            managementNo: result.managementNo,
+            taskId: finalTaskId,
+            taskSerialNumber: finalSerialNumber,
+          }));
+          setPendingFiles([]);
+          setChecklistFile(null);
+          setAlienRegistrationCardFile(null);
+          setProfilePhotoFile(null);
+          setArcFrontFile(null);
+          setArcBackFile(null);
+          setCommonFiles([]);
+          setAdditionalFiles([]);
+          setCurrentDriveFolderId(null);
+          setSaveConfirm(false);
+          setIsJobSeekerNewlyAdded(false);
+          if (!caseADocUploadResult.failedLabels.includes("여권")) {
+            clearOcrTemporaryState();
+          }
+          setToast({
+            message: `${caseADocUploadResult.failedLabels.join(", ")} 업로드 실패`,
+            type: "error",
+          });
+          return;
         }
 
         setPendingFiles([]);
@@ -5789,10 +6015,10 @@ export default function TaskList({
 
             const seekerFilesPayload = {
               profilePhotoFile,
-              passportFile: null, // passport/ARC already handled on task/customer
+              passportFile: null, // uploaded once below after customerId is confirmed
               arcFrontFile,
               arcBackFile,
-              arcFile: null,
+              arcFile: null, // uploaded once below after customerId is confirmed
               checklistFile,
               commonFiles,
               additionalFiles,
@@ -5940,6 +6166,78 @@ export default function TaskList({
         } catch (err) {
           console.error("Failed to register/update customer or linked job seeker:", err);
         }
+      }
+
+      // Upload selected passportFile / arcFile once after customerId is confirmed
+      const finalCustomerIdForDocs =
+        matchedCustomerId || formData.customerId || selectedTask?.customerId || "";
+      const finalTaskIdForDocs = selectedTask ? selectedTask.id : (taskId || "");
+      let docUploadResult: {
+        failedLabels: string[];
+        uploadedPassport: boolean;
+        uploadedArc: boolean;
+        updatedLinkedDocuments?: any;
+      } = {
+        failedLabels: [],
+        uploadedPassport: false,
+        uploadedArc: false,
+      };
+
+      if (passportFile || arcFile) {
+        if (finalCustomerIdForDocs) {
+          docUploadResult = await uploadSelectedCustomerDocs({
+            customerId: finalCustomerIdForDocs,
+            taskId: finalTaskIdForDocs,
+            jobSeekerId: resolvedSeekerId || "",
+            managementNo: resolvedManagementNo || "",
+            customerName: (formData.customerName || savedData?.customerName || "").trim(),
+            customerNameKor: (formData.customerNameKor || savedData?.customerNameKor || "").trim(),
+            customerContact: formData.customerContact || savedData?.customerContact || "",
+          });
+        } else {
+          docUploadResult.failedLabels = [
+            ...(passportFile ? ["여권"] : []),
+            ...(arcFile ? ["외국인등록증"] : []),
+          ];
+        }
+      }
+
+      if (docUploadResult.updatedLinkedDocuments) {
+        updatedTaskExtraFields = {
+          ...updatedTaskExtraFields,
+          linkedDocuments: docUploadResult.updatedLinkedDocuments,
+        };
+      }
+
+      if (docUploadResult.failedLabels.length > 0) {
+        setPendingFiles([]);
+        setChecklistFile(null);
+        setAlienRegistrationCardFile(null);
+        setProfilePhotoFile(null);
+        setArcFrontFile(null);
+        setArcBackFile(null);
+        setCommonFiles([]);
+        setAdditionalFiles([]);
+        setCurrentDriveFolderId(null);
+        setSaveConfirm(false);
+        setIsJobSeekerNewlyAdded(false);
+        if (!docUploadResult.failedLabels.includes("여권")) {
+          clearOcrTemporaryState();
+        }
+        if (selectedTask) {
+          setSelectedTask({ ...selectedTask, ...formData, ...updatedTaskExtraFields } as Task);
+        } else if (finalTaskIdForDocs) {
+          setSelectedTask({
+            id: finalTaskIdForDocs,
+            ...savedData,
+            ...updatedTaskExtraFields,
+          } as Task);
+        }
+        setToast({
+          message: `${docUploadResult.failedLabels.join(", ")} 업로드 실패`,
+          type: "error",
+        });
+        return;
       }
 
       setPendingFiles([]);
@@ -6872,6 +7170,26 @@ export default function TaskList({
     activeWorkField?.listTabs?.includes("jobSeeker"),
   );
   const effectiveFilterJobSeekerOnly = showJobSeekerTabs && filterJobSeekerOnly;
+  const isEmbeddedJobSeekersView =
+    effectiveFilterJobSeekerOnly && canViewJobSeekersScreen;
+
+  const openNewJobSeekerTaskModal = () => {
+    handleOpenModal(undefined, false, {
+      draftId: `job-seeker-${Date.now()}`,
+      type: "출입국(VISA)",
+      visaType: "",
+      targetVisaType: "",
+      taskContent: "",
+      sourceChecklistId: "",
+      requirements: [],
+      requiredDocuments: [],
+      selectedRequirementIds: [],
+      createdAt: new Date().toISOString(),
+      customerType: "foreigner",
+      isJobSeeker: true,
+      initialTab: "jobSeeker",
+    });
+  };
 
   const searchAndStatusFilteredTasks = tasks.filter((t) => {
     // Check permission (admin & manager view all tasks within Task Management only)
@@ -6923,7 +7241,9 @@ export default function TaskList({
   );
 
   const allTasksTabCount = baseFilteredTasks.length;
-  const jobSeekerTasksTabCount = baseFilteredTasks.filter((t) => Boolean(t.isJobSeeker)).length;
+  const jobSeekerTasksTabCount = canViewJobSeekersScreen
+    ? jobSeekers.length
+    : baseFilteredTasks.filter((t) => Boolean(t.isJobSeeker)).length;
   const filteredTasks = baseFilteredTasks.filter((t) => {
     const matchesJobSeeker = !effectiveFilterJobSeekerOnly || Boolean(t.isJobSeeker);
     return matchesJobSeeker;
@@ -8579,134 +8899,171 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         )}
         style={{ top: "var(--app-header-h, 64px)" }}
       >
-        {/* Work Field Chips */}
-        <div className="flex items-center gap-2 overflow-x-auto pb-0.5">
-          <button
-            type="button"
-            onClick={() => handleSelectFieldChip(null)}
-            className={cn(
-              "px-3.5 py-1.5 rounded-xl text-sm font-semibold border transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
-              filterType === "all"
-                ? "bg-blue-600 text-white border-blue-600 shadow-xs"
-                : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/70",
-            )}
-          >
-            <span>전체</span>
-            <span
+        {/* Work Field Chips (+ quick actions when embedded job seekers screen replaces task filter row) */}
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2 overflow-x-auto pb-0.5 flex-1 min-w-0">
+            <button
+              type="button"
+              onClick={() => handleSelectFieldChip(null)}
               className={cn(
-                "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                "px-3.5 py-1.5 rounded-xl text-sm font-semibold border transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
                 filterType === "all"
-                  ? "bg-white/20 text-white"
-                  : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                  ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                  : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/70",
               )}
             >
-              {allFieldsCount}
-            </span>
-          </button>
-
-          {WORK_FIELDS.map((field) => {
-            const count = fieldTaskCounts[field.taskType] || 0;
-            const isChipActive = filterType === field.taskType;
-            const isDimmed = count === 0 && !isChipActive;
-            const FieldIcon = field.icon;
-
-            return (
-              <button
-                key={`field-chip-${field.id}`}
-                type="button"
-                onClick={() => handleSelectFieldChip(field.id)}
+              <span>전체</span>
+              <span
                 className={cn(
-                  "px-3.5 py-1.5 rounded-xl text-sm font-semibold border transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
-                  isChipActive
-                    ? "bg-blue-600 text-white border-blue-600 shadow-xs"
-                    : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/70",
-                  isDimmed && "opacity-50 hover:opacity-80",
+                  "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                  filterType === "all"
+                    ? "bg-white/20 text-white"
+                    : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
                 )}
               >
-                <FieldIcon
-                  size={14}
+                {allFieldsCount}
+              </span>
+            </button>
+
+            {WORK_FIELDS.map((field) => {
+              const count = fieldTaskCounts[field.taskType] || 0;
+              const isChipActive = filterType === field.taskType;
+              const isDimmed = count === 0 && !isChipActive;
+              const FieldIcon = field.icon;
+
+              return (
+                <button
+                  key={`field-chip-${field.id}`}
+                  type="button"
+                  onClick={() => handleSelectFieldChip(field.id)}
                   className={cn(
-                    "shrink-0",
+                    "px-3.5 py-1.5 rounded-xl text-sm font-semibold border transition-all flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
                     isChipActive
-                      ? "text-white"
-                      : "text-neutral-400 dark:text-neutral-500",
-                  )}
-                />
-                <span>{getWorkFieldShortLabel(field)}</span>
-                <span
-                  className={cn(
-                    "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
-                    isChipActive
-                      ? "bg-white/20 text-white"
-                      : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                      ? "bg-blue-600 text-white border-blue-600 shadow-xs"
+                      : "bg-white dark:bg-neutral-900 text-neutral-700 dark:text-neutral-300 border-neutral-200 dark:border-neutral-800 hover:border-neutral-300 dark:hover:border-neutral-700 hover:bg-neutral-100/70 dark:hover:bg-neutral-800/70",
+                    isDimmed && "opacity-50 hover:opacity-80",
                   )}
                 >
-                  {count}
-                </span>
+                  <FieldIcon
+                    size={14}
+                    className={cn(
+                      "shrink-0",
+                      isChipActive
+                        ? "text-white"
+                        : "text-neutral-400 dark:text-neutral-500",
+                    )}
+                  />
+                  <span>{getWorkFieldShortLabel(field)}</span>
+                  <span
+                    className={cn(
+                      "px-1.5 py-0.5 text-[11px] font-bold rounded-md leading-none",
+                      isChipActive
+                        ? "bg-white/20 text-white"
+                        : "bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300",
+                    )}
+                  >
+                    {count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {isEmbeddedJobSeekersView && (
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={exportToExcel}
+                title="엑셀 다운로드"
+                aria-label="엑셀 다운로드"
+                className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
+              >
+                <Download size={20} />
               </button>
-            );
-          })}
+              <button
+                type="button"
+                onClick={() => openNewJobSeekerTaskModal()}
+                title="신규 업무 등록"
+                aria-label="신규 업무 등록"
+                className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
+              >
+                <Plus size={20} />
+              </button>
+            </div>
+          )}
         </div>
 
-        {/* Header Actions */}
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="flex flex-1 gap-4 max-w-3xl">
-            <div className="relative">
-              <Filter
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
-                size={16}
-              />
-              <select
-                className="pl-9 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none appearance-none text-sm font-medium dark:text-neutral-300"
-                value={filterStatus}
-                onChange={(e) => setFilterStatus(e.target.value)}
+        {/* Header Actions (hidden when embedded job seekers screen provides its own search/status filter) */}
+        {!isEmbeddedJobSeekersView && (
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+            <div className="flex flex-1 gap-4 max-w-3xl">
+              <div className="relative">
+                <Filter
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
+                  size={16}
+                />
+                <select
+                  className="pl-9 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none appearance-none text-sm font-medium dark:text-neutral-300"
+                  value={filterStatus}
+                  onChange={(e) => setFilterStatus(e.target.value)}
+                >
+                  <option value="all">전체 상태</option>
+                  {STATUS_STEPS.map((s, sIdx) => (
+                    <option key={`filter-status-${s}-${sIdx}`} value={s}>
+                      {STATUS_LABELS[s]}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="relative flex-1">
+                <Search
+                  className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
+                  size={18}
+                />
+                <input
+                  type="text"
+                  placeholder="고객명, 업무명으로 검색..."
+                  className="w-full pl-10 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-sm dark:text-white dark:placeholder:text-neutral-600"
+                  value={searchTerm}
+                  onChange={(e) => setSearchTerm(e.target.value)}
+                />
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={exportToExcel}
+                title="엑셀 다운로드"
+                aria-label="엑셀 다운로드"
+                className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
               >
-                <option value="all">전체 상태</option>
-                {STATUS_STEPS.map((s, sIdx) => (
-                  <option key={`filter-status-${s}-${sIdx}`} value={s}>
-                    {STATUS_LABELS[s]}
-                  </option>
-                ))}
-              </select>
-            </div>
-            <div className="relative flex-1">
-              <Search
-                className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400 dark:text-neutral-500"
-                size={18}
-              />
-              <input
-                type="text"
-                placeholder="고객명, 업무명으로 검색..."
-                className="w-full pl-10 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-sm dark:text-white dark:placeholder:text-neutral-600"
-                value={searchTerm}
-                onChange={(e) => setSearchTerm(e.target.value)}
-              />
+                <Download size={20} />
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  if (effectiveFilterJobSeekerOnly) {
+                    openNewJobSeekerTaskModal();
+                  } else {
+                    handleOpenModal();
+                  }
+                }}
+                title="신규 업무 등록"
+                aria-label="신규 업무 등록"
+                className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
+              >
+                <Plus size={20} />
+              </button>
             </div>
           </div>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={exportToExcel}
-              title="엑셀 다운로드"
-              className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
-            >
-              <Download size={20} />
-            </button>
-            <button
-              onClick={() => handleOpenModal()}
-              className="flex items-center justify-center gap-2 bg-blue-600 text-white font-semibold py-2 px-6 rounded-xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200 dark:shadow-none"
-            >
-              <Plus size={20} />
-              신규 업무 등록
-            </button>
-          </div>
-        </div>
+        )}
 
         {/* Conditional [전체 | 구직자] Task List Tabs (shown only for fields with listTabs) */}
         {showJobSeekerTabs && (
           <div className="-mb-px flex items-center gap-1.5 overflow-x-auto">
             <button
               type="button"
-              onClick={() => setFilterJobSeekerOnly(false)}
+              onClick={() => handleSelectListTab("all")}
               className={cn(
                 "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
                 !effectiveFilterJobSeekerOnly
@@ -8729,7 +9086,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
 
             <button
               type="button"
-              onClick={() => setFilterJobSeekerOnly(true)}
+              onClick={() => handleSelectListTab("jobSeeker")}
               className={cn(
                 "relative px-4 py-2.5 text-sm font-bold rounded-t-xl border-b-2 transition-colors flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer",
                 effectiveFilterJobSeekerOnly
@@ -8754,14 +9111,45 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         )}
       </div>
 
-      {/* Task List */}
-      <div className={effectiveFilterJobSeekerOnly ? "flex flex-col gap-3" : "space-y-4"}>
-        {effectiveFilterJobSeekerOnly && filteredTasks.length === 0 && (
-          <div className="py-16 text-center text-sm font-medium text-neutral-400 dark:text-neutral-500 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800">
-            조건에 맞는 구직자 업무가 없어요
-          </div>
-        )}
-        {effectiveFilterJobSeekerOnly
+      {/* Task List or Embedded Foreign Job Seekers Screen */}
+      {isEmbeddedJobSeekersView ? (
+        <React.Suspense
+          fallback={
+            <div className="flex flex-col items-center justify-center py-20 text-neutral-500">
+              <Loader2 size={36} className="animate-spin mb-3 text-blue-500" />
+              <p className="text-sm font-medium">구직자 화면을 불러오는 중입니다...</p>
+            </div>
+          }
+        >
+          <ImmigrationTasksForeigners
+            embedded
+            profile={profile}
+            rolePermissionsMap={rolePermissionsMap}
+            onRegisterJobSeeker={() => {
+              openNewJobSeekerTaskModal();
+              return true;
+            }}
+            onEditLinkedTask={(taskId, options) => {
+              const targetTask = tasks.find((t) => t.id === taskId);
+              if (!targetTask) return false;
+              handleOpenModal(
+                targetTask,
+                options?.readOnly ?? false,
+                null,
+                options?.initialTab || "jobSeeker",
+              );
+              return true;
+            }}
+          />
+        </React.Suspense>
+      ) : (
+        <div className={effectiveFilterJobSeekerOnly ? "flex flex-col gap-3" : "space-y-4"}>
+          {effectiveFilterJobSeekerOnly && filteredTasks.length === 0 && (
+            <div className="py-16 text-center text-sm font-medium text-neutral-400 dark:text-neutral-500 bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800">
+              조건에 맞는 구직자 업무가 없어요
+            </div>
+          )}
+          {effectiveFilterJobSeekerOnly
           ? filteredTasks.map((task, tIdx) => {
               const linkedSeeker = findLinkedJobSeekerForTask(task);
               const cardSeeker: JobSeekerListCardData = linkedSeeker || {
@@ -9192,7 +9580,8 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
             </div>
           </motion.div>
         ))}
-      </div>
+        </div>
+      )}
 
       {/* Task Form Modal */}
       <AnimatePresence>
@@ -13972,7 +14361,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
       <ConfirmModal
         isOpen={isUnlinkSeekerConfirmOpen}
         title="구직 등록 해제"
-        message="구직 등록을 해제할까요? 구직자 정보는 구직외국인 메뉴에 남아 있습니다"
+        message="구직 등록을 해제할까요? 구직자 정보는 업무목록의 구직자 탭에 남아 있습니다"
         confirmText="해제"
         cancelText="취소"
         onConfirm={handleConfirmUnlinkJobSeeker}

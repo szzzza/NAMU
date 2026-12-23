@@ -2953,6 +2953,12 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
+                {isFormDisabled && !existing && !profilePhotoFile && (
+                  <p className="text-xs text-neutral-400 dark:text-neutral-500 py-1.5">
+                    등록된 파일 없음
+                  </p>
+                )}
+
                 {!((hideSharedPersonFields || isEmbedded) && isViewMode) && (
                 <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
                   <Upload size={13} className="text-neutral-400" />
@@ -3063,6 +3069,12 @@ export default function ForeignJobSeekerFormFields({
                     </div>
                   );
                 })()}
+
+                {isFormDisabled && !existing && !checklistFile && (
+                  <p className="text-xs text-neutral-400 dark:text-neutral-500 py-1.5">
+                    등록된 파일 없음
+                  </p>
+                )}
 
                 {!((hideSharedPersonFields || isEmbedded) && isViewMode) && (
                 <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
@@ -3175,6 +3187,12 @@ export default function ForeignJobSeekerFormFields({
                   );
                 })()}
 
+                {isFormDisabled && !existing && !arcFile && (
+                  <p className="text-xs text-neutral-400 dark:text-neutral-500 py-1.5">
+                    등록된 파일 없음
+                  </p>
+                )}
+
                 {!((hideSharedPersonFields || isEmbedded) && isViewMode) && (
                 <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
                   <Upload size={13} className="text-neutral-400" />
@@ -3285,6 +3303,12 @@ export default function ForeignJobSeekerFormFields({
                     </div>
                   );
                 })()}
+
+                {isFormDisabled && !existing && !passportFile && (
+                  <p className="text-xs text-neutral-400 dark:text-neutral-500 py-1.5">
+                    등록된 파일 없음
+                  </p>
+                )}
 
                 {!((hideSharedPersonFields || isEmbedded) && isViewMode) && (
                 <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">

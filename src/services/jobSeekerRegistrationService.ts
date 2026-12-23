@@ -1002,3 +1002,148 @@ export const saveOrUpdateJobSeeker = async (
     createdTasks
   };
 };
+
+export interface UploadCustomerStandardFileParams {
+  file: File;
+  category: '여권' | '외국인등록증';
+  customerId: string;
+  customerName: string;
+  customerNameKor?: string;
+  customerContact?: string;
+  taskId?: string;
+  jobSeekerId?: string;
+  managementNo?: string;
+  currentUserId: string;
+  currentUserName: string;
+}
+
+/**
+ * Uploads or replaces a customer-scoped standard document ('여권' | '외국인등록증')
+ * into the customer's Google Drive common folder using the same filename and replacement
+ * convention as uploadOrReplaceStandardFile.
+ */
+export const uploadOrReplaceCustomerStandardFile = async (
+  params: UploadCustomerStandardFileParams
+) => {
+  const {
+    file,
+    category,
+    customerId,
+    customerName,
+    customerNameKor,
+    customerContact,
+    taskId = '',
+    jobSeekerId = '',
+    managementNo = '',
+    currentUserId,
+    currentUserName,
+  } = params;
+
+  const trimmedCustomerId = (customerId || '').trim();
+  if (!trimmedCustomerId) {
+    throw new Error('고객 정보가 확정되지 않아 파일을 업로드할 수 없습니다.');
+  }
+
+  // 1. Resolve customer's Google Drive common folder
+  const custFolderRes = await ensureCustomerFolder(trimmedCustomerId, {
+    name: customerName,
+    nameKor: customerNameKor,
+    contact: customerContact,
+  });
+  const targetFolderId = custFolderRes?.subfolders?.common || custFolderRes?.folderId || '';
+  if (!targetFolderId) {
+    throw new Error('고객 Google Drive 공통 폴더를 준비하지 못했습니다.');
+  }
+
+  // 2. Apply the exact same filename rule as uploadOrReplaceStandardFile
+  const ext = file.name.includes('.') ? file.name.split('.').pop() : '';
+  const eng = (customerName || '').trim();
+  const kor = (customerNameKor || '').trim();
+  const personName = eng && kor ? `${eng}(${kor})` : (eng || kor || '외국인');
+  const docLabel = category === '여권' ? '여권' : '외국인등록증';
+  const customFileName = ext ? `${personName}_${docLabel}.${ext}` : `${personName}_${docLabel}`;
+  const renamedFile = new File([file], customFileName, { type: file.type });
+
+  // 3. Upload to Google Drive first so any upload failure preserves existing files
+  const driveResult = await uploadFileToDrive(
+    renamedFile,
+    '공통서류',
+    (customerName || customerNameKor || '고객').trim(),
+    undefined,
+    undefined,
+    undefined,
+    targetFolderId
+  );
+  if (!driveResult?.id) {
+    throw new Error('Google Drive 업로드 결과를 받지 못했습니다.');
+  }
+
+  // 4. Replace existing same-category files in CUSTOMER scope (keeping existing history behavior)
+  try {
+    const existingSnap = await getDocs(
+      query(collection(db, 'task_files'), where('scopeKey', '==', `CUSTOMER:${trimmedCustomerId}`))
+    );
+    const oldFiles = existingSnap.docs
+      .map((d) => ({ id: d.id, ...(d.data() as any) }))
+      .filter((f) => {
+        if (f.id === driveResult.id || f.driveFileId === driveResult.id) return false;
+        if (category === '외국인등록증') {
+          return (
+            f.category === '외국인등록증' ||
+            f.category === '외국인등록증_앞면' ||
+            f.category === '외국인등록증_뒷면'
+          );
+        }
+        return f.category === category || f.category === '여권 사본' || f.category === '여권사본';
+      });
+
+    for (const oldFile of oldFiles) {
+      if (oldFile && oldFile.id) {
+        try {
+          await removeUnifiedFile(oldFile.id);
+        } catch (trashErr) {
+          console.warn(`Failed to trash previous ${category} file:`, trashErr);
+        }
+      }
+    }
+  } catch (findOldErr) {
+    console.warn(`Failed to query existing ${category} files for replacement:`, findOldErr);
+  }
+
+  // 5. Register unified file metadata (CUSTOMER scope -> automatically syncs customer_documents)
+  const { fileScope, scopeKey } = getUploadFileScopeAndKey(
+    category,
+    renamedFile.name,
+    { customerId: trimmedCustomerId, jobSeekerId, taskId }
+  );
+
+  const nowIso = new Date().toISOString();
+  const createdRecord = await addUnifiedFile(
+    {
+      customerId: trimmedCustomerId,
+      taskId,
+      managementNo,
+      jobSeekerId,
+      driveFileId: driveResult.id,
+      driveFolderId: targetFolderId,
+      webViewLink: driveResult.webViewLink || '',
+      data: driveResult.webViewLink || '',
+      category,
+      name: renamedFile.name,
+      size: renamedFile.size,
+      type: renamedFile.type,
+      uploadedById: currentUserId,
+      uploadedByName: currentUserName,
+      uploadedAt: nowIso,
+      fileScope,
+      scopeKey,
+    },
+    {
+      uid: currentUserId,
+      displayName: currentUserName,
+    }
+  );
+
+  return { driveResult, createdRecord };
+};
+

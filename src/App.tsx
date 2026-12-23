@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, Suspense } from 'react';
+import { useData } from './contexts/DataContext';
 // Deployment trigger comment - v2
 import { 
   onAuthStateChanged, 
@@ -247,6 +248,7 @@ export default function App() {
   const [isTasksOpen, setIsTasksOpen] = useState(false);
   const [isTaskGuideOpen, setIsTaskGuideOpen] = useState(false);
   const [taskListField, setTaskListField] = useState<WorkFieldId | null>(null);
+  const [taskListTab, setTaskListTab] = useState<'all' | 'jobSeeker'>('all');
   const [isWorkFieldsOpen, setIsWorkFieldsOpen] = useState(false);
   const [openWorkFieldId, setOpenWorkFieldId] = useState<WorkFieldId | null>(null);
   const [workFieldTriggerEl, setWorkFieldTriggerEl] = useState<HTMLElement | null>(null);
@@ -297,6 +299,7 @@ export default function App() {
   const [notifications, setNotifications] = useState<Notification[]>([]);
   const [connectionError, setConnectionError] = useState<string | null>(null);
   const [quotaExceeded, setQuotaExceeded] = useState(() => getQuotaExceeded());
+  const { isRealtimeDisconnected, reconnectRealtimeListeners } = useData();
   const [isQuotaDismissed, setIsQuotaDismissed] = useState(() => {
     try {
       const dismissedUntil = localStorage.getItem('quota_notice_dismissed_until');
@@ -377,11 +380,18 @@ export default function App() {
   // Guarded navigation handler blocking unauthorized routes and bypass links
   const handleNavigate = (
     targetNav: string,
-    options?: { silent?: boolean; field?: WorkFieldId | null },
+    options?: { silent?: boolean; field?: WorkFieldId | null; listTab?: 'all' | 'jobSeeker' },
   ) => {
     if (!profile) {
+      if (targetNav === 'immigration-tasks-foreigners') {
+        setTaskListField('visa');
+        setTaskListTab('jobSeeker');
+        setActiveNav('task-list');
+        return true;
+      }
       if (targetNav === 'task-list' || targetNav === 'tasks') {
         setTaskListField(options && 'field' in options ? (options.field ?? null) : null);
+        setTaskListTab(options?.listTab ?? 'all');
       }
       setActiveNav(targetNav as NavItem);
       return true;
@@ -395,8 +405,19 @@ export default function App() {
       return false;
     }
 
+    if (
+      resolvedTarget === 'immigration-tasks-foreigners' &&
+      canAccessNavItem(profile, 'task-list', rolePermissionsMap)
+    ) {
+      setTaskListField('visa');
+      setTaskListTab('jobSeeker');
+      setActiveNav('task-list');
+      return true;
+    }
+
     if (resolvedTarget === 'task-list' || resolvedTarget === 'tasks') {
       setTaskListField(options && 'field' in options ? (options.field ?? null) : null);
+      setTaskListTab(options?.listTab ?? 'all');
     }
     setActiveNav(resolvedTarget as NavItem);
     return true;
@@ -594,6 +615,7 @@ export default function App() {
         setActiveNav('dashboard');
         setIsTasksOpen(false);
         setTaskListField(null);
+        setTaskListTab('all');
         setIsWorkFieldsOpen(false);
         setOpenWorkFieldId(null);
         setIsCustomersOpen(false);
@@ -847,6 +869,7 @@ export default function App() {
       setActiveNav('dashboard');
       setIsTasksOpen(false);
       setTaskListField(null);
+      setTaskListTab('all');
       setIsWorkFieldsOpen(false);
       setOpenWorkFieldId(null);
       setIsCustomersOpen(false);
@@ -1517,6 +1540,23 @@ export default function App() {
         </header>
 
         <div className="p-8 max-w-7xl mx-auto">
+          {isRealtimeDisconnected && (
+            <div className="mb-4 px-4 py-2.5 bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 rounded-xl flex flex-wrap sm:flex-nowrap items-center justify-between gap-3">
+              <div className="flex items-center gap-2 min-w-0">
+                <AlertTriangle size={16} className="text-amber-600 dark:text-amber-400 shrink-0" />
+                <p className="text-sm font-medium text-amber-900 dark:text-amber-200">
+                  실시간 갱신이 멈췄어요. 저장은 됐을 수 있으니 다시 등록하지 마세요.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={reconnectRealtimeListeners}
+                className="px-3 py-1.5 text-xs font-bold bg-amber-600 hover:bg-amber-700 text-white rounded-lg transition-colors shrink-0 cursor-pointer"
+              >
+                다시 연결
+              </button>
+            </div>
+          )}
           {!isQuotaDismissed && quotaExceeded && (user?.email?.toLowerCase() === 'mp.sangyeon@gmail.com' || profile?.email?.toLowerCase() === 'mp.sangyeon@gmail.com') && (
             <div className="mb-6 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-2xl p-4 flex items-start gap-4 shadow-xs">
               <div className="p-2.5 bg-red-100 dark:bg-red-900/40 rounded-full text-red-600 dark:text-red-400 shrink-0 mt-0.5">
@@ -1647,6 +1687,8 @@ export default function App() {
                   rolePermissionsMap={rolePermissionsMap}
                   selectedFieldId={taskListField}
                   onChangeFieldId={(fieldId) => setTaskListField(fieldId)}
+                  selectedListTab={taskListTab}
+                  onChangeListTab={(tab) => setTaskListTab(tab)}
                   taskToOpen={taskToOpen} 
                   taskToOpenOptions={taskToOpenOptions}
                   onTaskOpened={() => {

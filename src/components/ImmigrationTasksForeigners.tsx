@@ -373,6 +373,7 @@ export const getSeekerStatusDate = (seeker: Partial<JobSeeker> | any): string =>
 interface ImmigrationTasksForeignersProps {
   profile?: UserProfile;
   rolePermissionsMap?: RolePermissionsMap;
+  embedded?: boolean;
   onRegisterJobSeeker?: () => boolean | void;
   onEditLinkedTask?: (
     taskId: string,
@@ -383,6 +384,7 @@ interface ImmigrationTasksForeignersProps {
 export default function ImmigrationTasksForeigners({
   profile,
   rolePermissionsMap,
+  embedded = false,
   onRegisterJobSeeker,
   onEditLinkedTask,
 }: ImmigrationTasksForeignersProps = {}) {
@@ -429,7 +431,7 @@ export default function ImmigrationTasksForeigners({
 
   // Context 캐시 변경 시 동기화
   useEffect(() => {
-    if (contextJobSeekers && contextJobSeekers.length > 0) {
+    if (Array.isArray(contextJobSeekers)) {
       setSeekers(contextJobSeekers as JobSeeker[]);
       setLoading(false);
     }
@@ -2841,33 +2843,35 @@ export default function ImmigrationTasksForeigners({
   });
 
   return (
-    <div className="max-w-6xl mx-auto space-y-4">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-1">
-        <div className="flex items-center gap-3">
-          <div className="p-3 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-2xl">
-            <Users size={24} />
+    <div className={cn("space-y-4", !embedded && "max-w-6xl mx-auto")}>
+      {!embedded && (
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-1">
+          <div className="flex items-center gap-3">
+            <div className="p-3 bg-blue-100 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 rounded-2xl">
+              <Users size={24} />
+            </div>
+            <div>
+              <h2 className="text-2xl font-bold dark:text-white flex items-center gap-2">
+                구직 외국인
+              </h2>
+              <p className="text-sm text-neutral-500 dark:text-neutral-400">외국인 인재풀을 관리하고 채용을 연결하세요.</p>
+            </div>
           </div>
-          <div>
-            <h2 className="text-2xl font-bold dark:text-white flex items-center gap-2">
-              구직 외국인
-            </h2>
-            <p className="text-sm text-neutral-500 dark:text-neutral-400">외국인 인재풀을 관리하고 채용을 연결하세요.</p>
-          </div>
+          <button
+            type="button"
+            onClick={() => {
+              if (onRegisterJobSeeker && onRegisterJobSeeker() !== false) {
+                return;
+              }
+              handleOpenRegistrationModal();
+            }}
+            className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm"
+            title="구직 외국인 신규 등록"
+          >
+            <Plus size={20} />
+          </button>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            if (onRegisterJobSeeker && onRegisterJobSeeker() !== false) {
-              return;
-            }
-            handleOpenRegistrationModal();
-          }}
-          className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm"
-          title="구직 외국인 신규 등록"
-        >
-          <Plus size={20} />
-        </button>
-      </div>
+      )}
 
       {/* 1. 검색창 */}
       <div className="bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl p-2 flex relative z-20">
