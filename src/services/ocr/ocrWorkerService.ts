@@ -27,17 +27,17 @@ export class OcrSession {
     this.worker = await createWorker(languages, 1, {
       logger: (m: any) => {
         if (!m) return;
-        let statusText = "OCR 분석 준비 중...";
+        let statusText = "인식 중...";
         let progressVal = 0.1;
 
         if (m.status === "loading tesseract core") {
-          statusText = "OCR 엔진 코어 로딩 중...";
+          statusText = "인식 중...";
           progressVal = 0.15;
         } else if (m.status === "initializing api") {
-          statusText = "OCR 언어 팩 초기화 중...";
+          statusText = "인식 중...";
           progressVal = 0.3;
         } else if (m.status === "recognizing text") {
-          statusText = "문자 분석 및 인식 중...";
+          statusText = "인식 중...";
           progressVal = 0.4 + m.progress * 0.55;
         }
 

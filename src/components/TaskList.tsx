@@ -1181,10 +1181,20 @@ export default function TaskList({
     if (!isModalOpen) {
       setShowResidenceCardModal(false);
       setFailedTaskUploads([]);
+      if (ocrAbortControllerRef.current) {
+        ocrAbortControllerRef.current.abort();
+        ocrAbortControllerRef.current = null;
+      }
+      setIsOcrAnalyzing(false);
+      setOcrAbortController(null);
+      setPostUploadOcrModal(null);
+      lastPassportAutoOcrFileKeyRef.current = null;
     }
   }, [isModalOpen]);
 
   const [ocrAbortController, setOcrAbortController] = useState<AbortController | null>(null);
+  const ocrAbortControllerRef = useRef<AbortController | null>(null);
+  const lastPassportAutoOcrFileKeyRef = useRef<string | null>(null);
 
   // Temporary Passport OCR Nationality and Gender Resolution State
   const [ocrNationalityCandidates, setOcrNationalityCandidates] = useState<OcrNationalityCandidate[]>([]);
@@ -1193,7 +1203,12 @@ export default function TaskList({
   const [ocrResolvedGender, setOcrResolvedGender] = useState<"male" | "female" | null>(null);
   const [ocrFields, setOcrFields] = useState<OcrFieldReview[]>([]);
   const [ocrEditedValues, setOcrEditedValues] = useState<Record<string, string>>({});
+  const ocrEditedValuesRef = useRef<Record<string, string>>({});
   const passportOcrBaselineRef = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+    ocrEditedValuesRef.current = ocrEditedValues;
+  }, [ocrEditedValues]);
 
   const resolveOcrNationality = (rawVal: string) => {
     const normalized = rawVal ? rawVal.trim().toUpperCase() : "";
@@ -2652,101 +2667,184 @@ export default function TaskList({
     return true;
   };
 
-  const handleStartPassportOcr = async (preserveUserEdits: boolean = false) => {
-    if (!passportFile) return;
+  const getPassportFileKey = (f: File) =>
+    `${f.name}:${f.size}:${f.lastModified}:${f.type}`;
+
+  const handleStartPassportOcr = async (
+    preserveUserEdits: boolean = false,
+    overrideFile?: File
+  ) => {
+    const targetFile = overrideFile || passportFile;
+    if (!targetFile) return;
 
     const shouldPreserve = preserveUserEdits === true;
-    const prevEditedSnapshot = shouldPreserve ? { ...ocrEditedValues } : {};
+    const prevEditedSnapshot = shouldPreserve ? { ...ocrEditedValuesRef.current } : {};
     const prevBaselineSnapshot = shouldPreserve ? { ...passportOcrBaselineRef.current } : {};
 
+    if (ocrAbortControllerRef.current) {
+      ocrAbortControllerRef.current.abort();
+      ocrAbortControllerRef.current = null;
+    }
     if (ocrAbortController) {
       ocrAbortController.abort();
     }
     const controller = new AbortController();
+    ocrAbortControllerRef.current = controller;
     setOcrAbortController(controller);
+    lastPassportAutoOcrFileKeyRef.current = getPassportFileKey(targetFile);
     setIsOcrAnalyzing(true);
     setOcrProgress(0.05);
     setOcrStep("문서 원본 이미지 로딩 중...");
 
+    const applyReviewsWithPreservation = (nextOcrData: any) => {
+      const latestEdited = shouldPreserve ? { ...prevEditedSnapshot, ...ocrEditedValuesRef.current } : {};
+      const reviews = compareCustomerAndOcr(formDataRef.current || formData, nextOcrData || {}, true);
+      const mergedEdits: Record<string, string> = {};
+      const nextBaseline: Record<string, string> = {};
+
+      const mergedReviews = reviews.map((f) => {
+        const wasUserEdited =
+          shouldPreserve &&
+          f.key in latestEdited &&
+          latestEdited[f.key] !== prevBaselineSnapshot[f.key];
+        if (wasUserEdited) {
+          const preservedVal = latestEdited[f.key];
+          mergedEdits[f.key] = preservedVal;
+          nextBaseline[f.key] = prevBaselineSnapshot[f.key] ?? f.ocrValue;
+          return {
+            ...f,
+            ocrValue: preservedVal,
+            shouldApply: Boolean(preservedVal) && f.currentValue !== preservedVal,
+          };
+        }
+        mergedEdits[f.key] = f.ocrValue;
+        nextBaseline[f.key] = f.ocrValue;
+        return f;
+      });
+
+      passportOcrBaselineRef.current = nextBaseline;
+      setOcrFields(mergedReviews);
+      setOcrEditedValues(mergedEdits);
+
+      const nationalityReview = mergedReviews.find(r => r.key === "nationality");
+      const genderReview = mergedReviews.find(r => r.key === "customerGender");
+
+      if (nationalityReview) {
+        resolveOcrNationality(nationalityReview.ocrValue);
+      }
+      if (genderReview) {
+        resolveOcrGender(genderReview.ocrValue);
+      }
+    };
+
     // Yield to allow React to render the progress modal before blocking
     await new Promise(resolve => setTimeout(resolve, 50));
+    if (controller.signal.aborted) return;
 
     try {
       setOcrDocumentType("passport");
-      const result = await processPassportOcr(passportFile, (stepText, progressVal) => {
-        setOcrStep(stepText);
-        setOcrProgress(progressVal);
-      }, controller.signal);
+      const result = await processPassportOcr(
+        targetFile,
+        (stepText, progressVal) => {
+          if (controller.signal.aborted) return;
+          setOcrStep(stepText);
+          setOcrProgress(progressVal);
+        },
+        controller.signal
+      );
 
+      if (controller.signal.aborted) return;
+
+      ocrAbortControllerRef.current = null;
       setIsOcrAnalyzing(false);
       setOcrAbortController(null);
 
-      if (result.ocrStatus === "failed") {
-        alert(
-          result.validationErrors?.[0] ||
-            "여권 정보를 정확히 인식하지 못했습니다. 원본 문서를 확인하거나 직접 입력해 주세요."
-        );
-        return;
+      if (!shouldPreserve) {
+        clearOcrTemporaryState();
       }
+      const normalizedResult =
+        result.ocrStatus === "failed"
+          ? {
+              ...result,
+              ocrData: result.ocrData || {
+                failureReason: "mrz_not_found",
+                aiErrorMessage: result.validationErrors?.[0],
+              },
+            }
+          : result;
 
-      clearOcrTemporaryState();
-      setOcrResult(result);
-
-      if (result.ocrData) {
-        const reviews = compareCustomerAndOcr(formData, result.ocrData, true);
-        const mergedEdits: Record<string, string> = {};
-        const nextBaseline: Record<string, string> = {};
-
-        const mergedReviews = reviews.map((f) => {
-          const wasUserEdited =
-            shouldPreserve &&
-            f.key in prevEditedSnapshot &&
-            prevEditedSnapshot[f.key] !== prevBaselineSnapshot[f.key];
-          if (wasUserEdited) {
-            const preservedVal = prevEditedSnapshot[f.key];
-            mergedEdits[f.key] = preservedVal;
-            nextBaseline[f.key] = prevBaselineSnapshot[f.key] ?? f.ocrValue;
-            return {
-              ...f,
-              ocrValue: preservedVal,
-              shouldApply: Boolean(preservedVal) && f.currentValue !== preservedVal,
-            };
-          }
-          mergedEdits[f.key] = f.ocrValue;
-          nextBaseline[f.key] = f.ocrValue;
-          return f;
-        });
-
-        passportOcrBaselineRef.current = nextBaseline;
-        setOcrFields(mergedReviews);
-        setOcrEditedValues(mergedEdits);
-
-        const nationalityReview = mergedReviews.find(r => r.key === "nationality");
-        const genderReview = mergedReviews.find(r => r.key === "customerGender");
-
-        if (nationalityReview) {
-          resolveOcrNationality(nationalityReview.ocrValue);
-        }
-        if (genderReview) {
-          resolveOcrGender(genderReview.ocrValue);
-        }
-      }
-
+      setOcrResult(normalizedResult);
+      applyReviewsWithPreservation(normalizedResult.ocrData || {});
       setShowOcrReview(true);
     } catch (err) {
-      if (err instanceof Error && err.message === "OCR cancelled") {
+      if (controller.signal.aborted || (err instanceof Error && err.message === "OCR cancelled")) {
         console.log("OCR was cancelled by user.");
         return;
       }
+      ocrAbortControllerRef.current = null;
       setIsOcrAnalyzing(false);
       setOcrAbortController(null);
       console.error("OCR Error:", err);
-      alert(
+      const errorMsg =
         err instanceof Error
           ? err.message
-          : "여권 정보를 정확히 인식하지 못했습니다. 원본 문서를 확인하거나 직접 입력해 주세요."
-      );
+          : "여권 정보를 정확히 인식하지 못했습니다. 원본 문서를 확인하거나 직접 입력해 주세요.";
+      const failedResult = {
+        ocrStatus: "failed",
+        ocrData: {
+          failureReason: "ocr_error",
+          aiErrorMessage: errorMsg,
+        },
+        ocrConfidence: 0,
+        validationErrors: [errorMsg],
+      };
+      setOcrResult(failedResult);
+      applyReviewsWithPreservation(failedResult.ocrData);
+      setShowOcrReview(true);
     }
+  };
+
+  const handlePassportFileSelected = (file: File | null) => {
+    if (!file) {
+      if (ocrAbortControllerRef.current) {
+        ocrAbortControllerRef.current.abort();
+        ocrAbortControllerRef.current = null;
+      }
+      setIsOcrAnalyzing(false);
+      setOcrAbortController(null);
+      setPassportFile(null);
+      setOcrResult(null);
+      setShowOcrReview(false);
+      clearOcrTemporaryState();
+      lastPassportAutoOcrFileKeyRef.current = null;
+      passportOcrBaselineRef.current = {};
+      return;
+    }
+
+    const isSupportedPassportFile =
+      file.type.startsWith("image/") ||
+      file.type === "application/pdf" ||
+      /\.pdf$/i.test(file.name);
+    if (!isSupportedPassportFile) {
+      setToast({ message: "이미지(JPG, PNG, WEBP) 또는 PDF 파일만 올릴 수 있습니다.", type: "error" });
+      return;
+    }
+
+    const fileKey = getPassportFileKey(file);
+    // Avoid duplicate OCR calls for the exact same file if already analyzing or already recognized
+    if (
+      lastPassportAutoOcrFileKeyRef.current === fileKey &&
+      (ocrAbortControllerRef.current || ocrResult)
+    ) {
+      return;
+    }
+
+    setPassportFile(file);
+    setOcrResult(null);
+    setShowOcrReview(false);
+    clearOcrTemporaryState();
+    passportOcrBaselineRef.current = {};
+    void handleStartPassportOcr(false, file);
   };
 
   const loadAndApplyJobSeekerFields = async (customerId?: string, regNum?: string, name?: string) => {
@@ -4722,7 +4820,9 @@ export default function TaskList({
         setToast({ message: "최신 고객 공통문서로 등록 및 업무에 연결되었습니다.", type: "success" });
         await fetchCustomerDocuments(customerId);
 
-        if (!skipOcrModal && (documentType === "passport" || documentType === "alien_registration_card")) {
+        if (!skipOcrModal && documentType === "passport") {
+          handlePassportFileSelected(uploadFileObj);
+        } else if (!skipOcrModal && documentType === "alien_registration_card") {
           setPostUploadOcrModal({
             isOpen: true,
             documentId: newDocId,
@@ -10925,17 +11025,28 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   className="hidden"
                                   onChange={(e) => {
                                     if (e.target.files && e.target.files[0]) {
-                                      setPassportFile(e.target.files[0]);
-                                      setOcrResult(null);
-                                      setShowOcrReview(false);
-                                      clearOcrTemporaryState();
+                                      handlePassportFileSelected(e.target.files[0]);
                                     }
                                     e.target.value = "";
                                   }}
                                 />
 
                                 {passportFile && (
-                                  <div className="mt-2 flex flex-col gap-2">
+                                  <div
+                                    className="mt-2 flex flex-col gap-2"
+                                    onDragOver={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                    }}
+                                    onDrop={(e) => {
+                                      e.preventDefault();
+                                      e.stopPropagation();
+                                      const dropped = e.dataTransfer?.files?.[0];
+                                      if (dropped) {
+                                        handlePassportFileSelected(dropped);
+                                      }
+                                    }}
+                                  >
                                     <div className="flex flex-col gap-1.5">
                                       <div className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-sm">
                                         <div className="flex items-center gap-2 overflow-hidden">
@@ -10943,33 +11054,18 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           <span className="text-xs text-neutral-700 dark:text-neutral-200 truncate max-w-[200px] font-medium">
                                             여권: {passportFile.name}
                                           </span>
-                                          <span className="px-1.5 py-0.5 text-[9px] font-bold bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800 rounded shrink-0">
-                                            보안 규격 엔진 (ICAO MRZ)
-                                          </span>
                                         </div>
                                         <div className="flex items-center gap-2 shrink-0">
-                                          <button
-                                            type="button"
-                                            disabled={isOcrAnalyzing}
-                                            onClick={() => handleStartPassportOcr(false)}
-                                            className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
-                                              isOcrAnalyzing
-                                                ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
-                                                : "text-emerald-600 hover:text-emerald-700 dark:text-emerald-400 dark:hover:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/30"
-                                            }`}
-                                          >
-                                            {isOcrAnalyzing ? "분석 중" : ocrResult ? "다시 분석" : "여권 분석"}
-                                          </button>
-                                          {ocrResult && (
+                                          {isOcrAnalyzing && (
+                                            <span className="text-[11px] font-bold text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 px-2 py-1 rounded">
+                                              인식 중...
+                                            </span>
+                                          )}
+                                          {ocrResult && !isOcrAnalyzing && (
                                             <button
                                               type="button"
-                                              disabled={isOcrAnalyzing}
                                               onClick={() => setShowOcrReview(true)}
-                                              className={`text-[11px] font-bold transition-colors px-2 py-1 rounded ${
-                                                isOcrAnalyzing
-                                                  ? "text-neutral-400 bg-neutral-100 dark:text-neutral-500 dark:bg-neutral-800 cursor-not-allowed"
-                                                  : "text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 bg-blue-50 dark:bg-blue-950/30"
-                                              }`}
+                                              className="text-[11px] font-bold transition-colors px-2 py-1 rounded text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 bg-blue-50 dark:bg-blue-950/30 cursor-pointer"
                                             >
                                               결과 보기
                                             </button>
@@ -10977,27 +11073,18 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           <button
                                             type="button"
                                             onClick={() => document.getElementById("passport-upload-input")?.click()}
-                                            className="text-[11px] font-bold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors"
+                                            className="text-[11px] font-bold text-blue-600 hover:text-blue-700 dark:text-blue-400 dark:hover:text-blue-300 transition-colors cursor-pointer"
                                           >
                                             변경
                                           </button>
                                           <button
                                             type="button"
-                                            onClick={() => {
-                                              setPassportFile(null);
-                                              setOcrResult(null);
-                                              setShowOcrReview(false);
-                                              clearOcrTemporaryState();
-                                            }}
-                                            className="text-[11px] font-bold text-red-500 hover:text-red-600 dark:text-red-400 dark:hover:text-red-300 transition-colors"
+                                            onClick={() => handlePassportFileSelected(null)}
+                                            className="text-[11px] font-bold text-red-500 hover:text-red-600 dark:text-red-400 dark:hover:text-red-300 transition-colors cursor-pointer"
                                           >
                                             삭제
                                           </button>
                                         </div>
-                                      </div>
-                                      <div className="flex items-center justify-between text-[10px] text-neutral-500 ml-1">
-                                        <span>인식 엔진: 로컬 보안 OCR (Tesseract + ICAO Doc 9303 규격 TD3 MRZ 파서)</span>
-                                        <span className="text-emerald-600 dark:text-emerald-400 font-medium">외부 전송 없는 로컬 즉시 판독</span>
                                       </div>
                                     </div>
                                   </div>
@@ -11017,9 +11104,21 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           <button
                                             type="button"
                                             onClick={() => document.getElementById("passport-upload-input")?.click()}
+                                            onDragOver={(e) => {
+                                              e.preventDefault();
+                                              e.stopPropagation();
+                                            }}
+                                            onDrop={(e) => {
+                                              e.preventDefault();
+                                              e.stopPropagation();
+                                              const dropped = e.dataTransfer?.files?.[0];
+                                              if (dropped) {
+                                                handlePassportFileSelected(dropped);
+                                              }
+                                            }}
                                             className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium transition-all cursor-pointer ${passportFile || formData.linkedDocuments?.passport ? "text-emerald-600 dark:text-emerald-400 bg-emerald-50/50 dark:bg-emerald-900/20 hover:bg-emerald-100/50 dark:hover:bg-emerald-900/40 border border-emerald-200 dark:border-emerald-800" : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-100 dark:hover:bg-neutral-800 border border-neutral-200/80 dark:border-neutral-700"}`}
                                             aria-pressed={!!passportFile || !!formData.linkedDocuments?.passport}
-                                            title={passportFile || formData.linkedDocuments?.passport ? "여권 연결됨" : "여권 선택"}
+                                            title={passportFile || formData.linkedDocuments?.passport ? "여권 연결됨 (파일 선택 또는 끌어놓기)" : "여권 선택 또는 끌어놓기"}
                                           >
                                             <Plus size={11} /> {passportFile || formData.linkedDocuments?.passport ? "여권 연결됨" : "여권"}
                                           </button>
@@ -12256,7 +12355,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         profilePhotoFile={profilePhotoFile}
                         setProfilePhotoFile={setProfilePhotoFile}
                         passportFile={passportFile}
-                        setPassportFile={setPassportFile}
+                        setPassportFile={handlePassportFileSelected}
                         arcFile={arcFile}
                         setArcFile={setArcFile}
                         checklistFile={checklistFile}
@@ -15759,9 +15858,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                 문서 정보를 자동으로 인식하시겠습니까?
               </p>
               <div className="flex flex-col gap-2 pt-2">
-                <div onClick={() => setPostUploadOcrModal(null)}>
+                <div>
                   <DocumentOcrButton
-                              isAdmin={profile.role === "admin"}
+                    isAdmin={profile.role === "admin"}
                     documentId={postUploadOcrModal.documentId}
                     documentType={postUploadOcrModal.documentType}
                     driveFileId={postUploadOcrModal.driveFileId}
@@ -15823,6 +15922,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         step={ocrStep}
         progress={ocrProgress}
         onCancel={() => {
+          if (ocrAbortControllerRef.current) {
+            ocrAbortControllerRef.current.abort();
+            ocrAbortControllerRef.current = null;
+          }
           if (ocrAbortController) ocrAbortController.abort();
           setIsOcrAnalyzing(false);
           setOcrAbortController(null);
@@ -15834,7 +15937,16 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         <OcrReviewModal
           isAdmin={profile.role === "admin"}
           isOpen={showOcrReview}
-          onClose={() => setShowOcrReview(false)}
+          onClose={() => {
+            if (ocrAbortControllerRef.current) {
+              ocrAbortControllerRef.current.abort();
+              ocrAbortControllerRef.current = null;
+            }
+            if (ocrAbortController) ocrAbortController.abort();
+            setIsOcrAnalyzing(false);
+            setOcrAbortController(null);
+            setShowOcrReview(false);
+          }}
           documentType="passport"
           ocrStatus={ocrResult.ocrStatus || ""}
           ocrData={ocrResult.ocrData}
@@ -15937,7 +16049,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                 }
               } else if (f.key === "nationality") {
                 if (ocrNationalityStatus === "invalid") {
-                  skippedList.push({ label: "국적", reason: "유효하지 않은 MRZ 국적 코드입니다." });
+                  skippedList.push({ label: "국적", reason: "유효하지 않은 국적 코드입니다." });
                 } else if (ocrNationalityStatus === "no_match") {
                   skippedList.push({ label: "국적", reason: "일치하는 관리자 국적 설정이 없습니다." });
                 } else if (ocrNationalityStatus === "multiple" && !ocrSelectedNationalityId) {

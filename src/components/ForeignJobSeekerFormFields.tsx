@@ -1506,7 +1506,7 @@ export default function ForeignJobSeekerFormFields({
                   ? "text-emerald-600 dark:text-emerald-400 hover:text-emerald-700 dark:hover:text-emerald-300"
                   : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-white"
               )}
-              title={checklistFile ? "체크리스트 연결됨" : "체크리스트 업로드 및 AI OCR 자동 판독"}
+              title={checklistFile ? "체크리스트 연결됨" : "체크리스트 업로드 및 정밀 인식"}
             >
               <Plus size={13} /> {checklistFile ? "체크리스트 연결됨" : "체크리스트"}
             </button>
@@ -1798,7 +1798,7 @@ export default function ForeignJobSeekerFormFields({
                   onClick={onOpenChecklistOcr}
                   className="px-2 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/40 border border-amber-200 dark:border-amber-800/40 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
                 >
-                  <Sparkles size={11} /> AI OCR 판독창 열기
+                  <Sparkles size={11} /> 체크리스트 인식창 열기
                 </button>
                 {!isViewMode && (
                   <button
@@ -3429,7 +3429,21 @@ export default function ForeignJobSeekerFormFields({
                 )}
 
                 {!((hideSharedPersonFields || isEmbedded) && isViewMode) && (
-                <label className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors">
+                <label
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                  }}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    const dropped = e.dataTransfer?.files?.[0];
+                    if (dropped && (dropped.type.startsWith('image/') || dropped.type === 'application/pdf' || /\.pdf$/i.test(dropped.name))) {
+                      setPassportFile(dropped);
+                    }
+                  }}
+                  className="flex items-center justify-center gap-1.5 w-full py-2 px-3 border border-dashed border-neutral-300 dark:border-neutral-600 rounded-lg text-xs text-neutral-600 dark:text-neutral-300 hover:border-blue-500 hover:bg-blue-50/30 dark:hover:bg-blue-950/20 cursor-pointer transition-colors"
+                >
                   <Upload size={13} className="text-neutral-400" />
                   <span>파일 선택</span>
                   <input
@@ -3440,6 +3454,7 @@ export default function ForeignJobSeekerFormFields({
                       if (e.target.files && e.target.files[0]) {
                         setPassportFile(e.target.files[0]);
                       }
+                      e.target.value = '';
                     }}
                   />
                 </label>

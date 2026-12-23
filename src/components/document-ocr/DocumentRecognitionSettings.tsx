@@ -55,8 +55,8 @@ export function DocumentRecognitionSettings({ profile }: DocumentRecognitionSett
     },
     {
       id: "passport",
-      label: "여권 (MRZ/발급일)",
-      desc: "여권 기계판독역(MRZ) 및 발급일자 영역 좌표 관리",
+      label: "여권 (기본정보/발급일)",
+      desc: "여권 기본정보 및 발급일자 영역 좌표 관리",
       icon: Shield,
       component: <PassportOcrRegionSettings />
     },

@@ -190,7 +190,7 @@ async function recognizeRegionWithGemini(
         executionTimeMs,
         recognitionMode: isChoice ? "choice" : "text",
         status: hasContent ? "success" : "warning",
-        engine: "Gemini Vision AI (Fallback)",
+        engine: "정밀 인식",
       };
     }
   } catch (visionErr) {
@@ -238,7 +238,7 @@ export async function testSingleRegionRecognition(
     if (geminiRes) {
       geminiRes.cropWidth = cropWidth;
       geminiRes.cropHeight = cropHeight;
-      geminiRes.engine = "Gemini Vision AI (3.7 Flash)";
+      geminiRes.engine = "정밀 인식";
       // Return Gemini result if valid or if gemini mode requested
       if (enginePreference === "gemini" || (geminiRes.status === "success" && geminiRes.parsedValue && geminiRes.parsedValue !== "(공란)")) {
         return geminiRes;
@@ -367,7 +367,7 @@ export async function testSingleRegionRecognition(
           confidence: hasContent ? 0.92 : 0.2,
           executionTimeMs,
           status: hasContent ? "success" : "warning",
-          engine: "Tesseract.js (Client)",
+          engine: "기본 인식",
         };
       } catch (ocrErr: any) {
         console.warn("Tesseract OCR error:", ocrErr);
@@ -421,7 +421,7 @@ export async function testSingleRegionRecognition(
       confidence: 0,
       executionTimeMs: Math.round(performance.now() - startTime),
       status: "warning",
-      engine: "Tesseract.js (Client)",
+      engine: "기본 인식",
     }
   );
 }

@@ -210,7 +210,7 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
   if (!isOpen || !ocrData) return null;
 
   const docTypeName = documentType === "passport" ? "여권" : "외국인등록증";
-  const hasValidationFailed = ocrStatus === "needs_review";
+  const hasValidationFailed = ocrStatus === "needs_review" || ocrStatus === "failed";
   const hasDifferences = fields.some((f) => f.ocrValue && f.currentValue !== f.ocrValue);
 
   const hasEmptyRequiredPassportField =
@@ -336,21 +336,17 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                 }`}
               />
               <h3 className="font-sans text-lg font-semibold text-gray-900 dark:text-gray-100">
-                {docTypeName} OCR 인식 결과 검토
+                {docTypeName} 인식 결과 검토
               </h3>
               {documentType === "passport" ? (
-                <span
-                  className={`px-2 py-0.5 text-xs font-semibold rounded border ${
-                    ocrData?.recognitionSource === "ai"
-                      ? "bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800"
-                      : "bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border-emerald-200 dark:border-emerald-800"
-                  }`}
-                >
-                  {ocrData?.recognitionSource === "ai" ? "AI 인식" : "무료 인식"}
-                </span>
+                ocrData?.recognitionSource === "ai" ? (
+                  <span className="px-2 py-0.5 text-xs font-semibold rounded border bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800">
+                    정밀 인식
+                  </span>
+                ) : null
               ) : (
                 <span className="px-2 py-0.5 text-xs font-semibold rounded bg-blue-50 dark:bg-blue-900/30 text-blue-700 dark:text-blue-300 border border-blue-200 dark:border-blue-800">
-                  AI 인식
+                  정밀 인식
                 </span>
               )}
             </div>
@@ -386,8 +382,8 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                       <ShieldCheck className="w-4 h-4 text-emerald-500 shrink-0" />
                       <span>
                         {ocrData?.recognitionSource === "ai"
-                          ? "무료 인식 실패로 AI 보조 인식을 실행하고 MRZ 체크숫자를 재검증했습니다."
-                          : "브라우저 무료 인식(ICAO TD3 MRZ)으로 외부 전송 없이 판독했습니다."}
+                          ? "정밀 인식으로 다시 확인했습니다."
+                          : "문서 정보를 자동으로 인식했습니다."}
                       </span>
                     </div>
                     <span className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400 shrink-0">
@@ -402,10 +398,14 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                     <AlertTriangle className="w-5 h-5 text-amber-500 shrink-0 mt-0.5" />
                     <div className="text-sm">
                       <p className="font-semibold">
-                        일부 항목 검증 미완료 · 노란색 항목을 확인해 주세요
+                        {ocrStatus === "failed"
+                          ? "인식 실패 · 직접 확인·입력해 주세요"
+                          : "일부 항목 확인 필요 · 노란색 항목을 확인해 주세요"}
                       </p>
                       <p className="mt-0.5 text-xs opacity-90">
-                        체크숫자 검증에 실패했거나 읽지 못한 항목이 있습니다. 원본 여권과 대조하여 수정한 뒤 반영해 주세요.
+                        {ocrStatus === "failed"
+                          ? "정밀 인식까지 실패했습니다. 원본 여권을 직접 확인해 입력하거나 선명한 파일로 다시 시도해 주세요."
+                          : "정확히 읽히지 않았거나 확인이 필요한 항목이 있습니다. 원본 여권과 대조하여 직접 확인·수정한 뒤 반영해 주세요."}
                       </p>
                       {ocrData?.aiErrorMessage && (
                         <p className="mt-1 text-xs font-medium text-rose-700 dark:text-rose-300">
@@ -543,16 +543,16 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                       <div className="mt-1 space-y-2 text-xs border-t border-gray-100 dark:border-gray-700 pt-2">
                         {ocrNationalityStatus === "invalid" && (
                           <p className="text-red-500 dark:text-red-400 font-medium">
-                            유효한 MRZ 국적 코드는 영문 3자리여야 합니다.
+                            유효한 국적 코드는 영문 3자리여야 합니다.
                           </p>
                         )}
                         {ocrNationalityStatus === "no_match" && (
                           <div className="text-amber-600 dark:text-amber-400 space-y-1">
                             <p className="font-semibold">
-                              관리자 국적 설정에서 MRZ 코드 `{editedValues["nationality"] || ""}`와 일치하는 국적을 찾을 수 없습니다.
+                              관리자 국적 설정에서 국적 코드 `{editedValues["nationality"] || ""}`와 일치하는 국적을 찾을 수 없습니다.
                             </p>
                             <p className="text-gray-500 dark:text-gray-400 text-[11px]">
-                              관리자 설정에서 해당 국적의 MRZ 코드를 등록한 후 다시 확인할 수 있습니다.
+                              관리자 설정에서 해당 국적의 코드를 등록한 후 다시 확인할 수 있습니다.
                             </p>
                           </div>
                         )}
@@ -584,7 +584,7 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                                         {cand.name} {cand.englishName ? `(${cand.englishName})` : ""}
                                       </span>
                                       <span className="text-[10px] text-gray-500 dark:text-gray-400 font-mono">
-                                        MRZ: {cand.mrzCode || "N/A"}
+                                        코드: {cand.mrzCode || "N/A"}
                                       </span>
                                     </div>
                                     {isSelected && (
@@ -600,7 +600,7 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                           ocrNationalityCandidates.length > 0 && (
                             <div className="space-y-2">
                               <p className="text-amber-600 dark:text-amber-400 font-medium leading-relaxed">
-                                동일한 MRZ 코드에 여러 국적 설정이 있습니다. 입력칸 반영 전에 사용할 국적을 직접 선택해 주세요.
+                                동일한 국적 코드에 여러 국적 설정이 있습니다. 입력칸 반영 전에 사용할 국적을 직접 선택해 주세요.
                               </p>
                               <div className="space-y-1.5" role="radiogroup" aria-label="국적 후보 선택">
                                 {(() => {
@@ -638,7 +638,7 @@ export const OcrReviewModal: React.FC<OcrReviewModalProps> = ({
                                             {suffix}
                                           </span>
                                           <span className="text-[10px] text-gray-500 dark:text-gray-400 font-mono">
-                                            MRZ: {cand.mrzCode || "N/A"}
+                                            코드: {cand.mrzCode || "N/A"}
                                           </span>
                                         </div>
                                       </label>

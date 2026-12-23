@@ -673,7 +673,7 @@ export async function processPassportOcr(
 
         const progressFrac =
           0.12 + ((pIdx * 4 + aIdx) / Math.max(1, canvases.length * 4)) * 0.48;
-        onProgress?.(`무료 브라우저 인식 분석 중${pageLabel} (${angle}°)...`, progressFrac);
+        onProgress?.("인식 중...", progressFrac);
 
         const rotated = rotateCanvas(pageCanvas, angle);
 
@@ -736,7 +736,7 @@ export async function processPassportOcr(
       if (!bestParsed?.isValid) {
         for (const skew of deskewAngles) {
           if (abortSignal?.aborted) throw new Error("OCR cancelled");
-          onProgress?.(`기울기 보정 인식 중${pageLabel} (${skew > 0 ? `+${skew}` : skew}°)...`, 0.64);
+          onProgress?.("인식 중...", 0.64);
           const skewed = rotateCanvas(pageCanvas, skew);
           const enhanced = createEnhancedOcrCanvas(skewed, 0, 1);
           const blob = await canvasToBlob(enhanced);
@@ -762,7 +762,7 @@ export async function processPassportOcr(
 
     // --- If Stage 1 passed ALL 4 check digits: finish locally WITHOUT calling AI! ---
     if (bestParsed && bestParsed.isValid) {
-      onProgress?.("여권 발급일 확인 중...", 0.85);
+      onProgress?.("인식 중...", 0.85);
       const isChn = bestParsed.nationality === "CHN" || bestParsed.mrzRaw.includes("CHN");
       let issueDateResult = extractLocalIssueDateFromText(
         bestVisualText,
@@ -842,7 +842,7 @@ export async function processPassportOcr(
       diagnostics.recognitionSource = "local";
       diagnostics.matchedOrientation = matchedOrientation;
 
-      onProgress?.("무료 인식 완료", 1.0);
+      onProgress?.("인식 완료", 1.0);
       return {
         ocrStatus: "completed",
         ocrDiagnostic: diagnostics,
@@ -876,7 +876,7 @@ export async function processPassportOcr(
     // --- Stage 2: AI Fallback (ONLY triggered because Stage 1 failed MRZ or check digits) ---
     if (abortSignal?.aborted) throw new Error("OCR cancelled");
     diagnostics.stage2AiTriggered = true;
-    onProgress?.("무료 인식에서 MRZ 검증 실패 · AI 보조 인식 실행 중...", 0.72);
+    onProgress?.("인식 실패 · 정밀 인식 중...", 0.72);
 
     const aiImages = canvases.map((c) => canvasToDataUrl(c, 2200, 0.86));
 
@@ -914,7 +914,7 @@ export async function processPassportOcr(
         if (!res.ok || !json?.success) {
           aiFailureReason = "server_error";
           aiFailureMsg =
-            json?.message || json?.error || `AI 여권 인식 서버 오류 (${res.status})`;
+            json?.message || json?.error || `정밀 인식 서버 오류 (${res.status})`;
         } else {
           aiResponseData = json.data || {};
         }
@@ -928,8 +928,8 @@ export async function processPassportOcr(
         aiFailureReason = "server_error";
         aiFailureMsg =
           aiErr?.name === "AbortError"
-            ? "AI 여권 인식 응답 시간이 초과되었습니다."
-            : aiErr?.message || "AI 여권 인식 서버 연결에 실패했습니다.";
+            ? "정밀 인식 응답 시간이 초과되었습니다."
+            : aiErr?.message || "정밀 인식 서버 연결에 실패했습니다.";
       }
     }
 
@@ -989,7 +989,7 @@ export async function processPassportOcr(
           },
           ocrConfidence: 0,
           validationErrors: [
-            "여권 MRZ(하단 2줄)와 인적사항을 찾지 못했습니다. 여권 인적사항 면이 포함된 파일인지 확인해 주세요.",
+            "인식 실패: 여권 정보를 찾지 못했습니다. 원본을 직접 확인·입력해 주세요.",
           ],
         };
       }
@@ -1008,7 +1008,7 @@ export async function processPassportOcr(
       const validationErrors: string[] = [];
       if (!activeMrz) {
         validationErrors.push(
-          "여권 MRZ 체크숫자를 확인하지 못했습니다. 읽힌 값을 노란색 항목 중심으로 직접 확인해 주세요."
+          "일부 항목을 정확히 확인하지 못했습니다. 노란색 항목을 중심으로 직접 확인해 주세요."
         );
       } else if (!activeMrz.isValid) {
         validationErrors.push(...activeMrz.validationErrors);
@@ -1017,7 +1017,7 @@ export async function processPassportOcr(
       diagnostics.completed = true;
       diagnostics.recognitionSource = "ai";
       diagnostics.mrzValid = allCheckDigitsValid;
-      onProgress?.("AI 인식 완료", 1.0);
+      onProgress?.("정밀 인식 완료", 1.0);
 
       const aiFieldLocations = normalizeAiFieldLocations(
         aiResponseData.fieldLocations,
@@ -1068,7 +1068,7 @@ export async function processPassportOcr(
       );
       const uncertainFields = buildUncertainFieldsFromMrz(bestParsed, localIssue.value);
       const errors = [
-        ...(aiFailureMsg ? [`AI 보조 인식 실패: ${aiFailureMsg}`] : []),
+        ...(aiFailureMsg ? [`인식 실패: ${aiFailureMsg}`] : []),
         ...bestParsed.validationErrors,
       ];
 
@@ -1133,8 +1133,9 @@ export async function processPassportOcr(
       },
       ocrConfidence: 0,
       validationErrors: [
-        aiFailureMsg ||
-          "여권 MRZ(하단 2줄)를 찾지 못했습니다. 여권 인적사항 면이 포함된 파일인지 확인해 주세요.",
+        aiFailureMsg
+          ? `인식 실패: ${aiFailureMsg} 원본을 직접 확인·입력해 주세요.`
+          : "인식 실패: 여권 정보를 찾지 못했습니다. 원본을 직접 확인·입력해 주세요.",
       ],
     };
   } catch (err: any) {
@@ -1151,7 +1152,7 @@ export async function processPassportOcr(
       },
       ocrConfidence: 0,
       validationErrors: [
-        err instanceof Error ? err.message : "여권 분석 중 오류가 발생했습니다.",
+        err instanceof Error ? `인식 실패: ${err.message}` : "인식 실패: 원본을 직접 확인·입력해 주세요.",
       ],
     };
   } finally {

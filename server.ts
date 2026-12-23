@@ -730,12 +730,12 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       return res.json({
         status: "ok",
         text: extractedText,
-        engine: `Gemini Vision AI (${usedModel})`,
+        engine: "정밀 인식",
       });
     } catch (err: any) {
       console.error("[Gemini Region OCR] Error:", err);
       return res.status(500).json({
-        error: err.message || "Failed to recognize text with Gemini Vision",
+        error: err.message || "정밀 인식에 실패했습니다.",
       });
     }
   });
@@ -881,7 +881,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       if (!callSucceeded) {
         return res.status(500).json({
-          error: lastErr?.message || "All Gemini models failed to extract full checklist",
+          error: lastErr?.message || "정밀 인식에 실패했습니다.",
         });
       }
 
@@ -1042,7 +1042,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       }
 
       if (!streamStarted) {
-        res.write(`data: ${JSON.stringify({ error: `Gemini model ${modelName} failed to stream checklist` })}\n\n`);
+        res.write(`data: ${JSON.stringify({ error: "정밀 인식에 실패했습니다." })}\n\n`);
         return res.end();
       }
     } catch (err: any) {
@@ -1152,8 +1152,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       if (!ai) {
         return res.status(500).json({
           success: false,
-          error: "Gemini client initialization failed",
-          message: "Gemini AI 클라이언트를 생성할 수 없습니다."
+          error: "Client initialization failed",
+          message: "정밀 인식 서버를 초기화할 수 없습니다."
         });
       }
 
@@ -1277,8 +1277,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
       if (!callSucceeded) {
         return res.status(502).json({
           success: false,
-          error: lastErr?.message || "신분증 초고속 AI OCR 실행 실패",
-          message: "Gemini API 호출 실패"
+          error: lastErr?.message || "정밀 인식 실행 실패",
+          message: "정밀 인식 서버 호출에 실패했습니다."
         });
       }
 

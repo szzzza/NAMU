@@ -336,7 +336,7 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
                     ? "text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/60 border border-emerald-300 dark:border-emerald-700/60 hover:bg-emerald-100 dark:hover:bg-emerald-900/60"
                     : "text-amber-800 dark:text-amber-200 bg-amber-100/90 dark:bg-amber-950/70 border border-amber-300 dark:border-amber-700/60 hover:bg-amber-200/90 dark:hover:bg-amber-900/70"
                 )}
-                title="체크리스트 업로드 및 AI OCR 자동 판독"
+                title="체크리스트 업로드 및 정밀 인식"
               >
                 <Plus size={13} className={checklistFile ? "text-emerald-600 dark:text-emerald-400" : "text-amber-600 dark:text-amber-400"} />
                 <span>체크리스트</span>
@@ -360,7 +360,7 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
                 onClick={() => setIsChecklistOcrModalOpen(true)}
                 className="px-2 py-1 text-[11px] font-bold text-amber-700 dark:text-amber-400 bg-amber-50 dark:bg-amber-950/40 hover:bg-amber-100 dark:hover:bg-amber-900/40 border border-amber-200 dark:border-amber-800/40 rounded-lg flex items-center gap-1 transition-colors cursor-pointer"
               >
-                <Sparkles size={11} /> AI OCR 판독창 열기
+                <Sparkles size={11} /> 체크리스트 인식창 열기
               </button>
               {!isReadOnly && onChecklistFileChange && (
                 <button

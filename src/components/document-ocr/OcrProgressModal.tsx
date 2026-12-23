@@ -45,10 +45,10 @@ export const OcrProgressModal: React.FC<OcrProgressModalProps> = ({
           <div className="flex justify-between items-start mb-4 mt-2">
             <div>
               <h3 className="font-sans text-lg font-semibold text-gray-900 dark:text-gray-100">
-                {docTypeName} 정보 자동 분석 중
+                {docTypeName} 인식 중...
               </h3>
               <p className="text-sm text-gray-500 dark:text-gray-400 mt-1">
-                브라우저 기반의 안전한 OCR 엔진을 사용해 분석합니다.
+                문서 정보를 자동으로 읽어옵니다.
               </p>
             </div>
             <button
@@ -69,7 +69,7 @@ export const OcrProgressModal: React.FC<OcrProgressModalProps> = ({
             </div>
 
             <p className="font-sans text-sm font-medium text-gray-800 dark:text-gray-200 text-center animate-pulse">
-              {step || "분석을 준비하고 있습니다..."}
+              {step || "인식 중..."}
             </p>
             
             {errorMessage && (
@@ -87,7 +87,7 @@ export const OcrProgressModal: React.FC<OcrProgressModalProps> = ({
               </li>
               <li className="flex items-center gap-1.5">
                 <span className="w-1.5 h-1.5 rounded-full bg-blue-500" />
-                원본 이미지는 외부 AI 서버로 전송되지 않습니다.
+                정확한 인식이 어려운 경우에만 정밀 인식을 추가로 진행합니다.
               </li>
             </ul>
           </div>
@@ -97,7 +97,7 @@ export const OcrProgressModal: React.FC<OcrProgressModalProps> = ({
               onClick={onCancel}
               className="px-4 py-2 font-sans text-sm font-medium text-gray-700 dark:text-gray-300 hover:bg-gray-100 dark:hover:bg-gray-700 border border-gray-200 dark:border-gray-600 rounded-xl transition-colors"
             >
-              분석 취소
+              인식 취소
             </button>
           </div>
         </motion.div>

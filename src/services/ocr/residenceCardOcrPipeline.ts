@@ -642,7 +642,7 @@ export async function runResidenceCardFrontOcr(params: {
     }
   }
 
-  updateProgress("앞면 필드별 Tesseract 인식 시작...", 20);
+  updateProgress("인식 중...", 20);
 
   // 4. Initialize sequential session
   const session = new OcrSession();

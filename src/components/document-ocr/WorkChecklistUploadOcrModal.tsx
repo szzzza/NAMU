@@ -52,42 +52,42 @@ export type OcrEngineMode =
 export const OCR_ENGINES = [
   {
     id: "ai_lite" as OcrEngineMode,
-    label: "초고속 AI (기본)",
-    badge: "Gemini Flash-Lite",
+    label: "기본 정밀 인식",
+    badge: "정밀 인식",
     icon: Zap,
-    description: "Gemini Flash-Lite 기반 초고속 AI 판독 (단일 통합 모델)",
+    description: "문서 항목을 빠르게 정밀 인식합니다.",
     color: "bg-amber-600 text-white shadow-amber-500/20",
   },
   {
     id: "ai_precise" as OcrEngineMode,
-    label: "AI 정밀",
-    badge: "Gemini Flash-Lite",
+    label: "상세 정밀 인식",
+    badge: "정밀 인식",
     icon: Eye,
-    description: "Gemini Flash-Lite 멀티모달 모델 기반 실시간 정밀 이미지 분석",
+    description: "손글씨와 세부 항목을 실시간으로 정밀 인식합니다.",
     color: "bg-emerald-600 text-white shadow-emerald-500/20",
   },
   {
     id: "fast_vision" as OcrEngineMode,
-    label: "빠른 OCR",
-    badge: "Cloud Vision",
+    label: "빠른 인식",
+    badge: "빠른 인식",
     icon: Zap,
-    description: "Google Cloud Vision API 기반 초고속 텍스트 추출 + AI 구조화",
+    description: "텍스트를 빠르게 추출하고 항목별로 정리합니다.",
     color: "bg-blue-600 text-white shadow-blue-500/20",
   },
   {
     id: "hybrid" as OcrEngineMode,
-    label: "하이브리드",
-    badge: "Vision + Gemini",
+    label: "통합 인식",
+    badge: "통합 인식",
     icon: Sparkles,
-    description: "Google Vision으로 텍스트를 추출하고 모호한/체크박스 필드만 Gemini로 보조 분석",
+    description: "텍스트를 먼저 읽고 모호한 항목만 정밀 인식합니다.",
     color: "bg-purple-600 text-white shadow-purple-500/20",
   },
   {
     id: "google_drive" as OcrEngineMode,
-    label: "Drive OCR",
-    badge: "Google Docs",
+    label: "문서 변환 인식",
+    badge: "문서 변환",
     icon: FileText,
-    description: "Google Drive Docs 변환 OCR (완료 후 임시 Docs 파일 자동 삭제)",
+    description: "문서 변환으로 내용을 읽고 임시 파일은 자동 삭제합니다.",
     color: "bg-indigo-600 text-white shadow-indigo-500/20",
   },
 ];
@@ -452,17 +452,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
       setRecognitionProgress(15);
       setOcrStage("analyzing");
 
-      if (engineMode === "ai_precise") {
-        setOcrStageMessage("체크리스트 서식 항목 정밀 분석 중...");
-      } else if (engineMode === "fast_vision") {
-        setOcrStageMessage("체크리스트 텍스트 추출 중...");
-      } else if (engineMode === "hybrid") {
-        setOcrStageMessage("체크리스트 항목 자동 매핑 중...");
-      } else if (engineMode === "ai_lite") {
-        setOcrStageMessage("체크리스트 서식 항목 초고속 분석 중...");
-      } else if (engineMode === "google_drive") {
-        setOcrStageMessage("체크리스트 서식 문서 분석 중...");
-      }
+      setOcrStageMessage("인식 중...");
 
       let currentProgress = 30;
       setRecognitionProgress(30);
@@ -492,7 +482,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
           clearTimeout(timeoutId);
           if (fetchErr?.name === "AbortError") {
             if (!timedOut) return;
-            throw new Error("서버 응답 시간(45초)이 초과되었습니다. [초고속 AI (기본)] 모드를 이용해 주세요.");
+            throw new Error("정밀 인식 응답 시간(45초)이 초과되었습니다. [기본 정밀 인식] 모드를 이용해 주세요.");
           }
           throw fetchErr;
         }
@@ -572,7 +562,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
 
                 const livePct = Math.min(85, 30 + Math.round((processedKeys.size / 46) * 55));
                 setRecognitionProgress(livePct);
-                setOcrStageMessage(`체크리스트 정밀 판독 중... (${processedKeys.size} / 46개 항목)`);
+                setOcrStageMessage(`정밀 인식 중... (${processedKeys.size} / 46개 항목)`);
               }
             } catch (e: any) {
               if (e.message && !e.message.includes("JSON")) throw e;
@@ -583,11 +573,11 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
         if (mySeq !== requestSeqRef.current || !isOpenRef.current) return;
         const totalElapsed = Math.round(performance.now() - overallStart);
         setLastExecutionTimeMs(totalElapsed);
-        setLastEngineName("Gemini Flash-Lite");
+        setLastEngineName("정밀 인식");
         setLastApiCalls({ vision: 0, gemini: 1, drive: 0 });
 
         setOcrStage("complete");
-        setOcrStageMessage("정밀 판독 완료!");
+        setOcrStageMessage("정밀 인식 완료!");
         setRecognitionProgress(100);
         incrementTodayOcrCount();
       } else {
@@ -640,7 +630,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
           const serverErrorMessage =
             resData?.error ||
             resData?.message ||
-            `OCR 엔진 연동 실패 (상태 코드 ${response.status})`;
+            `정밀 인식 서버 연동 실패 (상태 코드 ${response.status})`;
           throw new Error(serverErrorMessage);
         }
 
@@ -698,7 +688,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
             executionTimeMs: resData.executionTimeMs || Math.round(performance.now() - overallStart),
             recognitionMode: fieldDef.defaultMode || "text",
             status: cleanVal.length > 0 ? "success" : "warning",
-            engine: resData.engineName || engineMode,
+            engine: "정밀 인식",
           };
         });
 
@@ -722,13 +712,13 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
           return next;
         });
         setLastExecutionTimeMs(resData.executionTimeMs || Math.round(performance.now() - overallStart));
-        setLastEngineName(resData.engineName || engineMode);
+        setLastEngineName("정밀 인식");
         if (resData.apiCalls) {
           setLastApiCalls(resData.apiCalls);
         }
 
         setOcrStage("complete");
-        setOcrStageMessage(`${resData.engineName || engineMode} 판독 완료!`);
+        setOcrStageMessage("인식 완료!");
         setRecognitionProgress(100);
         incrementTodayOcrCount();
       }
@@ -737,7 +727,11 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
       if (err?.name === "AbortError" && !timedOut) return;
       console.error(`[Checklist OCR Error - Mode: ${engineMode}]`, err);
       setOcrStage("error");
-      setOcrStageMessage(err.message || "판독 처리 중 오류가 발생했습니다.");
+      setOcrStageMessage(
+        err.message
+          ? `인식 실패: ${err.message} 원본을 직접 확인·입력해 주세요.`
+          : "인식 실패: 원본을 직접 확인·입력해 주세요."
+      );
     } finally {
       if (progressTimer) clearInterval(progressTimer);
       if (mySeq === requestSeqRef.current) {
@@ -757,7 +751,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
 
     setIsRecognizing(true);
     setOcrStage("analyzing");
-    setOcrStageMessage(`선택한 ${keysToProcess.length}개 항목 개별 재인식 중...`);
+    setOcrStageMessage(`선택한 ${keysToProcess.length}개 항목 재인식 중...`);
 
     const start = performance.now();
     let callCount = 0;
@@ -1115,14 +1109,14 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
             onSelectField={(fieldKey) => setFocusedFieldKey(fieldKey)}
             onHoverField={setHoveredFieldKey}
             isRecognizing={isRecognizing}
-            recognizingTitle="체크리스트 분석 중..."
+            recognizingTitle="인식 중..."
             recognizingMessage={ocrStageMessage || undefined}
             recognizingProgress={recognitionProgress}
             errorOverlay={
               ocrStage === "error"
                 ? {
-                    title: "OCR 판독 오류 발생",
-                    message: ocrStageMessage || "판독 중 오류가 발생하였습니다.",
+                    title: "인식 실패",
+                    message: ocrStageMessage || "인식 실패: 원본을 직접 확인·입력해 주세요.",
                     onRetry: () => {
                       if (imageElementRef.current) {
                         void startFullChecklistRecognition(
@@ -1228,7 +1222,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                         }}
                         disabled={isRecognizing}
                         className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded text-neutral-400 hover:text-amber-500 transition-colors cursor-pointer"
-                        title="이 항목만 개별 AI 재인식"
+                        title="이 항목만 재인식"
                       >
                         <RefreshCw size={12} className={isRecognizing ? "animate-spin" : ""} />
                       </button>
@@ -1372,7 +1366,7 @@ export const WorkChecklistUploadOcrModal: React.FC<WorkChecklistUploadOcrModalPr
                         />
                       </div>
                       <span className="ml-auto font-mono text-[10px] text-neutral-400">
-                        엔진: {ocrRes.engine}
+                        정밀 인식
                       </span>
                     </div>
                   )}

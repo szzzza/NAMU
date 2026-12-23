@@ -669,7 +669,7 @@ export function ResidenceCardOcrRegionEditor({ isOpen, onClose, docType, side, i
                         <div className="flex justify-between items-center h-5">
                           <h5 className="text-xs font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-1.5">
                             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>
-                            Tesseract 실시간 필드 OCR 진단
+                            실시간 필드 인식 진단
                           </h5>
                           {side === "front" && (
                             <button

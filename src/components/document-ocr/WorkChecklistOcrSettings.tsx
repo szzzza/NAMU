@@ -912,7 +912,7 @@ export function WorkChecklistOcrSettings({ userEmail }: WorkChecklistOcrSettings
             confidence: 0,
             executionTimeMs: 0,
             status: "error",
-            engine: "Tesseract.js (Client)",
+            engine: "정밀 인식",
             error: fieldErr?.message || "인식 실패",
           });
         }
@@ -1545,10 +1545,10 @@ export function WorkChecklistOcrSettings({ userEmail }: WorkChecklistOcrSettings
                             ? "bg-blue-600 text-white shadow-xs"
                             : "text-neutral-600 dark:text-neutral-300 hover:bg-blue-50 dark:hover:bg-neutral-800"
                         }`}
-                        title="Google Gemini Vision AI를 기본으로 정밀 손글씨/서식 판독을 진행합니다."
+                        title="정밀 인식을 기본으로 손글씨·서식을 판독합니다."
                       >
                         <Sparkles size={11} />
-                        <span>Gemini Vision AI (기본)</span>
+                        <span>정밀 인식 (기본)</span>
                       </button>
                       <button
                         type="button"
@@ -1558,10 +1558,10 @@ export function WorkChecklistOcrSettings({ userEmail }: WorkChecklistOcrSettings
                             ? "bg-blue-600 text-white shadow-xs"
                             : "text-neutral-600 dark:text-neutral-300 hover:bg-blue-50 dark:hover:bg-neutral-800"
                         }`}
-                        title="Gemini AI 1차 판독 후 실패 항목에 대해서만 Tesseract로 보완합니다."
+                        title="정밀 인식 후 실패 항목만 추가 보완합니다."
                       >
                         <Zap size={11} />
-                        <span>AI 1차 + Tesseract 보완</span>
+                        <span>정밀 인식 + 보완</span>
                       </button>
                       <button
                         type="button"
@@ -1571,9 +1571,9 @@ export function WorkChecklistOcrSettings({ userEmail }: WorkChecklistOcrSettings
                             ? "bg-blue-600 text-white shadow-xs"
                             : "text-neutral-600 dark:text-neutral-300 hover:bg-blue-50 dark:hover:bg-neutral-800"
                         }`}
-                        title="브라우저 로컬 Tesseract.js 엔진 전용으로 동작합니다."
+                        title="기본 인식 전용으로 동작합니다."
                       >
-                        <span>Tesseract 전용</span>
+                        <span>기본 인식 전용</span>
                       </button>
                     </div>
 
@@ -1587,7 +1587,7 @@ export function WorkChecklistOcrSettings({ userEmail }: WorkChecklistOcrSettings
                     {/* Marriage-specific hint */}
                     {(selectedFieldKey === "marriageStatus" || selectedFieldKey === "maritalStatus") && (
                       <p className="text-[11px] text-rose-700 dark:text-rose-300 leading-relaxed bg-white/60 dark:bg-black/30 p-2 rounded-xl border border-rose-100 dark:border-rose-900/40">
-                        💡 '결혼'과 '미혼' 체크박스/글자가 모두 들어가도록 영역을 지정하세요. 앞쪽 체크박스(V, X, O) 마킹 여부 및 동반가족 기재 내용을 AI/컴퓨터비전이 자동 판별합니다.
+                        💡 '결혼'과 '미혼' 체크박스/글자가 모두 들어가도록 영역을 지정하세요. 앞쪽 체크박스(V, X, O) 마킹 여부 및 동반가족 기재 내용을 자동으로 판별합니다.
                       </p>
                     )}
 

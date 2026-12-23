@@ -1047,11 +1047,7 @@ export function ResidenceCardUploadModal({
       setActiveImageIndex((prev) => Math.min(prev, Math.max(0, apiItems.length - 1)));
       setFieldLocations({});
 
-      setOcrStepText(
-        apiItems.length > 1
-          ? `총 ${apiItems.length}페이지를 분석하고 있습니다...`
-          : "신분증 정보를 인식하고 있습니다..."
-      );
+      setOcrStepText("인식 중...");
 
       const res = await fetchOcrApi("/api/ocr", {
         method: "POST",
@@ -1072,7 +1068,7 @@ export function ResidenceCardUploadModal({
 
       const payload = await res.json().catch(() => null);
       if (!res.ok || !payload?.success) {
-        throw new Error(payload?.message || payload?.error || `신분증 인식 실패 (${res.status})`);
+        throw new Error(payload?.message || payload?.error || `인식 실패 (${res.status})`);
       }
 
       const result = payload.data || {};
@@ -1291,8 +1287,8 @@ export function ResidenceCardUploadModal({
       setOcrFailed(true);
       const msg =
         err?.name === "AbortError"
-          ? "서버 응답 시간이 초과되었습니다. 다시 시도해 주세요."
-          : err?.message || "신분증 자동 인식 중 오류가 발생했습니다.";
+          ? "정밀 인식 응답 시간이 초과되었습니다. 원본을 직접 확인·입력하거나 다시 시도해 주세요."
+          : err?.message || "인식 실패: 원본을 직접 확인·입력하거나 다시 시도해 주세요.";
       setErrorMessage(msg);
     } finally {
       if (progressTimer) window.clearInterval(progressTimer);
@@ -2031,11 +2027,11 @@ export function ResidenceCardUploadModal({
             <h2 className="text-lg font-bold text-neutral-900 dark:text-neutral-100 truncate">
               {step === "review"
                 ? `${getCardBaseDocName(mergeInfo.effectiveCardType)} · 정보 검토`
-                : "신분증 자동 인식 (등록증·거소증·영주증)"}
+                : "신분증 인식 (등록증·거소증·영주증)"}
             </h2>
             {step === "review" && usedHigherModel && (
               <span className="px-2 py-0.5 text-[11px] font-semibold rounded bg-blue-50 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 border border-blue-200/70 dark:border-blue-800 shrink-0">
-                정밀 재인식
+                정밀 인식
               </span>
             )}
           </div>
@@ -2113,14 +2109,16 @@ export function ResidenceCardUploadModal({
             onSelectField={(fieldKey) => setActiveFieldKey(fieldKey)}
             onHoverField={setHoveredFieldKey}
             isRecognizing={isRecognizing}
-            recognizingTitle={ocrStepText || "신분증 자동 인식 중..."}
+            recognizingTitle={ocrStepText || "인식 중..."}
             recognizingMessage="인식 중에도 하단 [파일만 저장]으로 바로 저장할 수 있습니다."
             recognizingProgress={ocrProgressVal}
             errorOverlay={
               ocrFailed && errorMessage
                 ? {
-                    title: "신분증 인식 오류",
-                    message: errorMessage,
+                    title: "인식 실패",
+                    message: errorMessage.includes("직접")
+                      ? errorMessage
+                      : `${errorMessage} 원본을 직접 확인·입력하거나 재인식해 주세요.`,
                     onRetry: () => void runAutoCardRecognition(uploadedItems),
                     retryLabel: "재인식",
                   }

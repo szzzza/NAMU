@@ -836,10 +836,10 @@ function formatGeminiFailureMessage(err: any, fallback: string): string {
   } catch {}
 
   if (msg.includes("503") || msg.includes("UNAVAILABLE") || msg.includes("high demand")) {
-    return "AI 서버에 일시적인 사용량 급증(503)이 발생했습니다. 잠시 후 다시 시도해 주세요.";
+    return "정밀 인식 서버에 일시적인 사용량 급증(503)이 발생했습니다. 잠시 후 다시 시도해 주세요.";
   }
   if (msg.includes("429") || msg.includes("RESOURCE_EXHAUSTED") || msg.includes("quota")) {
-    return "AI 요청 한도를 일시적으로 초과했습니다. 잠시 후 다시 시도해 주세요.";
+    return "정밀 인식 요청 한도를 일시적으로 초과했습니다. 잠시 후 다시 시도해 주세요.";
   }
   return msg;
 }
@@ -960,7 +960,7 @@ export default async function handler(req: any, res: any) {
         // Fallback once to higher-tier Flash if primary failed completely
         const retryRes = await generateGeminiJson(ai, GEMINI_HIGHER_FLASH_MODEL, parts);
         if (!retryRes.ok) {
-          const msg = formatGeminiFailureMessage(retryRes.err || primaryRes.err, "신분증 AI 인식에 실패했습니다.");
+          const msg = formatGeminiFailureMessage(retryRes.err || primaryRes.err, "신분증 정밀 인식에 실패했습니다.");
           return sendJson(res, 502, {
             success: false,
             error: msg,
@@ -1005,7 +1005,7 @@ export default async function handler(req: any, res: any) {
         success: true,
         status: "ok",
         engine: usedHigherModel ? "ai_flash_higher" : "ai_lite",
-        engineName: `Gemini Flash 신분증 OCR (${modelUsed})`,
+        engineName: "정밀 인식",
         data: {
           ...evaluated.merged,
           pages: evaluated.pages,
@@ -1057,7 +1057,7 @@ export default async function handler(req: any, res: any) {
       if (!result.ok) {
         const retry = await generateGeminiJson(ai, GEMINI_HIGHER_FLASH_MODEL, parts);
         if (!retry.ok) {
-          const msg = formatGeminiFailureMessage(retry.err || result.err, "여권 AI 인식에 실패했습니다.");
+          const msg = formatGeminiFailureMessage(retry.err || result.err, "여권 정밀 인식에 실패했습니다.");
           return sendJson(res, 502, {
             success: false,
             error: msg,
@@ -1153,7 +1153,7 @@ ${CHECKLIST_PROMPT_KEYS}`;
     if (!checklistRes.ok) {
       const msg = formatGeminiFailureMessage(
         checklistRes.err,
-        "초고속 AI OCR 실행 중 Gemini API 호출 실패"
+        "정밀 인식 서버 호출에 실패했습니다."
       );
       return sendJson(res, 502, {
         success: false,
@@ -1177,7 +1177,7 @@ ${CHECKLIST_PROMPT_KEYS}`;
       success: true,
       status: "ok",
       engine: "ai_lite",
-      engineName: `초고속 AI OCR (${GEMINI_OCR_MODEL})`,
+      engineName: "정밀 인식",
       data: normalizeWorkShift(parsedData),
       fieldLocations: checklistFieldLocations,
       executionTimeMs: elapsed,
