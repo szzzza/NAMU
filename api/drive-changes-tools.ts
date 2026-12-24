@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "http";
-import { getAdminDb } from "../server/firebaseAdmin.ts";
-import { verifyStaffRequest, requireStaffRole, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
+import { getAdminDb } from "../server/firebaseAdmin.js";
+import { verifyStaffRequest, requireStaffRole, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
 
 const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");

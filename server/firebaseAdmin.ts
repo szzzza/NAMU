@@ -4,7 +4,7 @@ import { getAuth } from "firebase-admin/auth";
 import { getStorage } from "firebase-admin/storage";
 import path from "path";
 import fs from "fs";
-import appletConfig from "../firebase-applet-config.json";
+import appletConfig from "../firebase-applet-config.json" with { type: "json" };
 
 let adminDb: any = null;
 let adminStorage: any = null;

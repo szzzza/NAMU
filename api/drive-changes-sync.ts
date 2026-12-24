@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import path from "path";
 import fs from "fs";
-import { verifyCronOrStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
+import { verifyCronOrStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
 
 let cachedAdminApp: any = null;
 let cachedAdminDb: any = null;

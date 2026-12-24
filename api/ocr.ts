@@ -1,4 +1,4 @@
-import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
+import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
 
 const GEMINI_OCR_MODEL = "gemini-3.5-flash-lite";
 const GEMINI_HIGHER_FLASH_MODEL = "gemini-helium";

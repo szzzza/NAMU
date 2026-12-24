@@ -3,7 +3,7 @@ import path from "path";
 import fs from "fs";
 import axios from "axios";
 import * as cheerio from "cheerio";
-import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
+import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
 
 let cachedAdminApp: any = null;
 let cachedAdminDb: any = null;

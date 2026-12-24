@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import path from "path";
 import fs from "fs";
-import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.ts";
+import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
 
 export interface CustomerFolderInputData {
   name?: string;
