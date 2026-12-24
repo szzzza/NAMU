@@ -63,6 +63,7 @@ import {
   toPreviewItemFromFile,
   type SortablePreviewItem,
 } from '../utils/documentPreviewSort';
+import { getCommonDocDateLabel } from '../utils/commonDocLabel';
 import { 
   subscribeUnifiedFiles, 
   getUnifiedFiles,
@@ -2697,6 +2698,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                     const uploadedDate = d.uploadedAt
                       ? format(new Date(d.uploadedAt), 'yyyy.MM.dd HH:mm')
                       : '알수없음';
+                    const docDateLabel = getCommonDocDateLabel(d, docHistoryModal.docs);
                     return (
                       <div
                         key={d.id || idx}
@@ -2713,11 +2715,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                             </span>
                             {d.isCurrent ? (
                               <span className="px-1.5 py-0.5 text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 rounded-full">
-                                현재 최신 (v{d.version || 1})
+                                현재 최신 ({docDateLabel})
                               </span>
                             ) : (
                               <span className="px-1.5 py-0.5 text-[10px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 rounded-full">
-                                이전 서류 (v{d.version || 1})
+                                이전 서류 ({docDateLabel})
                               </span>
                             )}
                           </div>
@@ -2742,7 +2744,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                                     fallbackUrl: x.webViewLink,
                                     name: x.fileName,
                                     mimeType: x.mimeType,
-                                    subtitle: x.version ? `v${x.version}` : undefined,
+                                    subtitle: getCommonDocDateLabel(x, docHistoryModal.docs),
                                   }));
                                 const target = items.find((it) => it.key === d.id) || items[0];
                                 if (target) openCustomerDocumentPreview(items, target);

@@ -130,6 +130,7 @@ import {
   toPreviewItemFromFile,
   type SortablePreviewItem,
 } from "../utils/documentPreviewSort";
+import { getCommonDocDateLabel } from "../utils/commonDocLabel";
 import LinkedExpenseAccordion from "./LinkedExpenseAccordion";
 import ContactScheduleSection from "./ContactScheduleSection";
 import { DocumentOcrButton } from "./document-ocr/DocumentOcrButton";
@@ -2247,6 +2248,7 @@ export default function TaskList({
     alien_registration_card_back?: CustomerDocument;
     profile_image?: CustomerDocument;
   }>({});
+  const [allCustomerDocs, setAllCustomerDocs] = useState<CustomerDocument[]>([]);
 
   // Effective common docs for THIS task:
   // Always prefer task's linkedDocuments version (linkedDocsData).
@@ -2276,6 +2278,7 @@ export default function TaskList({
     const list: any[] = [];
     if (effectiveCommonDocs.passport) {
       const p = effectiveCommonDocs.passport;
+      const dateLabel = getCommonDocDateLabel(p, allCustomerDocs);
       list.push({
         id: p.id,
         name: `[공통서류] ${p.fileName}`,
@@ -2285,13 +2288,18 @@ export default function TaskList({
         webViewLink: p.webViewLink,
         driveFileId: p.driveFileId,
         isCommonDoc: true,
+        customerId: p.customerId,
         documentType: "passport",
+        uploadedAt: p.uploadedAt,
         version: p.version,
+        dateLabel,
+        subtitle: dateLabel,
         customerDocumentId: p.id,
       });
     }
     if (effectiveCommonDocs.profile_image) {
       const img = effectiveCommonDocs.profile_image;
+      const dateLabel = getCommonDocDateLabel(img, allCustomerDocs);
       list.push({
         id: img.id,
         name: `[공통서류/프로필사진] ${img.fileName}`,
@@ -2301,13 +2309,18 @@ export default function TaskList({
         webViewLink: img.webViewLink,
         driveFileId: img.driveFileId,
         isCommonDoc: true,
+        customerId: img.customerId,
         documentType: "profile_image",
+        uploadedAt: img.uploadedAt,
         version: img.version,
+        dateLabel,
+        subtitle: dateLabel,
         customerDocumentId: img.id,
       });
     }
     if (effectiveCommonDocs.alien_registration_card) {
       const arc = effectiveCommonDocs.alien_registration_card;
+      const dateLabel = getCommonDocDateLabel(arc, allCustomerDocs);
       const sideLabel =
         (arc as any).documentSide === "front"
           ? "앞면"
@@ -2323,14 +2336,22 @@ export default function TaskList({
         webViewLink: arc.webViewLink,
         driveFileId: arc.driveFileId,
         isCommonDoc: true,
+        customerId: arc.customerId,
         documentType: "alien_registration_card",
         documentSide: (arc as any).documentSide,
+        uploadedAt: arc.uploadedAt,
         version: arc.version,
+        dateLabel,
+        subtitle: dateLabel,
         customerDocumentId: arc.id,
       });
     }
     if (effectiveCommonDocs.alien_registration_card_back) {
       const arcBack = effectiveCommonDocs.alien_registration_card_back;
+      const dateLabel = getCommonDocDateLabel(
+        { ...arcBack, documentSide: (arcBack as any).documentSide || "back" },
+        allCustomerDocs
+      );
       list.push({
         id: arcBack.id,
         name: `[공통서류/뒷면] ${arcBack.fileName}`,
@@ -2340,14 +2361,18 @@ export default function TaskList({
         webViewLink: arcBack.webViewLink,
         driveFileId: arcBack.driveFileId,
         isCommonDoc: true,
+        customerId: arcBack.customerId,
         documentType: "alien_registration_card",
         documentSide: "back",
+        uploadedAt: arcBack.uploadedAt,
         version: arcBack.version,
+        dateLabel,
+        subtitle: dateLabel,
         customerDocumentId: arcBack.id,
       });
     }
     return list;
-  }, [effectiveCommonDocs]);
+  }, [effectiveCommonDocs, allCustomerDocs]);
 
   // Task attachment files excluding archived old common doc records and any common doc
   // already resolved through effectiveCommonDocs (so old tasks never show a newer version).
@@ -2386,27 +2411,31 @@ export default function TaskList({
     try {
       const q = query(
         collection(db, "customer_documents"),
-        where("customerId", "==", customerId),
-        where("status", "==", "active"),
-        where("isCurrent", "==", true)
+        where("customerId", "==", customerId)
       );
       const snap = await getDocs(q);
       const docsObj: { passport?: CustomerDocument; alien_registration_card?: CustomerDocument; alien_registration_card_back?: CustomerDocument; profile_image?: CustomerDocument } = {};
+      const nonDeletedDocs: CustomerDocument[] = [];
       
       snap.docs.forEach((docSnap) => {
         const data = { ...(docSnap.data() as CustomerDocument), id: docSnap.id };
-        if (data.documentType === "passport") {
-          docsObj.passport = data;
-        } else if (data.documentType === "profile_image") {
-          docsObj.profile_image = data;
-        } else if (data.documentType === "alien_registration_card") {
-          if ((data as any).documentSide === "back") {
-            docsObj.alien_registration_card_back = data;
-          } else {
-            docsObj.alien_registration_card = data;
+        if ((data as any).status === "deleted") return;
+        nonDeletedDocs.push(data);
+        if ((data as any).status === "active" && data.isCurrent === true) {
+          if (data.documentType === "passport") {
+            docsObj.passport = data;
+          } else if (data.documentType === "profile_image") {
+            docsObj.profile_image = data;
+          } else if (data.documentType === "alien_registration_card") {
+            if ((data as any).documentSide === "back") {
+              docsObj.alien_registration_card_back = data;
+            } else {
+              docsObj.alien_registration_card = data;
+            }
           }
         }
       });
+      setAllCustomerDocs(nonDeletedDocs);
       setCustomerDocs(docsObj);
       return docsObj;
     } catch (err) {
@@ -2420,6 +2449,7 @@ export default function TaskList({
       fetchCustomerDocuments(formData.customerId);
     } else {
       setCustomerDocs({});
+      setAllCustomerDocs([]);
     }
   }, [formData.customerId]);
 
@@ -4752,7 +4782,11 @@ export default function TaskList({
         );
       }
 
-      setToast({ message: `이 업무에만 v${targetDoc.version || 1} 버전이 적용되었습니다.`, type: "success" });
+      const appliedDateLabel = getCommonDocDateLabel(
+        targetDoc,
+        docHistoryModal?.docs?.length ? docHistoryModal.docs : allCustomerDocs
+      );
+      setToast({ message: `이 업무에만 ${appliedDateLabel} 문서가 적용되었습니다.`, type: "success" });
     } catch (err) {
       console.error("Failed to apply version to current task:", err);
       setToast({ message: "이 업무에 버전 적용 중 오류가 발생했습니다.", type: "error" });
@@ -14991,7 +15025,21 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     </span>
                                   )}
                                   <span className={`text-[10px] px-1.5 py-0.5 rounded border font-bold shrink-0 ${originColor}`}>
-                                    {originLabel} {file.version ? `v${file.version}` : ""}
+                                    {originLabel}{" "}
+                                    {file.isCommonDoc
+                                      ? file.dateLabel || getCommonDocDateLabel(file, allCustomerDocs)
+                                      : file.fileScope === "CUSTOMER" && resolveCommonDocumentType(file.category, file.name)
+                                        ? getCommonDocDateLabel(
+                                            {
+                                              ...file,
+                                              documentType: resolveCommonDocumentType(file.category, file.name)?.documentType,
+                                              documentSide: resolveCommonDocumentType(file.category, file.name)?.documentSide,
+                                            },
+                                            allCustomerDocs
+                                          )
+                                        : file.version
+                                          ? `v${file.version}`
+                                          : ""}
                                   </span>
                                   {(file.syncStatus === "MISSING" || file.isDriveMissing) && (
                                     <span className="text-[10px] px-1.5 py-0.5 rounded border font-bold shrink-0 bg-amber-50 dark:bg-amber-950/40 text-amber-600 dark:text-amber-400 border-amber-200 dark:border-amber-800">
@@ -16565,6 +16613,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       const uploadedDate = doc.uploadedAt 
                         ? format(new Date(doc.uploadedAt), "yyyy.MM.dd HH:mm")
                         : "알수없음";
+                      const docDateLabel = getCommonDocDateLabel(doc, docHistoryModal.docs);
                         
                       return (
                         <div
@@ -16594,11 +16643,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               )}
                               {isCurrent ? (
                                 <span className="px-2 py-0.5 text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 rounded-full">
-                                  고객 최신
+                                  고객 최신 ({docDateLabel})
                                 </span>
                               ) : (
                                 <span className="px-2 py-0.5 text-[10px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 rounded-full">
-                                  이전 문서 (v{doc.version})
+                                  이전 문서 ({docDateLabel})
                                 </span>
                               )}
                             </div>
@@ -16636,7 +16685,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     fallbackUrl: d.webViewLink,
                                     name: d.fileName,
                                     mimeType: d.mimeType,
-                                    subtitle: d.version ? `v${d.version}` : undefined,
+                                    subtitle: getCommonDocDateLabel(d, docHistoryModal.docs),
                                   }));
                                   openDocumentListPreview(items, idx);
                                 }}
