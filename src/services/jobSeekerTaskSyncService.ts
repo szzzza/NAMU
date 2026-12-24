@@ -1392,8 +1392,14 @@ export async function syncTaskToJobSeeker(taskData: {
       if (taskData.explicitNameSync) {
         const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
         const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+        const canClearNameKor = Boolean(
+          taskData.explicitClearNameKor ||
+            (sharedMeta?.allowClearing && sharedMeta?.changedKeys?.includes('nameKor'))
+        );
         if (explicitName) seekerUpdates.name = explicitName;
-        seekerUpdates.nameKor = explicitNameKor;
+        if (explicitNameKor || canClearNameKor) {
+          seekerUpdates.nameKor = explicitNameKor;
+        }
       }
 
       // Map task status to job seeker status if task status or explicitSeekerStatus is provided
@@ -1500,16 +1506,28 @@ export async function syncTaskToJobSeeker(taskData: {
             };
             if (taskData.skipCustomerNameOverwrite) {
               delete custUpdates.name;
-              delete custUpdates.nameKor;
               delete custUpdates.normalizedName;
+              const existingCustNameKor = typeof custData?.nameKor === 'string' ? custData.nameKor.trim() : '';
+              const nextTaskNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+              if (!existingCustNameKor && nextTaskNameKor) {
+                custUpdates.nameKor = nextTaskNameKor;
+              } else {
+                delete custUpdates.nameKor;
+              }
             } else if (taskData.explicitNameSync) {
               const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
               const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+              const canClearNameKor = Boolean(
+                taskData.explicitClearNameKor ||
+                  (sharedMeta?.allowClearing && sharedMeta?.changedKeys?.includes('nameKor'))
+              );
               if (explicitName) {
                 custUpdates.name = explicitName;
                 custUpdates.normalizedName = normalizeName(explicitName);
               }
-              custUpdates.nameKor = explicitNameKor;
+              if (explicitNameKor || canClearNameKor) {
+                custUpdates.nameKor = explicitNameKor;
+              }
             }
             if (taskData.workplace) custUpdates.workplace = applyIfValid(taskData.workplace, custData.workplace);
             if (taskData.job) custUpdates.job = applyIfValid(taskData.job, custData.job);

@@ -390,10 +390,12 @@ export async function propagateCustomerNameToEntities(params: {
   excludeTaskId?: string;
   extraSeekerIds?: string[];
   updateCustomerDoc?: boolean;
+  allowClearNameKor?: boolean;
 }): Promise<PropagateCustomerNameResult> {
   const customerId = (params.customerId || '').trim();
   const cleanName = normalizeNameValue(params.name);
   const cleanNameKor = normalizeNameValue(params.nameKor);
+  const shouldWriteNameKor = cleanNameKor !== '' || params.allowClearNameKor !== false;
 
   if (!customerId || !cleanName) {
     return { updatedTasksCount: 0, updatedSeekersCount: 0 };
@@ -406,7 +408,7 @@ export async function propagateCustomerNameToEntities(params: {
       ref: doc(db, 'customers', customerId),
       data: {
         name: cleanName,
-        nameKor: cleanNameKor,
+        ...(shouldWriteNameKor ? { nameKor: cleanNameKor } : {}),
         normalizedName: normalizeName(cleanName),
         updatedAt: new Date().toISOString(),
       },
@@ -425,13 +427,14 @@ export async function propagateCustomerNameToEntities(params: {
 
     const existingTaskName = typeof tData.customerName === 'string' ? tData.customerName : '';
     const existingTaskNameKor = typeof tData.customerNameKor === 'string' ? tData.customerNameKor : '';
+    const nextTaskNameKor = shouldWriteNameKor ? cleanNameKor : existingTaskNameKor;
 
-    if (existingTaskName !== cleanName || existingTaskNameKor !== cleanNameKor) {
+    if (existingTaskName !== cleanName || existingTaskNameKor !== nextTaskNameKor) {
       ops.push({
         ref: doc(db, 'tasks', tDoc.id),
         data: {
           customerName: cleanName,
-          customerNameKor: cleanNameKor,
+          ...(shouldWriteNameKor ? { customerNameKor: cleanNameKor } : {}),
         },
       });
       updatedTasksCount += 1;
@@ -466,13 +469,14 @@ export async function propagateCustomerNameToEntities(params: {
   for (const [sId, sData] of seekerMap.entries()) {
     const existingSeekerName = typeof sData.name === 'string' ? sData.name : '';
     const existingSeekerNameKor = typeof sData.nameKor === 'string' ? sData.nameKor : '';
+    const nextSeekerNameKor = shouldWriteNameKor ? cleanNameKor : existingSeekerNameKor;
 
-    if (existingSeekerName !== cleanName || existingSeekerNameKor !== cleanNameKor) {
+    if (existingSeekerName !== cleanName || existingSeekerNameKor !== nextSeekerNameKor) {
       ops.push({
         ref: doc(db, 'foreign_job_seekers', sId),
         data: {
           name: cleanName,
-          nameKor: cleanNameKor,
+          ...(shouldWriteNameKor ? { nameKor: cleanNameKor } : {}),
         },
       });
       updatedSeekersCount += 1;

@@ -7194,6 +7194,9 @@ export default function TaskList({
 
       const submittedCustomerName = normalizeNameValue(formData.customerName);
       const submittedCustomerNameKor = normalizeNameValue(formData.customerNameKor);
+      const initialSnapshotNameKor = normalizeNameValue(initialCustomerSnapshot?.nameKor);
+      const didDirectlyClearCustomerNameKor =
+        isExistingTask && initialSnapshotNameKor !== "" && submittedCustomerNameKor === "";
       const didDirectlyChangeCustomerName = isExistingTask
         ? hasCustomerNameChanged(initialCustomerSnapshot, {
             name: submittedCustomerName,
@@ -7248,8 +7251,10 @@ export default function TaskList({
           ? latestMatchedCustName
           : submittedCustomerName;
       const effectiveCustomerNameKor = shouldSkipCustomerNameOverwrite
-        ? latestMatchedCustNameKor
-        : submittedCustomerNameKor;
+        ? (latestMatchedCustNameKor || submittedCustomerNameKor)
+        : (!didDirectlyClearCustomerNameKor && !submittedCustomerNameKor && latestMatchedCustNameKor)
+          ? latestMatchedCustNameKor
+          : submittedCustomerNameKor;
 
       // 1. Save or Update Task
       let taskId = selectedTask?.id;
@@ -7558,9 +7563,13 @@ export default function TaskList({
             });
 
             if (isExistingTask && didDirectlyChangeCustomerName) {
-              sharedCustomerPatch.name = effectiveCustomerName;
-              sharedCustomerPatch.nameKor = effectiveCustomerNameKor;
-              sharedCustomerPatch.normalizedName = normalizeName(effectiveCustomerName);
+              if (effectiveCustomerName) {
+                sharedCustomerPatch.name = effectiveCustomerName;
+                sharedCustomerPatch.normalizedName = normalizeName(effectiveCustomerName);
+              }
+              if (effectiveCustomerNameKor || didDirectlyClearCustomerNameKor) {
+                sharedCustomerPatch.nameKor = effectiveCustomerNameKor;
+              }
             }
 
             const nonSharedCustomerCandidate: Record<string, any> = {
@@ -7805,7 +7814,7 @@ export default function TaskList({
                 previousManagementNo: existingSavedSeeker?.managementNo,
                 folderCache: saveFolderCache,
                 onFileByteProgress: (slotKey, pct) => reportTrackerProgress(slotKey, pct),
-                preserveExplicitEmptyNameKor: isExistingTask && didDirectlyChangeCustomerName,
+                preserveExplicitEmptyNameKor: isExistingTask && didDirectlyClearCustomerNameKor,
                 skipCustomerNameOverwrite: shouldSkipCustomerNameOverwrite,
                 sharedPersonSyncMeta: taskSharedSyncMeta,
               },
@@ -7893,6 +7902,7 @@ export default function TaskList({
                       customerName: effectiveCustomerName,
                       customerNameKor: effectiveCustomerNameKor,
                       explicitNameSync: didDirectlyChangeCustomerName,
+                      explicitClearNameKor: didDirectlyClearCustomerNameKor,
                       skipCustomerNameOverwrite: shouldSkipCustomerNameOverwrite,
                     }
                   : {}),
@@ -7952,6 +7962,7 @@ export default function TaskList({
                 excludeTaskId: selectedTask?.id,
                 extraSeekerIds: resolvedSeekerId ? [resolvedSeekerId] : undefined,
                 updateCustomerDoc: true,
+                allowClearNameKor: didDirectlyClearCustomerNameKor,
               });
             } catch (nameSyncErr) {
               console.error("Failed to propagate renamed customer name across entities:", nameSyncErr);

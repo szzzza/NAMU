@@ -312,6 +312,12 @@ export default function ForeignJobSeekerDetailModal({
           statusUpdatedAt: sanitizedFormData.statusUpdatedAt || nowIso,
         };
         delete updates.id;
+        if (
+          !(typeof updates.nameKor === 'string' && updates.nameKor.trim()) &&
+          !changedSharedKeys.includes('nameKor')
+        ) {
+          delete updates.nameKor;
+        }
 
         await updateDoc(doc(db, 'foreign_job_seekers', effectiveId), updates);
 

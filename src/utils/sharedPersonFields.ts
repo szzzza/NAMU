@@ -161,15 +161,25 @@ export function buildSharedPersonSyncPatch(params: {
 
   for (const field of SHARED_PERSON_FIELDS) {
     if (excludeSet.has(field.key)) continue;
-    if (skipNameOverwrite && (field.key === 'name' || field.key === 'nameKor')) {
-      continue;
-    }
 
     const fromKey = field[from];
     const toKey = field[to];
     const srcVal = normalizeSharedValueForCompare(field.key, source?.[fromKey]);
     const targetVal = normalizeSharedValueForCompare(field.key, targetExisting?.[toKey]);
     const isChanged = changedSet.has(field.key);
+
+    if (skipNameOverwrite && (field.key === 'name' || field.key === 'nameKor')) {
+      if (
+        field.key === 'nameKor' &&
+        (mode === 'existing-source' || mode === 'fill-empty-only') &&
+        (to === 'customer' || to === 'seeker') &&
+        targetVal === '' &&
+        srcVal !== ''
+      ) {
+        patch[toKey] = srcVal;
+      }
+      continue;
+    }
 
     let nextValue: string | undefined;
 

@@ -583,8 +583,14 @@ export async function syncFromTask(taskData: {
         if (taskData.explicitNameSync) {
           const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
           const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+          const canClearNameKor = Boolean(
+            taskData.explicitClearNameKor ||
+              (sharedMeta?.allowClearing && sharedMeta?.changedKeys?.includes('nameKor'))
+          );
           if (explicitName) updates.name = explicitName;
-          updates.nameKor = explicitNameKor;
+          if (explicitNameKor || canClearNameKor) {
+            updates.nameKor = explicitNameKor;
+          }
         }
         if (taskData.targetVisaType) {
           updates.desiredVisaType = normalizeVisaType(taskData.targetVisaType);
@@ -764,16 +770,28 @@ export async function syncFromTask(taskData: {
           };
           if (taskData.skipCustomerNameOverwrite) {
             delete custUpdates.name;
-            delete custUpdates.nameKor;
             delete custUpdates.normalizedName;
+            const existingCustNameKor = typeof existingCustData?.nameKor === 'string' ? existingCustData.nameKor.trim() : '';
+            const nextTaskNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+            if (!existingCustNameKor && nextTaskNameKor) {
+              custUpdates.nameKor = nextTaskNameKor;
+            } else {
+              delete custUpdates.nameKor;
+            }
           } else if (taskData.explicitNameSync) {
             const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
             const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+            const canClearNameKor = Boolean(
+              taskData.explicitClearNameKor ||
+                (sharedMeta?.allowClearing && sharedMeta?.changedKeys?.includes('nameKor'))
+            );
             if (explicitName) {
               custUpdates.name = explicitName;
               custUpdates.normalizedName = normalizeName(explicitName);
             }
-            custUpdates.nameKor = explicitNameKor;
+            if (explicitNameKor || canClearNameKor) {
+              custUpdates.nameKor = explicitNameKor;
+            }
           }
           if (taskData.isJobSeeker !== undefined) custUpdates.isJobSeeker = taskData.isJobSeeker;
           if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);

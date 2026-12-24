@@ -628,8 +628,14 @@ export const saveOrUpdateJobSeeker = async (
 
     if (options?.skipCustomerNameOverwrite) {
       delete candidateCustomerUpdates.name;
-      delete candidateCustomerUpdates.nameKor;
       delete candidateCustomerUpdates.normalizedName;
+      const existingCustNameKor =
+        typeof existingCustomerData?.nameKor === 'string' ? existingCustomerData.nameKor.trim() : '';
+      if (!existingCustNameKor && rawNameKor) {
+        candidateCustomerUpdates.nameKor = rawNameKor;
+      } else {
+        delete candidateCustomerUpdates.nameKor;
+      }
     } else if (options?.preserveExplicitEmptyNameKor) {
       if (validName || rawName) {
         candidateCustomerUpdates.name = validName || rawName;
@@ -729,6 +735,33 @@ export const saveOrUpdateJobSeeker = async (
   let savedSeekerId = seekerId || '';
   if (isEditMode) {
     const docRef = doc(db, 'foreign_job_seekers', seekerId);
+    const isExplicitNameKorClear = Boolean(
+      options?.preserveExplicitEmptyNameKor ||
+        (options?.sharedPersonSyncMeta?.allowClearing &&
+          options?.sharedPersonSyncMeta?.changedKeys?.includes('nameKor'))
+    );
+    if (!rawNameKor && !isExplicitNameKorClear) {
+      delete (dataToSave as any).nameKor;
+    } else if (options?.skipCustomerNameOverwrite) {
+      try {
+        const existingSeekerSnap = await getDoc(docRef);
+        const existingSeekerNameKor =
+          existingSeekerSnap.exists() && typeof existingSeekerSnap.data()?.nameKor === 'string'
+            ? existingSeekerSnap.data().nameKor.trim()
+            : '';
+        if (existingSeekerNameKor) {
+          (dataToSave as any).nameKor = existingSeekerNameKor;
+        } else if (rawNameKor) {
+          (dataToSave as any).nameKor = rawNameKor;
+        } else {
+          delete (dataToSave as any).nameKor;
+        }
+      } catch {
+        if (!rawNameKor) {
+          delete (dataToSave as any).nameKor;
+        }
+      }
+    }
     await updateDoc(docRef, removeUndefinedDeep({
       ...dataToSave,
       updatedAt: serverTimestamp()
