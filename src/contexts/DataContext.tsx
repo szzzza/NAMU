@@ -17,6 +17,7 @@ import {
   isPersonalCacheWriteBlocked,
 } from '../utils/personalCache';
 import { isTestAccountUser } from '../utils/testAccount';
+import { isMergedCustomer } from '../services/customerLookupService';
 import { 
   UserProfile, 
   VisaType,
@@ -729,7 +730,9 @@ export function DataProvider({ children }: { children: ReactNode }) {
         timerRetriedRef.current.customers = false;
         visibilityRetriedRef.current.customers = false;
         setStreamDisconnected('customers', false);
-        const sorted = [...docs].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+        const sorted = [...docs]
+          .filter((d) => !isMergedCustomer(d))
+          .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
         setCustomers(sorted);
         setCustomersIsFull(true);
         setCustomersLastLoadedAt(Date.now());
@@ -883,7 +886,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
             ttlMs: 5 * 60 * 1000,
           }).then(docs => {
             if (docs && docs.length > 0) {
-              setDashboardSummaryCustomers(docs);
+              setDashboardSummaryCustomers(docs.filter((d) => !isMergedCustomer(d)));
             }
           }).catch(e => console.warn('[DataContext] Summary cust error:', e))
         );

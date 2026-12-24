@@ -22,7 +22,8 @@ import {
 } from '../utils/documentPreviewSort';
 import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, reconcileDriveFolder } from '../services/unifiedFileService';
 import { parseBilingualName, mapDormitory } from '../utils/checklistOcrMapper';
-import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
+import { mergeCustomerPayload } from '../utils/customerMatcher';
+import { lookupExistingCustomerInFirestore } from '../services/customerLookupService';
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { prepareImageForOcr } from '../utils/ocrImageResizer';
 import {
@@ -2262,8 +2263,8 @@ export default function ImmigrationTasksForeigners({
         email: (formData as any).email,
       };
 
-      const searchPool = (allContextCustomers && allContextCustomers.length > 0) ? allContextCustomers : customers;
-      const matchedCustomer = findExistingCustomer(customerCandidate, searchPool);
+      // Direct Firestore duplicate check (fail-closed: throws on error to stop save and prevent duplicates)
+      const matchedCustomer = await lookupExistingCustomerInFirestore(customerCandidate);
 
       if (matchedCustomer) {
         finalCustomerId = matchedCustomer.id;

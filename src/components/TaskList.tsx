@@ -7,7 +7,8 @@ import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
-import { findExistingCustomer, findAllMatchingCustomers, mergeCustomerPayload, cleanDigits, cleanAlphaNum, compactName, CustomerMatchCandidate } from "../utils/customerMatcher";
+import { findAllMatchingCustomers, mergeCustomerPayload, cleanDigits, cleanAlphaNum, compactName, CustomerMatchCandidate } from "../utils/customerMatcher";
+import { lookupExistingCustomerInFirestore } from "../services/customerLookupService";
 import { parseBilingualName, mapDormitory } from "../utils/checklistOcrMapper";
 import {
   saveOrUpdateJobSeeker,
@@ -6817,6 +6818,25 @@ export default function TaskList({
             (selectedTask as any).jobSeekerId),
       );
 
+      // 0. Direct Firestore duplicate customer check BEFORE creating/updating task or customer.
+      // Fail-closed: if this lookup fails (network/permission), throw immediately so saving stops
+      // without creating an orphan task or duplicate customer. Executed at most ONCE per save.
+      let preLookedUpCustomer: Customer | null = null;
+      const preCustomerName = formData.customerName?.trim();
+      if (preCustomerName) {
+        const preCandidate: CustomerMatchCandidate = {
+          customerId: formData.customerId || (selectedTask ? selectedTask.customerId : null),
+          name: preCustomerName,
+          nameKor: formData.customerNameKor,
+          registrationNumber: formData.registrationNumber,
+          passportNumber: formData.passportNumber,
+          birthDate: formData.customerBirthDate,
+          contact: formData.customerContact,
+          email: formData.customerEmail,
+        };
+        preLookedUpCustomer = await lookupExistingCustomerInFirestore(preCandidate);
+      }
+
       // 1. Save or Update Task
       let taskId = selectedTask?.id;
       let savedData: any;
@@ -7038,18 +7058,8 @@ export default function TaskList({
         try {
           const now = new Date().toISOString();
 
-          const candidate = {
-            customerId: formData.customerId || (selectedTask ? selectedTask.customerId : null),
-            name: customerName,
-            nameKor: savedData.customerNameKor,
-            registrationNumber: savedData.registrationNumber,
-            passportNumber: savedData.passportNumber,
-            birthDate: customerBirthDate,
-            contact: savedData.customerContact,
-            email: savedData.customerEmail,
-          };
-
-          const matchedCustomer = findExistingCustomer(candidate, customers || []);
+          // Reuse direct Firestore lookup result fetched once before task save
+          const matchedCustomer = preLookedUpCustomer;
           matchedCustomerId = matchedCustomer ? matchedCustomer.id : null;
 
           let currentPhotoUrl = (formData as any).customerPhotoUrl || (formData as any).photoUrl || "";
@@ -7132,15 +7142,18 @@ export default function TaskList({
             matchedCustomerId = newCustDoc.id;
           }
 
+          if (matchedCustomerId) {
+            setFormData(prev => ({ ...prev, customerId: matchedCustomerId! }));
+            if (selectedTask) {
+              setSelectedTask(prev => prev ? { ...prev, customerId: matchedCustomerId! } : null);
+            }
+          }
+
           if (taskId && matchedCustomerId) {
             await updateDoc(doc(db, "tasks", taskId), {
               customerId: matchedCustomerId,
             });
             updatedTaskExtraFields.customerId = matchedCustomerId;
-            setFormData(prev => ({ ...prev, customerId: matchedCustomerId! }));
-            if (selectedTask) {
-              setSelectedTask(prev => prev ? { ...prev, customerId: matchedCustomerId! } : null);
-            }
           }
 
           if (matchedCustomerId && taskHasFileChanges) {

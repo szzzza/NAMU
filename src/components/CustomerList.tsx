@@ -74,7 +74,8 @@ import {
 import { useData } from '../contexts/DataContext';
 import { firestoreReadManager } from '../services/firestoreReadManager';
 import { Customer, UserProfile, Task, CustomerActiveSignature } from '../types';
-import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
+import { mergeCustomerPayload } from '../utils/customerMatcher';
+import { lookupExistingCustomerInFirestore, isMergedCustomer } from '../services/customerLookupService';
 import { syncFromCustomer } from '../utils/entitySync';
 import { formatDate, parseDate, formatCurrency, cn, formatPhoneNumber, formatRegistrationNumber, getSafeImageUrl, escapeMarkdownLists, formatVisaInfoModal, formatVisaCardContent, normalizeName, normalizeBirthDate, getCustomerDisplayName } from '../lib/utils';
 import ResidenceProviderModal from './ResidenceProviderModal';
@@ -679,7 +680,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           contact: data.contact,
           email: data.email,
         };
-        const existingMatched = findExistingCustomer(candidate, customers);
+        // Direct Firestore duplicate check (fail-closed: throws on error so save stops instead of creating duplicates)
+        const existingMatched = await lookupExistingCustomerInFirestore(candidate);
 
         if (existingMatched) {
           // Update existing customer card instead of creating duplicate
@@ -770,9 +772,9 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       setPendingPhotoFile(null);
       setIsModalOpen(false);
       setSaveConfirm(false);
-    } catch (error) {
+    } catch (error: any) {
       console.error('Error saving customer:', error);
-      setToast({ message: '저장 중 오류가 발생했습니다.', type: 'error' });
+      setToast({ message: error?.message || '저장 중 오류가 발생했습니다.', type: 'error' });
     } finally {
       setIsSaving(false);
       setCustomerUploadHasFiles(false);
@@ -976,7 +978,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   };
 
   const filteredCustomers = customers.filter(c => {
-    if (!c) return false;
+    if (!c || isMergedCustomer(c)) return false;
     // Check permission
     const viewMode = profile?.permissions?.customersViewMode || (profile?.role === 'admin' ? 'all' : 'own');
     if (viewMode === 'own') {

@@ -5,6 +5,12 @@ import AdminFinanceCategoriesSettings from "./AdminFinanceCategoriesSettings";
 import { DocumentRecognitionSettings } from "./document-ocr/DocumentRecognitionSettings";
 import { PassportOcrRegionSettings } from "./document-ocr/PassportOcrRegionSettings";
 import { ResidenceCardOcrRegionSettings } from "./document-ocr/ResidenceCardOcrRegionSettings";
+import { AdminCustomerMergePanel } from "./AdminCustomerMergePanel";
+import {
+  extractExcelDocId,
+  lookupExistingCustomerInFirestore,
+  lookupTaskBySerialNumberInFirestore,
+} from "../services/customerLookupService";
 import {
   uploadFileToDrive,
   deleteFileFromDrive,
@@ -188,7 +194,7 @@ const VISA_TASK_CONTENTS = [
 
 interface AdminSettingsProps {
   profile: UserProfile;
-  initialTab?: "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr";
+  initialTab?: "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr" | "merge";
 }
 
 
@@ -1449,8 +1455,27 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     fetchRolePermissions();
   }, [selectedRoleSetting, isRoleSettingsModalOpen]);
   const [activeTab, setActiveTab] = useState<
-    "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr"
+    "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr" | "merge"
   >(initialTab || "users");
+
+  type ExcelRestoreAction = "create" | "update" | "duplicate_suspect";
+  interface ExcelRestoreItem {
+    sheet: "Customers" | "Tasks";
+    action: ExcelRestoreAction;
+    targetId?: string;
+    label: string;
+    reason?: string;
+    payload: Record<string, any>;
+  }
+  interface ExcelRestorePlan {
+    fileName: string;
+    customers: ExcelRestoreItem[];
+    tasks: ExcelRestoreItem[];
+  }
+  const [excelRestorePlan, setExcelRestorePlan] = useState<ExcelRestorePlan | null>(null);
+  const [isAnalyzingExcelRestore, setIsAnalyzingExcelRestore] = useState(false);
+  const [isExecutingExcelRestore, setIsExecutingExcelRestore] = useState(false);
+  const [updateDuplicateSuspects, setUpdateDuplicateSuspects] = useState(true);
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
 
   const [isVisaModalOpen, setIsVisaModalOpen] = useState(false);
@@ -1917,6 +1942,17 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     }
   };
 
+  const stripExcelIdFields = (row: Record<string, any>): Record<string, any> => {
+    const copy: Record<string, any> = {};
+    for (const [key, value] of Object.entries(row || {})) {
+      if (key === "__docId" || key === "docId" || key === "id") continue;
+      if (value !== undefined) {
+        copy[key] = value;
+      }
+    }
+    return copy;
+  };
+
   const handleAdminExcelUpload = async (
     e: React.ChangeEvent<HTMLInputElement>,
   ) => {
@@ -1924,7 +1960,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     if (!file) return;
 
     try {
-      setToast({ message: "엑셀 파일 분석 중...", type: "info" });
+      setIsAnalyzingExcelRestore(true);
+      setToast({ message: "엑셀 파일 분석 및 중복 확인 중...", type: "info" });
       const reader = new FileReader();
       reader.onload = async (evt) => {
         try {
@@ -1934,46 +1971,216 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           const customersWS = wb.Sheets["Customers"];
           const tasksWS = wb.Sheets["Tasks"];
 
-          let customersImported = 0;
-          let tasksImported = 0;
+          const analyzedCustomers: ExcelRestoreItem[] = [];
+          const analyzedTasks: ExcelRestoreItem[] = [];
 
           if (customersWS) {
-            const customersData = XLSX.utils.sheet_to_json(customersWS);
-            for (const c of customersData) {
-              await addDoc(collection(db, "customers"), c);
-              customersImported++;
+            const customersData = XLSX.utils.sheet_to_json<Record<string, any>>(customersWS);
+            for (const row of customersData) {
+              const excelDocId = extractExcelDocId(row);
+              const payload = stripExcelIdFields(row);
+              const label = String(payload.nameKor || payload.name || excelDocId || "(이름 없음)");
+
+              if (excelDocId) {
+                const existingSnap = await getDoc(doc(db, "customers", excelDocId));
+                if (existingSnap.exists()) {
+                  analyzedCustomers.push({
+                    sheet: "Customers",
+                    action: "update",
+                    targetId: excelDocId,
+                    label,
+                    reason: "문서 ID 일치",
+                    payload,
+                  });
+                } else {
+                  analyzedCustomers.push({
+                    sheet: "Customers",
+                    action: "create",
+                    targetId: excelDocId,
+                    label,
+                    reason: "신규 문서 ID",
+                    payload,
+                  });
+                }
+              } else {
+                // Legacy Excel file without doc ID: direct Firestore duplicate check (fail-closed)
+                const matched = await lookupExistingCustomerInFirestore({
+                  name: payload.name,
+                  nameKor: payload.nameKor,
+                  registrationNumber: payload.registrationNumber,
+                  passportNumber: payload.passportNumber,
+                  birthDate: payload.birthDate,
+                  contact: payload.contact,
+                  email: payload.email,
+                });
+                if (matched) {
+                  analyzedCustomers.push({
+                    sheet: "Customers",
+                    action: "duplicate_suspect",
+                    targetId: matched.id,
+                    label,
+                    reason: `기존 고객 일치 (${matched.nameKor || matched.name || matched.id})`,
+                    payload,
+                  });
+                } else {
+                  analyzedCustomers.push({
+                    sheet: "Customers",
+                    action: "create",
+                    label,
+                    payload,
+                  });
+                }
+              }
             }
           }
 
           if (tasksWS) {
-            const tasksData = XLSX.utils.sheet_to_json(tasksWS);
-            for (const t of tasksData) {
-              await addDoc(collection(db, "tasks"), t);
-              tasksImported++;
+            const tasksData = XLSX.utils.sheet_to_json<Record<string, any>>(tasksWS);
+            for (const row of tasksData) {
+              const excelDocId = extractExcelDocId(row);
+              const payload = stripExcelIdFields(row);
+              const label = String(
+                payload.serialNumber || payload.customerName || excelDocId || "(업무)"
+              );
+
+              if (excelDocId) {
+                const existingSnap = await getDoc(doc(db, "tasks", excelDocId));
+                if (existingSnap.exists()) {
+                  analyzedTasks.push({
+                    sheet: "Tasks",
+                    action: "update",
+                    targetId: excelDocId,
+                    label,
+                    reason: "문서 ID 일치",
+                    payload,
+                  });
+                } else {
+                  analyzedTasks.push({
+                    sheet: "Tasks",
+                    action: "create",
+                    targetId: excelDocId,
+                    label,
+                    reason: "신규 문서 ID",
+                    payload,
+                  });
+                }
+              } else {
+                // Legacy Excel file without doc ID: match by serialNumber
+                const matchedTask = await lookupTaskBySerialNumberInFirestore(
+                  payload.serialNumber
+                );
+                if (matchedTask) {
+                  analyzedTasks.push({
+                    sheet: "Tasks",
+                    action: "duplicate_suspect",
+                    targetId: matchedTask.id,
+                    label,
+                    reason: `관리번호 일치 (${matchedTask.serialNumber || matchedTask.id})`,
+                    payload,
+                  });
+                } else {
+                  analyzedTasks.push({
+                    sheet: "Tasks",
+                    action: "create",
+                    label,
+                    payload,
+                  });
+                }
+              }
             }
           }
 
-          setToast({
-            message: `엑셀 복원 완료 (고객 ${customersImported}명, 업무 ${tasksImported}건)`,
-            type: "success",
+          if (analyzedCustomers.length === 0 && analyzedTasks.length === 0) {
+            setToast({
+              message: "복원할 Customers 또는 Tasks 시트 데이터가 없습니다.",
+              type: "info",
+            });
+            return;
+          }
+
+          setUpdateDuplicateSuspects(true);
+          setExcelRestorePlan({
+            fileName: file.name,
+            customers: analyzedCustomers,
+            tasks: analyzedTasks,
           });
-        } catch (error) {
-          console.error("엑셀 파싱/복원 오류:", error);
+          setToast(null);
+        } catch (error: any) {
+          console.error("엑셀 파싱/분석 오류:", error);
           setToast({
-            message: "엑셀 파일 처리 중 오류가 발생했습니다.",
+            message: error?.message || "엑셀 파일 분석 중 오류가 발생했습니다.",
             type: "error",
           });
         } finally {
+          setIsAnalyzingExcelRestore(false);
           if (backupFileInputRef.current) backupFileInputRef.current.value = "";
         }
       };
+      reader.onerror = () => {
+        setIsAnalyzingExcelRestore(false);
+        if (backupFileInputRef.current) backupFileInputRef.current.value = "";
+        setToast({
+          message: "엑셀 파일을 읽는 중 오류가 발생했습니다.",
+          type: "error",
+        });
+      };
       reader.readAsBinaryString(file);
-    } catch (error) {
+    } catch (error: any) {
+      setIsAnalyzingExcelRestore(false);
       console.error("엑셀 업로드 준비 오류:", error);
       setToast({
-        message: "엑셀 파일을 읽는 중 오류가 발생했습니다.",
+        message: error?.message || "엑셀 파일을 읽는 중 오류가 발생했습니다.",
         type: "error",
       });
+    }
+  };
+
+  const executeExcelRestorePlan = async () => {
+    if (!excelRestorePlan) return;
+    setIsExecutingExcelRestore(true);
+    try {
+      let createdCount = 0;
+      let updatedCount = 0;
+      let skippedCount = 0;
+
+      const processItems = async (colName: "customers" | "tasks", items: ExcelRestoreItem[]) => {
+        for (const item of items) {
+          if (item.action === "update" && item.targetId) {
+            await setDoc(doc(db, colName, item.targetId), item.payload, { merge: true });
+            updatedCount++;
+          } else if (item.action === "duplicate_suspect") {
+            if (updateDuplicateSuspects && item.targetId) {
+              await setDoc(doc(db, colName, item.targetId), item.payload, { merge: true });
+              updatedCount++;
+            } else {
+              skippedCount++;
+            }
+          } else if (item.targetId) {
+            await setDoc(doc(db, colName, item.targetId), item.payload, { merge: true });
+            createdCount++;
+          } else {
+            await addDoc(collection(db, colName), item.payload);
+            createdCount++;
+          }
+        }
+      };
+
+      await processItems("customers", excelRestorePlan.customers);
+      await processItems("tasks", excelRestorePlan.tasks);
+
+      setExcelRestorePlan(null);
+      setToast({
+        message: `엑셀 복원 완료 (추가 ${createdCount}건, 갱신 ${updatedCount}건${skippedCount > 0 ? `, 건너뜀 ${skippedCount}건` : ""})`,
+        type: "success",
+      });
+    } catch (error: any) {
+      console.error("엑셀 복원 실행 오류:", error);
+      setToast({
+        message: `엑셀 복원 중 오류가 발생했습니다: ${error?.message || error}`,
+        type: "error",
+      });
+    } finally {
+      setIsExecutingExcelRestore(false);
     }
   };
 
@@ -2707,11 +2914,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const handleExcelDownload = async () => {
     try {
       setToast({ message: "엑셀 다운로드 준비 중...", type: "info" });
-      // Fetch data
+      // Fetch data (include Firestore document ID so restores update instead of duplicating)
       const customersSnap = await getDocs(collection(db, "customers"));
-      const customersData = customersSnap.docs.map((doc) => doc.data());
+      const customersData = customersSnap.docs.map((d) => ({ __docId: d.id, ...d.data() }));
       const tasksSnap = await getDocs(collection(db, "tasks"));
-      const tasksData = tasksSnap.docs.map((doc) => doc.data());
+      const tasksData = tasksSnap.docs.map((d) => ({ __docId: d.id, ...d.data() }));
 
       const wb = XLSX.utils.book_new();
 
@@ -6263,6 +6470,20 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             <Sparkles size={18} />
             문서 인식 설정
           </button>
+          {profile.role === "admin" && (
+            <button
+              onClick={() => setActiveTab("merge")}
+              className={cn(
+                "px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2",
+                activeTab === "merge"
+                  ? "bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none"
+                  : "bg-white dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800",
+              )}
+            >
+              <Users size={18} />
+              중복 고객 합치기
+            </button>
+          )}
         </div>
         <div className="flex gap-2">
           <button
@@ -6282,8 +6503,9 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           />
           <button
             onClick={() => backupFileInputRef.current?.click()}
+            disabled={isAnalyzingExcelRestore}
             title="데이터 임포트 (엑셀)"
-            className="p-2.5 bg-sky-50 text-sky-500 dark:bg-sky-900/20 dark:text-sky-400 rounded-xl hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors"
+            className="p-2.5 bg-sky-50 text-sky-500 dark:bg-sky-900/20 dark:text-sky-400 rounded-xl hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors disabled:opacity-50"
           >
             <Upload size={20} />
           </button>
@@ -6509,6 +6731,10 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
       {activeTab === "ocr" && (
         <DocumentRecognitionSettings profile={profile} />
+      )}
+
+      {activeTab === "merge" && profile.role === "admin" && (
+        <AdminCustomerMergePanel profile={profile} setToast={setToast} />
       )}
 
       {activeTab === "templates" && (
@@ -13591,6 +13817,98 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           await reloadTaskChecklists({ throwOnError: true });
         }}
       />
+      {/* 엑셀 복원 미리보기 / 확인 모달 */}
+      {excelRestorePlan && (() => {
+        const allItems = [...excelRestorePlan.customers, ...excelRestorePlan.tasks];
+        const totalCreate = allItems.filter((i) => i.action === "create").length;
+        const totalUpdate = allItems.filter((i) => i.action === "update").length;
+        const totalSuspect = allItems.filter((i) => i.action === "duplicate_suspect").length;
+        const custCreate = excelRestorePlan.customers.filter((i) => i.action === "create").length;
+        const custUpdate = excelRestorePlan.customers.filter((i) => i.action === "update").length;
+        const custSuspect = excelRestorePlan.customers.filter((i) => i.action === "duplicate_suspect").length;
+        const taskCreate = excelRestorePlan.tasks.filter((i) => i.action === "create").length;
+        const taskUpdate = excelRestorePlan.tasks.filter((i) => i.action === "update").length;
+        const taskSuspect = excelRestorePlan.tasks.filter((i) => i.action === "duplicate_suspect").length;
+        const suspectItems = allItems.filter((i) => i.action === "duplicate_suspect");
+
+        return (
+          <div className="fixed inset-0 z-[210] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <div className="bg-white dark:bg-neutral-900 w-full max-w-xl rounded-3xl shadow-2xl border border-neutral-200 dark:border-neutral-800 overflow-hidden">
+              <div className="p-6 border-b border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
+                <div>
+                  <h3 className="text-lg font-bold text-neutral-900 dark:text-white">
+                    엑셀 복원 미리보기
+                  </h3>
+                  <p className="text-xs text-neutral-500 mt-0.5">{excelRestorePlan.fileName}</p>
+                </div>
+                <button
+                  type="button"
+                  disabled={isExecutingExcelRestore}
+                  onClick={() => setExcelRestorePlan(null)}
+                  className="p-2 rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 text-neutral-500"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="p-6 space-y-5 max-h-[65vh] overflow-y-auto">
+                <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 text-center">
+                  <div className="text-lg font-bold text-neutral-900 dark:text-white">
+                    추가 {totalCreate} / 갱신 {totalUpdate} / 중복 의심 {totalSuspect}
+                  </div>
+                  <div className="text-xs text-neutral-500 dark:text-neutral-400 mt-2 flex justify-center gap-4">
+                    <span>고객: 추가 {custCreate} · 갱신 {custUpdate} · 중복 의심 {custSuspect}</span>
+                    <span>업무: 추가 {taskCreate} · 갱신 {taskUpdate} · 중복 의심 {taskSuspect}</span>
+                  </div>
+                </div>
+
+                {totalSuspect > 0 && (
+                  <div className="space-y-3">
+                    <label className="flex items-start gap-2.5 p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={updateDuplicateSuspects}
+                        onChange={(e) => setUpdateDuplicateSuspects(e.target.checked)}
+                        className="mt-0.5 w-4 h-4 text-amber-600"
+                      />
+                      <span className="text-xs font-bold text-amber-900 dark:text-amber-200">
+                        중복 의심 {totalSuspect}건은 새로 추가하지 않고 일치하는 기존 문서를 갱신합니다. (해제 시 건너뜀)
+                      </span>
+                    </label>
+                    <div className="max-h-40 overflow-y-auto border border-neutral-200 dark:border-neutral-700 rounded-xl divide-y divide-neutral-100 dark:divide-neutral-800 text-xs">
+                      {suspectItems.slice(0, 50).map((item, idx) => (
+                        <div key={`${item.sheet}-${idx}`} className="px-3 py-2 flex items-center justify-between gap-2">
+                          <span className="font-bold text-neutral-800 dark:text-neutral-100">
+                            [{item.sheet === "Customers" ? "고객" : "업무"}] {item.label}
+                          </span>
+                          <span className="text-neutral-500 truncate">{item.reason}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <div className="p-5 border-t border-neutral-200 dark:border-neutral-800 flex gap-3">
+                <button
+                  type="button"
+                  disabled={isExecutingExcelRestore}
+                  onClick={() => setExcelRestorePlan(null)}
+                  className="flex-1 py-3 rounded-xl font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+                >
+                  취소
+                </button>
+                <button
+                  type="button"
+                  disabled={isExecutingExcelRestore}
+                  onClick={executeExcelRestorePlan}
+                  className="flex-1 py-3 rounded-xl font-bold bg-blue-600 text-white hover:bg-blue-700 transition-colors disabled:opacity-50"
+                >
+                  {isExecutingExcelRestore ? "복원 중..." : "확인 및 복원 실행"}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }

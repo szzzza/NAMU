@@ -511,6 +511,11 @@ export interface Customer {
   signatureVersionCount?: number;
   createdAt: string;
   updatedAt?: string;
+  mergedInto?: string;
+  mergedAt?: string;
+  mergedByUid?: string;
+  mergedByName?: string;
+  mergeLogId?: string;
 }
 
 export interface CustomerActiveSignature {

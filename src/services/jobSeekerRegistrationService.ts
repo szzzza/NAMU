@@ -13,7 +13,8 @@ import {
   limit,
   runTransaction 
 } from 'firebase/firestore';
-import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
+import { mergeCustomerPayload } from '../utils/customerMatcher';
+import { lookupExistingCustomerInFirestore } from './customerLookupService';
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { 
   getSharedJobSeekerTaskFields, 
@@ -557,7 +558,8 @@ export const saveOrUpdateJobSeeker = async (
     email: formData.email,
   };
 
-  const matchedCustomer = findExistingCustomer(customerCandidate, allCustomers);
+  // Direct Firestore duplicate check (fail-closed: throws on network/permission error to abort save)
+  const matchedCustomer = await lookupExistingCustomerInFirestore(customerCandidate);
   if (matchedCustomer) {
     finalCustomerId = matchedCustomer.id;
   }
