@@ -203,6 +203,7 @@ export interface CustomerMergeHistoryEntry {
   createdAt: string;
   executedByUid: string;
   executedByName: string;
+  status?: '진행 중' | '완료' | '되돌림 완료';
   undone: boolean;
   undoneAt?: string;
 }
@@ -727,13 +728,40 @@ export async function buildCustomerDriveMovePreview(
     const sorted = [...items].sort((a, b) =>
       getDocSortKey(a.data, a.id).localeCompare(getDocSortKey(b.data, b.id))
     );
-    const latest = sorted[sorted.length - 1];
+    const activeIds = new Set<string>();
+    if (docType === 'alien_registration_card') {
+      const fronts = sorted.filter((it) => it.data.documentSide === 'front');
+      const backs = sorted.filter((it) => it.data.documentSide === 'back');
+      const singles = sorted.filter(
+        (it) => it.data.documentSide !== 'front' && it.data.documentSide !== 'back'
+      );
+      const latestFront = fronts[fronts.length - 1];
+      const latestBack = backs[backs.length - 1];
+      const latestSingle = singles[singles.length - 1];
+      const latestFrontKey = latestFront ? getDocSortKey(latestFront.data, latestFront.id) : '';
+      const latestBackKey = latestBack ? getDocSortKey(latestBack.data, latestBack.id) : '';
+      const latestSideKey = latestFrontKey >= latestBackKey ? latestFrontKey : latestBackKey;
+      const latestSingleKey = latestSingle ? getDocSortKey(latestSingle.data, latestSingle.id) : '';
+      if (latestSingle && latestSingleKey > latestSideKey) {
+        activeIds.add(latestSingle.id);
+      } else {
+        if (latestFront) activeIds.add(latestFront.id);
+        if (latestBack) activeIds.add(latestBack.id);
+        if (!latestFront && !latestBack && latestSingle) activeIds.add(latestSingle.id);
+      }
+    } else {
+      activeIds.add(sorted[sorted.length - 1].id);
+    }
+    const activeItems = sorted.filter((it) => activeIds.has(it.id));
+    const latestFileName = activeItems
+      .map((it) => String(it.data.fileName || it.data.name || it.id))
+      .join(', ');
     docVersionMerges.push({
       documentType: docType,
       label: getDocTypeLabel(docType),
       totalCount: sorted.length,
-      latestFileName: String(latest.data.fileName || latest.data.name || latest.id),
-      archivedCount: sorted.length - 1,
+      latestFileName,
+      archivedCount: Math.max(0, sorted.length - activeItems.length),
     });
   }
 
@@ -799,9 +827,11 @@ export async function buildMergeBackupPayload(
 
 /**
  * Reconciles `customer_documents` for `keepId` so that for each `documentType`
- * (e.g., passport, alien_registration_card, profile_image), the most recent doc
+ * (passport, alien_registration_card, profile_image), the most recent doc
  * is marked current (`isCurrent: true, status: 'active'`) and older ones are
  * marked previous (`isCurrent: false, status: 'archived'`).
+ * - Preserves `alien_registration_card` front/back pair together when they are the latest!
+ * - NEVER modifies `tasks.linkedDocuments` so existing task versions stay intact.
  * Returns snapshots for Undo.
  */
 async function reconcileCustomerDocumentVersions(keepId: string): Promise<{
@@ -826,7 +856,6 @@ async function reconcileCustomerDocumentVersions(keepId: string): Promise<{
     docsByType.set(dt, arr);
   }
 
-  const latestByType = new Map<string, { id: string; version: number }>();
   const batchOps: Array<{ ref: ReturnType<typeof doc>; data: Record<string, any> }> = [];
 
   for (const [docType, items] of docsByType.entries()) {
@@ -835,9 +864,37 @@ async function reconcileCustomerDocumentVersions(keepId: string): Promise<{
       getDocSortKey(a.data, a.id).localeCompare(getDocSortKey(b.data, b.id))
     );
 
+    const activeIds = new Set<string>();
+    if (docType === 'alien_registration_card') {
+      const fronts = sorted.filter((it) => it.data.documentSide === 'front');
+      const backs = sorted.filter((it) => it.data.documentSide === 'back');
+      const singles = sorted.filter(
+        (it) => it.data.documentSide !== 'front' && it.data.documentSide !== 'back'
+      );
+
+      const latestFront = fronts[fronts.length - 1];
+      const latestBack = backs[backs.length - 1];
+      const latestSingle = singles[singles.length - 1];
+
+      const latestFrontKey = latestFront ? getDocSortKey(latestFront.data, latestFront.id) : '';
+      const latestBackKey = latestBack ? getDocSortKey(latestBack.data, latestBack.id) : '';
+      const latestSideKey = latestFrontKey >= latestBackKey ? latestFrontKey : latestBackKey;
+      const latestSingleKey = latestSingle ? getDocSortKey(latestSingle.data, latestSingle.id) : '';
+
+      if (latestSingle && latestSingleKey > latestSideKey) {
+        activeIds.add(latestSingle.id);
+      } else {
+        if (latestFront) activeIds.add(latestFront.id);
+        if (latestBack) activeIds.add(latestBack.id);
+        if (!latestFront && !latestBack && latestSingle) activeIds.add(latestSingle.id);
+      }
+    } else {
+      activeIds.add(sorted[sorted.length - 1].id);
+    }
+
     sorted.forEach((item, idx) => {
       const nextVersion = idx + 1;
-      const isLatest = idx === sorted.length - 1;
+      const isLatest = activeIds.has(item.id);
       const nextStatus = isLatest ? 'active' : 'archived';
 
       docVersionSnapshots.push({
@@ -861,54 +918,7 @@ async function reconcileCustomerDocumentVersions(keepId: string): Promise<{
           },
         });
       }
-
-      if (isLatest) {
-        latestByType.set(docType, { id: item.id, version: nextVersion });
-      }
     });
-  }
-
-  // Update non-completed tasks' linkedDocuments to point to latest consolidated document versions
-  if (latestByType.size > 0) {
-    const tasksSnap = await getDocs(
-      query(collection(db, 'tasks'), where('customerId', '==', keepId))
-    );
-    const nowIso = new Date().toISOString();
-    for (const tDoc of tasksSnap.docs) {
-      const tData = tDoc.data() || {};
-      if (tData.status === 'completion') continue;
-      const linkedDocs = tData.linkedDocuments;
-      if (!linkedDocs || typeof linkedDocs !== 'object') continue;
-
-      let changed = false;
-      const nextLinked = { ...linkedDocs };
-      for (const [docType, latestInfo] of latestByType.entries()) {
-        if (nextLinked[docType]) {
-          if (
-            nextLinked[docType].customerDocumentId !== latestInfo.id ||
-            nextLinked[docType].version !== latestInfo.version
-          ) {
-            nextLinked[docType] = {
-              ...nextLinked[docType],
-              customerDocumentId: latestInfo.id,
-              version: latestInfo.version,
-              linkedAt: nowIso,
-            };
-            changed = true;
-          }
-        }
-      }
-      if (changed) {
-        taskLinkedDocSnapshots.push({
-          taskId: tDoc.id,
-          prevLinkedDocuments: JSON.parse(JSON.stringify(linkedDocs)),
-        });
-        batchOps.push({
-          ref: doc(db, 'tasks', tDoc.id),
-          data: { linkedDocuments: nextLinked },
-        });
-      }
-    }
   }
 
   for (let i = 0; i < batchOps.length; i += 400) {
@@ -1006,11 +1016,33 @@ export async function applyCustomerMerge(
     safeKeepUpdate.name = previousKeepData.name || keepCustomer.name || '';
   }
 
-  // Execute Drive moves if there are any planned files/folders
+  // Save rollback log BEFORE moving ANY Drive files or Firestore docs (status: '진행 중')
   let keepDriveFolderId = String(safeKeepUpdate.driveFolderId || previousKeepData.driveFolderId || '').trim();
   let keepCommonFolderId = '';
   const movedDriveItems: MovedDriveItem[] = [];
   const failedDriveItems: FailedDriveMoveItem[] = [];
+
+  const initialHistoryEntry: CustomerMergeHistoryEntry = {
+    id: mergeLogId,
+    keepId,
+    keepName: String(safeKeepUpdate.nameKor || safeKeepUpdate.name || keepCustomer.name || keepId),
+    mergedIds: mergedCustomers.map((c) => c.id),
+    mergedNames: mergedCustomers.map((c) => String(c.nameKor || c.name || c.id)),
+    previousKeepData,
+    movedDocs,
+    keepDriveFolderId,
+    keepCommonFolderId,
+    movedDriveItems: [],
+    failedDriveItems: [],
+    docVersionSnapshots: [],
+    taskLinkedDocSnapshots: [],
+    createdAt: nowIso,
+    executedByUid: adminUser.uid,
+    executedByName: adminUser.displayName,
+    status: '진행 중',
+    undone: false,
+  };
+  await setDoc(mergeLogRef, initialHistoryEntry);
 
   const hasDriveWork =
     resolvedDrivePreview.commonFiles.length > 0 || resolvedDrivePreview.folders.length > 0;
@@ -1157,6 +1189,14 @@ export async function applyCustomerMerge(
     });
   }
 
+  // Persist Drive move progress before committing Firestore batch / version reconciliation
+  await updateDoc(mergeLogRef, {
+    keepDriveFolderId,
+    keepCommonFolderId,
+    movedDriveItems,
+    failedDriveItems,
+  });
+
   // Commit Firestore reassignment in chunks of 400
   for (let i = 0; i < pendingUpdates.length; i += 400) {
     const chunk = pendingUpdates.slice(i, i + 400);
@@ -1167,31 +1207,31 @@ export async function applyCustomerMerge(
     await batch.commit();
   }
 
-  // Reconcile customer_documents versions (most recent = current, rest = archived/previous)
+  // Reconcile customer_documents versions (most recent = current, rest = archived/previous; preserves ARC front/back pair)
   const { docVersionSnapshots, taskLinkedDocSnapshots } =
     await reconcileCustomerDocumentVersions(keepId);
 
   const historyEntry: CustomerMergeHistoryEntry = {
-    id: mergeLogId,
-    keepId,
-    keepName: String(safeKeepUpdate.nameKor || safeKeepUpdate.name || keepCustomer.name || keepId),
-    mergedIds: mergedCustomers.map((c) => c.id),
-    mergedNames: mergedCustomers.map((c) => String(c.nameKor || c.name || c.id)),
-    previousKeepData,
-    movedDocs,
+    ...initialHistoryEntry,
     keepDriveFolderId,
     keepCommonFolderId,
     movedDriveItems,
     failedDriveItems,
     docVersionSnapshots,
     taskLinkedDocSnapshots,
-    createdAt: nowIso,
-    executedByUid: adminUser.uid,
-    executedByName: adminUser.displayName,
+    status: '완료',
     undone: false,
   };
 
-  await setDoc(mergeLogRef, historyEntry);
+  await updateDoc(mergeLogRef, {
+    keepDriveFolderId,
+    keepCommonFolderId,
+    movedDriveItems,
+    failedDriveItems,
+    docVersionSnapshots,
+    taskLinkedDocSnapshots,
+    status: '완료',
+  });
   return historyEntry;
 }
 
@@ -1439,6 +1479,7 @@ export async function undoCustomerMerge(mergeLogId: string): Promise<{
   }
 
   await updateDoc(logRef, {
+    status: '되돌림 완료',
     undone: true,
     undoneAt: nowIso,
   });

@@ -919,9 +919,17 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
                           <span className="text-xs text-neutral-500">
                             ← {entry.mergedNames.join(', ')} ({entry.mergedIds.length}명 병합)
                           </span>
-                          {entry.undone && (
+                          {entry.undone || entry.status === '되돌림 완료' ? (
                             <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300">
                               되돌림 완료
+                            </span>
+                          ) : entry.status === '진행 중' ? (
+                            <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                              진행 중
+                            </span>
+                          ) : (
+                            <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-emerald-100 text-emerald-700 dark:bg-emerald-900/30 dark:text-emerald-300">
+                              완료
                             </span>
                           )}
                           {!entry.undone && failedItems.length > 0 && (

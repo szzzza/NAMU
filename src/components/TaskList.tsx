@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { firestoreReadManager } from "../services/firestoreReadManager";
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
-import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder } from "../services/unifiedFileService";
+import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder, resolveCommonDocumentType, buildNewLinkedDocEntry, countOtherTasksUsingDocument } from "../services/unifiedFileService";
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
@@ -859,13 +859,10 @@ export default function TaskList({
 
   const [linkedDocsData, setLinkedDocsData] = useState<{
     passport?: CustomerDocument;
+    profile_image?: CustomerDocument;
     alien_registration_card?: CustomerDocument;
+    alien_registration_card_back?: CustomerDocument;
   }>({});
-
-  const [customerNewerDocAlerts, setCustomerNewerDocAlerts] = useState<{
-    passport: CustomerDocument | null;
-    alien_registration_card: CustomerDocument | null;
-  }>({ passport: null, alien_registration_card: null });
 
   const [passportFile, setPassportFile] = useState<File | null>(null);
   const [checklistFile, setChecklistFile] = useState<File | null>(null);
@@ -1345,6 +1342,7 @@ export default function TaskList({
   const [fileToDelete, setFileToDelete] = useState<{
     id: string;
     index?: number;
+    warningMessage?: string;
   } | null>(null);
   const [isDeleting, setIsDeleting] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -2243,62 +2241,139 @@ export default function TaskList({
     profile_image?: CustomerDocument;
   }>({});
 
+  // Effective common docs for THIS task:
+  // Always prefer task's linkedDocuments version (linkedDocsData).
+  // Fall back to customer's current active docs (customerDocs) ONLY if this task has no linkedDocuments entry for that type yet.
+  const effectiveCommonDocs = React.useMemo(() => {
+    const ld = formData.linkedDocuments;
+    const hasPassportLink = Boolean(ld?.passport?.customerDocumentId);
+    const hasProfileLink = Boolean(ld?.profile_image?.customerDocumentId);
+    const hasArcLink = Boolean(
+      ld?.alien_registration_card?.customerDocumentId ||
+        ld?.alien_registration_card?.front?.customerDocumentId ||
+        ld?.alien_registration_card?.back?.customerDocumentId
+    );
+    return {
+      passport: hasPassportLink ? linkedDocsData.passport : customerDocs.passport,
+      profile_image: hasProfileLink ? linkedDocsData.profile_image : customerDocs.profile_image,
+      alien_registration_card: hasArcLink
+        ? linkedDocsData.alien_registration_card
+        : customerDocs.alien_registration_card,
+      alien_registration_card_back: hasArcLink
+        ? linkedDocsData.alien_registration_card_back
+        : customerDocs.alien_registration_card_back,
+    };
+  }, [formData.linkedDocuments, linkedDocsData, customerDocs]);
+
   const commonCustomerFiles = React.useMemo(() => {
     const list: any[] = [];
-    if (customerDocs.passport) {
+    if (effectiveCommonDocs.passport) {
+      const p = effectiveCommonDocs.passport;
       list.push({
-        id: customerDocs.passport.id,
-        name: `[공통서류] ${customerDocs.passport.fileName}`,
-        size: customerDocs.passport.size,
-        type: customerDocs.passport.mimeType,
-        data: customerDocs.passport.webViewLink,
-        webViewLink: customerDocs.passport.webViewLink,
-        driveFileId: customerDocs.passport.driveFileId,
+        id: p.id,
+        name: `[공통서류] ${p.fileName}`,
+        size: p.size,
+        type: p.mimeType,
+        data: p.webViewLink,
+        webViewLink: p.webViewLink,
+        driveFileId: p.driveFileId,
         isCommonDoc: true,
-        version: customerDocs.passport.version,
+        documentType: "passport",
+        version: p.version,
+        customerDocumentId: p.id,
       });
     }
-    if (customerDocs.profile_image) {
+    if (effectiveCommonDocs.profile_image) {
+      const img = effectiveCommonDocs.profile_image;
       list.push({
-        id: customerDocs.profile_image.id,
-        name: `[공통서류/프로필사진] ${customerDocs.profile_image.fileName}`,
-        size: customerDocs.profile_image.size,
-        type: customerDocs.profile_image.mimeType,
-        data: customerDocs.profile_image.webViewLink,
-        webViewLink: customerDocs.profile_image.webViewLink,
-        driveFileId: customerDocs.profile_image.driveFileId,
+        id: img.id,
+        name: `[공통서류/프로필사진] ${img.fileName}`,
+        size: img.size,
+        type: img.mimeType,
+        data: img.webViewLink,
+        webViewLink: img.webViewLink,
+        driveFileId: img.driveFileId,
         isCommonDoc: true,
-        version: customerDocs.profile_image.version,
+        documentType: "profile_image",
+        version: img.version,
+        customerDocumentId: img.id,
       });
     }
-    if (customerDocs.alien_registration_card) {
+    if (effectiveCommonDocs.alien_registration_card) {
+      const arc = effectiveCommonDocs.alien_registration_card;
+      const sideLabel =
+        (arc as any).documentSide === "front"
+          ? "앞면"
+          : (arc as any).documentSide === "back"
+            ? "뒷면"
+            : "등록증";
       list.push({
-        id: customerDocs.alien_registration_card.id,
-        name: `[공통서류/앞면] ${customerDocs.alien_registration_card.fileName}`,
-        size: customerDocs.alien_registration_card.size,
-        type: customerDocs.alien_registration_card.mimeType,
-        data: customerDocs.alien_registration_card.webViewLink,
-        webViewLink: customerDocs.alien_registration_card.webViewLink,
-        driveFileId: customerDocs.alien_registration_card.driveFileId,
+        id: arc.id,
+        name: `[공통서류/${sideLabel}] ${arc.fileName}`,
+        size: arc.size,
+        type: arc.mimeType,
+        data: arc.webViewLink,
+        webViewLink: arc.webViewLink,
+        driveFileId: arc.driveFileId,
         isCommonDoc: true,
-        version: customerDocs.alien_registration_card.version,
+        documentType: "alien_registration_card",
+        documentSide: (arc as any).documentSide,
+        version: arc.version,
+        customerDocumentId: arc.id,
       });
     }
-    if (customerDocs.alien_registration_card_back) {
+    if (effectiveCommonDocs.alien_registration_card_back) {
+      const arcBack = effectiveCommonDocs.alien_registration_card_back;
       list.push({
-        id: customerDocs.alien_registration_card_back.id,
-        name: `[공통서류/뒷면] ${customerDocs.alien_registration_card_back.fileName}`,
-        size: customerDocs.alien_registration_card_back.size,
-        type: customerDocs.alien_registration_card_back.mimeType,
-        data: customerDocs.alien_registration_card_back.webViewLink,
-        webViewLink: customerDocs.alien_registration_card_back.webViewLink,
-        driveFileId: customerDocs.alien_registration_card_back.driveFileId,
+        id: arcBack.id,
+        name: `[공통서류/뒷면] ${arcBack.fileName}`,
+        size: arcBack.size,
+        type: arcBack.mimeType,
+        data: arcBack.webViewLink,
+        webViewLink: arcBack.webViewLink,
+        driveFileId: arcBack.driveFileId,
         isCommonDoc: true,
-        version: customerDocs.alien_registration_card_back.version,
+        documentType: "alien_registration_card",
+        documentSide: "back",
+        version: arcBack.version,
+        customerDocumentId: arcBack.id,
       });
     }
     return list;
-  }, [customerDocs]);
+  }, [effectiveCommonDocs]);
+
+  // Task attachment files excluding archived old common doc records and any common doc
+  // already resolved through effectiveCommonDocs (so old tasks never show a newer version).
+  const visibleTaskFiles = React.useMemo(() => {
+    const representedTypes = new Set<string>();
+    if (effectiveCommonDocs.passport) representedTypes.add("passport");
+    if (effectiveCommonDocs.profile_image) representedTypes.add("profile_image");
+    if (effectiveCommonDocs.alien_registration_card || effectiveCommonDocs.alien_registration_card_back) {
+      representedTypes.add("alien_registration_card");
+    }
+    const ld = formData.linkedDocuments;
+    return taskFiles.filter((f: any) => {
+      if (f?.status === "archived" || f?.isArchived === true) return false;
+      if (f?.fileScope === "CUSTOMER") {
+        const resolved = resolveCommonDocumentType(f?.category, f?.name);
+        if (resolved) {
+          const isExplicitlyLinked =
+            (resolved.documentType === "passport" && Boolean(ld?.passport?.customerDocumentId)) ||
+            (resolved.documentType === "profile_image" && Boolean(ld?.profile_image?.customerDocumentId)) ||
+            (resolved.documentType === "alien_registration_card" &&
+              Boolean(
+                ld?.alien_registration_card?.customerDocumentId ||
+                  ld?.alien_registration_card?.front?.customerDocumentId ||
+                  ld?.alien_registration_card?.back?.customerDocumentId
+              ));
+          if (isExplicitlyLinked || representedTypes.has(resolved.documentType)) {
+            return false;
+          }
+        }
+      }
+      return true;
+    });
+  }, [taskFiles, effectiveCommonDocs, formData.linkedDocuments]);
 
   const fetchCustomerDocuments = async (customerId: string) => {
     try {
@@ -2312,7 +2387,7 @@ export default function TaskList({
       const docsObj: { passport?: CustomerDocument; alien_registration_card?: CustomerDocument; alien_registration_card_back?: CustomerDocument; profile_image?: CustomerDocument } = {};
       
       snap.docs.forEach((docSnap) => {
-        const data = docSnap.data() as CustomerDocument;
+        const data = { ...(docSnap.data() as CustomerDocument), id: docSnap.id };
         if (data.documentType === "passport") {
           docsObj.passport = data;
         } else if (data.documentType === "profile_image") {
@@ -2342,7 +2417,7 @@ export default function TaskList({
   }, [formData.customerId]);
 
   useEffect(() => {
-    if (Object.keys(customerDocs).length === 0) return;
+    if (Object.keys(effectiveCommonDocs).length === 0) return;
     
     setFormData(prev => {
       const requiredDocs = prev.requiredDocuments || [];
@@ -2350,7 +2425,7 @@ export default function TaskList({
       const currentProgressDocs = [...(checklistProgress.requiredDocuments || [])];
       let updated = false;
 
-      if (customerDocs.passport) {
+      if (effectiveCommonDocs.passport) {
         const passportDoc = requiredDocs.find(d => d.text.includes("여권") && !d.text.includes("사진"));
         if (passportDoc && !currentProgressDocs.includes(passportDoc.id)) {
           currentProgressDocs.push(passportDoc.id);
@@ -2358,7 +2433,7 @@ export default function TaskList({
         }
       }
 
-      if (customerDocs.profile_image) {
+      if (effectiveCommonDocs.profile_image) {
         const photoDoc = requiredDocs.find(d => d.text.includes("표준규격사진") || d.text.includes("여권 사진") || d.text.includes("여권사진") || d.text.includes("프로필 사진") || d.text.includes("프로필사진"));
         if (photoDoc && !currentProgressDocs.includes(photoDoc.id)) {
           currentProgressDocs.push(photoDoc.id);
@@ -2366,8 +2441,8 @@ export default function TaskList({
         }
       }
 
-      if (customerDocs.alien_registration_card || customerDocs.alien_registration_card_back) {
-        const arcDoc = requiredDocs.find(d => d.text.includes("외국인등록증"));
+      if (effectiveCommonDocs.alien_registration_card || effectiveCommonDocs.alien_registration_card_back) {
+        const arcDoc = requiredDocs.find(d => d.text.includes("외국인등록증") || d.text.includes("거소증") || d.text.includes("영주증"));
         if (arcDoc && !currentProgressDocs.includes(arcDoc.id)) {
           currentProgressDocs.push(arcDoc.id);
           updated = true;
@@ -2385,7 +2460,7 @@ export default function TaskList({
       }
       return prev;
     });
-  }, [customerDocs, formData.requiredDocuments]);
+  }, [effectiveCommonDocs, formData.requiredDocuments]);
 
   // 계약금 입금일에 따른 상태/계약일/구직자 유형 변경은 입금일 입력 핸들러(handleDownPaymentDateChange)에서만 처리
   // (창을 열거나 저장된 입금일을 불러올 때는 상태와 계약일을 변경하지 않음)
@@ -3401,6 +3476,7 @@ export default function TaskList({
   };
 
   useEffect(() => {
+    let cancelled = false;
     const fetchLinkedDocs = async () => {
       const linkedDocs = formData.linkedDocuments;
       if (!linkedDocs) {
@@ -3410,84 +3486,90 @@ export default function TaskList({
       const dataObj: typeof linkedDocsData = {};
       try {
         if (linkedDocs.passport?.customerDocumentId) {
-          const docRef = doc(db, "customer_documents", linkedDocs.passport.customerDocumentId);
-          const docSnap = await getDoc(docRef);
+          const docSnap = await getDoc(doc(db, "customer_documents", linkedDocs.passport.customerDocumentId));
           if (docSnap.exists()) {
-            dataObj.passport = { id: docSnap.id, ...docSnap.data() } as CustomerDocument;
+            const d = { id: docSnap.id, ...docSnap.data() } as CustomerDocument;
+            if ((d as any).status !== "deleted") dataObj.passport = d;
           }
         }
-        if (linkedDocs.alien_registration_card?.customerDocumentId) {
-          const docRef = doc(db, "customer_documents", linkedDocs.alien_registration_card.customerDocumentId);
-          const docSnap = await getDoc(docRef);
+        if (linkedDocs.profile_image?.customerDocumentId) {
+          const docSnap = await getDoc(doc(db, "customer_documents", linkedDocs.profile_image.customerDocumentId));
           if (docSnap.exists()) {
-            dataObj.alien_registration_card = { id: docSnap.id, ...docSnap.data() } as CustomerDocument;
+            const d = { id: docSnap.id, ...docSnap.data() } as CustomerDocument;
+            if ((d as any).status !== "deleted") dataObj.profile_image = d;
           }
         }
-        setLinkedDocsData(dataObj);
+        const arcEntry = linkedDocs.alien_registration_card;
+        if (arcEntry) {
+          const frontId = arcEntry.front?.customerDocumentId;
+          const backId = arcEntry.back?.customerDocumentId;
+          if (frontId) {
+            const snap = await getDoc(doc(db, "customer_documents", frontId));
+            if (snap.exists()) {
+              const d = { id: snap.id, ...snap.data() } as CustomerDocument;
+              if ((d as any).status !== "deleted") dataObj.alien_registration_card = d;
+            }
+          }
+          if (backId && backId !== frontId) {
+            const snap = await getDoc(doc(db, "customer_documents", backId));
+            if (snap.exists()) {
+              const d = { id: snap.id, ...snap.data() } as CustomerDocument;
+              if ((d as any).status !== "deleted") dataObj.alien_registration_card_back = d;
+            }
+          }
+          // Fallback to top-level customerDocumentId if neither front nor back was populated
+          if (!dataObj.alien_registration_card && !dataObj.alien_registration_card_back && arcEntry.customerDocumentId) {
+            const snap = await getDoc(doc(db, "customer_documents", arcEntry.customerDocumentId));
+            if (snap.exists()) {
+              const d = { id: snap.id, ...snap.data() } as CustomerDocument;
+              if ((d as any).status !== "deleted") {
+                if ((d as any).documentSide === "back") {
+                  dataObj.alien_registration_card_back = d;
+                } else {
+                  dataObj.alien_registration_card = d;
+                }
+              }
+            }
+          }
+        }
+        if (!cancelled) {
+          setLinkedDocsData(dataObj);
+        }
       } catch (err) {
         console.error("Failed to fetch linked customer documents:", err);
       }
     };
     fetchLinkedDocs();
+    return () => {
+      cancelled = true;
+    };
   }, [formData.linkedDocuments]);
 
-  useEffect(() => {
-    const checkNewerDocuments = async () => {
-      if (!formData.customerId) {
-        setCustomerNewerDocAlerts({ passport: null, alien_registration_card: null });
-        return;
-      }
-
-      try {
-        const alertsObj = { passport: null as CustomerDocument | null, alien_registration_card: null as CustomerDocument | null };
-
-        // 1. Check Passport
-        const passportQuery = query(
-          collection(db, "customer_documents"),
-          where("customerId", "==", formData.customerId),
-          where("documentType", "==", "passport"),
-          where("isCurrent", "==", true),
-          where("status", "==", "active"),
-          limit(1)
-        );
-        const passportSnap = await getDocs(passportQuery);
-        if (!passportSnap.empty) {
-          const currentPassport = { id: passportSnap.docs[0].id, ...passportSnap.docs[0].data() } as CustomerDocument;
-          const linkedPassportVersion = formData.linkedDocuments?.passport?.version || 0;
-          if (currentPassport.version > linkedPassportVersion) {
-            alertsObj.passport = currentPassport;
-          }
+  const handleFileDelete = async (fileId: string, index?: number) => {
+    let warningMessage: string | undefined = undefined;
+    if (fileId && formData.customerId) {
+      const targetFile =
+        taskFiles.find((f: any) => f.id === fileId || f.driveFileId === fileId) ||
+        commonCustomerFiles.find((f: any) => f.id === fileId || f.driveFileId === fileId);
+      const isCommon =
+        Boolean(targetFile?.isCommonDoc) ||
+        targetFile?.fileScope === "CUSTOMER" ||
+        resolveCommonDocumentType(targetFile?.category, targetFile?.name) !== null;
+      if (isCommon) {
+        const usage = await countOtherTasksUsingDocument({
+          customerId: formData.customerId,
+          customerDocumentId: targetFile?.customerDocumentId || (targetFile?.isCommonDoc ? targetFile?.id : undefined),
+          driveFileId: targetFile?.driveFileId,
+          excludeTaskId: selectedTask?.id,
+        });
+        if (usage.count > 0) {
+          const previewList = usage.taskTitles.slice(0, 3).join(", ");
+          const suffix = usage.count > 3 ? ` 외 ${usage.count - 3}건` : "";
+          warningMessage = `이 서류는 다른 업무 ${usage.count}건(${previewList}${suffix})에서 사용 중입니다.\n삭제하면 해당 업무에서도 더 이상 열 수 없습니다. 정말 삭제하시겠습니까?`;
         }
-
-        // 2. Check Alien Registration Card
-        const arcQuery = query(
-          collection(db, "customer_documents"),
-          where("customerId", "==", formData.customerId),
-          where("documentType", "==", "alien_registration_card"),
-          where("isCurrent", "==", true),
-          where("status", "==", "active"),
-          limit(1)
-        );
-        const arcSnap = await getDocs(arcQuery);
-        if (!arcSnap.empty) {
-          const currentArc = { id: arcSnap.docs[0].id, ...arcSnap.docs[0].data() } as CustomerDocument;
-          const linkedArcVersion = formData.linkedDocuments?.alien_registration_card?.version || 0;
-          if (currentArc.version > linkedArcVersion) {
-            alertsObj.alien_registration_card = currentArc;
-          }
-        }
-
-        setCustomerNewerDocAlerts(alertsObj);
-      } catch (err) {
-        console.error("Failed to check for newer customer documents:", err);
       }
-    };
-
-    checkNewerDocuments();
-  }, [formData.customerId, formData.linkedDocuments]);
-
-  const handleFileDelete = (fileId: string, index?: number) => {
-    setFileToDelete({ id: fileId, index });
+    }
+    setFileToDelete({ id: fileId, index, warningMessage });
   };
 
   const executeFileDelete = async (fileId: string, index?: number) => {
@@ -3635,7 +3717,7 @@ export default function TaskList({
       );
     });
 
-    taskFiles.forEach((f) => {
+    visibleTaskFiles.forEach((f) => {
       items.push(toPreviewItemFromFile(f));
     });
 
@@ -4526,7 +4608,8 @@ export default function TaskList({
     size: number,
     mimeType: string,
     documentSide?: "front" | "back",
-    documentGroupId?: string
+    _documentGroupId?: string,
+    explicitTaskId?: string
   ): Promise<string | null> => {
     let category = "기타";
     if (documentType === "profile_image") category = "프로필사진";
@@ -4545,7 +4628,8 @@ export default function TaskList({
       mimeType,
       profile.uid,
       profile.displayName,
-      selectedTask?.id
+      explicitTaskId || selectedTask?.id,
+      documentSide
     );
   };
 
@@ -4564,17 +4648,29 @@ export default function TaskList({
         where("documentType", "==", type)
       );
       const snap = await getDocs(q);
+      const targetDoc = snap.docs.find((d) => d.id === docId);
+      const targetSide = targetDoc?.data()?.documentSide as "front" | "back" | undefined;
 
       await runTransaction(db, async (transaction) => {
         for (const docSnap of snap.docs) {
           const transSnap = await transaction.get(docSnap.ref);
-          if (transSnap.exists()) {
-            if (transSnap.id === docId) {
-              transaction.update(docSnap.ref, {
-                isCurrent: true,
-                status: "active"
-              });
-            } else {
+          if (!transSnap.exists()) continue;
+          const dData = transSnap.data();
+          if (dData.status === "deleted") continue;
+          if (transSnap.id === docId) {
+            transaction.update(docSnap.ref, {
+              isCurrent: true,
+              status: "active"
+            });
+          } else {
+            // Side-aware: if setting one side of ARC as current, keep the opposite side active!
+            const keepOppositeSide =
+              type === "alien_registration_card" &&
+              targetSide &&
+              dData.documentSide &&
+              dData.documentSide !== targetSide &&
+              dData.isCurrent === true;
+            if (!keepOppositeSide) {
               transaction.update(docSnap.ref, {
                 isCurrent: false,
                 status: "archived"
@@ -4597,7 +4693,9 @@ export default function TaskList({
         orderBy("uploadedAt", "desc")
       );
       const updatedSnap = await getDocs(updatedQ);
-      const updatedDocs = updatedSnap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as CustomerDocument[];
+      const updatedDocs = updatedSnap.docs
+        .map(d => ({ ...d.data(), id: d.id }) as CustomerDocument)
+        .filter((d: any) => d.status !== "deleted");
       setDocHistoryModal({
         isOpen: true,
         documentType: type,
@@ -4609,19 +4707,23 @@ export default function TaskList({
     }
   };
 
-  const handleUpdateTaskDocumentLink = async (
-    type: "passport" | "alien_registration_card",
-    docId: string,
-    version: number
+  const handleApplyVersionToCurrentTask = async (
+    targetDoc: CustomerDocument,
+    type: "passport" | "alien_registration_card" | "profile_image"
   ) => {
     try {
+      const side = (targetDoc as any).documentSide as "front" | "back" | undefined;
+      const newRef = {
+        customerDocumentId: targetDoc.id,
+        version: targetDoc.version || 1,
+        linkedAt: new Date().toISOString(),
+        ...(side ? { documentSide: side } : {}),
+      };
+      const existingEntry = (formData.linkedDocuments as any)?.[type];
+      const nextEntry = buildNewLinkedDocEntry(type, existingEntry, newRef, side);
       const updatedLinkedDocs = {
         ...(formData.linkedDocuments || {}),
-        [type]: {
-          customerDocumentId: docId,
-          version: version,
-          linkedAt: new Date().toISOString()
-        }
+        [type]: nextEntry,
       };
 
       setFormData(prev => ({
@@ -4629,22 +4731,21 @@ export default function TaskList({
         linkedDocuments: updatedLinkedDocs
       }));
 
-      if (selectedTask) {
+      if (selectedTask?.id) {
         await updateDoc(doc(db, "tasks", selectedTask.id), {
           linkedDocuments: updatedLinkedDocs
         });
+        setSelectedTask(prev =>
+          prev && prev.id === selectedTask.id
+            ? { ...prev, linkedDocuments: updatedLinkedDocs }
+            : prev
+        );
       }
 
-      setToast({ message: "최신 문서 버전으로 업데이트되었습니다.", type: "success" });
-      
-      // Clear alert for this type
-      setCustomerNewerDocAlerts(prev => ({
-        ...prev,
-        [type]: null
-      }));
+      setToast({ message: `이 업무에만 v${targetDoc.version || 1} 버전이 적용되었습니다.`, type: "success" });
     } catch (err) {
-      console.error("Failed to update task document link:", err);
-      setToast({ message: "최신 문서 업데이트에 실패했습니다.", type: "error" });
+      console.error("Failed to apply version to current task:", err);
+      setToast({ message: "이 업무에 버전 적용 중 오류가 발생했습니다.", type: "error" });
     }
   };
 
@@ -4953,7 +5054,9 @@ export default function TaskList({
         targetFolderId
       );
 
-      // 4. Archive old and write new in transaction
+      const targetTaskId = options?.taskId || selectedTask?.id || "";
+
+      // 4. Archive old and write new version (with createdAt task versioning & pinning)
       const newDocId = await archiveCustomerDocument(
         customerId,
         documentType,
@@ -4963,47 +5066,37 @@ export default function TaskList({
         uploadFileObj.size,
         uploadFileObj.type || "application/octet-stream",
         documentSide,
-        documentGroupId
+        documentGroupId,
+        targetTaskId
       );
 
       if (newDocId) {
         // 5. Query the newly created document inside customer_documents to confirm version
-        const q = query(
-          collection(db, "customer_documents"),
-          where("customerId", "==", customerId),
-          where("status", "==", "active"),
-          where("isCurrent", "==", true)
-        );
-        const snap = await getDocs(q);
-        let newVersion = 1;
-        snap.docs.forEach(docSnap => {
-          if (docSnap.id === newDocId) {
-            newVersion = docSnap.data().version || 1;
-          }
-        });
+        const newDocSnap = await getDoc(doc(db, "customer_documents", newDocId));
+        const newVersion = newDocSnap.exists() ? (newDocSnap.data().version || 1) : 1;
+        const linkedAt = new Date().toISOString();
 
-        const updatedLinkedDocs = {
-          ...(formData.linkedDocuments || {}),
-          [documentType]: {
-            customerDocumentId: newDocId,
-            version: newVersion,
-            linkedAt: new Date().toISOString()
-          }
+        const newRef = {
+          customerDocumentId: newDocId,
+          version: newVersion,
+          linkedAt,
+          ...(documentSide ? { documentSide } : {}),
         };
 
-        setFormData(prev => ({
-          ...prev,
-          linkedDocuments: updatedLinkedDocs
-        }));
+        setFormData(prev => {
+          const existingEntry = (prev.linkedDocuments as any)?.[documentType];
+          const nextEntry = buildNewLinkedDocEntry(documentType, existingEntry, newRef, documentSide);
+          const updatedLinkedDocs = {
+            ...(prev.linkedDocuments || {}),
+            [documentType]: nextEntry,
+          };
+          return {
+            ...prev,
+            linkedDocuments: updatedLinkedDocs,
+          };
+        });
 
-        const targetTaskId = options?.taskId || selectedTask?.id || "";
-        if (targetTaskId) {
-          await updateDoc(doc(db, "tasks", targetTaskId), {
-            linkedDocuments: updatedLinkedDocs
-          });
-        }
-
-        // Synchronize with task_files master via unifiedFileService so all other screens (Immigration, CustomerList, etc.) reflect instantly
+        // Synchronize with task_files master via unifiedFileService (skipCustomerDocSync: true prevents duplicate version!)
         const docCategory = documentType === "passport" 
           ? "여권" 
           : documentType === "profile_image" 
@@ -5018,7 +5111,9 @@ export default function TaskList({
         const jobSeekerIdVal = selectedTask?.jobSeekerId || (selectedTask as any)?.foreignJobSeekerId || formData.jobSeekerId || (formData as any)?.foreignJobSeekerId || "";
         const managementNoVal = selectedTask?.managementNo || formData.managementNo || "";
 
-        const existingSameCategory = taskFiles.find(f => f.category === docCategory);
+        const existingSameCategory = taskFiles.find(
+          (f: any) => f.category === docCategory && f.status !== "archived" && f.isArchived !== true
+        );
 
         const unifiedPayload = {
           customerId: customerIdVal,
@@ -5035,6 +5130,7 @@ export default function TaskList({
           category: docCategory,
           fileScope: "CUSTOMER" as const,
           scopeKey: `CUSTOMER:${customerIdVal}`,
+          skipCustomerDocSync: true,
         };
 
         const updaterProfile = {
@@ -5044,7 +5140,7 @@ export default function TaskList({
 
         if (existingSameCategory?.id) {
           try {
-            await replaceUnifiedFile(existingSameCategory.id, unifiedPayload, updaterProfile);
+            await replaceUnifiedFile(existingSameCategory.id, unifiedPayload, updaterProfile, { skipCustomerDocSync: true });
           } catch (repErr) {
             console.warn("replaceUnifiedFile failed, fallback to addUnifiedFile:", repErr);
             await addUnifiedFile(unifiedPayload, updaterProfile);
@@ -5553,25 +5649,17 @@ export default function TaskList({
       return;
     }
 
-    const isPassport = (docName && docName.includes("여권") && !docName.includes("사진")) || 
-                     (!docName && file.name.includes("여권") && !file.name.includes("사진"));
-    const isArc = (docName && docName.includes("외국인등록증")) || 
-                  (!docName && file.name.includes("외국인등록증"));
-    const isProfileImage = (docName && (docName.includes("표준규격사진") || docName.includes("여권 사진") || docName.includes("여권사진") || docName.includes("프로필 사진") || docName.includes("프로필사진"))) ||
-                           (!docName && (file.name.includes("여권 사진") || file.name.includes("여권사진") || file.name.includes("프로필 사진") || file.name.includes("프로필사진")));
-
-    const documentType = isPassport 
-      ? "passport" 
-      : isProfileImage 
-        ? "profile_image" 
-        : (isArc ? "alien_registration_card" : null);
+    const resolvedDoc = resolveCommonDocumentType(docName, file.name);
+    const documentType = resolvedDoc?.documentType || null;
 
     if (formData.customerId && documentType) {
       const existingDoc = documentType === "passport" 
-        ? customerDocs.passport 
+        ? effectiveCommonDocs.passport 
         : documentType === "profile_image"
-          ? customerDocs.profile_image
-          : customerDocs.alien_registration_card;
+          ? effectiveCommonDocs.profile_image
+          : (resolvedDoc?.documentSide === "back"
+              ? effectiveCommonDocs.alien_registration_card_back
+              : effectiveCommonDocs.alien_registration_card);
       if (existingDoc) {
         setUploadChoiceModal({
           file,
@@ -5943,12 +6031,46 @@ export default function TaskList({
         linkedAt: customerDocs.profile_image.uploadedAt || new Date().toISOString(),
       };
     }
-    const arcDoc = customerDocs.alien_registration_card || customerDocs.alien_registration_card_back;
-    if (arcDoc) {
+    const arcFront = customerDocs.alien_registration_card;
+    const arcBack = customerDocs.alien_registration_card_back;
+    if (arcFront && arcBack) {
+      const latest =
+        (arcBack.uploadedAt || "") >= (arcFront.uploadedAt || "") ? arcBack : arcFront;
+      linkedDocsObj.alien_registration_card = {
+        customerDocumentId: latest.id,
+        version: latest.version,
+        linkedAt: latest.uploadedAt || new Date().toISOString(),
+        front: {
+          customerDocumentId: arcFront.id,
+          version: arcFront.version,
+          linkedAt: arcFront.uploadedAt || new Date().toISOString(),
+          documentSide: "front",
+        },
+        back: {
+          customerDocumentId: arcBack.id,
+          version: arcBack.version,
+          linkedAt: arcBack.uploadedAt || new Date().toISOString(),
+          documentSide: "back",
+        },
+      };
+    } else if (arcFront || arcBack) {
+      const arcDoc = (arcFront || arcBack)!;
+      const side = (arcDoc as any).documentSide as "front" | "back" | undefined;
       linkedDocsObj.alien_registration_card = {
         customerDocumentId: arcDoc.id,
         version: arcDoc.version,
         linkedAt: arcDoc.uploadedAt || new Date().toISOString(),
+        ...(side
+          ? {
+              documentSide: side,
+              [side]: {
+                customerDocumentId: arcDoc.id,
+                version: arcDoc.version,
+                linkedAt: arcDoc.uploadedAt || new Date().toISOString(),
+                documentSide: side,
+              },
+            }
+          : {}),
       };
     }
 
@@ -6192,15 +6314,49 @@ export default function TaskList({
             };
             linkedChanged = true;
           }
-          const latestArc =
-            latestCustomerDocs.alien_registration_card ||
-            latestCustomerDocs.alien_registration_card_back;
-          if (uploadedArc && latestArc) {
-            nextLinkedDocs.alien_registration_card = {
-              customerDocumentId: latestArc.id,
-              version: latestArc.version,
-              linkedAt: latestArc.uploadedAt || new Date().toISOString(),
-            };
+          const arcFront = latestCustomerDocs.alien_registration_card;
+          const arcBack = latestCustomerDocs.alien_registration_card_back;
+          if (uploadedArc && (arcFront || arcBack)) {
+            if (arcFront && arcBack) {
+              const latest =
+                (arcBack.uploadedAt || "") >= (arcFront.uploadedAt || "") ? arcBack : arcFront;
+              nextLinkedDocs.alien_registration_card = {
+                customerDocumentId: latest.id,
+                version: latest.version,
+                linkedAt: latest.uploadedAt || new Date().toISOString(),
+                front: {
+                  customerDocumentId: arcFront.id,
+                  version: arcFront.version,
+                  linkedAt: arcFront.uploadedAt || new Date().toISOString(),
+                  documentSide: "front",
+                },
+                back: {
+                  customerDocumentId: arcBack.id,
+                  version: arcBack.version,
+                  linkedAt: arcBack.uploadedAt || new Date().toISOString(),
+                  documentSide: "back",
+                },
+              };
+            } else {
+              const latestArc = (arcFront || arcBack)!;
+              const side = (latestArc as any).documentSide as "front" | "back" | undefined;
+              nextLinkedDocs.alien_registration_card = {
+                customerDocumentId: latestArc.id,
+                version: latestArc.version,
+                linkedAt: latestArc.uploadedAt || new Date().toISOString(),
+                ...(side
+                  ? {
+                      documentSide: side,
+                      [side]: {
+                        customerDocumentId: latestArc.id,
+                        version: latestArc.version,
+                        linkedAt: latestArc.uploadedAt || new Date().toISOString(),
+                        documentSide: side,
+                      },
+                    }
+                  : {}),
+              };
+            }
             linkedChanged = true;
           }
           if (linkedChanged) {
@@ -7210,18 +7366,19 @@ export default function TaskList({
           }
 
           for (const pFile of pendingFiles) {
-            const isPassport = pFile.name.includes("여권") && !pFile.name.includes("사진");
-            const isArc = pFile.name.includes("외국인등록증");
-            if ((isPassport || isArc) && pFile.driveFileId) {
-              const docType = isPassport ? "passport" : "alien_registration_card";
+            const resolved = resolveCommonDocumentType((pFile as any).category, pFile.name);
+            if (resolved && pFile.driveFileId) {
               await archiveCustomerDocument(
                 matchedCustomerId,
-                docType,
+                resolved.documentType,
                 pFile.name,
                 pFile.driveFileId,
                 pFile.webViewLink || "",
                 pFile.size,
-                pFile.type || "application/octet-stream"
+                pFile.type || "application/octet-stream",
+                resolved.documentSide,
+                undefined,
+                selectedTask?.id
               );
             }
           }
@@ -8961,46 +9118,47 @@ export default function TaskList({
       description?: string;
       templateId?: string;
     }) => {
-      let uploadedFile = [...taskFiles, ...pendingFiles].find((f) =>
+      let uploadedFile = [...visibleTaskFiles, ...pendingFiles].find((f) =>
         isUploadedFileMatch(f.name, item.text),
       );
 
       const isPassportDoc = item.text.includes("여권") && !item.text.includes("사진");
-      const isArcDoc = item.text.includes("외국인등록증");
+      const isArcDoc = item.text.includes("외국인등록증") || item.text.includes("거소증") || item.text.includes("영주증");
       const isProfileImageDoc = item.text.includes("표준규격사진") || item.text.includes("여권 사진") || item.text.includes("여권사진") || item.text.includes("프로필 사진") || item.text.includes("프로필사진");
       let isCommonDoc = false;
 
       if (!uploadedFile) {
-        if (isPassportDoc && customerDocs.passport) {
+        if (isPassportDoc && effectiveCommonDocs.passport) {
           uploadedFile = {
-            id: customerDocs.passport.id,
-            name: customerDocs.passport.fileName,
-            size: customerDocs.passport.size,
-            type: customerDocs.passport.mimeType,
-            data: customerDocs.passport.webViewLink,
-            driveFileId: customerDocs.passport.driveFileId,
+            id: effectiveCommonDocs.passport.id,
+            name: effectiveCommonDocs.passport.fileName,
+            size: effectiveCommonDocs.passport.size,
+            type: effectiveCommonDocs.passport.mimeType,
+            data: effectiveCommonDocs.passport.webViewLink,
+            driveFileId: effectiveCommonDocs.passport.driveFileId,
             isCommonDoc: true,
           } as any;
           isCommonDoc = true;
-        } else if (isProfileImageDoc && customerDocs.profile_image) {
+        } else if (isProfileImageDoc && effectiveCommonDocs.profile_image) {
           uploadedFile = {
-            id: customerDocs.profile_image.id,
-            name: customerDocs.profile_image.fileName,
-            size: customerDocs.profile_image.size,
-            type: customerDocs.profile_image.mimeType,
-            data: customerDocs.profile_image.webViewLink,
-            driveFileId: customerDocs.profile_image.driveFileId,
+            id: effectiveCommonDocs.profile_image.id,
+            name: effectiveCommonDocs.profile_image.fileName,
+            size: effectiveCommonDocs.profile_image.size,
+            type: effectiveCommonDocs.profile_image.mimeType,
+            data: effectiveCommonDocs.profile_image.webViewLink,
+            driveFileId: effectiveCommonDocs.profile_image.driveFileId,
             isCommonDoc: true,
           } as any;
           isCommonDoc = true;
-        } else if (isArcDoc && customerDocs.alien_registration_card) {
+        } else if (isArcDoc && (effectiveCommonDocs.alien_registration_card || effectiveCommonDocs.alien_registration_card_back)) {
+          const arcDoc = effectiveCommonDocs.alien_registration_card || effectiveCommonDocs.alien_registration_card_back!;
           uploadedFile = {
-            id: customerDocs.alien_registration_card.id,
-            name: customerDocs.alien_registration_card.fileName,
-            size: customerDocs.alien_registration_card.size,
-            type: customerDocs.alien_registration_card.mimeType,
-            data: customerDocs.alien_registration_card.webViewLink,
-            driveFileId: customerDocs.alien_registration_card.driveFileId,
+            id: arcDoc.id,
+            name: arcDoc.fileName,
+            size: arcDoc.size,
+            type: arcDoc.mimeType,
+            data: arcDoc.webViewLink,
+            driveFileId: arcDoc.driveFileId,
             isCommonDoc: true,
           } as any;
           isCommonDoc = true;
@@ -11360,71 +11518,6 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           (formData.isDeleted || isReadOnly) && "opacity-95",
                         )}
                       >
-                          {/* 고객 최신 서류 업데이트 알림 */}
-                          {formData.customerId &&
-                            (customerNewerDocAlerts.passport ||
-                              customerNewerDocAlerts.alien_registration_card) && (
-                              <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/80 p-4 rounded-2xl space-y-3 text-amber-800 dark:text-amber-400">
-                                <div className="flex items-start gap-3">
-                                  <AlertCircle size={20} className="mt-0.5 shrink-0 text-amber-600 dark:text-amber-500" />
-                                  <div className="space-y-1">
-                                    <p className="text-sm font-bold">
-                                      고객 최신 서류 업데이트 알림
-                                    </p>
-                                    <p className="text-xs text-amber-700/90 dark:text-amber-400/90 leading-relaxed">
-                                      현재 업무에 연결된 서류보다 더 최신의 고객 공통서류가 등록되어 있습니다. 업무에 반영하거나 최신 상태를 확인하십시오.
-                                    </p>
-                                  </div>
-                                </div>
-
-                                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
-                                  {customerNewerDocAlerts.passport && (
-                                    <div className="p-3 bg-white dark:bg-neutral-900/60 rounded-xl border border-amber-100 dark:border-neutral-800/80 flex flex-col justify-between gap-2.5">
-                                      <div>
-                                        <span className="px-2 py-0.5 text-[9px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 rounded">여권</span>
-                                        <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 mt-1.5 break-all">
-                                          {customerNewerDocAlerts.passport.fileName}
-                                        </p>
-                                        <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
-                                          버전: {customerNewerDocAlerts.passport.version} (현재 연결: v{formData.linkedDocuments?.passport?.version || "없음"})
-                                        </p>
-                                      </div>
-                                      <button
-                                        type="button"
-                                        disabled={isSaving || isReadOnly || formData.isDeleted}
-                                        onClick={() => handleUpdateTaskDocumentLink("passport", customerNewerDocAlerts.passport!.id, customerNewerDocAlerts.passport!.version)}
-                                        className="w-full py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600 text-white rounded-lg transition-colors text-center disabled:opacity-50"
-                                      >
-                                        최신 버전으로 업데이트
-                                      </button>
-                                    </div>
-                                  )}
-
-                                  {customerNewerDocAlerts.alien_registration_card && (
-                                    <div className="p-3 bg-white dark:bg-neutral-900/60 rounded-xl border border-amber-100 dark:border-neutral-800/80 flex flex-col justify-between gap-2.5">
-                                      <div>
-                                        <span className="px-2 py-0.5 text-[9px] font-bold bg-amber-100 dark:bg-amber-950 text-amber-800 dark:text-amber-300 rounded">외국인등록증</span>
-                                        <p className="text-xs font-semibold text-neutral-800 dark:text-neutral-200 mt-1.5 break-all">
-                                          {customerNewerDocAlerts.alien_registration_card.fileName}
-                                        </p>
-                                        <p className="text-[10px] text-neutral-500 dark:text-neutral-400 mt-1">
-                                          버전: {customerNewerDocAlerts.alien_registration_card.version} (현재 연결: v{formData.linkedDocuments?.alien_registration_card?.version || "없음"})
-                                        </p>
-                                      </div>
-                                      <button
-                                        type="button"
-                                        disabled={isSaving || isReadOnly || formData.isDeleted}
-                                        onClick={() => handleUpdateTaskDocumentLink("alien_registration_card", customerNewerDocAlerts.alien_registration_card!.id, customerNewerDocAlerts.alien_registration_card!.version)}
-                                        className="w-full py-1.5 text-xs font-semibold bg-amber-600 hover:bg-amber-700 dark:bg-amber-500 dark:hover:bg-amber-600 text-white rounded-lg transition-colors text-center disabled:opacity-50"
-                                      >
-                                        최신 버전으로 업데이트
-                                      </button>
-                                    </div>
-                                  )}
-                                </div>
-                              </div>
-                            )}
-
                           {/* 기존 고객 연결됨 상태 바 */}
                           {formData.customerId && (
                             <div className="flex flex-wrap items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/30 border border-blue-200/70 dark:border-blue-800/60">
@@ -14360,7 +14453,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     {(() => {
                       const seenIds = new Set<string>();
                       let uploadedCount = 0;
-                      [...taskFiles, ...commonCustomerFiles].forEach((f: any) => {
+                      [...visibleTaskFiles, ...commonCustomerFiles].forEach((f: any) => {
                         if (f?.driveFileId) {
                           if (!seenIds.has(f.driveFileId)) {
                             seenIds.add(f.driveFileId);
@@ -14825,7 +14918,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             }
                             return score;
                           };
-                          const sortedTaskFiles = [...taskFiles].sort(
+                          const sortedTaskFiles = [...visibleTaskFiles].sort(
                             (a, b) => getFileSortScore(a) - getFileSortScore(b),
                           );
                           const rawList = [
@@ -14982,11 +15075,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           });
                         })()}
 
-                        {taskFiles.length === 0 &&
+                        {visibleTaskFiles.length === 0 &&
                           pendingFiles.length === 0 &&
-                          !customerDocs.passport &&
-                          !customerDocs.alien_registration_card &&
-                          !customerDocs.alien_registration_card_back &&
+                          commonCustomerFiles.length === 0 &&
                           !isUploading && (
                             <p className="text-center py-4 text-sm text-neutral-400 italic">
                               첨부된 파일이 없습니다.
@@ -16068,7 +16159,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
       <ConfirmModal
         isOpen={!!fileToDelete}
         title="첨부파일 삭제"
-        message="해당 제출서류를 삭제하시겠습니까?"
+        message={fileToDelete?.warningMessage || "해당 제출서류를 삭제하시겠습니까?"}
         confirmText="삭제"
         onConfirm={() => {
           if (fileToDelete) {
@@ -16474,7 +16565,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
               <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex justify-between items-center bg-neutral-50 dark:bg-neutral-900/50 shrink-0">
                 <h3 className="text-lg font-bold text-neutral-950 dark:text-neutral-50 flex items-center gap-2">
                   <History className="w-5 h-5 text-neutral-500" />
-                  {docHistoryModal.documentType === "passport" ? "여권" : "외국인등록증"} 이력 관리
+                  {docHistoryModal.documentType === "passport"
+                    ? "여권"
+                    : docHistoryModal.documentType === "profile_image"
+                      ? "프로필 사진"
+                      : "외국인등록증"} 이력 관리
                 </h3>
                 <button
                   onClick={() => setDocHistoryModal(null)}
@@ -16493,6 +16588,12 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   <div className="space-y-4">
                     {docHistoryModal.docs.map((doc, idx) => {
                       const isCurrent = doc.isCurrent;
+                      const linkedEntry = (formData.linkedDocuments as any)?.[docHistoryModal.documentType];
+                      const isLinkedToThisTask = Boolean(
+                        linkedEntry?.customerDocumentId === doc.id ||
+                          linkedEntry?.front?.customerDocumentId === doc.id ||
+                          linkedEntry?.back?.customerDocumentId === doc.id
+                      );
                       const uploadedDate = doc.uploadedAt 
                         ? format(new Date(doc.uploadedAt), "yyyy.MM.dd HH:mm")
                         : "알수없음";
@@ -16501,9 +16602,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         <div
                           key={doc.id ? `doc-hist-${doc.id}-${idx}` : `doc-hist-${idx}`}
                           className={`p-4 border rounded-xl transition flex flex-col sm:flex-row sm:items-center justify-between gap-4 ${
-                            isCurrent
-                              ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50/10"
-                              : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900"
+                            isLinkedToThisTask
+                              ? "border-blue-300 dark:border-blue-700 bg-blue-50/30 dark:bg-blue-950/20"
+                              : isCurrent
+                                ? "border-emerald-200 dark:border-emerald-800 bg-emerald-50/10"
+                                : "border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900"
                           }`}
                         >
                           <div className="space-y-1.5 flex-1 min-w-0">
@@ -16511,9 +16614,19 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                               <span className="font-semibold text-sm text-neutral-900 dark:text-neutral-100 break-all">
                                 {doc.fileName}
                               </span>
+                              {(doc as any).documentSide && (
+                                <span className="px-1.5 py-0.5 text-[10px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded">
+                                  {(doc as any).documentSide === "front" ? "앞면" : "뒷면"}
+                                </span>
+                              )}
+                              {isLinkedToThisTask && (
+                                <span className="px-2 py-0.5 text-[10px] font-bold bg-blue-100 dark:bg-blue-950 text-blue-700 dark:text-blue-300 rounded-full">
+                                  이 업무에 연결됨
+                                </span>
+                              )}
                               {isCurrent ? (
                                 <span className="px-2 py-0.5 text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-800 dark:text-emerald-300 rounded-full">
-                                  현재 사용 중
+                                  고객 최신
                                 </span>
                               ) : (
                                 <span className="px-2 py-0.5 text-[10px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 rounded-full">
@@ -16527,7 +16640,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             </div>
                           </div>
 
-                          <div className="flex items-center gap-2 shrink-0">
+                          <div className="flex items-center gap-2 flex-wrap shrink-0">
                             {/* Document OCR Button */}
                             <DocumentOcrButton
                               isAdmin={profile.role === "admin"}
@@ -16576,9 +16689,21 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 <Download className="w-4 h-4" />
                               </button>
                             )}
-                            {/* Set as Current */}
+                            {/* Apply only to this task */}
+                            {!isLinkedToThisTask && !isReadOnly && !formData.isDeleted && (
+                              <button
+                                type="button"
+                                onClick={() => handleApplyVersionToCurrentTask(doc, docHistoryModal.documentType)}
+                                className="px-2.5 py-1.5 text-xs font-semibold rounded-lg transition border bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/50 text-blue-700 dark:text-blue-300 border-blue-200 dark:border-blue-800 cursor-pointer"
+                                title="다른 업무와 고객 최신 서류는 유지하고 이 업무에만 이 버전을 연결합니다"
+                              >
+                                이 업무에만 적용
+                              </button>
+                            )}
+                            {/* Set as Current (Customer Latest) */}
                             {!isCurrent && (
                               <button
+                                type="button"
                                 onClick={() => handleSetRepresentativeDoc(doc.id, docHistoryModal.documentType)}
                                 className={`px-2.5 py-1.5 text-xs font-semibold rounded-lg transition border ${
                                   profile.role === "admin" || profile.role === "manager"
@@ -16586,7 +16711,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     : "bg-neutral-100 text-neutral-400 border-neutral-200 cursor-not-allowed dark:bg-neutral-800/50 dark:text-neutral-500"
                                 }`}
                                 disabled={profile.role !== "admin" && profile.role !== "manager"}
-                                title={profile.role !== "admin" && profile.role !== "manager" ? "관리자 권한 필요" : "대표 문서로 설정"}
+                                title={profile.role !== "admin" && profile.role !== "manager" ? "관리자 권한 필요" : "고객 대표(최신) 문서로 설정"}
                               >
                                 {profile.role !== "admin" && profile.role !== "manager" ? "권한없음" : "대표 설정"}
                               </button>

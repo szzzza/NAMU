@@ -741,17 +741,20 @@ export interface Task {
   createdAt?: string;
   customerId?: string;
   linkedDocuments?: {
-    passport?: {
-      customerDocumentId: string;
-      version: number;
-      linkedAt: string;
-    };
-    alien_registration_card?: {
-      customerDocumentId: string;
-      version: number;
-      linkedAt: string;
+    passport?: LinkedCustomerDocRef;
+    profile_image?: LinkedCustomerDocRef;
+    alien_registration_card?: LinkedCustomerDocRef & {
+      front?: LinkedCustomerDocRef;
+      back?: LinkedCustomerDocRef;
     };
   };
+}
+
+export interface LinkedCustomerDocRef {
+  customerDocumentId: string;
+  version: number;
+  linkedAt: string;
+  documentSide?: 'front' | 'back';
 }
 
 export type SNSChannel = 'blog' | 'youtube' | 'instagram';

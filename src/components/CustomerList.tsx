@@ -69,6 +69,8 @@ import {
   addUnifiedFile, 
   removeUnifiedFile, 
   replaceUnifiedFile, 
+  countOtherTasksUsingDocument,
+  resolveCommonDocumentType,
   UnifiedFileRecord 
 } from '../services/unifiedFileService';
 import { useData } from '../contexts/DataContext';
@@ -250,6 +252,41 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   } | null>(null);
   const [replacingFileId, setReplacingFileId] = useState<string | null>(null);
   const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
+  const [docDeleteConfirm, setDocDeleteConfirm] = useState<{
+    file: UnifiedFileRecord;
+    message: string;
+  } | null>(null);
+  const [docHistoryModal, setDocHistoryModal] = useState<{
+    isOpen: boolean;
+    loading: boolean;
+    docs: any[];
+  } | null>(null);
+
+  const openCustomerDocHistory = async () => {
+    if (!selectedCustomer?.id) return;
+    setDocHistoryModal({ isOpen: true, loading: true, docs: [] });
+    try {
+      const qDocs = query(
+        collection(db, 'customer_documents'),
+        where('customerId', '==', selectedCustomer.id)
+      );
+      const snap = await getDocs(qDocs);
+      const docs = snap.docs
+        .map((d) => ({ ...d.data(), id: d.id }))
+        .filter((d: any) => d.status !== 'deleted')
+        .sort((a: any, b: any) => {
+          const tA = a.uploadedAt || '';
+          const tB = b.uploadedAt || '';
+          if (tB !== tA) return tB.localeCompare(tA);
+          return (b.version || 0) - (a.version || 0);
+        });
+      setDocHistoryModal({ isOpen: true, loading: false, docs });
+    } catch (err) {
+      console.error('Failed to load customer doc history:', err);
+      setToast({ message: '문서 이력을 불러오지 못했습니다.', type: 'error' });
+      setDocHistoryModal(null);
+    }
+  };
 
   useEffect(() => {
     if (!isModalOpen || !selectedCustomer?.id) {
@@ -260,7 +297,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     const unsub = subscribeUnifiedFiles(
       { customerId: selectedCustomer.id },
       (files) => {
-        setCustomerFiles(files);
+        const activeFiles = files.filter((f) => f.status !== 'archived' && f.isArchived !== true);
+        setCustomerFiles(activeFiles);
         setLoadingFiles(false);
       },
       (err) => {
@@ -453,7 +491,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       );
 
       setCustomerUploadProgress(100);
-      setToast({ message: '파일이 성공적으로 교체되었습니다 (기존 파일은 휴지통으로 이동됨).', type: 'success' });
+      setToast({ message: '파일이 교체되었습니다 (이전 서류는 이력에 보관됨).', type: 'success' });
     } catch (err: any) {
       console.error('Failed to replace customer document:', err);
       setToast({ message: err.message || '파일 교체 중 오류가 발생했습니다.', type: 'error' });
@@ -465,9 +503,28 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   };
 
   const handleDeleteCustomerDoc = async (fileRecord: UnifiedFileRecord) => {
-    if (!window.confirm(`'${fileRecord.name}' 파일을 삭제(Google Drive 휴지통으로 이동)하시겠습니까?`)) {
-      return;
+    let message = `'${fileRecord.name}' 파일을 삭제(Google Drive 휴지통으로 이동)하시겠습니까?`;
+    const customerId = selectedCustomer?.id || fileRecord.customerId;
+    if (customerId) {
+      const isCommon =
+        fileRecord.fileScope === 'CUSTOMER' ||
+        resolveCommonDocumentType(fileRecord.category, fileRecord.name) !== null;
+      if (isCommon) {
+        const usage = await countOtherTasksUsingDocument({
+          customerId,
+          driveFileId: fileRecord.driveFileId,
+        });
+        if (usage.count > 0) {
+          const previewList = usage.taskTitles.slice(0, 3).join(', ');
+          const suffix = usage.count > 3 ? ` 외 ${usage.count - 3}건` : '';
+          message = `이 서류는 업무 ${usage.count}건(${previewList}${suffix})에서 사용 중입니다.\n삭제하면 해당 업무에서도 더 이상 열 수 없습니다. 정말 삭제하시겠습니까?`;
+        }
+      }
     }
+    setDocDeleteConfirm({ file: fileRecord, message });
+  };
+
+  const executeDeleteCustomerDoc = async (fileRecord: UnifiedFileRecord) => {
     setDeletingFileId(fileRecord.id);
     try {
       await removeUnifiedFile(fileRecord.id);
@@ -477,6 +534,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       setToast({ message: err.message || '파일 삭제 중 오류가 발생했습니다.', type: 'error' });
     } finally {
       setDeletingFileId(null);
+      setDocDeleteConfirm(null);
     }
   };
 
@@ -1891,8 +1949,16 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                             {customerFiles.length}개
                           </span>
                         </div>
-                        {!isViewMode && (
-                          <div className="flex items-center gap-2">
+                        <div className="flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={openCustomerDocHistory}
+                            className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 rounded-lg cursor-pointer transition-colors"
+                          >
+                            <History size={13} />
+                            <span>문서 이력</span>
+                          </button>
+                          {!isViewMode && (
                             <label className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 rounded-lg cursor-pointer transition-colors">
                               <Upload size={13} />
                               <span>서류 등록</span>
@@ -1913,8 +1979,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                                 }}
                               />
                             </label>
-                          </div>
-                        )}
+                          )}
+                        </div>
                       </div>
 
                       {loadingFiles ? (
@@ -2000,7 +2066,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                                     <>
                                       <label
                                         className="p-1.5 text-neutral-500 hover:text-emerald-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
-                                        title="새 파일로 교체(기존 파일은 휴지통)"
+                                        title="새 파일로 교체(이전 서류는 보관됨)"
                                       >
                                         <RefreshCw size={14} className={replacingFileId === file.id ? "animate-spin text-emerald-500" : ""} />
                                         <input
@@ -2558,6 +2624,152 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                 >
                   <Upload size={14} />
                   등록 (Enter)
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <ConfirmModal
+        isOpen={!!docDeleteConfirm}
+        title="공통서류 삭제"
+        message={docDeleteConfirm?.message || ''}
+        confirmText="삭제"
+        onConfirm={() => {
+          if (docDeleteConfirm) {
+            executeDeleteCustomerDoc(docDeleteConfirm.file);
+          }
+        }}
+        onCancel={() => setDocDeleteConfirm(null)}
+        type="danger"
+        isLoading={deletingFileId !== null}
+      />
+
+      {/* Customer Document Version History Modal */}
+      <AnimatePresence>
+        {docHistoryModal?.isOpen && (
+          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 rounded-xl shadow-2xl border border-neutral-200 dark:border-neutral-800 w-full max-w-lg overflow-hidden flex flex-col max-h-[85vh]"
+            >
+              <div className="p-5 border-b border-neutral-100 dark:border-neutral-800 flex justify-between items-center bg-neutral-50 dark:bg-neutral-900/50 shrink-0">
+                <h3 className="text-base font-bold text-neutral-950 dark:text-neutral-50 flex items-center gap-2">
+                  <History className="w-4 h-4 text-neutral-500" />
+                  공통서류 버전 이력
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setDocHistoryModal(null)}
+                  className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded text-neutral-500 transition cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="p-5 space-y-3 overflow-y-auto flex-1 bg-neutral-50/50 dark:bg-neutral-950/20">
+                {docHistoryModal.loading ? (
+                  <div className="py-10 text-center text-xs text-neutral-400">이력을 불러오는 중...</div>
+                ) : docHistoryModal.docs.length === 0 ? (
+                  <div className="py-10 text-center text-xs text-neutral-500 dark:text-neutral-400">
+                    등록된 문서 이력이 없습니다.
+                  </div>
+                ) : (
+                  docHistoryModal.docs.map((d: any, idx: number) => {
+                    const typeLabel =
+                      d.documentType === 'passport'
+                        ? '여권'
+                        : d.documentType === 'profile_image'
+                          ? '프로필사진'
+                          : d.documentSide === 'front'
+                            ? '외국인등록증 (앞면)'
+                            : d.documentSide === 'back'
+                              ? '외국인등록증 (뒷면)'
+                              : '외국인등록증';
+                    const uploadedDate = d.uploadedAt
+                      ? format(new Date(d.uploadedAt), 'yyyy.MM.dd HH:mm')
+                      : '알수없음';
+                    return (
+                      <div
+                        key={d.id || idx}
+                        className={`p-3.5 border rounded-xl flex items-center justify-between gap-3 ${
+                          d.isCurrent
+                            ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50/20 dark:bg-emerald-950/10'
+                            : 'border-neutral-200 dark:border-neutral-800 bg-white dark:bg-neutral-900'
+                        }`}
+                      >
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            <span className="px-1.5 py-0.5 text-[10px] font-bold bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-300 rounded">
+                              {typeLabel}
+                            </span>
+                            {d.isCurrent ? (
+                              <span className="px-1.5 py-0.5 text-[10px] font-bold bg-emerald-100 dark:bg-emerald-950 text-emerald-700 dark:text-emerald-300 rounded-full">
+                                현재 최신 (v{d.version || 1})
+                              </span>
+                            ) : (
+                              <span className="px-1.5 py-0.5 text-[10px] font-medium bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400 rounded-full">
+                                이전 서류 (v{d.version || 1})
+                              </span>
+                            )}
+                          </div>
+                          <p className="text-xs font-semibold text-neutral-900 dark:text-neutral-100 truncate">
+                            {d.fileName}
+                          </p>
+                          <p className="text-[11px] text-neutral-400">
+                            {uploadedDate} · {d.uploadedByName || '알수없음'}
+                          </p>
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0">
+                          {(d.driveFileId || d.webViewLink) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                const items: SortablePreviewItem[] = docHistoryModal.docs
+                                  .filter((x: any) => x.driveFileId || x.webViewLink)
+                                  .map((x: any) => ({
+                                    key: x.id,
+                                    driveFileId: x.driveFileId,
+                                    url: x.webViewLink,
+                                    fallbackUrl: x.webViewLink,
+                                    name: x.fileName,
+                                    mimeType: x.mimeType,
+                                    subtitle: x.version ? `v${x.version}` : undefined,
+                                  }));
+                                const target = items.find((it) => it.key === d.id) || items[0];
+                                if (target) openCustomerDocumentPreview(items, target);
+                              }}
+                              className="p-1.5 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 cursor-pointer"
+                              title="미리보기"
+                            >
+                              <Eye size={14} />
+                            </button>
+                          )}
+                          {(d.driveFileId || d.webViewLink) && (
+                            <button
+                              type="button"
+                              onClick={() => downloadAuthenticatedDriveFile(d.driveFileId, d.fileName, d.webViewLink)}
+                              className="p-1.5 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 cursor-pointer"
+                              title="다운로드"
+                            >
+                              <Download size={14} />
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+              <div className="p-4 bg-neutral-50 dark:bg-neutral-900/50 border-t border-neutral-100 dark:border-neutral-800 flex justify-end shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setDocHistoryModal(null)}
+                  className="px-4 py-2 bg-neutral-900 hover:bg-neutral-800 dark:bg-neutral-100 dark:hover:bg-neutral-200 rounded-lg text-xs font-semibold text-white dark:text-neutral-950 transition cursor-pointer"
+                >
+                  닫기
                 </button>
               </div>
             </motion.div>

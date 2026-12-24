@@ -73,6 +73,119 @@ export interface UnifiedFilePayload {
   managementNo?: string;
   customerName?: string;
   registrationNumber?: string;
+  // When true, addUnifiedFile will NOT call syncCustomerDocumentReference (caller already created the version)
+  skipCustomerDocSync?: boolean;
+}
+
+export type CommonDocumentType = 'passport' | 'alien_registration_card' | 'profile_image';
+
+export interface LinkedDocRef {
+  customerDocumentId: string;
+  version: number;
+  linkedAt: string;
+  documentSide?: 'front' | 'back';
+}
+
+export interface ResolvedCommonDocInfo {
+  documentType: CommonDocumentType;
+  documentSide?: 'front' | 'back';
+}
+
+/**
+ * Resolves whether a category/fileName represents a common customer document.
+ * Treats 거소증 / 국내거소신고증 / 영주증 / 영주권 identically to 외국인등록증 (alien_registration_card).
+ */
+export function resolveCommonDocumentType(
+  category?: string,
+  fileName?: string
+): ResolvedCommonDocInfo | null {
+  const cat = (category || '').trim();
+  const name = (fileName || '').trim();
+  const lowerCat = cat.toLowerCase();
+  const lowerName = name.toLowerCase();
+
+  // 1. Profile photo (check before 여권 so 여권사진 is treated as profile_image)
+  if (
+    cat === '프로필사진' ||
+    cat === '표준규격사진' ||
+    cat === '여권사진' ||
+    cat === '사진' ||
+    cat.includes('프로필사진') ||
+    cat.includes('여권사진') ||
+    name.includes('프로필사진') ||
+    name.includes('여권사진') ||
+    lowerName.includes('profile_photo') ||
+    lowerName.includes('profile_image')
+  ) {
+    return { documentType: 'profile_image' };
+  }
+
+  // 2. Passport
+  if (
+    cat === '여권' ||
+    cat === '여권 사본' ||
+    cat === '여권사본' ||
+    cat.includes('여권') ||
+    name.includes('여권') ||
+    lowerCat.includes('passport') ||
+    lowerName.includes('passport')
+  ) {
+    return { documentType: 'passport' };
+  }
+
+  // 3. Alien registration card (외국인등록증 / 거소증 / 국내거소신고증 / 영주증 / 영주권)
+  const isArc =
+    cat.includes('외국인등록증') ||
+    cat.includes('거소증') ||
+    cat.includes('거소신고증') ||
+    cat.includes('영주증') ||
+    cat.includes('영주권') ||
+    name.includes('외국인등록증') ||
+    name.includes('거소증') ||
+    name.includes('거소신고증') ||
+    name.includes('영주증') ||
+    name.includes('영주권') ||
+    lowerCat.includes('alien_registration') ||
+    lowerCat.includes('arc') ||
+    lowerName.includes('alien_registration') ||
+    lowerName.includes('arc');
+
+  if (isArc) {
+    const combined = `${cat} ${name}`.toLowerCase();
+    const isMergedBothSides =
+      combined.includes('앞뒤') ||
+      combined.includes('합본') ||
+      combined.includes('통합') ||
+      combined.includes('front_back') ||
+      combined.includes('frontback');
+
+    let documentSide: 'front' | 'back' | undefined = undefined;
+    if (!isMergedBothSides) {
+      if (
+        cat.includes('앞면') ||
+        name.includes('앞면') ||
+        name.includes('_앞') ||
+        combined.includes('_front') ||
+        combined.includes('(front)') ||
+        combined.includes('front')
+      ) {
+        documentSide = 'front';
+      } else if (
+        cat.includes('뒷면') ||
+        name.includes('뒷면') ||
+        name.includes('_뒤') ||
+        combined.includes('_back') ||
+        combined.includes('(back)') ||
+        combined.includes('back')
+      ) {
+        documentSide = 'back';
+      }
+    }
+
+    return { documentType: 'alien_registration_card', documentSide };
+  }
+
+  return null;
 }
 
 /**
@@ -84,37 +197,15 @@ export function getUploadFileScopeAndKey(
   links: { customerId?: string; jobSeekerId?: string; taskId?: string }
 ): { fileScope: 'CUSTOMER' | 'JOB_SEEKER' | 'TASK'; scopeKey: string } {
   const cat = (category || '').trim();
-  const name = (fileName || '').trim();
   const customerId = (links.customerId || '').trim();
   const jobSeekerId = (links.jobSeekerId || '').trim();
   const taskId = (links.taskId || '').trim();
 
-  // 1. CUSTOMER Scope: 프로필사진, 여권, 외국인등록증(앞/뒷면 포함), 공통서류 등
-  const isCustomerCategory = [
-    '프로필사진',
-    '여권',
-    '여권 사본',
-    '여권사본',
-    '외국인등록증',
-    '외국인등록증_앞면',
-    '외국인등록증_뒷면',
-    '외국인등록증 (앞면)',
-    '외국인등록증 (뒷면)',
-    '외국인등록증 앞면',
-    '외국인등록증 뒷면',
-    '공통서류',
-    '표준규격사진',
-    '사진'
-  ].includes(cat) || 
-  cat.includes('여권') || 
-  cat.includes('외국인등록증') || 
-  cat.includes('프로필사진') || 
-  cat.includes('공통서류') || 
-  name.includes('여권') || 
-  name.includes('외국인등록증') || 
-  name.includes('프로필사진') ||
-  name.toLowerCase().includes('passport') ||
-  name.toLowerCase().includes('arc');
+  // 1. CUSTOMER Scope: 프로필사진, 여권, 외국인등록증/거소증/영주증(앞/뒷면 포함), 공통서류 등
+  const isCustomerCategory =
+    resolveCommonDocumentType(cat, fileName) !== null ||
+    cat === '공통서류' ||
+    cat.includes('공통서류');
 
   if (isCustomerCategory && customerId) {
     return {
@@ -133,6 +224,7 @@ export function getUploadFileScopeAndKey(
   }
 
   // 3. JOB_SEEKER Scope: 구직 외국인 등록 화면에서 직접 업로드된 체크리스트, 이력서, 자기소개서, 자격증 등 (taskId가 없는 경우)
+  const name = (fileName || '').trim();
   const isJobSeekerCategory = [
     '체크리스트',
     '구직체크리스트',
@@ -369,8 +461,312 @@ export async function trashUnifiedFile(fileId: string, driveFileId?: string) {
   return true;
 }
 
+export interface TaskLinkCandidate {
+  id: string;
+  createdAt?: string;
+  status?: string;
+  deleted?: boolean;
+  isDeleted?: boolean;
+  linkedDocuments?: Record<string, any>;
+}
+
+export interface PrevCurrentDocSet {
+  single?: LinkedDocRef;
+  front?: LinkedDocRef;
+  back?: LinkedDocRef;
+}
+
+export interface ComputedTaskLinkAction {
+  taskId: string;
+  action: 'update_new' | 'pin_previous' | 'skip_completed' | 'keep_existing';
+  nextLinkedDocuments?: Record<string, any>;
+}
+
+function parseTaskCreatedAtMs(value?: string): number | null {
+  if (!value || typeof value !== 'string') return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function buildPrevLinkedEntry(
+  documentType: CommonDocumentType,
+  prevCurrentDocs: PrevCurrentDocSet
+): Record<string, any> | null {
+  if (documentType === 'alien_registration_card') {
+    if (prevCurrentDocs.front && prevCurrentDocs.back) {
+      const latest =
+        prevCurrentDocs.back.linkedAt >= prevCurrentDocs.front.linkedAt
+          ? prevCurrentDocs.back
+          : prevCurrentDocs.front;
+      return {
+        customerDocumentId: latest.customerDocumentId,
+        version: latest.version,
+        linkedAt: latest.linkedAt,
+        front: { ...prevCurrentDocs.front, documentSide: 'front' },
+        back: { ...prevCurrentDocs.back, documentSide: 'back' },
+      };
+    }
+    if (prevCurrentDocs.front) {
+      return {
+        ...prevCurrentDocs.front,
+        documentSide: 'front',
+        front: { ...prevCurrentDocs.front, documentSide: 'front' },
+      };
+    }
+    if (prevCurrentDocs.back) {
+      return {
+        ...prevCurrentDocs.back,
+        documentSide: 'back',
+        back: { ...prevCurrentDocs.back, documentSide: 'back' },
+      };
+    }
+    if (prevCurrentDocs.single) {
+      return {
+        customerDocumentId: prevCurrentDocs.single.customerDocumentId,
+        version: prevCurrentDocs.single.version,
+        linkedAt: prevCurrentDocs.single.linkedAt,
+      };
+    }
+    return null;
+  }
+
+  const ref = prevCurrentDocs.single;
+  if (!ref) return null;
+  return {
+    customerDocumentId: ref.customerDocumentId,
+    version: ref.version,
+    linkedAt: ref.linkedAt,
+  };
+}
+
+export function buildNewLinkedDocEntry(
+  documentType: CommonDocumentType,
+  existingEntry: any,
+  newDoc: LinkedDocRef,
+  documentSide?: 'front' | 'back'
+): Record<string, any> {
+  if (documentType === 'alien_registration_card' && documentSide) {
+    const oppositeSide: 'front' | 'back' = documentSide === 'front' ? 'back' : 'front';
+    const nextEntry: Record<string, any> = {
+      customerDocumentId: newDoc.customerDocumentId,
+      version: newDoc.version,
+      linkedAt: newDoc.linkedAt,
+      documentSide,
+      [documentSide]: {
+        customerDocumentId: newDoc.customerDocumentId,
+        version: newDoc.version,
+        linkedAt: newDoc.linkedAt,
+        documentSide,
+      },
+    };
+    if (existingEntry && existingEntry[oppositeSide]?.customerDocumentId) {
+      nextEntry[oppositeSide] = {
+        ...existingEntry[oppositeSide],
+        documentSide: oppositeSide,
+      };
+    }
+    return nextEntry;
+  }
+
+  return {
+    customerDocumentId: newDoc.customerDocumentId,
+    version: newDoc.version,
+    linkedAt: newDoc.linkedAt,
+  };
+}
+
 /**
- * Synchronizes customer_documents reference and manages versions & linkedDocuments in tasks.
+ * Pure planner for task-scoped common document versioning.
+ * Rules:
+ * - If uploadingTaskId is provided:
+ *   - Uploading task itself ALWAYS updates to newDoc (even if status === 'completion').
+ *   - Later non-completed tasks (createdAt > uploadingTask.createdAt) update to newDoc.
+ *   - Earlier tasks keep their previous version; if linkedDocuments[documentType] is empty, pin prevCurrentDocs.
+ *   - Completed tasks (other than uploading task) are never switched to newDoc (if empty, pin prevCurrentDocs to preserve pre-upload view).
+ * - If uploadingTaskId is omitted (e.g. CustomerList upload):
+ *   - NO existing task is switched to newDoc.
+ *   - Any existing task whose linkedDocuments[documentType] is empty is pinned to prevCurrentDocs.
+ */
+export function computeTaskLinkActions(params: {
+  tasks: TaskLinkCandidate[];
+  uploadingTaskId?: string;
+  documentType: CommonDocumentType;
+  documentSide?: 'front' | 'back';
+  newDoc: LinkedDocRef;
+  prevCurrentDocs: PrevCurrentDocSet;
+}): ComputedTaskLinkAction[] {
+  const { tasks, uploadingTaskId, documentType, documentSide, newDoc, prevCurrentDocs } = params;
+  const uploadingTask = uploadingTaskId ? tasks.find((t) => t.id === uploadingTaskId) : undefined;
+  const refTime = uploadingTask ? parseTaskCreatedAtMs(uploadingTask.createdAt) : null;
+  const prevEntry = buildPrevLinkedEntry(documentType, prevCurrentDocs);
+
+  const actions: ComputedTaskLinkAction[] = [];
+
+  for (const task of tasks) {
+    if (task.deleted || task.isDeleted) continue;
+
+    const existingLinked = task.linkedDocuments || {};
+    const existingDocEntry = existingLinked[documentType];
+    const hasExistingLink = Boolean(
+      existingDocEntry &&
+        (existingDocEntry.customerDocumentId ||
+          existingDocEntry.front?.customerDocumentId ||
+          existingDocEntry.back?.customerDocumentId)
+    );
+
+    // No uploadingTaskId (CustomerList upload): keep all existing tasks on their previous version
+    if (!uploadingTaskId) {
+      if (!hasExistingLink && prevEntry) {
+        actions.push({
+          taskId: task.id,
+          action: 'pin_previous',
+          nextLinkedDocuments: {
+            ...existingLinked,
+            [documentType]: prevEntry,
+          },
+        });
+      } else {
+        actions.push({ taskId: task.id, action: 'keep_existing' });
+      }
+      continue;
+    }
+
+    // Uploading task itself: ALWAYS update to new version (even if completed)
+    if (task.id === uploadingTaskId) {
+      const nextEntry = buildNewLinkedDocEntry(documentType, existingDocEntry, newDoc, documentSide);
+      actions.push({
+        taskId: task.id,
+        action: 'update_new',
+        nextLinkedDocuments: {
+          ...existingLinked,
+          [documentType]: nextEntry,
+        },
+      });
+      continue;
+    }
+
+    // Other completed tasks: never switch to newDoc; pin prev if empty so UI keeps previous version
+    if (task.status === 'completion') {
+      if (!hasExistingLink && prevEntry) {
+        actions.push({
+          taskId: task.id,
+          action: 'pin_previous',
+          nextLinkedDocuments: {
+            ...existingLinked,
+            [documentType]: prevEntry,
+          },
+        });
+      } else {
+        actions.push({ taskId: task.id, action: 'skip_completed' });
+      }
+      continue;
+    }
+
+    // Other non-completed tasks: compare createdAt
+    const taskTime = parseTaskCreatedAtMs(task.createdAt);
+    const isStrictlyLater = refTime !== null && taskTime !== null && taskTime > refTime;
+
+    if (isStrictlyLater) {
+      const nextEntry = buildNewLinkedDocEntry(documentType, existingDocEntry, newDoc, documentSide);
+      actions.push({
+        taskId: task.id,
+        action: 'update_new',
+        nextLinkedDocuments: {
+          ...existingLinked,
+          [documentType]: nextEntry,
+        },
+      });
+    } else {
+      // Earlier task (or unknown date): keep previous version; pin if empty
+      if (!hasExistingLink && prevEntry) {
+        actions.push({
+          taskId: task.id,
+          action: 'pin_previous',
+          nextLinkedDocuments: {
+            ...existingLinked,
+            [documentType]: prevEntry,
+          },
+        });
+      } else {
+        actions.push({ taskId: task.id, action: 'keep_existing' });
+      }
+    }
+  }
+
+  return actions;
+}
+
+/**
+ * Counts how many other non-deleted tasks reference a given customerDocumentId in linkedDocuments.
+ * Used to warn staff before manually deleting a shared common document.
+ */
+export async function countOtherTasksUsingDocument(params: {
+  customerId?: string;
+  customerDocumentId?: string;
+  driveFileId?: string;
+  excludeTaskId?: string;
+}): Promise<{ count: number; taskTitles: string[]; taskIds: string[] }> {
+  const { customerId, customerDocumentId, driveFileId, excludeTaskId } = params;
+  if (!customerId) return { count: 0, taskTitles: [], taskIds: [] };
+
+  try {
+    const targetDocIds = new Set<string>();
+    if (customerDocumentId) targetDocIds.add(customerDocumentId);
+
+    if (driveFileId) {
+      const qDocs = query(
+        collection(db, 'customer_documents'),
+        where('customerId', '==', customerId),
+        where('driveFileId', '==', driveFileId)
+      );
+      const snapDocs = await getDocs(qDocs);
+      snapDocs.docs.forEach((d) => targetDocIds.add(d.id));
+    }
+
+    if (targetDocIds.size === 0) return { count: 0, taskTitles: [], taskIds: [] };
+
+    const qTasks = query(collection(db, 'tasks'), where('customerId', '==', customerId));
+    const snapTasks = await getDocs(qTasks);
+
+    const taskIds: string[] = [];
+    const taskTitles: string[] = [];
+
+    for (const tDoc of snapTasks.docs) {
+      if (excludeTaskId && tDoc.id === excludeTaskId) continue;
+      const data = tDoc.data();
+      if (data.deleted || data.isDeleted) continue;
+
+      const linked = data.linkedDocuments || {};
+      const referencedIds: string[] = [
+        linked.passport?.customerDocumentId,
+        linked.profile_image?.customerDocumentId,
+        linked.alien_registration_card?.customerDocumentId,
+        linked.alien_registration_card?.front?.customerDocumentId,
+        linked.alien_registration_card?.back?.customerDocumentId,
+      ].filter(Boolean);
+
+      if (referencedIds.some((id) => targetDocIds.has(id))) {
+        taskIds.push(tDoc.id);
+        const label =
+          data.serialNumber ||
+          data.managementNo ||
+          data.taskContent ||
+          data.title ||
+          tDoc.id;
+        taskTitles.push(String(label));
+      }
+    }
+
+    return { count: taskIds.length, taskTitles, taskIds };
+  } catch (err) {
+    console.warn('countOtherTasksUsingDocument error:', err);
+    return { count: 0, taskTitles: [], taskIds: [] };
+  }
+}
+
+/**
+ * Synchronizes customer_documents reference and manages versions & linkedDocuments in tasks
+ * using createdAt-based task versioning and side-aware ARC archiving.
  */
 export async function syncCustomerDocumentReference(
   customerId: string,
@@ -382,27 +778,16 @@ export async function syncCustomerDocumentReference(
   mimeType: string,
   uploadedById: string,
   uploadedByName: string,
-  taskId?: string
+  taskId?: string,
+  explicitSide?: 'front' | 'back'
 ): Promise<string | null> {
-  const cat = (category || '').trim();
-  const name = (fileName || '').trim();
+  const resolved = resolveCommonDocumentType(category, fileName);
+  if (!resolved) return null;
 
-  let documentType: 'passport' | 'alien_registration_card' | 'profile_image' | null = null;
-  if (cat === '프로필사진' || name.includes('프로필사진')) {
-    documentType = 'profile_image';
-  } else if (cat === '여권' || name.includes('여권')) {
-    documentType = 'passport';
-  } else if (['외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면', '외국인등록증'].includes(cat) || name.includes('외국인등록증')) {
-    documentType = 'alien_registration_card';
-  }
-
-  if (!documentType) return null;
+  const documentType = resolved.documentType;
+  const documentSide = explicitSide || resolved.documentSide;
 
   try {
-    let documentSide: 'front' | 'back' | undefined = undefined;
-    if (cat === '외국인등록증_앞면') documentSide = 'front';
-    if (cat === '외국인등록증_뒷면') documentSide = 'back';
-
     const q = query(
       collection(db, 'customer_documents'),
       where('customerId', '==', customerId),
@@ -411,6 +796,7 @@ export async function syncCustomerDocumentReference(
     const snap = await getDocs(q);
 
     let maxVersion = 0;
+    const prevCurrentDocs: PrevCurrentDocSet = {};
     const batch = writeBatch(db);
 
     for (const docSnap of snap.docs) {
@@ -419,11 +805,40 @@ export async function syncCustomerDocumentReference(
       if (data.version && data.version > maxVersion) {
         maxVersion = data.version;
       }
+
       if (data.isCurrent) {
-        batch.update(docSnap.ref, {
-          isCurrent: false,
-          status: 'archived'
-        });
+        const ref: LinkedDocRef = {
+          customerDocumentId: docSnap.id,
+          version: data.version || 1,
+          linkedAt: data.uploadedAt || new Date().toISOString(),
+          ...(data.documentSide ? { documentSide: data.documentSide } : {}),
+        };
+        if (documentType === 'alien_registration_card') {
+          if (data.documentSide === 'front') {
+            prevCurrentDocs.front = ref;
+          } else if (data.documentSide === 'back') {
+            prevCurrentDocs.back = ref;
+          } else {
+            prevCurrentDocs.single = ref;
+          }
+        } else {
+          prevCurrentDocs.single = ref;
+        }
+
+        // Side-aware archiving: if uploading one side (front/back) of ARC, keep the opposite side active!
+        const shouldArchive =
+          documentType !== 'alien_registration_card' ||
+          !documentSide ||
+          !data.documentSide ||
+          data.documentSide === documentSide;
+
+        if (shouldArchive) {
+          batch.update(docSnap.ref, {
+            isCurrent: false,
+            status: 'archived',
+            archivedAt: new Date().toISOString(),
+          });
+        }
       }
     }
 
@@ -461,33 +876,39 @@ export async function syncCustomerDocumentReference(
     batch.set(newDocRef, newDocData);
     await batch.commit();
 
-    console.log(`syncCustomerDocumentReference: Created new customer_documents version ${nextVersion} (id: ${newDocRef.id})`);
+    console.log(`syncCustomerDocumentReference: Created new customer_documents version ${nextVersion} (id: ${newDocRef.id}, side: ${documentSide || 'single'})`);
 
-    // Update tasks linkedDocuments referencing the old versions
+    // Apply createdAt-based task linking & pin earlier empty tasks to previous current version
     const tasksQuery = query(collection(db, 'tasks'), where('customerId', '==', customerId));
     const tasksSnap = await getDocs(tasksQuery);
 
-    for (const taskDoc of tasksSnap.docs) {
-      const taskData = taskDoc.data();
-      if (taskData.status === 'completion') {
-        console.log(`syncCustomerDocumentReference: Skipping completed task ${taskDoc.id} to freeze linked documents history.`);
-        continue;
-      }
-      const linkedDocs = taskData.linkedDocuments || {};
+    const taskCandidates: TaskLinkCandidate[] = tasksSnap.docs.map((d) => ({
+      id: d.id,
+      ...(d.data() as any),
+    }));
 
-      // Only update if they already linked it or if we want to ensure any active task for this customer links to the newest
-      // Since requirement is "tasks.linkedDocuments가 해당 공통서류를 참조 중이면 새 최신 버전으로 갱신", we check if that type exists
-      if (linkedDocs[documentType]) {
-        const updatedLinked = {
-          ...linkedDocs,
-          [documentType]: {
-            customerDocumentId: newDocRef.id,
-            version: nextVersion,
-            linkedAt: now
-          }
-        };
-        await updateDoc(taskDoc.ref, { linkedDocuments: updatedLinked });
-        console.log(`syncCustomerDocumentReference: Updated linkedDocuments.${documentType} in task ${taskDoc.id} to new version ${nextVersion}`);
+    const actions = computeTaskLinkActions({
+      tasks: taskCandidates,
+      uploadingTaskId: taskId?.trim() || undefined,
+      documentType,
+      documentSide,
+      newDoc: {
+        customerDocumentId: newDocRef.id,
+        version: nextVersion,
+        linkedAt: now,
+        ...(documentSide ? { documentSide } : {}),
+      },
+      prevCurrentDocs,
+    });
+
+    const taskRefMap = new Map(tasksSnap.docs.map((d) => [d.id, d.ref]));
+    for (const action of actions) {
+      if ((action.action === 'update_new' || action.action === 'pin_previous') && action.nextLinkedDocuments) {
+        const ref = taskRefMap.get(action.taskId);
+        if (ref) {
+          await updateDoc(ref, { linkedDocuments: action.nextLinkedDocuments });
+          console.log(`syncCustomerDocumentReference: ${action.action} linkedDocuments.${documentType} in task ${action.taskId}`);
+        }
       }
     }
 
@@ -593,8 +1014,8 @@ export async function addUnifiedFile(
 
     const createdRecord = { id: docId, ...recordPayload };
 
-    // If fileScope is CUSTOMER, sync it to customer_documents
-    if (!isExisting && createdRecord.fileScope === 'CUSTOMER' && createdRecord.customerId) {
+    // If fileScope is CUSTOMER and caller did not already sync customer_documents, sync it now
+    if (!payload.skipCustomerDocSync && !isExisting && createdRecord.fileScope === 'CUSTOMER' && createdRecord.customerId) {
       await syncCustomerDocumentReference(
         createdRecord.customerId,
         createdRecord.category || '기타',
@@ -798,14 +1219,18 @@ export async function removeUnifiedFile(
 }
 
 /**
- * Standardized CUD: Replaces an existing file with a new file, maintaining fileScope & scopeKey, and updating isCurrent document versions.
+ * Standardized CUD: Replaces an existing file with a new file.
+ * For common customer documents (여권, 외국인등록증/거소증/영주증, 프로필사진),
+ * the old Drive file and records are ARCHIVED (never trashed/deleted) so previous tasks can keep viewing them.
  */
 export async function replaceUnifiedFile(
   oldFileId: string,
   newPayload: UnifiedFilePayload,
-  updaterProfile: { uid: string; displayName: string }
+  updaterProfile: { uid: string; displayName: string },
+  options?: { skipCustomerDocSync?: boolean }
 ): Promise<UnifiedFileRecord> {
-  const oldDocSnap = await getDoc(doc(db, 'task_files', oldFileId));
+  const oldDocRef = doc(db, 'task_files', oldFileId);
+  const oldDocSnap = await getDoc(oldDocRef);
   let fallbackLinks: any = {};
   let category = newPayload.category || '기타';
 
@@ -816,15 +1241,43 @@ export async function replaceUnifiedFile(
     }
   }
 
-  // Delete/trash the old file and its references
-  await removeUnifiedFile(oldFileId);
+  const isCommonDoc =
+    fallbackLinks.fileScope === 'CUSTOMER' ||
+    newPayload.fileScope === 'CUSTOMER' ||
+    resolveCommonDocumentType(category, newPayload.name || fallbackLinks.name) !== null;
 
-  // Add the new file
-  const mergedPayload = {
+  if (isCommonDoc) {
+    // Archive old task_files record WITHOUT trashing the Drive file or marking customer_documents as deleted
+    if (oldDocSnap.exists()) {
+      await updateDoc(oldDocRef, {
+        status: 'archived',
+        isArchived: true,
+        isCurrent: false,
+        archivedAt: new Date().toISOString(),
+        archivedById: updaterProfile.uid || '',
+        archivedByName: updaterProfile.displayName || '',
+      });
+    }
+  } else {
+    // Non-common attachments (영수증, 추가 첨부서류 등): keep existing replace behavior
+    await removeUnifiedFile(oldFileId);
+  }
+
+  // Add the new file (preserving links)
+  const mergedPayload: UnifiedFilePayload = {
     ...fallbackLinks,
     ...newPayload,
-    category
+    category,
+    skipCustomerDocSync: options?.skipCustomerDocSync ?? newPayload.skipCustomerDocSync,
   };
+  // Never carry over archived flags onto the new file record
+  delete (mergedPayload as any).isArchived;
+  delete (mergedPayload as any).archivedAt;
+  delete (mergedPayload as any).archivedById;
+  delete (mergedPayload as any).archivedByName;
+  if ((mergedPayload as any).status === 'archived') {
+    delete (mergedPayload as any).status;
+  }
 
   return await addUnifiedFile(mergedPayload, updaterProfile);
 }
