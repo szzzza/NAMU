@@ -98,7 +98,6 @@ export const MERGEABLE_CUSTOMER_FIELDS: Array<{ key: string; label: string }> = 
   { key: 'workplace', label: '근무처' },
   { key: 'annualIncome', label: '연소득' },
   { key: 'photoUrl', label: '프로필 사진 URL' },
-  { key: 'driveFolderId', label: '드라이브 폴더 ID' },
 ];
 
 export interface MovedDocRecord {
@@ -174,6 +173,10 @@ export interface FailedDriveMoveItem {
   error: string;
 }
 
+export interface FailedDriveUndoItem extends MovedDriveItem {
+  error: string;
+}
+
 export interface DocVersionSnapshot {
   docId: string;
   prevIsCurrent: boolean | null;
@@ -196,14 +199,17 @@ export interface CustomerMergeHistoryEntry {
   movedDocs: MovedDocRecord[];
   keepDriveFolderId?: string;
   keepCommonFolderId?: string;
+  inheritedDriveFolder?: boolean;
   movedDriveItems?: MovedDriveItem[];
   failedDriveItems?: FailedDriveMoveItem[];
+  failedDriveUndoItems?: FailedDriveUndoItem[];
+  firestoreUndone?: boolean;
   docVersionSnapshots?: DocVersionSnapshot[];
   taskLinkedDocSnapshots?: TaskLinkedDocSnapshot[];
   createdAt: string;
   executedByUid: string;
   executedByName: string;
-  status?: '진행 중' | '완료' | '되돌림 완료';
+  status?: '진행 중' | '완료' | '되돌림 진행 중' | '되돌림 완료';
   undone: boolean;
   undoneAt?: string;
 }
@@ -227,6 +233,78 @@ function getDocTypeLabel(docType: string): string {
 
 function getDocSortKey(data: Record<string, any>, docId: string): string {
   return `${String(data.uploadedAt || data.createdAt || data.lastUsedAt || '')}__${docId}`;
+}
+
+/**
+ * Recursively strips `undefined` values from objects/arrays before writing to Firestore,
+ * preventing `Unsupported field value: undefined` errors.
+ */
+function stripUndefinedDeep<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value
+      .filter((item) => item !== undefined)
+      .map((item) => stripUndefinedDeep(item)) as unknown as T;
+  }
+  if (value !== null && typeof value === 'object') {
+    const proto = Object.getPrototypeOf(value);
+    if (proto === Object.prototype || proto === null) {
+      const cleaned: Record<string, any> = {};
+      for (const [k, v] of Object.entries(value as Record<string, any>)) {
+        if (v !== undefined) {
+          cleaned[k] = stripUndefinedDeep(v);
+        }
+      }
+      return cleaned as T;
+    }
+  }
+  return value;
+}
+
+function buildCleanMovedDriveItem(item: MovedDriveItem): MovedDriveItem {
+  return stripUndefinedDeep({
+    kind: item.kind,
+    driveFileId: item.driveFileId,
+    name: item.name,
+    sourceCustomerId: item.sourceCustomerId,
+    prevParents: item.prevParents || [],
+    targetParentId: item.targetParentId,
+    fileCount: item.fileCount,
+    taskFileIds: item.taskFileIds,
+    prevTaskFileFolderIds: item.prevTaskFileFolderIds,
+    customerDocIds: item.customerDocIds,
+  });
+}
+
+function buildCleanFailedDriveMoveItem(item: FailedDriveMoveItem): FailedDriveMoveItem {
+  return stripUndefinedDeep({
+    kind: item.kind,
+    driveFileId: item.driveFileId,
+    name: item.name,
+    sourceCustomerId: item.sourceCustomerId,
+    prevParents: item.prevParents || [],
+    targetParentId: item.targetParentId,
+    fileCount: item.fileCount,
+    taskFileIds: item.taskFileIds,
+    prevTaskFileFolderIds: item.prevTaskFileFolderIds,
+    customerDocIds: item.customerDocIds,
+    error: item.error,
+  });
+}
+
+function buildCleanFailedDriveUndoItem(item: FailedDriveUndoItem): FailedDriveUndoItem {
+  return stripUndefinedDeep({
+    kind: item.kind,
+    driveFileId: item.driveFileId,
+    name: item.name,
+    sourceCustomerId: item.sourceCustomerId,
+    prevParents: item.prevParents || [],
+    targetParentId: item.targetParentId,
+    fileCount: item.fileCount,
+    taskFileIds: item.taskFileIds,
+    prevTaskFileFolderIds: item.prevTaskFileFolderIds,
+    customerDocIds: item.customerDocIds,
+    error: item.error,
+  });
 }
 
 /**
@@ -502,7 +580,11 @@ export async function buildCustomerDriveMovePreview(
 ): Promise<DriveMovePreview> {
   const keepCustomer = group.customers.find((c) => c.id === keepId);
   const dupCustomers = group.customers.filter((c) => c.id !== keepId);
-  const keepRootFolderId = (keepCustomer?.driveFolderId || '').trim();
+  const ownKeepRootFolderId = (keepCustomer?.driveFolderId || '').trim();
+  const inheritedRootFolderId = ownKeepRootFolderId
+    ? ''
+    : dupCustomers.map((c) => (c.driveFolderId || '').trim()).find(Boolean) || '';
+  const keepRootFolderId = ownKeepRootFolderId || inheritedRootFolderId;
   const warnings: string[] = [];
 
   const commonMap = new Map<string, PlannedDriveCommonFile>();
@@ -528,6 +610,11 @@ export async function buildCustomerDriveMovePreview(
   // Inspect each duplicate customer's Drive files & folders
   for (const dup of dupCustomers) {
     const dupRootFolderId = (dup.driveFolderId || '').trim();
+    // If keepCustomer had no Drive folder and will inherit this duplicate's folder directly,
+    // its files & subfolders are already inside the target folder and do not need moving.
+    if (inheritedRootFolderId && dupRootFolderId === inheritedRootFolderId) {
+      continue;
+    }
     const knownCommonFolderIds = new Set<string>();
 
     // 1. Inspect duplicate customer's root Drive folder (if any)
@@ -1007,22 +1094,38 @@ export async function applyCustomerMerge(
     }
   }
 
-  // Prepare kept customer update
+  // Prepare kept customer update (NEVER allow choosing another customer's driveFolderId;
+  // always keep keepCustomer's own driveFolderId, and ONLY inherit if keepCustomer has none).
   const safeKeepUpdate: Record<string, any> = {
     ...chosenFields,
     updatedAt: nowIso,
   };
+  delete safeKeepUpdate.driveFolderId;
+
   if (typeof safeKeepUpdate.name !== 'string' || !safeKeepUpdate.name.trim()) {
     safeKeepUpdate.name = previousKeepData.name || keepCustomer.name || '';
   }
 
+  const ownKeepDriveFolderId = String(previousKeepData.driveFolderId || '').trim();
+  let inheritedDriveFolder = false;
+  let keepDriveFolderId = ownKeepDriveFolderId;
+  if (!keepDriveFolderId) {
+    const inheritedFromDup = mergedCustomers
+      .map((c) => String(c.driveFolderId || '').trim())
+      .find(Boolean);
+    if (inheritedFromDup) {
+      keepDriveFolderId = inheritedFromDup;
+      safeKeepUpdate.driveFolderId = inheritedFromDup;
+      inheritedDriveFolder = true;
+    }
+  }
+
   // Save rollback log BEFORE moving ANY Drive files or Firestore docs (status: '진행 중')
-  let keepDriveFolderId = String(safeKeepUpdate.driveFolderId || previousKeepData.driveFolderId || '').trim();
   let keepCommonFolderId = '';
   const movedDriveItems: MovedDriveItem[] = [];
   const failedDriveItems: FailedDriveMoveItem[] = [];
 
-  const initialHistoryEntry: CustomerMergeHistoryEntry = {
+  const initialHistoryEntry: CustomerMergeHistoryEntry = stripUndefinedDeep({
     id: mergeLogId,
     keepId,
     keepName: String(safeKeepUpdate.nameKor || safeKeepUpdate.name || keepCustomer.name || keepId),
@@ -1032,8 +1135,11 @@ export async function applyCustomerMerge(
     movedDocs,
     keepDriveFolderId,
     keepCommonFolderId,
+    inheritedDriveFolder,
     movedDriveItems: [],
     failedDriveItems: [],
+    failedDriveUndoItems: [],
+    firestoreUndone: false,
     docVersionSnapshots: [],
     taskLinkedDocSnapshots: [],
     createdAt: nowIso,
@@ -1041,8 +1147,20 @@ export async function applyCustomerMerge(
     executedByName: adminUser.displayName,
     status: '진행 중',
     undone: false,
-  };
+  });
   await setDoc(mergeLogRef, initialHistoryEntry);
+
+  const persistDriveMoveProgress = async () => {
+    await updateDoc(
+      mergeLogRef,
+      stripUndefinedDeep({
+        keepDriveFolderId,
+        keepCommonFolderId,
+        movedDriveItems,
+        failedDriveItems,
+      })
+    );
+  };
 
   const hasDriveWork =
     resolvedDrivePreview.commonFiles.length > 0 || resolvedDrivePreview.folders.length > 0;
@@ -1052,44 +1170,54 @@ export async function applyCustomerMerge(
       const custFolderRes = await ensureCustomerFolder(keepId, {
         ...previousKeepData,
         ...safeKeepUpdate,
+        driveFolderId: keepDriveFolderId || undefined,
         name: safeKeepUpdate.nameKor || safeKeepUpdate.name || '고객',
       });
       keepDriveFolderId = custFolderRes.folderId;
       keepCommonFolderId = custFolderRes.subfolders?.common || custFolderRes.folderId;
-      safeKeepUpdate.driveFolderId = keepDriveFolderId;
+      if (!ownKeepDriveFolderId) {
+        safeKeepUpdate.driveFolderId = keepDriveFolderId;
+      }
+      await persistDriveMoveProgress();
     } catch (folderErr: any) {
       const msg = folderErr?.message || '남길 고객 폴더 준비 실패';
       for (const cf of resolvedDrivePreview.commonFiles) {
-        failedDriveItems.push({
-          kind: 'common_file',
-          driveFileId: cf.driveFileId,
-          name: cf.name,
-          sourceCustomerId: cf.sourceCustomerId,
-          prevParents: cf.prevParents,
-          targetParentId: '',
-          taskFileIds: cf.taskFileIds,
-          prevTaskFileFolderIds: cf.prevTaskFileFolderIds,
-          customerDocIds: cf.customerDocIds,
-          error: msg,
-        });
+        failedDriveItems.push(
+          buildCleanFailedDriveMoveItem({
+            kind: 'common_file',
+            driveFileId: cf.driveFileId,
+            name: cf.name,
+            sourceCustomerId: cf.sourceCustomerId,
+            prevParents: cf.prevParents,
+            targetParentId: '',
+            taskFileIds: cf.taskFileIds,
+            prevTaskFileFolderIds: cf.prevTaskFileFolderIds,
+            customerDocIds: cf.customerDocIds,
+            error: msg,
+          })
+        );
       }
       for (const f of resolvedDrivePreview.folders) {
-        failedDriveItems.push({
-          kind: f.kind,
-          driveFileId: f.driveFileId,
-          name: f.name,
-          sourceCustomerId: f.sourceCustomerId,
-          prevParents: f.prevParents,
-          targetParentId: '',
-          fileCount: f.fileCount,
-          error: msg,
-        });
+        failedDriveItems.push(
+          buildCleanFailedDriveMoveItem({
+            kind: f.kind,
+            driveFileId: f.driveFileId,
+            name: f.name,
+            sourceCustomerId: f.sourceCustomerId,
+            prevParents: f.prevParents,
+            targetParentId: '',
+            fileCount: f.fileCount,
+            error: msg,
+          })
+        );
       }
+      await persistDriveMoveProgress();
     }
 
     if (keepDriveFolderId && keepCommonFolderId) {
-      // 1. Move common document files into keep's 공통서류 folder
+      // 1. Move common document files into keep's 공통서류 folder (persist after EACH item)
       for (const cf of resolvedDrivePreview.commonFiles) {
+        if (cf.prevParents.includes(keepCommonFolderId)) continue;
         try {
           const moveRes = await moveDriveFile(cf.driveFileId, keepCommonFolderId, undefined, {
             removeCurrentParents: true,
@@ -1098,17 +1226,19 @@ export async function applyCustomerMerge(
             moveRes.prevParents && moveRes.prevParents.length > 0
               ? moveRes.prevParents
               : cf.prevParents;
-          movedDriveItems.push({
-            kind: 'common_file',
-            driveFileId: cf.driveFileId,
-            name: cf.name,
-            sourceCustomerId: cf.sourceCustomerId,
-            prevParents: recordedPrevParents,
-            targetParentId: keepCommonFolderId,
-            taskFileIds: cf.taskFileIds,
-            prevTaskFileFolderIds: cf.prevTaskFileFolderIds,
-            customerDocIds: cf.customerDocIds,
-          });
+          movedDriveItems.push(
+            buildCleanMovedDriveItem({
+              kind: 'common_file',
+              driveFileId: cf.driveFileId,
+              name: cf.name,
+              sourceCustomerId: cf.sourceCustomerId,
+              prevParents: recordedPrevParents,
+              targetParentId: keepCommonFolderId,
+              taskFileIds: cf.taskFileIds,
+              prevTaskFileFolderIds: cf.prevTaskFileFolderIds,
+              customerDocIds: cf.customerDocIds,
+            })
+          );
 
           // Update task_files.driveFolderId for moved common files
           for (const tfId of cf.taskFileIds) {
@@ -1118,24 +1248,29 @@ export async function applyCustomerMerge(
             });
           }
         } catch (err: any) {
-          failedDriveItems.push({
-            kind: 'common_file',
-            driveFileId: cf.driveFileId,
-            name: cf.name,
-            sourceCustomerId: cf.sourceCustomerId,
-            prevParents: cf.prevParents,
-            targetParentId: keepCommonFolderId,
-            taskFileIds: cf.taskFileIds,
-            prevTaskFileFolderIds: cf.prevTaskFileFolderIds,
-            customerDocIds: cf.customerDocIds,
-            error: err?.message || String(err),
-          });
+          failedDriveItems.push(
+            buildCleanFailedDriveMoveItem({
+              kind: 'common_file',
+              driveFileId: cf.driveFileId,
+              name: cf.name,
+              sourceCustomerId: cf.sourceCustomerId,
+              prevParents: cf.prevParents,
+              targetParentId: keepCommonFolderId,
+              taskFileIds: cf.taskFileIds,
+              prevTaskFileFolderIds: cf.prevTaskFileFolderIds,
+              customerDocIds: cf.customerDocIds,
+              error: err?.message || String(err),
+            })
+          );
         }
+        await persistDriveMoveProgress();
       }
 
-      // 2. Move task / job seeker folders whole directly under keep's root folder
+      // 2. Move task / job seeker folders whole directly under keep's root folder (persist after EACH item)
       for (const f of resolvedDrivePreview.folders) {
-        if (f.driveFileId === keepDriveFolderId) continue;
+        if (f.driveFileId === keepDriveFolderId || f.prevParents.includes(keepDriveFolderId)) {
+          continue;
+        }
         try {
           const moveRes = await moveDriveFile(f.driveFileId, keepDriveFolderId, undefined, {
             removeCurrentParents: true,
@@ -1144,34 +1279,39 @@ export async function applyCustomerMerge(
             moveRes.prevParents && moveRes.prevParents.length > 0
               ? moveRes.prevParents
               : f.prevParents;
-          movedDriveItems.push({
-            kind: f.kind,
-            driveFileId: f.driveFileId,
-            name: f.name,
-            sourceCustomerId: f.sourceCustomerId,
-            prevParents: recordedPrevParents,
-            targetParentId: keepDriveFolderId,
-            fileCount: f.fileCount,
-          });
+          movedDriveItems.push(
+            buildCleanMovedDriveItem({
+              kind: f.kind,
+              driveFileId: f.driveFileId,
+              name: f.name,
+              sourceCustomerId: f.sourceCustomerId,
+              prevParents: recordedPrevParents,
+              targetParentId: keepDriveFolderId,
+              fileCount: f.fileCount,
+            })
+          );
         } catch (err: any) {
-          failedDriveItems.push({
-            kind: f.kind,
-            driveFileId: f.driveFileId,
-            name: f.name,
-            sourceCustomerId: f.sourceCustomerId,
-            prevParents: f.prevParents,
-            targetParentId: keepDriveFolderId,
-            fileCount: f.fileCount,
-            error: err?.message || String(err),
-          });
+          failedDriveItems.push(
+            buildCleanFailedDriveMoveItem({
+              kind: f.kind,
+              driveFileId: f.driveFileId,
+              name: f.name,
+              sourceCustomerId: f.sourceCustomerId,
+              prevParents: f.prevParents,
+              targetParentId: keepDriveFolderId,
+              fileCount: f.fileCount,
+              error: err?.message || String(err),
+            })
+          );
         }
+        await persistDriveMoveProgress();
       }
     }
   }
 
   pendingUpdates.push({
     ref: doc(db, 'customers', keepId),
-    data: safeKeepUpdate,
+    data: stripUndefinedDeep(safeKeepUpdate),
   });
 
   // Mark duplicate customer docs as merged (never delete!)
@@ -1189,14 +1329,6 @@ export async function applyCustomerMerge(
     });
   }
 
-  // Persist Drive move progress before committing Firestore batch / version reconciliation
-  await updateDoc(mergeLogRef, {
-    keepDriveFolderId,
-    keepCommonFolderId,
-    movedDriveItems,
-    failedDriveItems,
-  });
-
   // Commit Firestore reassignment in chunks of 400
   for (let i = 0; i < pendingUpdates.length; i += 400) {
     const chunk = pendingUpdates.slice(i, i + 400);
@@ -1211,7 +1343,7 @@ export async function applyCustomerMerge(
   const { docVersionSnapshots, taskLinkedDocSnapshots } =
     await reconcileCustomerDocumentVersions(keepId);
 
-  const historyEntry: CustomerMergeHistoryEntry = {
+  const historyEntry: CustomerMergeHistoryEntry = stripUndefinedDeep({
     ...initialHistoryEntry,
     keepDriveFolderId,
     keepCommonFolderId,
@@ -1221,23 +1353,26 @@ export async function applyCustomerMerge(
     taskLinkedDocSnapshots,
     status: '완료',
     undone: false,
-  };
-
-  await updateDoc(mergeLogRef, {
-    keepDriveFolderId,
-    keepCommonFolderId,
-    movedDriveItems,
-    failedDriveItems,
-    docVersionSnapshots,
-    taskLinkedDocSnapshots,
-    status: '완료',
   });
+
+  await updateDoc(
+    mergeLogRef,
+    stripUndefinedDeep({
+      keepDriveFolderId,
+      keepCommonFolderId,
+      movedDriveItems,
+      failedDriveItems,
+      docVersionSnapshots,
+      taskLinkedDocSnapshots,
+      status: '완료',
+    })
+  );
   return historyEntry;
 }
 
 /**
  * Retries ONLY the failed Drive file/folder moves stored on a merge history entry.
- * Never duplicates already-moved items or customers.
+ * Strips all `undefined` fields before writing to Firestore and persists progress after each item.
  */
 export async function retryFailedDriveMoves(mergeLogId: string): Promise<{
   succeededCount: number;
@@ -1250,8 +1385,8 @@ export async function retryFailedDriveMoves(mergeLogId: string): Promise<{
     throw new Error('합치기 기록을 찾을 수 없습니다.');
   }
   const entry = { id: logSnap.id, ...(logSnap.data() as any) } as CustomerMergeHistoryEntry;
-  if (entry.undone) {
-    throw new Error('이미 되돌린 작업입니다.');
+  if (entry.undone || entry.status === '되돌림 진행 중' || entry.status === '되돌림 완료') {
+    throw new Error('되돌리기가 진행 중이거나 이미 완료된 작업입니다.');
   }
   const failedList = entry.failedDriveItems || [];
   if (failedList.length === 0) {
@@ -1272,11 +1407,14 @@ export async function retryFailedDriveMoves(mergeLogId: string): Promise<{
     });
   }
 
-  const nextMoved = [...(entry.movedDriveItems || [])];
+  const nextMoved: MovedDriveItem[] = (entry.movedDriveItems || []).map((it) =>
+    buildCleanMovedDriveItem(it)
+  );
   const remainingFailed: FailedDriveMoveItem[] = [];
   let succeededCount = 0;
 
-  for (const item of failedList) {
+  for (let idx = 0; idx < failedList.length; idx++) {
+    const item = failedList[idx];
     const targetParentId =
       item.targetParentId ||
       (item.kind === 'common_file' ? keepCommonFolderId : keepDriveFolderId);
@@ -1288,18 +1426,20 @@ export async function retryFailedDriveMoves(mergeLogId: string): Promise<{
         moveRes.prevParents && moveRes.prevParents.length > 0
           ? moveRes.prevParents
           : item.prevParents;
-      nextMoved.push({
-        kind: item.kind,
-        driveFileId: item.driveFileId,
-        name: item.name,
-        sourceCustomerId: item.sourceCustomerId,
-        prevParents: recordedPrevParents,
-        targetParentId,
-        fileCount: item.fileCount,
-        taskFileIds: item.taskFileIds,
-        prevTaskFileFolderIds: item.prevTaskFileFolderIds,
-        customerDocIds: item.customerDocIds,
-      });
+      nextMoved.push(
+        buildCleanMovedDriveItem({
+          kind: item.kind,
+          driveFileId: item.driveFileId,
+          name: item.name,
+          sourceCustomerId: item.sourceCustomerId,
+          prevParents: recordedPrevParents,
+          targetParentId,
+          fileCount: item.fileCount,
+          taskFileIds: item.taskFileIds,
+          prevTaskFileFolderIds: item.prevTaskFileFolderIds,
+          customerDocIds: item.customerDocIds,
+        })
+      );
       if (item.kind === 'common_file' && item.taskFileIds?.length) {
         for (const tfId of item.taskFileIds) {
           await updateDoc(doc(db, 'task_files', tfId), { driveFolderId: targetParentId });
@@ -1307,28 +1447,37 @@ export async function retryFailedDriveMoves(mergeLogId: string): Promise<{
       }
       succeededCount++;
     } catch (err: any) {
-      remainingFailed.push({
-        ...item,
-        targetParentId,
-        error: err?.message || String(err),
-      });
+      remainingFailed.push(
+        buildCleanFailedDriveMoveItem({
+          ...item,
+          targetParentId,
+          error: err?.message || String(err),
+        })
+      );
     }
+
+    // Persist progress after EACH item so interrupted retries never lose state
+    const untouchedRemaining = failedList
+      .slice(idx + 1)
+      .map((f) => buildCleanFailedDriveMoveItem(f));
+    await updateDoc(
+      logRef,
+      stripUndefinedDeep({
+        keepDriveFolderId,
+        keepCommonFolderId,
+        movedDriveItems: nextMoved,
+        failedDriveItems: [...remainingFailed, ...untouchedRemaining],
+      })
+    );
   }
 
-  await updateDoc(logRef, {
-    keepDriveFolderId,
-    keepCommonFolderId,
-    movedDriveItems: nextMoved,
-    failedDriveItems: remainingFailed,
-  });
-
-  const updatedEntry: CustomerMergeHistoryEntry = {
+  const updatedEntry: CustomerMergeHistoryEntry = stripUndefinedDeep({
     ...entry,
     keepDriveFolderId,
     keepCommonFolderId,
     movedDriveItems: nextMoved,
     failedDriveItems: remainingFailed,
-  };
+  });
 
   return { succeededCount, failedDriveItems: remainingFailed, updatedEntry };
 }
@@ -1349,31 +1498,35 @@ export async function listCustomerMergeHistory(): Promise<CustomerMergeHistoryEn
  *   - Restores `tasks.linkedDocuments` snapshots.
  *   - Restores all moved docs' original `customerId` & `scopeKey`.
  *   - Unmarks merged duplicate customer docs and restores kept customer fields.
+ *   - If ANY Drive item fails to move back, keeps status as `'되돌림 진행 중'` (`undone: false`)
+ *     and persists `failedDriveUndoItems` so the user can retry ONLY those failed undo items.
  */
 export async function undoCustomerMerge(mergeLogId: string): Promise<{
-  driveUndoFailures: Array<{ driveFileId: string; name: string; error: string }>;
+  driveUndoFailures: FailedDriveUndoItem[];
+  updatedEntry: CustomerMergeHistoryEntry;
 }> {
   const logRef = doc(MERGE_HISTORY_SUBCOLLECTION, mergeLogId);
   const logSnap = await getDoc(logRef);
   if (!logSnap.exists()) {
     throw new Error('합치기 기록을 찾을 수 없습니다.');
   }
-  const entry = logSnap.data() as CustomerMergeHistoryEntry;
-  if (entry.undone) {
+  const entry = { id: logSnap.id, ...(logSnap.data() as any) } as CustomerMergeHistoryEntry;
+  if (entry.undone && entry.status === '되돌림 완료') {
     throw new Error('이미 되돌린 작업입니다.');
   }
 
   const nowIso = new Date().toISOString();
-  const driveUndoFailures: Array<{ driveFileId: string; name: string; error: string }> = [];
+  const driveUndoFailures: FailedDriveUndoItem[] = [];
+  const remainingMovedItems: MovedDriveItem[] = [];
   const pendingUpdates: Array<{
     ref: ReturnType<typeof doc>;
     data: Record<string, any>;
   }> = [];
 
   // 1. Move Drive files & folders back to original parent folders
-  for (const movedItem of entry.movedDriveItems || []) {
-    if (!movedItem.prevParents || movedItem.prevParents.length === 0) continue;
-    const restoreParents = movedItem.prevParents.filter(
+  const itemsToRestore = entry.movedDriveItems || [];
+  for (const movedItem of itemsToRestore) {
+    const restoreParents = (movedItem.prevParents || []).filter(
       (p) => p && p !== movedItem.targetParentId
     );
     if (restoreParents.length === 0) continue;
@@ -1393,80 +1546,91 @@ export async function undoCustomerMerge(mergeLogId: string): Promise<{
         }
       }
     } catch (err: any) {
-      driveUndoFailures.push({
-        driveFileId: movedItem.driveFileId,
-        name: movedItem.name,
-        error: err?.message || String(err),
-      });
+      const cleanMoved = buildCleanMovedDriveItem(movedItem);
+      remainingMovedItems.push(cleanMoved);
+      driveUndoFailures.push(
+        buildCleanFailedDriveUndoItem({
+          ...cleanMoved,
+          error: err?.message || String(err),
+        })
+      );
     }
   }
 
-  // 2. Restore customer_documents version / isCurrent / status snapshots
-  for (const snap of entry.docVersionSnapshots || []) {
-    const restorePayload: Record<string, any> = {};
-    if (snap.prevIsCurrent !== null) restorePayload.isCurrent = snap.prevIsCurrent;
-    if (snap.prevStatus !== null) restorePayload.status = snap.prevStatus;
-    if (snap.prevVersion !== null) restorePayload.version = snap.prevVersion;
-    if (Object.keys(restorePayload).length > 0) {
+  // Run Firestore rollback steps ONLY if not already rolled back
+  if (!entry.firestoreUndone) {
+    // 2. Restore customer_documents version / isCurrent / status snapshots
+    for (const snap of entry.docVersionSnapshots || []) {
+      const restorePayload: Record<string, any> = {};
+      if (snap.prevIsCurrent !== null) restorePayload.isCurrent = snap.prevIsCurrent;
+      if (snap.prevStatus !== null) restorePayload.status = snap.prevStatus;
+      if (snap.prevVersion !== null) restorePayload.version = snap.prevVersion;
+      if (Object.keys(restorePayload).length > 0) {
+        pendingUpdates.push({
+          ref: doc(db, 'customer_documents', snap.docId),
+          data: restorePayload,
+        });
+      }
+    }
+
+    // 3. Restore tasks.linkedDocuments snapshots
+    for (const snap of entry.taskLinkedDocSnapshots || []) {
+      if (snap.prevLinkedDocuments !== null) {
+        pendingUpdates.push({
+          ref: doc(db, 'tasks', snap.taskId),
+          data: { linkedDocuments: snap.prevLinkedDocuments },
+        });
+      }
+    }
+
+    // 4. Restore every moved doc's original customerId & scopeKey
+    for (const moved of entry.movedDocs || []) {
+      const restorePayload: Record<string, any> = {
+        customerId: moved.prevCustomerId,
+      };
+      if (moved.prevScopeKey !== undefined) {
+        restorePayload.scopeKey = moved.prevScopeKey;
+      }
       pendingUpdates.push({
-        ref: doc(db, 'customer_documents', snap.docId),
+        ref: doc(db, moved.collection, moved.docId),
         data: restorePayload,
       });
     }
-  }
 
-  // 3. Restore tasks.linkedDocuments snapshots
-  for (const snap of entry.taskLinkedDocSnapshots || []) {
-    if (snap.prevLinkedDocuments !== null) {
+    // 5. Unmark merged customer docs so they reappear in lists/search
+    for (const mergedId of entry.mergedIds || []) {
       pendingUpdates.push({
-        ref: doc(db, 'tasks', snap.taskId),
-        data: { linkedDocuments: snap.prevLinkedDocuments },
+        ref: doc(db, 'customers', mergedId),
+        data: {
+          mergedInto: deleteField(),
+          mergedAt: deleteField(),
+          mergedByUid: deleteField(),
+          mergedByName: deleteField(),
+          mergeLogId: deleteField(),
+          updatedAt: nowIso,
+        },
       });
     }
-  }
 
-  // 4. Restore every moved doc's original customerId & scopeKey
-  for (const moved of entry.movedDocs || []) {
-    const restorePayload: Record<string, any> = {
-      customerId: moved.prevCustomerId,
-    };
-    if (moved.prevScopeKey !== undefined) {
-      restorePayload.scopeKey = moved.prevScopeKey;
-    }
-    pendingUpdates.push({
-      ref: doc(db, moved.collection, moved.docId),
-      data: restorePayload,
-    });
-  }
-
-  // 5. Unmark merged customer docs so they reappear in lists/search
-  for (const mergedId of entry.mergedIds || []) {
-    pendingUpdates.push({
-      ref: doc(db, 'customers', mergedId),
-      data: {
-        mergedInto: deleteField(),
-        mergedAt: deleteField(),
-        mergedByUid: deleteField(),
-        mergedByName: deleteField(),
-        mergeLogId: deleteField(),
-        updatedAt: nowIso,
-      },
-    });
-  }
-
-  // 6. Restore kept customer fields that existed prior to merge
-  if (entry.keepId && entry.previousKeepData && Object.keys(entry.previousKeepData).length > 0) {
-    const restoreKeep: Record<string, any> = {};
-    for (const field of MERGEABLE_CUSTOMER_FIELDS) {
-      if (field.key in entry.previousKeepData) {
-        restoreKeep[field.key] = entry.previousKeepData[field.key];
+    // 6. Restore kept customer fields that existed prior to merge (including driveFolderId)
+    if (entry.keepId && entry.previousKeepData && Object.keys(entry.previousKeepData).length > 0) {
+      const restoreKeep: Record<string, any> = {};
+      for (const field of MERGEABLE_CUSTOMER_FIELDS) {
+        if (field.key in entry.previousKeepData) {
+          restoreKeep[field.key] = entry.previousKeepData[field.key];
+        }
       }
+      if ('driveFolderId' in entry.previousKeepData) {
+        restoreKeep.driveFolderId = entry.previousKeepData.driveFolderId;
+      } else if (entry.inheritedDriveFolder) {
+        restoreKeep.driveFolderId = deleteField();
+      }
+      restoreKeep.updatedAt = nowIso;
+      pendingUpdates.push({
+        ref: doc(db, 'customers', entry.keepId),
+        data: restoreKeep,
+      });
     }
-    restoreKeep.updatedAt = nowIso;
-    pendingUpdates.push({
-      ref: doc(db, 'customers', entry.keepId),
-      data: restoreKeep,
-    });
   }
 
   for (let i = 0; i < pendingUpdates.length; i += 400) {
@@ -1478,11 +1642,135 @@ export async function undoCustomerMerge(mergeLogId: string): Promise<{
     await batch.commit();
   }
 
-  await updateDoc(logRef, {
-    status: '되돌림 완료',
-    undone: true,
-    undoneAt: nowIso,
+  const allDriveRestored = driveUndoFailures.length === 0;
+  const logPatch: Record<string, any> = stripUndefinedDeep({
+    status: allDriveRestored ? '되돌림 완료' : '되돌림 진행 중',
+    undone: allDriveRestored,
+    firestoreUndone: true,
+    movedDriveItems: remainingMovedItems,
+    failedDriveUndoItems: driveUndoFailures,
+    ...(allDriveRestored ? { undoneAt: nowIso } : {}),
   });
 
-  return { driveUndoFailures };
+  await updateDoc(logRef, logPatch);
+
+  const updatedEntry: CustomerMergeHistoryEntry = stripUndefinedDeep({
+    ...entry,
+    ...logPatch,
+  });
+
+  return { driveUndoFailures, updatedEntry };
+}
+
+/**
+ * Retries ONLY the Drive items that failed during `undoCustomerMerge`.
+ * Marks status as `'되돌림 완료'` (`undone: true`) ONLY once every failed Drive undo item succeeds.
+ */
+export async function retryFailedDriveUndo(mergeLogId: string): Promise<{
+  succeededCount: number;
+  failedDriveUndoItems: FailedDriveUndoItem[];
+  updatedEntry: CustomerMergeHistoryEntry;
+}> {
+  const logRef = doc(MERGE_HISTORY_SUBCOLLECTION, mergeLogId);
+  const logSnap = await getDoc(logRef);
+  if (!logSnap.exists()) {
+    throw new Error('합치기 기록을 찾을 수 없습니다.');
+  }
+  const entry = { id: logSnap.id, ...(logSnap.data() as any) } as CustomerMergeHistoryEntry;
+  if (entry.undone && entry.status === '되돌림 완료') {
+    throw new Error('이미 되돌림 완료된 작업입니다.');
+  }
+
+  const failedUndoList = entry.failedDriveUndoItems || [];
+  if (failedUndoList.length === 0) {
+    const nowIso = new Date().toISOString();
+    await updateDoc(logRef, {
+      status: '되돌림 완료',
+      undone: true,
+      undoneAt: nowIso,
+      movedDriveItems: [],
+      failedDriveUndoItems: [],
+    });
+    return {
+      succeededCount: 0,
+      failedDriveUndoItems: [],
+      updatedEntry: {
+        ...entry,
+        status: '되돌림 완료',
+        undone: true,
+        undoneAt: nowIso,
+        movedDriveItems: [],
+        failedDriveUndoItems: [],
+      },
+    };
+  }
+
+  const remainingFailedUndo: FailedDriveUndoItem[] = [];
+  let succeededCount = 0;
+
+  for (let idx = 0; idx < failedUndoList.length; idx++) {
+    const item = failedUndoList[idx];
+    const restoreParents = (item.prevParents || []).filter(
+      (p) => p && p !== item.targetParentId
+    );
+    if (restoreParents.length === 0) {
+      succeededCount++;
+    } else {
+      try {
+        await moveDriveFile(
+          item.driveFileId,
+          restoreParents.join(','),
+          item.targetParentId || undefined
+        );
+        if (item.prevTaskFileFolderIds) {
+          for (const [tfId, prevFolderId] of Object.entries(item.prevTaskFileFolderIds)) {
+            await updateDoc(doc(db, 'task_files', tfId), { driveFolderId: prevFolderId });
+          }
+        }
+        succeededCount++;
+      } catch (err: any) {
+        remainingFailedUndo.push(
+          buildCleanFailedDriveUndoItem({
+            ...item,
+            error: err?.message || String(err),
+          })
+        );
+      }
+    }
+
+    const untouched = failedUndoList
+      .slice(idx + 1)
+      .map((u) => buildCleanFailedDriveUndoItem(u));
+    const currentRemaining = [...remainingFailedUndo, ...untouched];
+    const isFinished = idx === failedUndoList.length - 1 && currentRemaining.length === 0;
+    const nowIso = new Date().toISOString();
+
+    await updateDoc(
+      logRef,
+      stripUndefinedDeep({
+        status: isFinished ? '되돌림 완료' : '되돌림 진행 중',
+        undone: isFinished,
+        movedDriveItems: currentRemaining.map((u) => buildCleanMovedDriveItem(u)),
+        failedDriveUndoItems: currentRemaining,
+        ...(isFinished ? { undoneAt: nowIso } : {}),
+      })
+    );
+  }
+
+  const allDone = remainingFailedUndo.length === 0;
+  const nowIso = new Date().toISOString();
+  const updatedEntry: CustomerMergeHistoryEntry = stripUndefinedDeep({
+    ...entry,
+    status: allDone ? '되돌림 완료' : '되돌림 진행 중',
+    undone: allDone,
+    movedDriveItems: remainingFailedUndo.map((u) => buildCleanMovedDriveItem(u)),
+    failedDriveUndoItems: remainingFailedUndo,
+    ...(allDone ? { undoneAt: nowIso } : {}),
+  });
+
+  return {
+    succeededCount,
+    failedDriveUndoItems: remainingFailedUndo,
+    updatedEntry,
+  };
 }

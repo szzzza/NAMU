@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { firestoreReadManager } from "../services/firestoreReadManager";
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
-import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder, resolveCommonDocumentType, buildNewLinkedDocEntry, countOtherTasksUsingDocument } from "../services/unifiedFileService";
+import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder, resolveCommonDocumentType, buildNewLinkedDocEntry, buildTaskLinkedDocumentsForSave, countOtherTasksUsingDocument } from "../services/unifiedFileService";
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
@@ -1419,6 +1419,7 @@ export default function TaskList({
         const snap = await getDocs(qFiles);
         snap.forEach(fDoc => {
           const data = fDoc.data();
+          if (data?.status === "archived" || data?.isArchived === true) return;
           const fname = data.name || data.fileName || "";
           const cat = data.category || "";
           const isPhoto =
@@ -1462,7 +1463,13 @@ export default function TaskList({
     }
 
     const items: SortablePreviewItem[] = linkedFiles
-      .filter((f) => f && (f.driveFileId || f.webViewLink || f.url || f.data))
+      .filter(
+        (f) =>
+          f &&
+          f.status !== "archived" &&
+          f.isArchived !== true &&
+          (f.driveFileId || f.webViewLink || f.url || f.data)
+      )
       .map((f) => toPreviewItemFromFile(f));
 
     if (photoUrl) {
@@ -3263,7 +3270,10 @@ export default function TaskList({
         taskId: activeSeekerTaskIdForFiles || undefined,
       },
       (files) => {
-        setSeekerExistingFiles(files || []);
+        const activeFiles = (files || []).filter(
+          (f: any) => f?.status !== "archived" && f?.isArchived !== true
+        );
+        setSeekerExistingFiles(activeFiles);
       },
       (error) => {
         console.warn("[TaskList] Failed to subscribe seeker existing files:", error);
@@ -6015,64 +6025,22 @@ export default function TaskList({
       }
     };
 
-    // Build shared linkedDocuments & normalized task fields
-    const linkedDocsObj: any = {};
-    if (customerDocs.passport) {
-      linkedDocsObj.passport = {
-        customerDocumentId: customerDocs.passport.id,
-        version: customerDocs.passport.version,
-        linkedAt: customerDocs.passport.uploadedAt || new Date().toISOString(),
-      };
-    }
-    if (customerDocs.profile_image) {
-      linkedDocsObj.profile_image = {
-        customerDocumentId: customerDocs.profile_image.id,
-        version: customerDocs.profile_image.version,
-        linkedAt: customerDocs.profile_image.uploadedAt || new Date().toISOString(),
-      };
-    }
-    const arcFront = customerDocs.alien_registration_card;
-    const arcBack = customerDocs.alien_registration_card_back;
-    if (arcFront && arcBack) {
-      const latest =
-        (arcBack.uploadedAt || "") >= (arcFront.uploadedAt || "") ? arcBack : arcFront;
-      linkedDocsObj.alien_registration_card = {
-        customerDocumentId: latest.id,
-        version: latest.version,
-        linkedAt: latest.uploadedAt || new Date().toISOString(),
-        front: {
-          customerDocumentId: arcFront.id,
-          version: arcFront.version,
-          linkedAt: arcFront.uploadedAt || new Date().toISOString(),
-          documentSide: "front",
-        },
-        back: {
-          customerDocumentId: arcBack.id,
-          version: arcBack.version,
-          linkedAt: arcBack.uploadedAt || new Date().toISOString(),
-          documentSide: "back",
-        },
-      };
-    } else if (arcFront || arcBack) {
-      const arcDoc = (arcFront || arcBack)!;
-      const side = (arcDoc as any).documentSide as "front" | "back" | undefined;
-      linkedDocsObj.alien_registration_card = {
-        customerDocumentId: arcDoc.id,
-        version: arcDoc.version,
-        linkedAt: arcDoc.uploadedAt || new Date().toISOString(),
-        ...(side
-          ? {
-              documentSide: side,
-              [side]: {
-                customerDocumentId: arcDoc.id,
-                version: arcDoc.version,
-                linkedAt: arcDoc.uploadedAt || new Date().toISOString(),
-                documentSide: side,
-              },
-            }
-          : {}),
-      };
-    }
+    // Build shared linkedDocuments & normalized task fields:
+    // - Existing tasks MUST keep their formData.linkedDocuments (fill only empty slots from effectiveCommonDocs)
+    // - Newly created tasks link the customer's latest active documents (customerDocs)
+    const newTaskLinkedDocsObj = buildTaskLinkedDocumentsForSave({
+      isExistingTask: false,
+      existingLinkedDocuments: formData.linkedDocuments,
+      effectiveCommonDocs,
+      latestCustomerDocs: customerDocs,
+    });
+    const existingTaskLinkedDocsObj = buildTaskLinkedDocumentsForSave({
+      isExistingTask: true,
+      existingLinkedDocuments: formData.linkedDocuments,
+      effectiveCommonDocs,
+      latestCustomerDocs: customerDocs,
+    });
+    const linkedDocsForSave = selectedTask ? existingTaskLinkedDocsObj : newTaskLinkedDocsObj;
 
     const updatedChecklistProgress = formData.checklistProgress || {
       requirements: [],
@@ -6304,7 +6272,7 @@ export default function TaskList({
       if ((uploadedPassport || uploadedArc) && params.customerId) {
         const latestCustomerDocs = await fetchCustomerDocuments(params.customerId);
         if (latestCustomerDocs && params.taskId) {
-          const nextLinkedDocs: any = { ...(formData.linkedDocuments || {}) };
+          const nextLinkedDocs: any = { ...linkedDocsForSave };
           let linkedChanged = false;
           if (uploadedPassport && latestCustomerDocs.passport) {
             nextLinkedDocs.passport = {
@@ -6569,7 +6537,7 @@ export default function TaskList({
                 checklistProgress: updatedChecklistProgress,
                 jobSearchInfo: sharedFieldsForTask.jobSearchInfo,
                 linkedDocuments:
-                  Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
+                  Object.keys(newTaskLinkedDocsObj).length > 0 ? newTaskLinkedDocsObj : undefined,
               }),
             ),
           );
@@ -6611,7 +6579,7 @@ export default function TaskList({
                 driveFolderName: "",
                 createdAt: new Date().toISOString(),
                 linkedDocuments:
-                  Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
+                  Object.keys(newTaskLinkedDocsObj).length > 0 ? newTaskLinkedDocsObj : undefined,
               }),
             ),
           );
@@ -7031,7 +6999,7 @@ export default function TaskList({
             downPaymentDate: effectiveSubmitDownPaymentDate,
             isDownPaymentPaid: effectiveSubmitIsDownPaymentPaid,
             checklistProgress: updatedChecklistProgress,
-            linkedDocuments: Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
+            linkedDocuments: Object.keys(existingTaskLinkedDocsObj).length > 0 ? existingTaskLinkedDocsObj : undefined,
           }),
         );
         try {
@@ -7079,7 +7047,7 @@ export default function TaskList({
           driveFolderWebViewLink: "",
           driveFolderName: "",
           createdAt: new Date().toISOString(),
-          linkedDocuments: Object.keys(linkedDocsObj).length > 0 ? linkedDocsObj : undefined,
+          linkedDocuments: Object.keys(newTaskLinkedDocsObj).length > 0 ? newTaskLinkedDocsObj : undefined,
         };
 
         // Sanitize data

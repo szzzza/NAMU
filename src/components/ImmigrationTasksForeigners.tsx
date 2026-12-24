@@ -1018,7 +1018,13 @@ export default function ImmigrationTasksForeigners({
     }
 
     const items: SortablePreviewItem[] = linkedFiles
-      .filter((f) => f && (f.driveFileId || f.webViewLink || f.url || f.data))
+      .filter(
+        (f) =>
+          f &&
+          f.status !== 'archived' &&
+          f.isArchived !== true &&
+          (f.driveFileId || f.webViewLink || f.url || f.data)
+      )
       .map((f) => toPreviewItemFromFile(f));
 
     if (photoData?.url) {
@@ -1205,7 +1211,10 @@ export default function ImmigrationTasksForeigners({
     setLoadingFiles(true);
     try {
       const files = await getUnifiedFiles({ managementNo, customerId, jobSeekerId, taskId });
-      setExistingFiles(files as any);
+      const activeFiles = (files || []).filter(
+        (f: any) => f?.status !== 'archived' && f?.isArchived !== true
+      );
+      setExistingFiles(activeFiles as any);
     } catch (err) {
       console.error('Failed to load existing files:', err);
       setExistingFiles([]);
@@ -1239,7 +1248,10 @@ export default function ImmigrationTasksForeigners({
         taskId
       },
       (files) => {
-        setExistingFiles(files as any);
+        const activeFiles = (files || []).filter(
+          (f: any) => f?.status !== 'archived' && f?.isArchived !== true
+        );
+        setExistingFiles(activeFiles as any);
         setLoadingFiles(false);
       },
       (err) => {

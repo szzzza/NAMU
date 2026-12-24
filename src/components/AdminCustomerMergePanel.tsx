@@ -28,6 +28,7 @@ import {
   buildMergeBackupPayload,
   applyCustomerMerge,
   retryFailedDriveMoves,
+  retryFailedDriveUndo,
   listCustomerMergeHistory,
   undoCustomerMerge,
   type DuplicateCustomerGroup,
@@ -102,6 +103,7 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
   const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
+  const [retryingUndoLogId, setRetryingUndoLogId] = useState<string | null>(null);
   const [undoTarget, setUndoTarget] = useState<CustomerMergeHistoryEntry | null>(null);
   const [isUndoing, setIsUndoing] = useState(false);
 
@@ -368,21 +370,46 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
     }
   };
 
+  const handleRetryFailedDriveUndo = async (entry: CustomerMergeHistoryEntry) => {
+    setRetryingUndoLogId(entry.id);
+    try {
+      const res = await retryFailedDriveUndo(entry.id);
+      setHistory((prev) =>
+        prev.map((item) => (item.id === entry.id ? res.updatedEntry : item))
+      );
+      if (res.failedDriveUndoItems.length === 0) {
+        setToast({
+          message: `실패했던 드라이브 되돌리기 항목 ${res.succeededCount}건을 모두 원래 폴더로 복원했습니다.`,
+          type: 'success',
+        });
+      } else {
+        setToast({
+          message: `${res.succeededCount}건 복원 성공, ${res.failedDriveUndoItems.length}건은 계속 실패했습니다.`,
+          type: 'error',
+        });
+      }
+    } catch (err: any) {
+      console.error('Failed to retry Drive undo:', err);
+      setToast({
+        message: `드라이브 되돌리기 재시도 실패: ${err?.message || err}`,
+        type: 'error',
+      });
+    } finally {
+      setRetryingUndoLogId(null);
+    }
+  };
+
   const handleConfirmUndo = async () => {
     if (!undoTarget) return;
     setIsUndoing(true);
     try {
-      const { driveUndoFailures } = await undoCustomerMerge(undoTarget.id);
+      const { driveUndoFailures, updatedEntry } = await undoCustomerMerge(undoTarget.id);
       setHistory((prev) =>
-        prev.map((item) =>
-          item.id === undoTarget.id
-            ? { ...item, undone: true, undoneAt: new Date().toISOString() }
-            : item
-        )
+        prev.map((item) => (item.id === undoTarget.id ? updatedEntry : item))
       );
       if (driveUndoFailures.length > 0) {
         setToast({
-          message: `'${undoTarget.keepName}' 고객 기록은 되돌렸으나, 드라이브 ${driveUndoFailures.length}건(${driveUndoFailures[0].name} 등)을 원래 폴더로 옮기지 못했습니다.`,
+          message: `'${undoTarget.keepName}' 고객 기록은 되돌렸으나, 드라이브 ${driveUndoFailures.length}건(${driveUndoFailures[0].name} 등)을 원래 폴더로 옮기지 못했습니다. 아래에서 실패 항목만 다시 시도해 주세요.`,
           type: 'error',
         });
       } else {
@@ -902,8 +929,12 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
             <div className="space-y-3">
               {history.map((entry) => {
                 const failedItems = entry.failedDriveItems || [];
+                const failedUndoItems = entry.failedDriveUndoItems || [];
                 const movedDriveCount = entry.movedDriveItems?.length ?? 0;
                 const isRetrying = retryingLogId === entry.id;
+                const isRetryingUndo = retryingUndoLogId === entry.id;
+                const isUndoCompleted = entry.undone || entry.status === '되돌림 완료';
+                const isUndoInProgress = !isUndoCompleted && (entry.status === '되돌림 진행 중' || failedUndoItems.length > 0);
 
                 return (
                   <div
@@ -919,9 +950,13 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
                           <span className="text-xs text-neutral-500">
                             ← {entry.mergedNames.join(', ')} ({entry.mergedIds.length}명 병합)
                           </span>
-                          {entry.undone || entry.status === '되돌림 완료' ? (
+                          {isUndoCompleted ? (
                             <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300">
                               되돌림 완료
+                            </span>
+                          ) : isUndoInProgress ? (
+                            <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
+                              되돌림 진행 중
                             </span>
                           ) : entry.status === '진행 중' ? (
                             <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-amber-100 text-amber-800 dark:bg-amber-900/30 dark:text-amber-300">
@@ -932,9 +967,14 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
                               완료
                             </span>
                           )}
-                          {!entry.undone && failedItems.length > 0 && (
+                          {!isUndoCompleted && !isUndoInProgress && failedItems.length > 0 && (
                             <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300">
                               드라이브 이동 실패 {failedItems.length}건
+                            </span>
+                          )}
+                          {!isUndoCompleted && failedUndoItems.length > 0 && (
+                            <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300">
+                              드라이브 되돌리기 실패 {failedUndoItems.length}건
                             </span>
                           )}
                         </div>
@@ -942,42 +982,81 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
                           실행: {formatCustomerDate(entry.createdAt)} · 담당: {entry.executedByName} · 연결 문서: {entry.movedDocs?.length ?? 0}건 · 드라이브 이동: {movedDriveCount}건
                         </div>
                       </div>
-                      {!entry.undone && (
+                      {!isUndoCompleted && (
                         <div className="flex items-center gap-2 shrink-0">
-                          {failedItems.length > 0 && (
-                            <button
-                              type="button"
-                              disabled={isRetrying}
-                              onClick={() => void handleRetryFailedDriveMoves(entry)}
-                              className="px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-300 font-bold text-xs hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors flex items-center gap-1.5 disabled:opacity-50"
-                            >
-                              {isRetrying ? (
-                                <Loader2 size={14} className="animate-spin" />
-                              ) : (
-                                <RefreshCw size={14} />
+                          {isUndoInProgress ? (
+                            failedUndoItems.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={isRetryingUndo}
+                                onClick={() => void handleRetryFailedDriveUndo(entry)}
+                                className="px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-300 font-bold text-xs hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                              >
+                                {isRetryingUndo ? (
+                                  <Loader2 size={14} className="animate-spin" />
+                                ) : (
+                                  <RefreshCw size={14} />
+                                )}
+                                되돌리기 실패 항목 다시 시도
+                              </button>
+                            )
+                          ) : (
+                            <>
+                              {failedItems.length > 0 && (
+                                <button
+                                  type="button"
+                                  disabled={isRetrying}
+                                  onClick={() => void handleRetryFailedDriveMoves(entry)}
+                                  className="px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-300 font-bold text-xs hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                                >
+                                  {isRetrying ? (
+                                    <Loader2 size={14} className="animate-spin" />
+                                  ) : (
+                                    <RefreshCw size={14} />
+                                  )}
+                                  실패 항목 다시 시도
+                                </button>
                               )}
-                              실패 항목 다시 시도
-                            </button>
+                              <button
+                                type="button"
+                                onClick={() => setUndoTarget(entry)}
+                                className="px-4 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300 font-bold text-xs hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors flex items-center gap-1.5"
+                              >
+                                <RotateCcw size={14} />
+                                되돌리기
+                              </button>
+                            </>
                           )}
-                          <button
-                            type="button"
-                            onClick={() => setUndoTarget(entry)}
-                            className="px-4 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300 font-bold text-xs hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors flex items-center gap-1.5"
-                          >
-                            <RotateCcw size={14} />
-                            되돌리기
-                          </button>
                         </div>
                       )}
                     </div>
 
-                    {!entry.undone && failedItems.length > 0 && (
+                    {!isUndoCompleted && !isUndoInProgress && failedItems.length > 0 && (
                       <div className="rounded-xl bg-rose-50/70 dark:bg-rose-900/15 border border-rose-200 dark:border-rose-800/70 p-3 space-y-1.5 text-xs">
                         <div className="font-bold text-rose-800 dark:text-rose-200">
                           이동 실패한 드라이브 항목 ({failedItems.length}건)
                         </div>
                         <ul className="space-y-1 text-rose-700 dark:text-rose-300">
                           {failedItems.map((fi) => (
+                            <li key={fi.driveFileId} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5">
+                              <span>
+                                [{getDriveItemKindLabel(fi.kind)}] <span className="font-bold">{fi.name}</span>{' '}
+                                <span className="text-[11px] opacity-70 font-mono">({fi.driveFileId})</span>
+                              </span>
+                              <span className="text-[11px] opacity-85">{fi.error}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+
+                    {!isUndoCompleted && failedUndoItems.length > 0 && (
+                      <div className="rounded-xl bg-rose-50/70 dark:bg-rose-900/15 border border-rose-200 dark:border-rose-800/70 p-3 space-y-1.5 text-xs">
+                        <div className="font-bold text-rose-800 dark:text-rose-200">
+                          되돌리기 실패한 드라이브 항목 ({failedUndoItems.length}건)
+                        </div>
+                        <ul className="space-y-1 text-rose-700 dark:text-rose-300">
+                          {failedUndoItems.map((fi) => (
                             <li key={fi.driveFileId} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5">
                               <span>
                                 [{getDriveItemKindLabel(fi.kind)}] <span className="font-bold">{fi.name}</span>{' '}

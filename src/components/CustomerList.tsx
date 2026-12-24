@@ -352,7 +352,13 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     }
 
     const items: SortablePreviewItem[] = linkedFiles
-      .filter((f) => f && (f.driveFileId || f.webViewLink || f.url || f.data))
+      .filter(
+        (f) =>
+          f &&
+          f.status !== 'archived' &&
+          f.isArchived !== true &&
+          (f.driveFileId || f.webViewLink || f.url || f.data)
+      )
       .map((f) => toPreviewItemFromFile(f));
 
     if (displayPhoto) {

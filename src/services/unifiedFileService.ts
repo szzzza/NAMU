@@ -91,9 +91,64 @@ export interface ResolvedCommonDocInfo {
   documentSide?: 'front' | 'back';
 }
 
+const COMMON_DOC_EXCLUDED_KEYWORDS = [
+  '신청서',
+  '신고서',
+  '사유서',
+  '위임장',
+  '확인서',
+  '증명서',
+  '번역',
+];
+
+const ARC_STANDALONE_REGEX = /(?:^|[^a-z])arc(?:$|[^a-z])/i;
+const PASSPORT_STANDALONE_REGEX = /(?:^|[^a-z])passport(?:$|[^a-z])/i;
+const FRONT_STANDALONE_REGEX = /(?:^|[^a-z])front(?:$|[^a-z])/i;
+const BACK_STANDALONE_REGEX = /(?:^|[^a-z])back(?:$|[^a-z])/i;
+
+function hasCommonDocExcludedKeyword(text: string): boolean {
+  return COMMON_DOC_EXCLUDED_KEYWORDS.some((kw) => text.includes(kw));
+}
+
+function detectArcDocumentSide(text: string): 'front' | 'back' | undefined {
+  const lower = text.toLowerCase();
+  const isMergedBothSides =
+    lower.includes('앞뒤') ||
+    lower.includes('합본') ||
+    lower.includes('통합') ||
+    lower.includes('front_back') ||
+    lower.includes('frontback') ||
+    lower.includes('front-back');
+
+  if (isMergedBothSides) return undefined;
+
+  if (
+    text.includes('앞면') ||
+    text.includes('_앞') ||
+    FRONT_STANDALONE_REGEX.test(lower)
+  ) {
+    return 'front';
+  }
+  if (
+    text.includes('뒷면') ||
+    text.includes('_뒤') ||
+    BACK_STANDALONE_REGEX.test(lower)
+  ) {
+    return 'back';
+  }
+  return undefined;
+}
+
 /**
  * Resolves whether a category/fileName represents a common customer document.
  * Treats 거소증 / 국내거소신고증 / 영주증 / 영주권 identically to 외국인등록증 (alien_registration_card).
+ *
+ * Strict rules:
+ * - When `category` is specified (and not '기타'), judge strictly by `category` without inspecting `fileName`.
+ * - Inspect `fileName` ONLY when `category` is empty or '기타'.
+ * - Never classify files/categories containing 신청서/신고서/사유서/위임장/확인서/증명서/번역 as common docs.
+ * - Match `arc` only as a standalone word (non-letter boundaries).
+ * - Detect front/back side ONLY after confirmed as `alien_registration_card`.
  */
 export function resolveCommonDocumentType(
   category?: string,
@@ -101,19 +156,78 @@ export function resolveCommonDocumentType(
 ): ResolvedCommonDocInfo | null {
   const cat = (category || '').trim();
   const name = (fileName || '').trim();
-  const lowerCat = cat.toLowerCase();
+
+  // Case 1: Category is explicitly specified (and not '기타') -> judge ONLY by category
+  if (cat && cat !== '기타') {
+    if (hasCommonDocExcludedKeyword(cat)) {
+      return null;
+    }
+
+    const lowerCat = cat.toLowerCase();
+
+    // 1. Profile photo (check before 여권 so 여권사진 is treated as profile_image)
+    if (
+      cat === '프로필사진' ||
+      cat === '프로필 사진' ||
+      cat === '표준규격사진' ||
+      cat === '여권사진' ||
+      cat === '여권 사진' ||
+      cat === '사진' ||
+      cat.includes('프로필사진') ||
+      cat.includes('프로필 사진') ||
+      cat.includes('여권사진') ||
+      cat.includes('여권 사진') ||
+      lowerCat.includes('profile_photo') ||
+      lowerCat.includes('profile_image')
+    ) {
+      return { documentType: 'profile_image' };
+    }
+
+    // 2. Passport
+    if (
+      cat === '여권' ||
+      cat === '여권 사본' ||
+      cat === '여권사본' ||
+      cat.includes('여권') ||
+      PASSPORT_STANDALONE_REGEX.test(lowerCat)
+    ) {
+      return { documentType: 'passport' };
+    }
+
+    // 3. Alien registration card (외국인등록증 / 거소증 / 국내거소신고증 / 영주증 / 영주권)
+    const isArcCategory =
+      cat.includes('외국인등록증') ||
+      cat.includes('거소증') ||
+      cat.includes('거소신고증') ||
+      cat.includes('영주증') ||
+      cat.includes('영주권') ||
+      lowerCat.includes('alien_registration') ||
+      ARC_STANDALONE_REGEX.test(lowerCat);
+
+    if (isArcCategory) {
+      return {
+        documentType: 'alien_registration_card',
+        documentSide: detectArcDocumentSide(cat),
+      };
+    }
+
+    return null;
+  }
+
+  // Case 2: Category is empty or '기타' -> inspect fileName
+  if (!name || hasCommonDocExcludedKeyword(name)) {
+    return null;
+  }
+
   const lowerName = name.toLowerCase();
 
-  // 1. Profile photo (check before 여권 so 여권사진 is treated as profile_image)
+  // 1. Profile photo
   if (
-    cat === '프로필사진' ||
-    cat === '표준규격사진' ||
-    cat === '여권사진' ||
-    cat === '사진' ||
-    cat.includes('프로필사진') ||
-    cat.includes('여권사진') ||
     name.includes('프로필사진') ||
+    name.includes('프로필 사진') ||
     name.includes('여권사진') ||
+    name.includes('여권 사진') ||
+    name.includes('표준규격사진') ||
     lowerName.includes('profile_photo') ||
     lowerName.includes('profile_image')
   ) {
@@ -121,68 +235,25 @@ export function resolveCommonDocumentType(
   }
 
   // 2. Passport
-  if (
-    cat === '여권' ||
-    cat === '여권 사본' ||
-    cat === '여권사본' ||
-    cat.includes('여권') ||
-    name.includes('여권') ||
-    lowerCat.includes('passport') ||
-    lowerName.includes('passport')
-  ) {
+  if (name.includes('여권') || PASSPORT_STANDALONE_REGEX.test(lowerName)) {
     return { documentType: 'passport' };
   }
 
-  // 3. Alien registration card (외국인등록증 / 거소증 / 국내거소신고증 / 영주증 / 영주권)
-  const isArc =
-    cat.includes('외국인등록증') ||
-    cat.includes('거소증') ||
-    cat.includes('거소신고증') ||
-    cat.includes('영주증') ||
-    cat.includes('영주권') ||
+  // 3. Alien registration card
+  const isArcName =
     name.includes('외국인등록증') ||
     name.includes('거소증') ||
     name.includes('거소신고증') ||
     name.includes('영주증') ||
     name.includes('영주권') ||
-    lowerCat.includes('alien_registration') ||
-    lowerCat.includes('arc') ||
     lowerName.includes('alien_registration') ||
-    lowerName.includes('arc');
+    ARC_STANDALONE_REGEX.test(lowerName);
 
-  if (isArc) {
-    const combined = `${cat} ${name}`.toLowerCase();
-    const isMergedBothSides =
-      combined.includes('앞뒤') ||
-      combined.includes('합본') ||
-      combined.includes('통합') ||
-      combined.includes('front_back') ||
-      combined.includes('frontback');
-
-    let documentSide: 'front' | 'back' | undefined = undefined;
-    if (!isMergedBothSides) {
-      if (
-        cat.includes('앞면') ||
-        name.includes('앞면') ||
-        name.includes('_앞') ||
-        combined.includes('_front') ||
-        combined.includes('(front)') ||
-        combined.includes('front')
-      ) {
-        documentSide = 'front';
-      } else if (
-        cat.includes('뒷면') ||
-        name.includes('뒷면') ||
-        name.includes('_뒤') ||
-        combined.includes('_back') ||
-        combined.includes('(back)') ||
-        combined.includes('back')
-      ) {
-        documentSide = 'back';
-      }
-    }
-
-    return { documentType: 'alien_registration_card', documentSide };
+  if (isArcName) {
+    return {
+      documentType: 'alien_registration_card',
+      documentSide: detectArcDocumentSide(name),
+    };
   }
 
   return null;
@@ -573,6 +644,119 @@ export function buildNewLinkedDocEntry(
     version: newDoc.version,
     linkedAt: newDoc.linkedAt,
   };
+}
+
+export interface CommonDocSourceMap {
+  passport?: { id: string; version?: number; uploadedAt?: string } | null;
+  profile_image?: { id: string; version?: number; uploadedAt?: string } | null;
+  alien_registration_card?: { id: string; version?: number; uploadedAt?: string; documentSide?: 'front' | 'back' } | null;
+  alien_registration_card_back?: { id: string; version?: number; uploadedAt?: string; documentSide?: 'front' | 'back' } | null;
+}
+
+function buildLinkedDocsFromSource(source?: CommonDocSourceMap): Record<string, any> {
+  const result: Record<string, any> = {};
+  if (!source) return result;
+  const nowIso = new Date().toISOString();
+
+  if (source.passport?.id) {
+    result.passport = {
+      customerDocumentId: source.passport.id,
+      version: source.passport.version ?? 1,
+      linkedAt: source.passport.uploadedAt || nowIso,
+    };
+  }
+  if (source.profile_image?.id) {
+    result.profile_image = {
+      customerDocumentId: source.profile_image.id,
+      version: source.profile_image.version ?? 1,
+      linkedAt: source.profile_image.uploadedAt || nowIso,
+    };
+  }
+
+  const arcFront = source.alien_registration_card;
+  const arcBack = source.alien_registration_card_back;
+  if (arcFront?.id && arcBack?.id) {
+    const latest =
+      (arcBack.uploadedAt || '') >= (arcFront.uploadedAt || '') ? arcBack : arcFront;
+    result.alien_registration_card = {
+      customerDocumentId: latest.id,
+      version: latest.version ?? 1,
+      linkedAt: latest.uploadedAt || nowIso,
+      front: {
+        customerDocumentId: arcFront.id,
+        version: arcFront.version ?? 1,
+        linkedAt: arcFront.uploadedAt || nowIso,
+        documentSide: 'front',
+      },
+      back: {
+        customerDocumentId: arcBack.id,
+        version: arcBack.version ?? 1,
+        linkedAt: arcBack.uploadedAt || nowIso,
+        documentSide: 'back',
+      },
+    };
+  } else if (arcFront?.id || arcBack?.id) {
+    const arcDoc = (arcFront?.id ? arcFront : arcBack)!;
+    const side = arcDoc.documentSide;
+    result.alien_registration_card = {
+      customerDocumentId: arcDoc.id,
+      version: arcDoc.version ?? 1,
+      linkedAt: arcDoc.uploadedAt || nowIso,
+      ...(side
+        ? {
+            documentSide: side,
+            [side]: {
+              customerDocumentId: arcDoc.id,
+              version: arcDoc.version ?? 1,
+              linkedAt: arcDoc.uploadedAt || nowIso,
+              documentSide: side,
+            },
+          }
+        : {}),
+    };
+  }
+
+  return result;
+}
+
+/**
+ * Builds the `linkedDocuments` payload when saving a task:
+ * - For an EXISTING task: preserves `existingLinkedDocuments` as-is and fills ONLY empty doc types from `effectiveCommonDocs`.
+ * - For a NEW task: links the customer's latest active documents (`latestCustomerDocs`).
+ */
+export function buildTaskLinkedDocumentsForSave(params: {
+  isExistingTask: boolean;
+  existingLinkedDocuments?: Record<string, any> | null;
+  effectiveCommonDocs?: CommonDocSourceMap;
+  latestCustomerDocs?: CommonDocSourceMap;
+}): Record<string, any> {
+  const { isExistingTask, existingLinkedDocuments, effectiveCommonDocs, latestCustomerDocs } = params;
+
+  if (!isExistingTask) {
+    return buildLinkedDocsFromSource(latestCustomerDocs);
+  }
+
+  const result: Record<string, any> = existingLinkedDocuments
+    ? JSON.parse(JSON.stringify(existingLinkedDocuments))
+    : {};
+  const fallback = buildLinkedDocsFromSource(effectiveCommonDocs);
+
+  if (!result.passport?.customerDocumentId && fallback.passport) {
+    result.passport = fallback.passport;
+  }
+  if (!result.profile_image?.customerDocumentId && fallback.profile_image) {
+    result.profile_image = fallback.profile_image;
+  }
+  const hasExistingArc = Boolean(
+    result.alien_registration_card?.customerDocumentId ||
+      result.alien_registration_card?.front?.customerDocumentId ||
+      result.alien_registration_card?.back?.customerDocumentId
+  );
+  if (!hasExistingArc && fallback.alien_registration_card) {
+    result.alien_registration_card = fallback.alien_registration_card;
+  }
+
+  return result;
 }
 
 /**

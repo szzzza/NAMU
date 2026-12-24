@@ -334,28 +334,71 @@ function getOAuth2Client(googleObj: any) {
 }
 
 /**
- * Checks if a Google Drive folder ID exists, is not trashed, and is accessible.
- * Returns true if valid, false if 404 / trashed / not found.
+ * Checks if a Google Drive folder ID exists and is not trashed.
+ * Returns { status: 'exists', name } if valid, or { status: 'missing' } ONLY when
+ * the folder is genuinely 404 / notFound or trashed.
+ * Any transient / auth / quota / network / 5xx error is re-thrown so callers do NOT
+ * reset driveFolderId or create duplicate folders.
  */
-async function checkDriveFolderExists(drive: any, folderId?: string | null): Promise<boolean> {
+async function checkDriveFolderStatus(
+  drive: any,
+  folderId?: string | null
+): Promise<{ status: "exists"; name?: string } | { status: "missing" }> {
   if (!folderId || typeof folderId !== "string" || folderId === "default" || folderId.trim() === "") {
-    return false;
+    return { status: "missing" };
   }
   try {
     const res = await drive.files.get({
       fileId: folderId.trim(),
-      fields: "id, trashed",
+      fields: "id, name, trashed",
       supportsAllDrives: true,
     });
-    return res.data && !res.data.trashed;
-  } catch (err: any) {
-    const status = err?.code || err?.status || err?.response?.status;
-    if (status === 404 || status === 400 || err?.message?.includes("File not found")) {
-      return false;
+    if (res.data && !res.data.trashed) {
+      return { status: "exists", name: res.data.name };
     }
-    console.warn(`[ensure-folder] Warning checking folderId ${folderId}:`, err?.message || err);
-    return false;
+    return { status: "missing" };
+  } catch (err: any) {
+    const status = Number(err?.code || err?.status || err?.response?.status || 0);
+    const reason =
+      err?.errors?.[0]?.reason ||
+      err?.response?.data?.error?.errors?.[0]?.reason ||
+      "";
+    const message = String(err?.message || err?.response?.data?.error?.message || "");
+
+    const isGenuinelyMissing =
+      status === 404 ||
+      reason === "notFound" ||
+      /file not found/i.test(message);
+
+    if (isGenuinelyMissing) {
+      return { status: "missing" };
+    }
+
+    // Transient, auth, permission, quota, network, or 5xx error -> propagate error
+    console.error(`[ensure-folder] Transient error checking folderId ${folderId}:`, message || err);
+    throw err;
   }
+}
+
+/**
+ * Checks whether any OTHER customer document in Firestore already uses the given Drive folder ID.
+ * Returns true if owned by another customer (or if ownership cannot be verified safely).
+ */
+async function isDriveFolderOwnedByAnotherCustomer(
+  db: any,
+  driveFolderId: string,
+  currentCustomerId: string
+): Promise<boolean> {
+  if (!db) {
+    // Cannot verify ownership without Firestore Admin DB -> avoid risking cross-customer collision
+    return true;
+  }
+  const snap = await db
+    .collection("customers")
+    .where("driveFolderId", "==", driveFolderId)
+    .limit(5)
+    .get();
+  return snap.docs.some((d: any) => d.id !== currentCustomerId);
 }
 
 async function getFolderId(
@@ -787,11 +830,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const customerFolderName = buildCustomerFolderName(mergedData);
     let customerFolder = existingDriveFolderId;
 
-    // Check if the existing driveFolderId is actually still present in Google Drive
+    // Check if the existing driveFolderId is actually still present in Google Drive.
+    // Transient Drive errors (network, auth, quota, 5xx) throw and return an error response
+    // instead of resetting driveFolderId or creating a duplicate folder.
     if (customerFolder) {
-      const isValid = await checkDriveFolderExists(drive, customerFolder);
-      if (!isValid) {
-        console.warn(`[ensure-folder] Customer driveFolderId ${customerFolder} is stale or 404. Resetting...`);
+      const folderStatus = await checkDriveFolderStatus(drive, customerFolder);
+      if (folderStatus.status === "missing") {
+        console.warn(`[ensure-folder] Customer driveFolderId ${customerFolder} is 404 or trashed. Resetting...`);
         customerFolder = null;
         if (db && customerDocExists) {
           try {
@@ -807,18 +852,13 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       } else {
         // Existing folder is valid on Drive! Ensure folder name matches updated customerFolderName
         try {
-          const fileMeta = await drive.files.get({
-            fileId: customerFolder,
-            fields: "id, name",
-            supportsAllDrives: true,
-          });
-          if (fileMeta.data && fileMeta.data.name !== customerFolderName) {
+          if (folderStatus.name && folderStatus.name !== customerFolderName) {
             await drive.files.update({
               fileId: customerFolder,
               requestBody: { name: customerFolderName },
               supportsAllDrives: true,
             });
-            console.log(`[ensure-folder] Renamed existing customer folder ${customerFolder} from '${fileMeta.data.name}' to '${customerFolderName}'`);
+            console.log(`[ensure-folder] Renamed existing customer folder ${customerFolder} from '${folderStatus.name}' to '${customerFolderName}'`);
           }
         } catch (rErr) {
           console.warn(`[ensure-folder] Could not update customer folder name on Drive:`, rErr);
@@ -827,7 +867,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     if (!customerFolder) {
-      // Step 1: Search exact match
+      // Exact folder name match only (no fuzzy name/phone fallback, no auto-merge of duplicate folders)
       const searchRes = await drive.files.list({
         q: `mimeType='application/vnd.google-apps.folder' and name='${customerFolderName.replace(/'/g, "\\'")}' and '${customerDocsFolder}' in parents and trashed=false`,
         fields: "files(id, name, webViewLink)",
@@ -836,90 +876,34 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         corpora: "allDrives",
       });
 
-      let foundFolders: any[] = searchRes.data.files || [];
+      const exactMatches: any[] = (searchRes.data.files || []).filter(
+        (f: any) => f.name === customerFolderName
+      );
 
-      // Step 2: Fallback search if exact match returned nothing (search by eng/kor name or contact)
-      if (foundFolders.length === 0) {
-        const { eng, kor, contact } = parseCustomerNameAndContact(mergedData);
-        const searchTerms = [eng, kor, contact].filter(Boolean);
-
-        for (const term of searchTerms) {
-          if (!term || term.length < 2) continue;
-          try {
-            const fbRes = await drive.files.list({
-              q: `mimeType='application/vnd.google-apps.folder' and (name='${term.replace(/'/g, "\\'")}' or name contains '${term.replace(/'/g, "\\'")}') and '${customerDocsFolder}' in parents and trashed=false`,
-              fields: "files(id, name, webViewLink)",
-              includeItemsFromAllDrives: true,
-              supportsAllDrives: true,
-              corpora: "allDrives",
-            });
-            if (fbRes.data.files && fbRes.data.files.length > 0) {
-              foundFolders = fbRes.data.files;
-              break;
-            }
-          } catch (fbErr) {
-            console.warn(`[ensure-folder] Fallback search error for term '${term}':`, fbErr);
-          }
+      let reusableFolder: any = null;
+      for (const candidate of exactMatches) {
+        const ownedByAnother = await isDriveFolderOwnedByAnotherCustomer(
+          db,
+          candidate.id,
+          customerId
+        );
+        if (!ownedByAnother) {
+          reusableFolder = candidate;
+          break;
         }
+        console.log(
+          `[ensure-folder] Skipping exact-match folder ${candidate.id} ('${candidate.name}') because another customer already uses it.`
+        );
       }
 
       let customerWebViewLink: string | null = null;
 
-      if (foundFolders.length > 0) {
-        // Reuse the first/best matched folder
-        const primaryFolder = foundFolders.find((f: any) => f.name === customerFolderName) || foundFolders[0];
-        customerFolder = primaryFolder.id;
-        customerWebViewLink = primaryFolder.webViewLink || `https://drive.google.com/drive/folders/${customerFolder}`;
-
-        // Ensure primary folder name on Drive is updated to customerFolderName
-        if (primaryFolder.name !== customerFolderName) {
-          try {
-            await drive.files.update({
-              fileId: customerFolder,
-              requestBody: { name: customerFolderName },
-              supportsAllDrives: true,
-            });
-            console.log(`[ensure-folder] Updated found folder ${customerFolder} name from '${primaryFolder.name}' to '${customerFolderName}'`);
-          } catch (rErr) {
-            console.warn(`[ensure-folder] Failed to rename found folder ${customerFolder}:`, rErr);
-          }
-        }
-
-        // Auto-merge duplicate folders if multiple folders exist for this customer
-        if (foundFolders.length > 1) {
-          for (const dup of foundFolders) {
-            if (dup.id !== customerFolder) {
-              try {
-                // Move files from duplicate folder to primary folder
-                const dupContent = await drive.files.list({
-                  q: `'${dup.id}' in parents and trashed=false`,
-                  fields: "files(id, name)",
-                  supportsAllDrives: true,
-                  includeItemsFromAllDrives: true,
-                });
-                for (const item of (dupContent.data.files || [])) {
-                  await drive.files.update({
-                    fileId: item.id,
-                    addParents: customerFolder,
-                    removeParents: dup.id,
-                    supportsAllDrives: true,
-                  });
-                }
-                // Trash duplicate folder
-                await drive.files.update({
-                  fileId: dup.id,
-                  requestBody: { trashed: true },
-                  supportsAllDrives: true,
-                });
-                console.log(`[ensure-folder] Merged duplicate folder '${dup.name}' (${dup.id}) into '${customerFolderName}' (${customerFolder})`);
-              } catch (mErr) {
-                console.warn(`[ensure-folder] Warning merging duplicate folder ${dup.id}:`, mErr);
-              }
-            }
-          }
-        }
+      if (reusableFolder) {
+        customerFolder = reusableFolder.id;
+        customerWebViewLink =
+          reusableFolder.webViewLink || `https://drive.google.com/drive/folders/${customerFolder}`;
       } else {
-        // Step 3: Create new folder
+        // Create a dedicated new folder for this customer
         const folder = await drive.files.create({
           requestBody: {
             name: customerFolderName,
