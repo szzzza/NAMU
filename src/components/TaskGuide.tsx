@@ -11,8 +11,8 @@ import {
   ensureGuidePostFolder,
   getYYMMDD
 } from '../services/googleApiService';
-import { openAuthenticatedDriveFile, downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
-import { openDocumentPreview } from '../utils/documentPreviewStore';
+import { downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
+import { openDocumentListPreview, toPreviewItemFromFile } from '../utils/documentPreviewSort';
 import { AuthDriveImage } from './common/AuthDriveImage';
 import { 
   collection, 
@@ -248,28 +248,38 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     }));
   };
 
-  const handleFileDownload = async (file: GuideAttachment, forceDownload = false) => {
+  const handleFileDownload = async (
+    file: GuideAttachment,
+    forceDownload = false,
+    sourceList?: GuideAttachment[],
+    targetIndex?: number
+  ) => {
     if (!forceDownload) {
-      if (file.driveFileId) {
-        await openAuthenticatedDriveFile(file.driveFileId, file.webViewLink, {
-          name: file.name,
-          mimeType: file.type,
-        });
-        return;
-      }
-      const viewUrl = file.webViewLink || (file.data?.startsWith('http') ? file.data : '');
-      if (viewUrl && viewUrl.startsWith('http')) {
-        await openAuthenticatedDriveFile(viewUrl, undefined, {
-          name: file.name,
-          mimeType: file.type,
-        });
-        return;
-      } else if (file.data && (file.data.startsWith('data:') || file.data.startsWith('blob:'))) {
-        openDocumentPreview({
-          url: file.data,
-          name: file.name,
-          mimeType: file.type,
-        });
+      const list = sourceList && sourceList.length > 0 ? sourceList : [file];
+      const previewItems = list.map((att) =>
+        toPreviewItemFromFile(att, {
+          name: att.name,
+          mimeType: att.type,
+          driveFileId: att.driveFileId || undefined,
+          url: att.driveFileId
+            ? undefined
+            : att.webViewLink || att.data || undefined,
+          fallbackUrl: att.webViewLink || undefined,
+        })
+      );
+      const validIndexMap: number[] = [];
+      const filteredItems = previewItems.filter((item, idx) => {
+        const ok = Boolean(item.driveFileId || item.url || item.blob);
+        if (ok) validIndexMap.push(idx);
+        return ok;
+      });
+      if (filteredItems.length > 0) {
+        const rawIdx =
+          typeof targetIndex === 'number'
+            ? targetIndex
+            : Math.max(0, list.indexOf(file));
+        const mappedIdx = validIndexMap.indexOf(rawIdx);
+        openDocumentListPreview(filteredItems, mappedIdx >= 0 ? mappedIdx : 0);
         return;
       }
     }
@@ -765,7 +775,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                           <div key={index} className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl border border-neutral-100 dark:border-neutral-700">
                             <div className="flex items-center gap-3 overflow-hidden">
                               <FileText size={16} className="text-neutral-400 shrink-0" />
-                              <span className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors" onClick={() => handleFileDownload(file, false)}>{file.name}</span>
+                              <span className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors" onClick={() => handleFileDownload(file, false, formData.attachments, index)}>{file.name}</span>
                             </div>
                             <div className="flex items-center gap-1">
                               <button type="button" onClick={() => handleFileDownload(file, true)} className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all">
@@ -906,7 +916,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                               <div key={index} className="flex items-center justify-between p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl border border-neutral-100 dark:border-neutral-700">
                                 <div className="flex items-center gap-3 overflow-hidden">
                                   <FileText size={16} className="text-neutral-400 shrink-0" />
-                                  <span className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors" onClick={() => handleFileDownload(file, false)}>{file.name}</span>
+                                  <span className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors" onClick={() => handleFileDownload(file, false, selectedPost.attachments, index)}>{file.name}</span>
                                 </div>
                                 <button type="button" onClick={() => handleFileDownload(file, true)} className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all">
                                   <Download size={14} />

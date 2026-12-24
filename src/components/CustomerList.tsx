@@ -57,8 +57,14 @@ import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { uploadFileToDrive, ensureCustomerFolder, getDriveFileStreamUrl } from '../services/googleApiService';
 import { openAuthenticatedDriveFile, downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
 import { AuthDriveImage } from './common/AuthDriveImage';
+import {
+  openCustomerDocumentPreview,
+  toPreviewItemFromFile,
+  type SortablePreviewItem,
+} from '../utils/documentPreviewSort';
 import { 
   subscribeUnifiedFiles, 
+  getUnifiedFiles,
   addUnifiedFile, 
   removeUnifiedFile, 
   replaceUnifiedFile, 
@@ -256,6 +262,83 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     );
     return () => unsub();
   }, [isModalOpen, selectedCustomer?.id]);
+
+  const buildCustomerModalPreviewItems = (): SortablePreviewItem[] => {
+    const items: SortablePreviewItem[] = customerFiles
+      .filter((f) => f && (f.driveFileId || f.webViewLink))
+      .map((f) => toPreviewItemFromFile(f));
+
+    if (formData.photoUrl) {
+      const safePhoto = getSafeImageUrl(formData.photoUrl);
+      const hasPhotoItem = items.some((it) => {
+        const label = `${it.category || ''} ${it.name || ''}`.toLowerCase();
+        return (
+          label.includes('프로필') ||
+          label.includes('증명사진') ||
+          (it.url && it.url === safePhoto) ||
+          (it.driveFileId && safePhoto.includes(it.driveFileId))
+        );
+      });
+      if (!hasPhotoItem) {
+        items.unshift(
+          toPreviewItemFromFile({
+            key: `profile-photo:${selectedCustomer?.id || 'modal'}`,
+            name: `${formData.nameKor || formData.name || '고객'} 프로필 사진`,
+            url: safePhoto,
+            category: '프로필사진',
+            mimeType: 'image/jpeg',
+          })
+        );
+      }
+    }
+    return items;
+  };
+
+  const handleOpenCustomerCardDocumentsPreview = async (
+    customer: Customer,
+    displayPhoto?: string
+  ) => {
+    let linkedFiles: any[] = [];
+    try {
+      linkedFiles = await getUnifiedFiles({ customerId: customer.id });
+    } catch (err) {
+      console.warn('Failed to load customer files for preview:', err);
+    }
+
+    const items: SortablePreviewItem[] = linkedFiles
+      .filter((f) => f && (f.driveFileId || f.webViewLink || f.url || f.data))
+      .map((f) => toPreviewItemFromFile(f));
+
+    if (displayPhoto) {
+      const safePhoto = getSafeImageUrl(displayPhoto);
+      const hasPhotoItem = items.some((it) => {
+        const label = `${it.category || ''} ${it.name || ''}`.toLowerCase();
+        return (
+          label.includes('프로필') ||
+          label.includes('증명사진') ||
+          (it.url && it.url === safePhoto) ||
+          (it.driveFileId && safePhoto.includes(it.driveFileId))
+        );
+      });
+      if (!hasPhotoItem) {
+        items.unshift(
+          toPreviewItemFromFile({
+            key: `profile-photo:${customer.id}`,
+            name: `${customer.nameKor || customer.name || '고객'} 프로필 사진`,
+            url: safePhoto,
+            category: '프로필사진',
+            mimeType: 'image/jpeg',
+          })
+        );
+      }
+    }
+
+    if (items.length > 0) {
+      openCustomerDocumentPreview(items, 0);
+    } else if (displayPhoto) {
+      setZoomedPhotoUrl(getSafeImageUrl(displayPhoto));
+    }
+  };
 
   const handleConfirmUploadDoc = async () => {
     if (!uploadDocModal) return;
@@ -1040,7 +1123,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                     hasValidPhoto
                       ? (e) => {
                           e.stopPropagation();
-                          setZoomedPhotoUrl(getSafeImageUrl(displayPhoto));
+                          handleOpenCustomerCardDocumentsPreview(customer, displayPhoto);
                         }
                       : undefined
                   }
@@ -1050,7 +1133,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                           if (e.key === 'Enter' || e.key === ' ') {
                             e.preventDefault();
                             e.stopPropagation();
-                            setZoomedPhotoUrl(getSafeImageUrl(displayPhoto));
+                            handleOpenCustomerCardDocumentsPreview(customer, displayPhoto);
                           }
                         }
                       : undefined
@@ -1169,7 +1252,15 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                         alt="고객 사진" 
                         referrerPolicy="no-referrer" 
                         className="w-full h-full object-cover cursor-pointer" 
-                        onClick={(e) => { e.stopPropagation(); setZoomedPhotoUrl(getSafeImageUrl(formData.photoUrl!)); }} 
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          const items = buildCustomerModalPreviewItems();
+                          if (items.length > 0) {
+                            openCustomerDocumentPreview(items, 0);
+                          } else {
+                            setZoomedPhotoUrl(getSafeImageUrl(formData.photoUrl!));
+                          }
+                        }}
                         onError={(e) => {
                           const target = e?.currentTarget as HTMLImageElement | undefined;
                           if (target?.src && !target.src.startsWith('blob:')) {
@@ -1709,12 +1800,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                                     {(file.driveFileId || file.webViewLink) && (
                                       <button
                                         type="button"
-                                        onClick={() =>
-                                          openAuthenticatedDriveFile(file.driveFileId, file.webViewLink, {
-                                            name: file.name,
-                                            mimeType: file.type,
-                                          })
-                                        }
+                                        onClick={() => {
+                                          const items = buildCustomerModalPreviewItems();
+                                          const target = toPreviewItemFromFile(file);
+                                          openCustomerDocumentPreview(items, target);
+                                        }}
                                         className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
                                         title="미리보기 / 열기"
                                       >

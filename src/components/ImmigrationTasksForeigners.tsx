@@ -15,6 +15,11 @@ import { useData } from '../contexts/DataContext';
 import { getTestAccountUids, canSeeTestRecord } from '../utils/testAccount';
 import { ensureJobSeekerFolder, ensureCustomerFolder, uploadFileToDrive, trashDriveFile, checkDriveStatus, ensureTaskFolderInDrive, getDriveFileStreamUrl } from '../services/googleApiService';
 import { openAuthenticatedDriveFile } from '../utils/apiAuthClient';
+import {
+  openCustomerDocumentPreview,
+  toPreviewItemFromFile,
+  type SortablePreviewItem,
+} from '../utils/documentPreviewSort';
 import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, reconcileDriveFolder } from '../services/unifiedFileService';
 import { parseBilingualName, mapDormitory } from '../utils/checklistOcrMapper';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
@@ -985,17 +990,70 @@ export default function ImmigrationTasksForeigners({
   // 첨부파일 문서 미리보기 모달 State
   const [previewViewerFiles, setPreviewViewerFiles] = useState<any[] | null>(null);
 
+  const handleOpenSeekerDocumentsPreview = async (
+    seeker: any,
+    photoData?: { url: string; title?: string; subtitle?: string }
+  ) => {
+    let linkedFiles: any[] = [];
+    try {
+      linkedFiles = await getUnifiedFiles({
+        jobSeekerId: seeker?.id,
+        customerId: seeker?.customerId,
+        managementNo: seeker?.managementNo,
+      });
+    } catch (err) {
+      console.warn('Failed to fetch seeker documents for preview:', err);
+    }
+
+    const items: SortablePreviewItem[] = linkedFiles
+      .filter((f) => f && (f.driveFileId || f.webViewLink || f.url || f.data))
+      .map((f) => toPreviewItemFromFile(f));
+
+    if (photoData?.url) {
+      const hasPhotoItem = items.some((it) => {
+        const label = `${it.category || ''} ${it.name || ''}`.toLowerCase();
+        return (
+          label.includes('프로필') ||
+          label.includes('증명사진') ||
+          label.includes('표준규격사진') ||
+          label.includes('여권사진') ||
+          label.includes('여권 사진') ||
+          (it.url && it.url === photoData.url) ||
+          (it.driveFileId && photoData.url.includes(it.driveFileId))
+        );
+      });
+      if (!hasPhotoItem) {
+        items.unshift(
+          toPreviewItemFromFile({
+            key: `profile-photo:${seeker?.id || seeker?.customerId || 'seeker'}`,
+            name: photoData.title || `${seeker?.nameKor || seeker?.name || '구직자'} 프로필 사진`,
+            subtitle: photoData.subtitle,
+            url: photoData.url,
+            category: '프로필사진',
+            mimeType: 'image/jpeg',
+          })
+        );
+      }
+    }
+
+    if (items.length > 0) {
+      openCustomerDocumentPreview(items, 0);
+    } else if (photoData?.url) {
+      setPreviewPhotoData(photoData);
+    }
+  };
+
   const handleOpenFilePreview = (fileItem: any) => {
     if (!fileItem) return;
-    const formatted = {
-      id: fileItem.id || fileItem.driveFileId,
-      name: fileItem.name || fileItem.fileName || '첨부파일 미리보기',
-      webViewLink: fileItem.webViewLink || '',
-      driveFileId: fileItem.driveFileId,
-      data: fileItem.data || fileItem.url || '',
-      type: fileItem.type || fileItem.mimeType || ''
-    };
-    setPreviewViewerFiles([formatted]);
+    const items = existingFiles.map((f) => toPreviewItemFromFile(f));
+    const target = toPreviewItemFromFile(fileItem);
+    const exists = items.some(
+      (it) =>
+        (target.key && it.key === target.key) ||
+        (target.driveFileId && it.driveFileId === target.driveFileId) ||
+        (target.url && it.url === target.url)
+    );
+    openCustomerDocumentPreview(exists ? items : [target, ...items], target);
   };
 
   const handleDriveSync = async () => {
@@ -3156,7 +3214,9 @@ export default function ImmigrationTasksForeigners({
               visaTypes={visaTypes}
               seekerTypeItems={seekerTypeItems}
               index={idx}
-              onPhotoPreview={(data) => setPreviewPhotoData(data)}
+              onPhotoPreview={(data) => {
+                handleOpenSeekerDocumentsPreview(seeker, data);
+              }}
               onClick={() => {
                 const loadedPrevWorkplaces: PrevWorkplaceItem[] = (seeker.prevWorkplaces && seeker.prevWorkplaces.length > 0)
                   ? seeker.prevWorkplaces.map((pw: any, i) => ({

@@ -17,7 +17,7 @@ import {
   getDriveFileStreamUrl,
 } from "../services/googleApiService";
 import { downloadAuthenticatedDriveFile, openAuthenticatedDriveFile } from "../utils/apiAuthClient";
-import { openDocumentPreview } from "../utils/documentPreviewStore";
+import { openDocumentListPreview } from "../utils/documentPreviewSort";
 import {
   collection,
   onSnapshot,
@@ -1091,18 +1091,41 @@ const SortableTemplateItem = ({
       </div>
 
       <div className="mt-auto relative z-10 flex flex-col gap-2 w-full">
-        {template.files && template.files.filter((f: any) => f.fileCategory !== "write_pdf").length > 0 ? (
-          <div className="flex gap-2 w-full">
-            {template.files
-              .filter((f: any) => f.fileCategory !== "write_pdf")
-              .sort((a: any, b: any) => {
-                const order = { pdf: 1, hwp: 2, word: 3 };
-                return (
-                  (order[a.fileCategory as keyof typeof order] || 99) -
-                  (order[b.fileCategory as keyof typeof order] || 99)
-                );
-              })
-              .map((file: any, index: number) => {
+        {(() => {
+          const sortedTemplateFiles = (template.files || [])
+            .filter((f: any) => f.fileCategory !== "write_pdf")
+            .sort((a: any, b: any) => {
+              const order = { pdf: 1, hwp: 2, word: 3 };
+              return (
+                (order[a.fileCategory as keyof typeof order] || 99) -
+                (order[b.fileCategory as keyof typeof order] || 99)
+              );
+            });
+          if (sortedTemplateFiles.length === 0) {
+            return (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  downloadTemplate(template);
+                }}
+                className="w-full flex items-center justify-center gap-2 py-2.5 bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 text-sm font-bold rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors"
+              >
+                <Download size={16} />
+                다운로드
+              </button>
+            );
+          }
+          const previewItems = sortedTemplateFiles.map((f: any) => ({
+            driveFileId: f.driveFileId || template.driveFileId,
+            url: f.fileData,
+            name: f.fileName || template.fileName || template.name,
+            mimeType: f.mimeType || template.mimeType,
+            downloadOnly: f.useFor === "download",
+            allowDownload: f.useFor !== "preview",
+          }));
+          return (
+            <div className="flex gap-2 w-full">
+              {sortedTemplateFiles.map((file: any, index: number) => {
                 let label = "다운로드";
                 let iconColor = "text-neutral-500";
                 if (file.fileCategory === "pdf") {
@@ -1121,14 +1144,14 @@ const SortableTemplateItem = ({
                     key={index}
                     onClick={(e) => {
                       e.stopPropagation();
-                      openDocumentPreview({
-                        driveFileId: file.driveFileId || template.driveFileId,
-                        url: file.fileData,
-                        name: file.fileName || template.fileName || template.name,
-                        mimeType: file.mimeType || template.mimeType,
-                        downloadOnly: file.useFor === "download",
-                        allowDownload: file.useFor !== "preview",
-                      });
+                      const validEntries = previewItems
+                        .map((item, idx) => ({ item, idx }))
+                        .filter(({ item }) => item.driveFileId || item.url);
+                      const targetPos = validEntries.findIndex(({ idx }) => idx === index);
+                      openDocumentListPreview(
+                        validEntries.map(({ item }) => item),
+                        targetPos >= 0 ? targetPos : 0
+                      );
                     }}
                     className="flex-1 flex flex-col items-center justify-center gap-1 py-2 bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 text-xs font-bold rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors"
                     title={`${label} 다운로드`}
@@ -1138,19 +1161,9 @@ const SortableTemplateItem = ({
                   </button>
                 );
               })}
-          </div>
-        ) : (
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              downloadTemplate(template);
-            }}
-            className="w-full flex items-center justify-center gap-2 py-2.5 bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 text-sm font-bold rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors"
-          >
-            <Download size={16} />
-            다운로드
-          </button>
-        )}
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

@@ -51,7 +51,7 @@ import { useData } from '../contexts/DataContext';
 import { ensureCompanyFolder, uploadFileToDrive, trashDriveFile, getDriveFileStreamUrl } from '../services/googleApiService';
 import { downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
 import { firestoreReadManager } from '../services/firestoreReadManager';
-import { openDocumentPreview } from '../utils/documentPreviewStore';
+import { openDocumentListPreview } from '../utils/documentPreviewSort';
 import ForeignJobSeekerDetailModal from './ForeignJobSeekerDetailModal';
 
 export interface UnifiedJobCard {
@@ -748,7 +748,7 @@ export default function ImmigrationTasksJobs({
       0,
       companyFiles.findIndex((f) => f.id === targetFile.id)
     );
-    openDocumentPreview(items, idx);
+    openDocumentListPreview(items, idx);
   };
 
   const handleDownloadCompanyFile = (file: CompanyFile) => {
@@ -759,11 +759,13 @@ export default function ImmigrationTasksJobs({
         file.webViewLink
       ).catch((err) => console.error('[ImmigrationTasksJobs] download failed:', err));
     } else if (file.webViewLink) {
-      openDocumentPreview({
-        name: file.fileName || file.originalName || '첨부파일',
-        mimeType: file.mimeType || undefined,
-        url: file.webViewLink,
-      });
+      openDocumentListPreview([
+        {
+          name: file.fileName || file.originalName || '첨부파일',
+          mimeType: file.mimeType || undefined,
+          url: file.webViewLink,
+        },
+      ], 0);
     }
   };
 

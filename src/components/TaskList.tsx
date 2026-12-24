@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { firestoreReadManager } from "../services/firestoreReadManager";
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
-import { subscribeUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder } from "../services/unifiedFileService";
+import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder } from "../services/unifiedFileService";
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
@@ -119,6 +119,13 @@ import AgencyConfirmationModal from "./AgencyConfirmationModal";
 import AgencyReceiptLedgerModal from "./AgencyReceiptLedgerModal";
 import DocumentViewerModal from "./DocumentViewerModal";
 import { openDocumentPreview } from "../utils/documentPreviewStore";
+import {
+  openCustomerDocumentPreview,
+  openDocumentListPreview,
+  sortCustomerDocuments,
+  toPreviewItemFromFile,
+  type SortablePreviewItem,
+} from "../utils/documentPreviewSort";
 import LinkedExpenseAccordion from "./LinkedExpenseAccordion";
 import ContactScheduleSection from "./ContactScheduleSection";
 import { DocumentOcrButton } from "./document-ocr/DocumentOcrButton";
@@ -1404,16 +1411,62 @@ export default function TaskList({
     }
 
     const displayName = getTaskCustomerDisplayName(task, customers);
-    const subtitle = task.customerName && task.customerNameKor && task.customerName !== task.customerNameKor
-      ? `${displayName} (${task.customerName})`
-      : displayName;
+    const subtitle =
+      task.customerName &&
+      task.customerNameKor &&
+      task.customerName !== task.customerNameKor
+        ? `${displayName} (${task.customerName})`
+        : displayName;
+
+    // Gather all documents linked to this task / customer / job seeker so the user can swipe/navigate through them
+    let linkedFiles: any[] = [];
+    try {
+      linkedFiles = await getUnifiedFiles({
+        taskId: task.id,
+        customerId: task.customerId,
+        jobSeekerId: (task as any).foreignJobSeekerId || task.jobSeekerId,
+      });
+    } catch (err) {
+      console.warn("Failed to load linked files for preview:", err);
+    }
+
+    const items: SortablePreviewItem[] = linkedFiles
+      .filter((f) => f && (f.driveFileId || f.webViewLink || f.url || f.data))
+      .map((f) => toPreviewItemFromFile(f));
 
     if (photoUrl) {
-      setPreviewPhotoData({
-        url: photoUrl,
-        title: `${displayName} 프로필 사진`,
-        subtitle: subtitle !== displayName ? subtitle : undefined,
+      const hasPhotoItem = items.some((it) => {
+        const lower = (it.name || it.category || "").toLowerCase();
+        return (
+          lower.includes("프로필") ||
+          lower.includes("증명사진") ||
+          lower.includes("표준규격사진") ||
+          lower.includes("여권사진") ||
+          lower.includes("여권 사진") ||
+          (it.url && it.url === photoUrl) ||
+          (it.driveFileId && photoUrl.includes(it.driveFileId))
+        );
       });
+      if (!hasPhotoItem) {
+        items.unshift(
+          toPreviewItemFromFile(
+            {
+              key: `profile-photo:${task.id}`,
+              name: `${displayName} 프로필 사진`,
+              subtitle: subtitle !== displayName ? subtitle : undefined,
+              url: photoUrl,
+              category: "프로필사진",
+              mimeType: "image/jpeg",
+            }
+          )
+        );
+      }
+    }
+
+    if (items.length > 0) {
+      // Sorted: 프로필 사진 > 체크리스트 > 외국인등록증 > 여권 > 추가 첨부
+      // Start at the profile photo if present, otherwise first sorted item
+      openCustomerDocumentPreview(items, 0);
     } else {
       setToast({ message: "등록된 프로필 사진이 없습니다.", type: "info" });
     }
@@ -3514,9 +3567,86 @@ export default function TaskList({
     setEditingFileName("");
   };
 
+  const buildTaskCustomerPreviewItems = (): SortablePreviewItem[] => {
+    const items: SortablePreviewItem[] = [];
+
+    pendingFiles.forEach((pf, idx) => {
+      items.push(
+        toPreviewItemFromFile(pf, {
+          key: `pending-${idx}`,
+        })
+      );
+    });
+
+    taskFiles.forEach((f) => {
+      items.push(toPreviewItemFromFile(f));
+    });
+
+    commonCustomerFiles.forEach((f) => {
+      items.push(toPreviewItemFromFile(f));
+    });
+
+    // Include customer/task profile photo if not already present as a file record
+    const matchedCust = customers.find(
+      (c) =>
+        (formData.customerId && c.id === formData.customerId) ||
+        (formData.customerName && c.name === formData.customerName)
+    );
+    const fallbackPhotoUrl =
+      (formData as any).customerPhotoUrl ||
+      (formData as any).photoUrl ||
+      matchedCust?.profilePhotoUrl ||
+      matchedCust?.photoUrl ||
+      "";
+    if (fallbackPhotoUrl) {
+      const hasPhotoItem = items.some((it) => {
+        const label = `${it.category || ""} ${it.name || ""}`.toLowerCase();
+        return (
+          label.includes("프로필") ||
+          label.includes("증명사진") ||
+          label.includes("표준규격사진") ||
+          label.includes("여권사진") ||
+          label.includes("여권 사진") ||
+          (it.url && it.url === fallbackPhotoUrl) ||
+          (it.driveFileId && fallbackPhotoUrl.includes(it.driveFileId))
+        );
+      });
+      if (!hasPhotoItem) {
+        items.push(
+          toPreviewItemFromFile({
+            key: `profile-photo:${formData.customerId || selectedTask?.id || "current"}`,
+            name: `${formData.customerNameKor || formData.customerName || "고객"} 프로필 사진`,
+            url: fallbackPhotoUrl,
+            category: "프로필사진",
+            mimeType: "image/jpeg",
+          })
+        );
+      }
+    }
+
+    return items;
+  };
+
   const handleFileDownload = async (file: any, forceDownload = false) => {
     const fileId = file.driveFileId || (file.id && typeof file.id === "string" && !file.id.startsWith("temp") && file.id.length > 20 ? file.id : null);
     if (!forceDownload) {
+      const items = buildTaskCustomerPreviewItems();
+      const targetItem = toPreviewItemFromFile(file, {
+        driveFileId: fileId || undefined,
+      });
+      if (items.length > 0) {
+        // Ensure clicked item is present even if not yet in state arrays
+        const exists = items.some(
+          (it) =>
+            (targetItem.key && it.key === targetItem.key) ||
+            (targetItem.driveFileId && it.driveFileId === targetItem.driveFileId) ||
+            (targetItem.blob && it.blob === targetItem.blob) ||
+            (targetItem.url && it.url === targetItem.url)
+        );
+        const list = exists ? items : [targetItem, ...items];
+        openCustomerDocumentPreview(list, targetItem);
+        return;
+      }
       if (fileId) {
         await openAuthenticatedDriveFile(fileId, file.webViewLink, {
           name: file.name || file.fileName,
@@ -8478,14 +8608,30 @@ export default function TaskList({
             onClick={(e) => {
               e.stopPropagation();
               if (linkedTemplate && previewUrl) {
-                openDocumentPreview({
-                  driveFileId: previewFile?.driveFileId || linkedTemplate?.driveFileId,
-                  url: previewUrl,
-                  name: previewFile?.fileName || linkedTemplate?.fileName || linkedTemplate?.name,
-                  mimeType: previewFile?.mimeType || linkedTemplate?.mimeType,
-                  downloadOnly: previewFile?.useFor === "download",
-                  allowDownload: previewFile?.useFor !== "preview",
-                });
+                const tplFiles =
+                  linkedTemplate.files && linkedTemplate.files.length > 0
+                    ? linkedTemplate.files
+                    : [
+                        {
+                          driveFileId: linkedTemplate.driveFileId,
+                          fileData: linkedTemplate.fileData,
+                          fileName: linkedTemplate.fileName || linkedTemplate.name,
+                          mimeType: linkedTemplate.mimeType,
+                        },
+                      ];
+                const items = tplFiles.map((f: any) => ({
+                  driveFileId: f.driveFileId || linkedTemplate?.driveFileId,
+                  url: f.fileData || previewUrl,
+                  name: f.fileName || linkedTemplate?.fileName || linkedTemplate?.name,
+                  mimeType: f.mimeType || linkedTemplate?.mimeType,
+                  downloadOnly: f.useFor === "download",
+                  allowDownload: f.useFor !== "preview",
+                }));
+                const clickedIdx = Math.max(
+                  0,
+                  tplFiles.findIndex((f: any) => f === previewFile || f.fileData === previewUrl)
+                );
+                openDocumentListPreview(items, clickedIdx);
               } else if (uploadedFile) {
                 handleFileDownload(uploadedFile, false);
               }
@@ -14025,7 +14171,14 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         </button>
                                       </div>
                                     ) : (
-                                      <span className="text-sm font-medium truncate dark:text-white">
+                                      <span
+                                        className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors"
+                                        title="클릭하여 미리보기"
+                                        onClick={() => {
+                                          const items = buildTaskCustomerPreviewItems();
+                                          openCustomerDocumentPreview(items, `pending-${originalIndex}`);
+                                        }}
+                                      >
                                         {file.name}
                                       </span>
                                     )}
@@ -15513,26 +15666,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
       <AnimatePresence>
         {isDocumentViewerOpen && (
           <DocumentViewerModal
-            files={[...taskFiles, ...pendingFiles, ...commonCustomerFiles].sort((a, b) => {
-              const getFileSortScore = (file: any) => {
-                let score = 9999;
-                const reqDocs = formData?.requiredDocuments || [];
-                for (let i = 0; i < reqDocs.length; i++) {
-                  if (
-                    file.name.includes(reqDocs[i].text) ||
-                    (reqDocs[i].text.includes("표준규격사진") &&
-                      file.name.includes("여권 사진"))
-                  )
-                    return i;
-                }
-                const reqs = formData?.requirements || [];
-                for (let i = 0; i < reqs.length; i++) {
-                  if (file.name.includes(reqs[i].text)) return 1000 + i;
-                }
-                return score;
-              };
-              return getFileSortScore(a) - getFileSortScore(b);
-            })}
+            files={sortCustomerDocuments(buildTaskCustomerPreviewItems())}
             onClose={() => setIsDocumentViewerOpen(false)}
           />
         )}
@@ -15802,12 +15936,17 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             {(doc.driveFileId || doc.webViewLink) && (
                               <button
                                 type="button"
-                                onClick={() =>
-                                  openAuthenticatedDriveFile(doc.driveFileId, doc.webViewLink, {
-                                    name: doc.fileName,
-                                    mimeType: doc.mimeType,
-                                  })
-                                }
+                                onClick={() => {
+                                  const items = docHistoryModal.docs.map((d: any) => ({
+                                    driveFileId: d.driveFileId,
+                                    url: d.webViewLink,
+                                    fallbackUrl: d.webViewLink,
+                                    name: d.fileName,
+                                    mimeType: d.mimeType,
+                                    subtitle: d.version ? `v${d.version}` : undefined,
+                                  }));
+                                  openDocumentListPreview(items, idx);
+                                }}
                                 className="p-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition bg-white dark:bg-neutral-900 cursor-pointer"
                                 title="미리보기"
                               >

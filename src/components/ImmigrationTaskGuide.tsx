@@ -22,7 +22,7 @@ import {
 import DetailDescriptionRenderer from "./DetailDescriptionRenderer";
 import { getDriveFileStreamUrl } from "../services/googleApiService";
 import { downloadAuthenticatedDriveFile } from "../utils/apiAuthClient";
-import { openDocumentPreview } from "../utils/documentPreviewStore";
+import { openDocumentListPreview } from "../utils/documentPreviewSort";
 import {
   calculateActiveGroupIds,
   checkVisibility,
@@ -337,17 +337,44 @@ export default function ImmigrationTaskGuide({
             title={linkedTemplate ? "서식 미리보기" : ""}
             onClick={(e) => {
               e.stopPropagation();
-              if (linkedTemplate && previewUrl) {
-                openDocumentPreview({
-                  driveFileId: previewFile?.driveFileId || linkedTemplate?.driveFileId,
-                  url: previewUrl,
-                  name: previewFile?.fileName || linkedTemplate?.fileName || linkedTemplate?.name,
-                  mimeType: previewFile?.mimeType || linkedTemplate?.mimeType,
-                  downloadOnly: previewFile?.useFor === "download",
-                  allowDownload: previewFile?.useFor !== "preview",
-                });
-              } else if (linkedTemplate) {
-                setSelectedTemplate(linkedTemplate);
+              if (linkedTemplate) {
+                const rawFiles = (linkedTemplate.files || []).filter(
+                  (f: any) => f?.fileData || f?.driveFileId || f?.webViewLink
+                );
+                if (rawFiles.length > 0) {
+                  const previewItems = rawFiles.map((f: any) => ({
+                    driveFileId: f.driveFileId || undefined,
+                    url: f.fileData || f.webViewLink || undefined,
+                    name: f.fileName || linkedTemplate.fileName || linkedTemplate.name,
+                    mimeType: f.mimeType || linkedTemplate.mimeType,
+                    downloadOnly: f.useFor === "download",
+                    allowDownload: f.useFor !== "preview",
+                  }));
+                  const clickedIdx = Math.max(
+                    0,
+                    rawFiles.findIndex((f: any) => f === previewFile)
+                  );
+                  openDocumentListPreview(previewItems, clickedIdx);
+                } else if (previewUrl || linkedTemplate.driveFileId) {
+                  openDocumentListPreview(
+                    [
+                      {
+                        driveFileId: previewFile?.driveFileId || linkedTemplate.driveFileId,
+                        url: previewUrl,
+                        name:
+                          previewFile?.fileName ||
+                          linkedTemplate.fileName ||
+                          linkedTemplate.name,
+                        mimeType: previewFile?.mimeType || linkedTemplate.mimeType,
+                        downloadOnly: previewFile?.useFor === "download",
+                        allowDownload: previewFile?.useFor !== "preview",
+                      },
+                    ],
+                    0
+                  );
+                } else {
+                  setSelectedTemplate(linkedTemplate);
+                }
               }
             }}
           >

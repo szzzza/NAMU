@@ -4,7 +4,7 @@ import { db } from '../firebase';
 import { collection, query, where, onSnapshot, doc } from 'firebase/firestore';
 import { cn } from '../lib/utils';
 import { getDriveFileStreamUrl } from '../services/googleApiService';
-import { openAuthenticatedDriveFile } from '../utils/apiAuthClient';
+import { openDocumentListPreview } from '../utils/documentPreviewSort';
 import { FinancialTransaction } from '../types/finance';
 
 const formatWithCommas = (num?: number | null) => {
@@ -520,11 +520,19 @@ export default function LinkedExpenseAccordion({
                         {exp.receiptUrl ? (
                           <button
                             type="button"
-                            onClick={() =>
-                              openAuthenticatedDriveFile(exp.receiptUrl, undefined, {
-                                name: exp.category ? `${exp.category}_영수증` : '영수증',
-                              })
-                            }
+                            onClick={() => {
+                              const receiptExpenses = mergedExpenses.filter((e) => Boolean(e.receiptUrl));
+                              const items = receiptExpenses.map((e) => ({
+                                url: e.receiptUrl,
+                                name: e.category ? `${e.category}_영수증` : '영수증',
+                                subtitle: e.date || undefined,
+                              }));
+                              const clickedIdx = Math.max(
+                                0,
+                                receiptExpenses.findIndex((e) => e.id === exp.id)
+                              );
+                              openDocumentListPreview(items, clickedIdx);
+                            }}
                             className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                             title="증빙/영수증 보기"
                           >

@@ -47,6 +47,11 @@ import { useDriveSyncState } from '../services/driveAutoSyncService';
 import { checkDriveStatus, getDriveFileStreamUrl } from '../services/googleApiService';
 import { openAuthenticatedDriveFile } from '../utils/apiAuthClient';
 import { openDocumentPreview } from '../utils/documentPreviewStore';
+import {
+  openCustomerDocumentPreview,
+  toPreviewItemFromFile,
+  type SortablePreviewItem,
+} from '../utils/documentPreviewSort';
 import { auth, db } from '../firebase';
 import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { syncJobSeekerFeesToIncome } from '../services/incomeSyncService';
@@ -685,23 +690,130 @@ export default function ForeignJobSeekerFormFields({
     isNewCustomerSelected
   ]);
 
+  const buildJobSeekerPreviewItems = (): SortablePreviewItem[] => {
+    const items: SortablePreviewItem[] = [];
+
+    const personName = (() => {
+      const eng = (formData.name || '').trim();
+      const kor = (formData.nameKor || '').trim();
+      if (eng && kor) return `${eng}(${kor})`;
+      if (eng) return eng;
+      if (kor) return kor;
+      return '외국인';
+    })();
+
+    const withExt = (base: string, file: File) => {
+      const ext = file.name.includes('.') ? file.name.split('.').pop() : '';
+      return `${personName}_${base}${ext ? '.' + ext : ''}`;
+    };
+
+    // Unsaved local slot files take precedence over replaced existing files of the same category
+    if (profilePhotoFile) {
+      items.push(
+        toPreviewItemFromFile(profilePhotoFile, {
+          key: 'local:profilePhoto',
+          name: withExt('프로필 사진', profilePhotoFile),
+          category: '프로필사진',
+        })
+      );
+    }
+    if (checklistFile) {
+      items.push(
+        toPreviewItemFromFile(checklistFile, {
+          key: 'local:checklist',
+          name: withExt('체크리스트', checklistFile),
+          category: '체크리스트',
+        })
+      );
+    }
+    if (arcFile) {
+      items.push(
+        toPreviewItemFromFile(arcFile, {
+          key: 'local:arc',
+          name: withExt('외국인등록증', arcFile),
+          category: '외국인등록증',
+        })
+      );
+    }
+    if (passportFile) {
+      items.push(
+        toPreviewItemFromFile(passportFile, {
+          key: 'local:passport',
+          name: withExt('여권', passportFile),
+          category: '여권',
+        })
+      );
+    }
+
+    // Existing saved files (skip any single-slot file replaced by a newly selected local File)
+    existingFiles.forEach((f) => {
+      if (!f) return;
+      if (profilePhotoFile && f.category === '프로필사진') return;
+      if (checklistFile && f.category === '체크리스트') return;
+      if (
+        arcFile &&
+        ['외국인등록증', '외국인등록증_앞면', '외국인등록증_뒷면'].includes(f.category)
+      ) {
+        return;
+      }
+      if (
+        passportFile &&
+        (f.category === '여권' ||
+          f.name?.includes('여권') ||
+          f.name?.toLowerCase().includes('passport'))
+      ) {
+        return;
+      }
+      items.push(toPreviewItemFromFile(f));
+    });
+
+    // Newly selected additional attachments (unsaved)
+    additionalFiles.forEach((af, idx) => {
+      if (!af?.file) return;
+      items.push(
+        toPreviewItemFromFile(af.file, {
+          key: af.id || `local:additional:${idx}`,
+          name: af.name || af.file.name,
+          category: '추가첨부',
+        })
+      );
+    });
+
+    // Fallback profile photo URL if not already present
+    const fallbackPhotoUrl = (formData as any).photoUrl || (formData as any).profilePhotoUrl || '';
+    if (fallbackPhotoUrl && !profilePhotoFile) {
+      const hasPhotoItem = items.some((it) => {
+        const label = `${it.category || ''} ${it.name || ''}`.toLowerCase();
+        return label.includes('프로필') || label.includes('증명사진') || (it.url && it.url === fallbackPhotoUrl);
+      });
+      if (!hasPhotoItem) {
+        items.push(
+          toPreviewItemFromFile({
+            key: 'fallback:profilePhoto',
+            name: `${personName}_프로필 사진`,
+            url: fallbackPhotoUrl,
+            category: '프로필사진',
+            mimeType: 'image/jpeg',
+          })
+        );
+      }
+    }
+
+    return items;
+  };
+
   const handlePreviewFileItem = (fileItem: any) => {
     if (!fileItem) return;
-    const fileName = fileItem.name || fileItem.fileName;
-    const mimeType = fileItem.type || fileItem.mimeType;
-    if (fileItem.driveFileId) {
-      openAuthenticatedDriveFile(fileItem.driveFileId, fileItem.webViewLink, {
-        name: fileName,
-        mimeType,
-      });
-      return;
-    }
-    const driveUrl = fileItem.webViewLink;
-    if (driveUrl && (driveUrl.startsWith('http') || driveUrl.includes('drive.google.com'))) {
-      openAuthenticatedDriveFile(driveUrl, undefined, {
-        name: fileName,
-        mimeType,
-      });
+    const items = buildJobSeekerPreviewItems();
+    const target = toPreviewItemFromFile(fileItem);
+    if (items.length > 0) {
+      const exists = items.some(
+        (it) =>
+          (target.key && it.key === target.key) ||
+          (target.driveFileId && it.driveFileId === target.driveFileId) ||
+          (target.url && it.url === target.url)
+      );
+      openCustomerDocumentPreview(exists ? items : [target, ...items], target);
       return;
     }
     if (onOpenFilePreview) {
@@ -709,8 +821,16 @@ export default function ForeignJobSeekerFormFields({
     }
   };
 
-  const handlePreviewLocalFile = (file: File) => {
+  const handlePreviewLocalFile = (file: File, targetKey?: string) => {
     if (!file) return;
+    const items = buildJobSeekerPreviewItems();
+    if (items.length > 0) {
+      const target = targetKey
+        ? items.find((it) => it.key === targetKey) || toPreviewItemFromFile(file)
+        : items.find((it) => it.blob === file) || toPreviewItemFromFile(file);
+      openCustomerDocumentPreview(items, target);
+      return;
+    }
     openDocumentPreview({
       blob: file,
       name: file.name,
@@ -3054,7 +3174,7 @@ export default function ForeignJobSeekerFormFields({
                     >
                       <div 
                         className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer group hover:opacity-90"
-                        onClick={() => handlePreviewLocalFile(profilePhotoFile)}
+                        onClick={() => handlePreviewLocalFile(profilePhotoFile, 'local:profilePhoto')}
                         title="클릭하여 미리보기"
                       >
                         <div className="p-1 rounded text-blue-600 dark:text-blue-400 bg-blue-100/60 dark:bg-blue-900/40 shrink-0">
@@ -3171,7 +3291,7 @@ export default function ForeignJobSeekerFormFields({
                     >
                       <div 
                         className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer group hover:opacity-90"
-                        onClick={() => handlePreviewLocalFile(checklistFile)}
+                        onClick={() => handlePreviewLocalFile(checklistFile, 'local:checklist')}
                         title="클릭하여 미리보기"
                       >
                         <div className="p-1 rounded text-indigo-600 dark:text-indigo-400 bg-indigo-100/60 dark:bg-indigo-900/40 shrink-0">
@@ -3288,7 +3408,7 @@ export default function ForeignJobSeekerFormFields({
                     >
                       <div 
                         className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer group hover:opacity-90"
-                        onClick={() => handlePreviewLocalFile(arcFile)}
+                        onClick={() => handlePreviewLocalFile(arcFile, 'local:arc')}
                         title="클릭하여 미리보기"
                       >
                         <div className="p-1 rounded text-emerald-600 dark:text-emerald-400 bg-emerald-100/60 dark:bg-emerald-900/40 shrink-0">
@@ -3405,7 +3525,7 @@ export default function ForeignJobSeekerFormFields({
                     >
                       <div 
                         className="flex-1 min-w-0 flex items-center gap-2 cursor-pointer group hover:opacity-90"
-                        onClick={() => handlePreviewLocalFile(passportFile)}
+                        onClick={() => handlePreviewLocalFile(passportFile, 'local:passport')}
                         title="클릭하여 미리보기"
                       >
                         <div className="p-1 rounded text-blue-600 dark:text-blue-400 bg-blue-100/60 dark:bg-blue-900/40 shrink-0">
@@ -3554,7 +3674,7 @@ export default function ForeignJobSeekerFormFields({
                     onRemove={() => {
                       setAdditionalFiles(prev => prev.filter((_, i) => i !== idx));
                     }}
-                    onPreview={() => handlePreviewLocalFile(af.file)}
+                    onPreview={() => handlePreviewLocalFile(af.file, af.id || `local:additional:${idx}`)}
                     getFileIcon={getFileIcon}
                   />
                 ))}
