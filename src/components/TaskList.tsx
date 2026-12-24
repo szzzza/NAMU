@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from "react";
 import { firestoreReadManager } from "../services/firestoreReadManager";
 import { processPassportOcr } from "../services/ocr/passportOcrService";
 import { processAlienCardOcr } from "../services/ocr/alienCardOcrService";
-import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, reconcileDriveFolder, resolveCommonDocumentType, buildNewLinkedDocEntry, buildTaskLinkedDocumentsForSave, countOtherTasksUsingDocument } from "../services/unifiedFileService";
+import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUnifiedFile, removeUnifiedFile, replaceUnifiedFile, syncCustomerDocumentReference, syncCustomerProfilePhotoFields, reconcileDriveFolder, resolveCommonDocumentType, buildNewLinkedDocEntry, buildTaskLinkedDocumentsForSave, countOtherTasksUsingDocument } from "../services/unifiedFileService";
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
@@ -4719,6 +4719,10 @@ export default function TaskList({
           }
         }
       });
+
+      if (type === "profile_image" && targetDoc?.data()?.driveFileId) {
+        await syncCustomerProfilePhotoFields(formData.customerId, targetDoc.data().driveFileId);
+      }
 
       setToast({ message: "대표 문서가 변경되었습니다.", type: "success" });
       

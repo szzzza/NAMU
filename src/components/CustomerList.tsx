@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { 
   collection, 
   onSnapshot, 
@@ -94,6 +94,97 @@ import SearchableSelect from './SearchableSelect';
 
 registerLocale('ko', ko);
 
+interface CustomerCardAvatarProps {
+  src?: string;
+  alt: string;
+  customerType?: string;
+  isErrored: boolean;
+  onImageError: () => void;
+}
+
+const CustomerCardAvatar: React.FC<CustomerCardAvatarProps> = ({
+  src,
+  alt,
+  customerType,
+  isErrored,
+  onImageError,
+}) => {
+  const containerRef = useRef<HTMLDivElement | null>(null);
+  const [isVisible, setIsVisible] = useState(false);
+  const [imgLoaded, setImgLoaded] = useState(false);
+
+  useEffect(() => {
+    setImgLoaded(false);
+  }, [src]);
+
+  useEffect(() => {
+    if (!src || isErrored || isVisible) return;
+    const node = containerRef.current;
+    if (!node) return;
+
+    if (typeof IntersectionObserver === 'undefined') {
+      setIsVisible(true);
+      return;
+    }
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((entry) => entry.isIntersecting)) {
+          setIsVisible(true);
+          observer.disconnect();
+        }
+      },
+      { rootMargin: '0px', threshold: 0.01 }
+    );
+
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [src, isErrored, isVisible]);
+
+  const showPlaceholder = !src || isErrored || !imgLoaded;
+  const shouldFetch = Boolean(src && !isErrored && isVisible);
+
+  return (
+    <div
+      ref={containerRef}
+      className={cn(
+        "relative w-16 h-16 rounded-xl flex items-center justify-center overflow-hidden shrink-0 shadow-sm",
+        showPlaceholder
+          ? customerType === "domestic"
+            ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
+            : "bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400"
+          : ""
+      )}
+    >
+      {showPlaceholder && <User size={24} />}
+      {shouldFetch && (
+        <AuthDriveImage
+          src={src}
+          alt={alt}
+          referrerPolicy="no-referrer"
+          className={cn(
+            "w-full h-full object-cover",
+            !imgLoaded && "absolute inset-0 opacity-0"
+          )}
+          onLoad={() => setImgLoaded(true)}
+          onError={(e) => {
+            const target = e?.currentTarget as HTMLImageElement | undefined;
+            if (target?.src && !target.src.startsWith("blob:")) {
+              const fileIdMatch = target.src.match(/fileId=([^&]+)/) || target.src.match(/\/api\/drive-image\/([^?]+)/);
+              if (fileIdMatch && fileIdMatch[1] && !target.dataset.triedFallback) {
+                target.dataset.triedFallback = "true";
+                target.src = `https://lh3.googleusercontent.com/d/${fileIdMatch[1]}`;
+                return;
+              }
+            }
+            onImageError();
+          }}
+        />
+      )}
+    </div>
+  );
+};
+
 interface CustomerListProps {
   profile: UserProfile;
   onNavigateToTask?: (taskId: string) => void;
@@ -102,7 +193,7 @@ interface CustomerListProps {
 }
 
 export default function CustomerList({ profile, onNavigateToTask, initialSelectedCustomerId, onCustomerOpened }: CustomerListProps) {
-  const { customers, visaTypes, tasks, loading, jobSeekers, subscribeCustomers } = useData();
+  const { customers, visaTypes, tasks, loading, customersIsFull, jobSeekers, subscribeCustomers } = useData();
 
   // 고객관리 진입 -> customers 구독 시작 및 화면 설정
   useEffect(() => {
@@ -441,6 +532,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         displayName: profile.displayName || '담당자'
       });
 
+      if (driveFile?.id && resolveCommonDocumentType(category, file.name)?.documentType === 'profile_image') {
+        const updatedPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}`;
+        setFormData((prev) => ({ ...prev, photoUrl: updatedPhotoUrl }));
+      }
+
       setCustomerUploadProgress(100);
       setToast({ message: `${category} 파일이 등록되었습니다.`, type: 'success' });
     } catch (err: any) {
@@ -496,6 +592,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           displayName: profile.displayName || '담당자'
         }
       );
+
+      if (driveFile?.id && resolveCommonDocumentType(category, newFile.name)?.documentType === 'profile_image') {
+        const updatedPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${driveFile.id}`;
+        setFormData((prev) => ({ ...prev, photoUrl: updatedPhotoUrl }));
+      }
 
       setCustomerUploadProgress(100);
       setToast({ message: '파일이 교체되었습니다 (이전 서류는 이력에 보관됨).', type: 'success' });
@@ -1164,32 +1265,45 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     }
   };
 
-  const filteredCustomers = customers.filter(c => {
-    if (!c || isMergedCustomer(c)) return false;
-    // Check permission
+  const visibleCustomers = useMemo(() => {
     const viewMode = profile?.permissions?.customersViewMode || (profile?.role === 'admin' ? 'all' : 'own');
+    let ownCustomerKeys: Set<string> | null = null;
     if (viewMode === 'own') {
-      const ownCustomerKeys = (tasks || [])
-        .filter(t => t.assignedStaffId === profile?.uid)
-        .map(t => `${t.customerName || ''}_${t.customerContact || ''}`);
-      if (!ownCustomerKeys.includes(`${c.name || ''}_${c.contact || ''}`)) {
-        return false;
-      }
+      ownCustomerKeys = new Set(
+        (tasks || [])
+          .filter(t => t.assignedStaffId === profile?.uid)
+          .map(t => `${t.customerName || ''}_${t.customerContact || ''}`)
+      );
     }
 
-    const term = (searchTerm || '').toLowerCase().trim();
-    if (!term) return true;
+    return customers.filter(c => {
+      if (!c || isMergedCustomer(c)) return false;
+      if (ownCustomerKeys && !ownCustomerKeys.has(`${c.name || ''}_${c.contact || ''}`)) {
+        return false;
+      }
+      return true;
+    });
+  }, [customers, tasks, profile?.permissions?.customersViewMode, profile?.role, profile?.uid]);
 
-    const name = (c.name || '').toLowerCase();
-    const nameKor = (c.nameKor || '').toLowerCase();
-    const contact = (c.contact || '');
-    const regNo = (c.registrationNumber || '');
+  const trimmedSearchTerm = (searchTerm || '').toLowerCase().trim();
 
-    return name.includes(term) || 
-      nameKor.includes(term) ||
-      contact.includes(term) ||
-      regNo.includes(term);
-  });
+  const filteredCustomers = useMemo(() => {
+    if (!trimmedSearchTerm) return visibleCustomers;
+
+    return visibleCustomers.filter(c => {
+      const name = (c.name || '').toLowerCase();
+      const nameKor = (c.nameKor || '').toLowerCase();
+      const contact = (c.contact || '');
+      const regNo = (c.registrationNumber || '');
+
+      return name.includes(trimmedSearchTerm) || 
+        nameKor.includes(trimmedSearchTerm) ||
+        contact.includes(trimmedSearchTerm) ||
+        regNo.includes(trimmedSearchTerm);
+    });
+  }, [visibleCustomers, trimmedSearchTerm]);
+
+  const isCustomersLoading = loading || (!customersIsFull && customers.length === 0);
 
   const exportToExcel = () => {
     const dataToExport = filteredCustomers.map(c => ({
@@ -1218,30 +1332,43 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     <div className="space-y-6">
       {/* Header Actions */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="relative flex-1 max-w-md">
-          <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" size={18} />
-          <input 
-            type="text" 
-            placeholder="이름, 고객 연락처로 검색..." 
-            className="w-full pl-10 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-sm dark:text-white"
-            value={searchTerm}
-            onChange={(e) => setSearchTerm(e.target.value)}
-          />
+        <div className="flex items-center gap-3 flex-1 min-w-0">
+          <div className="relative flex-1 max-w-md">
+            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" size={18} />
+            <input 
+              type="text" 
+              placeholder="이름, 고객 연락처로 검색..." 
+              className="w-full pl-10 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-sm dark:text-white"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+            />
+          </div>
+          {!isCustomersLoading && (
+            <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap shrink-0">
+              {trimmedSearchTerm
+                ? `검색 ${filteredCustomers.length.toLocaleString()}명 / 총 ${visibleCustomers.length.toLocaleString()}명`
+                : `총 ${visibleCustomers.length.toLocaleString()}명`}
+            </span>
+          )}
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-2 shrink-0">
           <button 
+            type="button"
             onClick={exportToExcel}
             title="엑셀 다운로드"
-            className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
+            aria-label="엑셀 다운로드"
+            className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
           >
             <Download size={20} />
           </button>
           <button 
+            type="button"
             onClick={() => handleOpenModal()}
-            className="flex items-center justify-center gap-2 bg-blue-600 text-white font-semibold py-2 px-6 rounded-xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200 dark:shadow-none"
+            title="신규 고객 등록"
+            aria-label="신규 고객 등록"
+            className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
           >
             <Plus size={20} />
-            신규 고객 등록
           </button>
         </div>
       </div>
@@ -1262,7 +1389,10 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             (customer as any).profilePhotoFileId ||
             seekerPhoto ||
             taskPhoto;
-          const hasValidPhoto = !!(displayPhoto && !imageErrorIds.has(customer.id));
+          const safePhotoSrc = displayPhoto ? getSafeImageUrl(displayPhoto) : '';
+          const photoErrorKey = safePhotoSrc ? `${customer.id}:${safePhotoSrc}` : customer.id;
+          const isPhotoErrored = imageErrorIds.has(photoErrorKey) || imageErrorIds.has(customer.id);
+          const hasValidPhoto = !!(safePhotoSrc && !isPhotoErrored);
 
           return (
           <motion.div 
@@ -1272,39 +1402,15 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-all group relative cursor-pointer"
           >
             <div className="flex items-start justify-between mb-4">
-              <div
-                className={cn(
-                  "w-16 h-16 rounded-xl flex items-center justify-center overflow-hidden shrink-0 shadow-sm",
-                  !hasValidPhoto
-                    ? customer.type === "domestic"
-                      ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
-                      : "bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400"
-                    : ""
-                )}
-              >
-                {hasValidPhoto ? (
-                  <AuthDriveImage
-                    src={getSafeImageUrl(displayPhoto)}
-                    alt={customer.name}
-                    referrerPolicy="no-referrer"
-                    className="w-full h-full object-cover"
-                    onError={(e) => {
-                      const target = e?.currentTarget as HTMLImageElement | undefined;
-                      if (target?.src && !target.src.startsWith("blob:")) {
-                        const fileIdMatch = target.src.match(/fileId=([^&]+)/) || target.src.match(/\/api\/drive-image\/([^?]+)/);
-                        if (fileIdMatch && fileIdMatch[1] && !target.dataset.triedFallback) {
-                          target.dataset.triedFallback = "true";
-                          target.src = `https://lh3.googleusercontent.com/d/${fileIdMatch[1]}`;
-                          return;
-                        }
-                      }
-                      setImageErrorIds((prev) => new Set(prev).add(customer.id));
-                    }}
-                  />
-                ) : (
-                  <User size={24} />
-                )}
-              </div>
+              <CustomerCardAvatar
+                src={safePhotoSrc || undefined}
+                alt={customer.name}
+                customerType={customer.type}
+                isErrored={isPhotoErrored}
+                onImageError={() => {
+                  setImageErrorIds((prev) => new Set(prev).add(photoErrorKey));
+                }}
+              />
               <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                 <button
                   type="button"

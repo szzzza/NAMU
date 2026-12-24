@@ -690,6 +690,7 @@ export const saveOrUpdateJobSeeker = async (
   const failedFiles: FailedUploadFile[] = [];
   const uploadedFileDescriptors: UploadedFileDescriptor[] = [];
   let uploadedPhotoUrl = '';
+  let uploadedPhotoFileId = '';
 
   if (hasFileChanges) {
     if (onProgress) onProgress('드라이브 폴더 준비 중');
@@ -1133,7 +1134,10 @@ export const saveOrUpdateJobSeeker = async (
       });
 
       const profileDescriptor = uploadedFileDescriptors.find((d) => d.isProfilePhoto);
-      if (profileDescriptor?.driveResult?.webViewLink) {
+      if (profileDescriptor?.driveResult?.id) {
+        uploadedPhotoFileId = profileDescriptor.driveResult.id;
+        uploadedPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${uploadedPhotoFileId}`;
+      } else if (profileDescriptor?.driveResult?.webViewLink) {
         uploadedPhotoUrl = profileDescriptor.driveResult.webViewLink;
       }
     }
@@ -1428,12 +1432,18 @@ export const saveOrUpdateJobSeeker = async (
     });
 
     if (uploadedPhotoUrl && profilePhotoRecorded) {
+      const profilePhotoPayload = {
+        photoUrl: uploadedPhotoUrl,
+        profilePhotoUrl: uploadedPhotoUrl,
+        ...(uploadedPhotoFileId ? { profilePhotoFileId: uploadedPhotoFileId } : {}),
+        profilePhotoUpdatedAt: Date.now(),
+      };
       const photoUpdates: Promise<any>[] = [
-        updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), { photoUrl: uploadedPhotoUrl }),
+        updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), profilePhotoPayload),
       ];
       if (finalCustomerId) {
         photoUpdates.push(
-          updateDoc(doc(db, 'customers', finalCustomerId), { photoUrl: uploadedPhotoUrl })
+          updateDoc(doc(db, 'customers', finalCustomerId), profilePhotoPayload)
         );
       }
       if (mainTaskId) {

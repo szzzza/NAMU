@@ -949,6 +949,32 @@ export async function countOtherTasksUsingDocument(params: {
 }
 
 /**
+ * Updates the customer document's latest profile photo fields (`photoUrl`, `profilePhotoUrl`,
+ * `profilePhotoFileId`, `profilePhotoUpdatedAt`).
+ * Strictly for `profile_image` only — never call for passport or alien_registration_card.
+ */
+export async function syncCustomerProfilePhotoFields(
+  customerId: string,
+  driveFileId: string
+): Promise<void> {
+  const cleanCustomerId = (customerId || '').trim();
+  const cleanFileId = (driveFileId || '').trim();
+  if (!cleanCustomerId || !cleanFileId) return;
+
+  const photoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${cleanFileId}`;
+  try {
+    await updateDoc(doc(db, 'customers', cleanCustomerId), {
+      photoUrl,
+      profilePhotoUrl: photoUrl,
+      profilePhotoFileId: cleanFileId,
+      profilePhotoUpdatedAt: Date.now(),
+    });
+  } catch (err) {
+    console.warn('syncCustomerProfilePhotoFields: Failed to update customer profile photo fields:', err);
+  }
+}
+
+/**
  * Synchronizes customer_documents reference and manages versions & linkedDocuments in tasks
  * using createdAt-based task versioning and side-aware ARC archiving.
  */
@@ -1061,6 +1087,12 @@ export async function syncCustomerDocumentReference(
     await batch.commit();
 
     console.log(`syncCustomerDocumentReference: Created new customer_documents version ${nextVersion} (id: ${newDocRef.id}, side: ${documentSide || 'single'})`);
+
+    // Keep customer document's latest profile photo fields synced ONLY for profile_image
+    // (never for passport or alien_registration_card; task linkedDocuments rules remain unchanged).
+    if (documentType === 'profile_image' && driveFileId) {
+      await syncCustomerProfilePhotoFields(customerId, driveFileId);
+    }
 
     // Apply createdAt-based task linking & pin earlier empty tasks to previous current version
     const tasksQuery = query(collection(db, 'tasks'), where('customerId', '==', customerId));

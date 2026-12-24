@@ -742,19 +742,21 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           { responseType: "stream" }
         );
 
-        res.statusCode = 200;
-        res.setHeader("Content-Type", mimeType);
-        res.setHeader(
-          "Cache-Control",
-          "private, max-age=300"
-        );
-
         const isForceDownload =
           urlObj.searchParams.get("download") === "1" ||
           urlObj.searchParams.get("download") === "true" ||
           body.download === true ||
           resolvedAction === "DOWNLOAD" ||
           req.url?.includes("/api/drive-download/");
+
+        const isImageView = !isForceDownload && mimeType.startsWith("image/");
+
+        res.statusCode = 200;
+        res.setHeader("Content-Type", mimeType);
+        res.setHeader(
+          "Cache-Control",
+          isImageView ? "private, max-age=86400" : "private, max-age=300"
+        );
 
         const encodedFileName = encodeURIComponent(fileName);
         if (!isForceDownload && (mimeType.startsWith("image/") || mimeType === "application/pdf")) {
