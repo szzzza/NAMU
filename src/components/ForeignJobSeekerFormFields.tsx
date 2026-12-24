@@ -46,6 +46,7 @@ import { useData } from '../contexts/DataContext';
 import { useDriveSyncState } from '../services/driveAutoSyncService';
 import { checkDriveStatus, getDriveFileStreamUrl } from '../services/googleApiService';
 import { openAuthenticatedDriveFile } from '../utils/apiAuthClient';
+import { openDocumentPreview } from '../utils/documentPreviewStore';
 import { auth, db } from '../firebase';
 import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { syncJobSeekerFeesToIncome } from '../services/incomeSyncService';
@@ -686,13 +687,21 @@ export default function ForeignJobSeekerFormFields({
 
   const handlePreviewFileItem = (fileItem: any) => {
     if (!fileItem) return;
+    const fileName = fileItem.name || fileItem.fileName;
+    const mimeType = fileItem.type || fileItem.mimeType;
     if (fileItem.driveFileId) {
-      openAuthenticatedDriveFile(fileItem.driveFileId, fileItem.webViewLink);
+      openAuthenticatedDriveFile(fileItem.driveFileId, fileItem.webViewLink, {
+        name: fileName,
+        mimeType,
+      });
       return;
     }
     const driveUrl = fileItem.webViewLink;
     if (driveUrl && (driveUrl.startsWith('http') || driveUrl.includes('drive.google.com'))) {
-      window.open(driveUrl, '_blank', 'noopener,noreferrer');
+      openAuthenticatedDriveFile(driveUrl, undefined, {
+        name: fileName,
+        mimeType,
+      });
       return;
     }
     if (onOpenFilePreview) {
@@ -702,8 +711,11 @@ export default function ForeignJobSeekerFormFields({
 
   const handlePreviewLocalFile = (file: File) => {
     if (!file) return;
-    const url = URL.createObjectURL(file);
-    window.open(url, '_blank', 'noopener,noreferrer');
+    openDocumentPreview({
+      blob: file,
+      name: file.name,
+      mimeType: file.type,
+    });
   };
 
   React.useEffect(() => {

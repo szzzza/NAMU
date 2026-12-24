@@ -22,6 +22,7 @@ import {
 import DetailDescriptionRenderer from "./DetailDescriptionRenderer";
 import { getDriveFileStreamUrl } from "../services/googleApiService";
 import { downloadAuthenticatedDriveFile } from "../utils/apiAuthClient";
+import { openDocumentPreview } from "../utils/documentPreviewStore";
 import {
   calculateActiveGroupIds,
   checkVisibility,
@@ -337,7 +338,14 @@ export default function ImmigrationTaskGuide({
             onClick={(e) => {
               e.stopPropagation();
               if (linkedTemplate && previewUrl) {
-                window.open(previewUrl, "_blank");
+                openDocumentPreview({
+                  driveFileId: previewFile?.driveFileId || linkedTemplate?.driveFileId,
+                  url: previewUrl,
+                  name: previewFile?.fileName || linkedTemplate?.fileName || linkedTemplate?.name,
+                  mimeType: previewFile?.mimeType || linkedTemplate?.mimeType,
+                  downloadOnly: previewFile?.useFor === "download",
+                  allowDownload: previewFile?.useFor !== "preview",
+                });
               } else if (linkedTemplate) {
                 setSelectedTemplate(linkedTemplate);
               }

@@ -18,6 +18,7 @@ import { renderPdfMappings } from '../utils/renderPdfMappings';
 import { residenceProviderMapping } from '../config/pdfMappings/residenceProviderMapping';
 import { resolveProductionPdfSource } from '../services/productionPdfTemplateService';
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
+import { openDocumentPreview } from '../utils/documentPreviewStore';
 import fontkit from '@pdf-lib/fontkit';
 import { embedKoreanFont } from '../utils/pdfFontLoader';
 import { Buffer } from 'buffer';
@@ -197,10 +198,11 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
 
   const handlePrint = () => {
     if (!pdfUrl) return;
-    const newWindow = window.open(pdfUrl, '_blank');
-    if (!newWindow) {
-      alert('팝업 차단이 설정되어 있을 수 있습니다. 다운로드 버튼을 이용해주세요.');
-    }
+    openDocumentPreview({
+      url: pdfUrl,
+      name: `거주_숙소제공확인서_${formData.name || '무명'}.pdf`,
+      mimeType: 'application/pdf',
+    });
   };
 
   if (!isOpen) return null;

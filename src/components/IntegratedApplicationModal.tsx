@@ -14,6 +14,7 @@ import { resolveProductionPdfSource } from '../services/productionPdfTemplateSer
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
 import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureService';
 import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
+import { openDocumentPreview } from '../utils/documentPreviewStore';
 import fontkit from '@pdf-lib/fontkit';
 import { embedKoreanFont } from '../utils/pdfFontLoader';
 import { Buffer } from 'buffer';
@@ -638,10 +639,11 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
 
   const handlePrint = () => {
     if (!pdfUrl) return;
-    const newWindow = window.open(pdfUrl, '_blank');
-    if (!newWindow) {
-      alert('팝업 차단이 설정되어 있을 수 있습니다. 다운로드 버튼을 이용해주세요.');
-    }
+    openDocumentPreview({
+      url: pdfUrl,
+      name: `${formData.surname || '고객'}${formData.givenNames ? ' ' + formData.givenNames : ''}_통합신청서.pdf`,
+      mimeType: 'application/pdf',
+    });
   };
 
   function onDocumentLoadSuccess({ numPages }: { numPages: number }) {

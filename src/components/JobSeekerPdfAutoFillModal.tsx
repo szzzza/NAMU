@@ -1242,7 +1242,13 @@ export default function JobSeekerPdfAutoFillModal({
                     {(savedDriveInfo.driveFileId || savedDriveInfo.webViewLink) && (
                       <button
                         type="button"
-                        onClick={() => openAuthenticatedDriveFile(savedDriveInfo.driveFileId, savedDriveInfo.webViewLink)}
+                        onClick={() =>
+                          openAuthenticatedDriveFile(
+                            savedDriveInfo.driveFileId,
+                            savedDriveInfo.webViewLink,
+                            { name: savedDriveInfo.fileName, mimeType: "application/pdf" }
+                          )
+                        }
                         className="ml-1 px-2 py-0.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-medium text-[11px] flex items-center gap-1 transition-colors cursor-pointer"
                         title="파일 바로 열기"
                       >
@@ -1309,7 +1315,13 @@ export default function JobSeekerPdfAutoFillModal({
                 {(savedDriveInfo.driveFileId || savedDriveInfo.webViewLink) && (
                   <button
                     type="button"
-                    onClick={() => openAuthenticatedDriveFile(savedDriveInfo.driveFileId, savedDriveInfo.webViewLink)}
+                    onClick={() =>
+                      openAuthenticatedDriveFile(
+                        savedDriveInfo.driveFileId,
+                        savedDriveInfo.webViewLink,
+                        { name: savedDriveInfo.fileName, mimeType: "application/pdf" }
+                      )
+                    }
                     className="shrink-0 text-[11px] underline font-semibold hover:text-emerald-950 dark:hover:text-white flex items-center gap-1 cursor-pointer"
                   >
                     파일 바로 확인 <ExternalLink size={11} />

@@ -12,6 +12,7 @@ import {
   getYYMMDD
 } from '../services/googleApiService';
 import { openAuthenticatedDriveFile, downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
+import { openDocumentPreview } from '../utils/documentPreviewStore';
 import { AuthDriveImage } from './common/AuthDriveImage';
 import { 
   collection, 
@@ -250,22 +251,25 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
   const handleFileDownload = async (file: GuideAttachment, forceDownload = false) => {
     if (!forceDownload) {
       if (file.driveFileId) {
-        await openAuthenticatedDriveFile(file.driveFileId, file.webViewLink);
+        await openAuthenticatedDriveFile(file.driveFileId, file.webViewLink, {
+          name: file.name,
+          mimeType: file.type,
+        });
         return;
       }
       const viewUrl = file.webViewLink || (file.data?.startsWith('http') ? file.data : '');
       if (viewUrl && viewUrl.startsWith('http')) {
-        window.open(viewUrl, '_blank', 'noopener,noreferrer');
+        await openAuthenticatedDriveFile(viewUrl, undefined, {
+          name: file.name,
+          mimeType: file.type,
+        });
         return;
-      } else if (file.data && file.data.startsWith('data:')) {
-        try {
-          const res = await fetch(file.data);
-          const blob = await res.blob();
-          const blobUrl = URL.createObjectURL(blob);
-          window.open(blobUrl, '_blank', 'noopener,noreferrer');
-        } catch (e) {
-          console.error('Failed to view file:', e);
-        }
+      } else if (file.data && (file.data.startsWith('data:') || file.data.startsWith('blob:'))) {
+        openDocumentPreview({
+          url: file.data,
+          name: file.name,
+          mimeType: file.type,
+        });
         return;
       }
     }

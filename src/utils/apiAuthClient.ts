@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { auth } from "../firebase";
+import { openDocumentPreview } from "./documentPreviewStore";
 
 export class ApiAuthError extends Error {
   status: number;
@@ -13,6 +14,78 @@ export class ApiAuthError extends Error {
 const MAX_BLOB_CACHE_SIZE = 100;
 const driveBlobUrlCache = new Map<string, string>();
 const driveBlobInFlight = new Map<string, Promise<string>>();
+
+export interface FetchedDriveBlob {
+  blob: Blob;
+  contentType: string;
+  fileName?: string;
+}
+
+/**
+ * Extracts Google Drive file ID from common Google Drive file URLs.
+ * Returns null for Drive folders, search pages, or non-Drive URLs.
+ */
+export function extractGoogleDriveFileId(url?: string | null): string | null {
+  if (!url || typeof url !== "string") return null;
+  const trimmed = url.trim();
+  if (!trimmed) return null;
+  // Never treat Drive folders or search URLs as files
+  if (/drive\.google\.com\/drive\/(folders|u\/\d+\/folders|search)/i.test(trimmed)) {
+    return null;
+  }
+  const filePathMatch = trimmed.match(/drive\.google\.com\/file\/d\/([a-zA-Z0-9_-]{10,})/i);
+  if (filePathMatch?.[1]) return filePathMatch[1];
+
+  const openOrUcMatch = trimmed.match(/drive\.google\.com\/(?:open|uc)\?[^#]*\bid=([a-zA-Z0-9_-]{10,})/i);
+  if (openOrUcMatch?.[1]) return openOrUcMatch[1];
+
+  const lh3Match = trimmed.match(/lh3\.googleusercontent\.com\/d\/([a-zA-Z0-9_-]{10,})/i);
+  if (lh3Match?.[1]) return lh3Match[1];
+
+  // Protected internal URL with fileId param or path
+  const apiActionMatch = trimmed.match(/\/api\/drive-action\?[^#]*\bfileId=([^&]+)/i);
+  if (apiActionMatch?.[1]) {
+    try {
+      return decodeURIComponent(apiActionMatch[1]);
+    } catch {
+      return apiActionMatch[1];
+    }
+  }
+  const apiPathMatch = trimmed.match(/\/api\/drive-(?:image|file|download)\/([^/?#]+)/i);
+  if (apiPathMatch?.[1]) {
+    try {
+      return decodeURIComponent(apiPathMatch[1]);
+    } catch {
+      return apiPathMatch[1];
+    }
+  }
+  return null;
+}
+
+/**
+ * Parses Content-Disposition header to recover the original UTF-8 filename.
+ */
+export function parseContentDispositionFileName(disposition?: string | null): string | undefined {
+  if (!disposition) return undefined;
+  const utf8Match = disposition.match(/filename\*=UTF-8''([^;]+)/i);
+  if (utf8Match?.[1]) {
+    try {
+      return decodeURIComponent(utf8Match[1].trim());
+    } catch {
+      return utf8Match[1].trim();
+    }
+  }
+  const simpleMatch = disposition.match(/filename="?([^";]+)"?/i);
+  if (simpleMatch?.[1]) {
+    const raw = simpleMatch[1].trim();
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+  return undefined;
+}
 
 /**
  * Checks whether a URL points to a protected internal Drive file/image API endpoint.
@@ -158,6 +231,44 @@ function cacheBlobUrl(key: string, blobUrl: string): void {
 }
 
 /**
+ * Fetches a protected Drive file with Authorization Bearer header and returns
+ * the raw Blob together with Content-Type and Content-Disposition filename.
+ */
+export async function fetchAuthenticatedDriveBlob(
+  urlOrFileId: string,
+  signal?: AbortSignal
+): Promise<FetchedDriveBlob> {
+  const extractedId =
+    !isProtectedDriveUrl(urlOrFileId) && /^https?:\/\//i.test(urlOrFileId.trim())
+      ? extractGoogleDriveFileId(urlOrFileId)
+      : null;
+  const targetUrl = normalizeDriveFetchUrl(extractedId || urlOrFileId, false);
+  if (!targetUrl) {
+    throw new Error("파일 주소가 비어 있습니다.");
+  }
+
+  const res = await fetchAuthenticatedApi(targetUrl, { method: "GET", signal });
+  if (!res.ok) {
+    const msg =
+      res.status === 401
+        ? "다시 로그인해 주세요"
+        : res.status === 403
+          ? "사용 권한이 없습니다"
+          : `파일을 불러오지 못했습니다 (${res.status})`;
+    throw new ApiAuthError(res.status, msg);
+  }
+
+  const contentType = (res.headers.get("content-type") || "").split(";")[0].trim();
+  const fileName = parseContentDispositionFileName(res.headers.get("content-disposition"));
+  const blob = await res.blob();
+  return {
+    blob,
+    contentType: contentType || blob.type || "application/octet-stream",
+    fileName,
+  };
+}
+
+/**
  * Fetches a protected Drive file with Authorization header and returns a local blob URL.
  * Results are cached in memory (LRU-capped at 100 entries) for smooth image/preview rendering.
  */
@@ -203,53 +314,122 @@ export async function fetchDriveBlobUrl(urlOrFileId: string): Promise<string> {
   return task;
 }
 
+export interface OpenAuthenticatedDriveFileOptions {
+  name?: string;
+  mimeType?: string;
+  subtitle?: string;
+  downloadOnly?: boolean;
+  allowDownload?: boolean;
+}
+
 /**
- * Opens a protected Drive file in a new browser tab using a blob URL fetched with Bearer auth.
- * Falls back to `fallbackUrl` if `fileIdOrUrl` is empty or external.
+ * Opens a protected Drive file (or data:/blob: attachment) inside the app's
+ * unified document preview modal using Bearer auth (never putting tokens in URLs).
+ * External website links and Google Drive folder links remain opening in a new tab.
  */
 export async function openAuthenticatedDriveFile(
   fileIdOrUrl?: string | null,
-  fallbackUrl?: string | null
+  fallbackUrl?: string | null,
+  options?: OpenAuthenticatedDriveFileOptions
 ): Promise<void> {
   const raw = (fileIdOrUrl || "").trim();
   const fb = (fallbackUrl || "").trim();
 
   if (!raw && fb) {
-    if (isProtectedDriveUrl(fb)) {
-      return openAuthenticatedDriveFile(fb);
+    const fbDriveId = extractGoogleDriveFileId(fb);
+    if (isProtectedDriveUrl(fb) || fbDriveId || fb.startsWith("data:") || fb.startsWith("blob:")) {
+      openDocumentPreview({
+        driveFileId: fbDriveId || undefined,
+        url: fb,
+        name: options?.name,
+        mimeType: options?.mimeType,
+        subtitle: options?.subtitle,
+        downloadOnly: options?.downloadOnly,
+        allowDownload: options?.allowDownload,
+      });
+      return;
     }
     window.open(fb, "_blank", "noopener,noreferrer");
     return;
   }
   if (!raw) return;
 
-  // External non-protected URL
-  if (
-    (raw.startsWith("http://") || raw.startsWith("https://") || raw.startsWith("data:") || raw.startsWith("blob:")) &&
-    !isProtectedDriveUrl(raw)
-  ) {
+  // Google Drive folder/search links stay external new-tab links
+  if (/drive\.google\.com\/drive\/(folders|u\/\d+\/folders|search)/i.test(raw)) {
     window.open(raw, "_blank", "noopener,noreferrer");
     return;
   }
 
-  // Open blank tab synchronously inside user gesture to avoid popup blockers
-  const previewTab = window.open("", "_blank");
-  try {
-    const blobUrl = await fetchDriveBlobUrl(raw);
-    if (previewTab && !previewTab.closed) {
-      previewTab.location.href = blobUrl;
-    } else {
-      window.open(blobUrl, "_blank", "noopener,noreferrer");
-    }
-  } catch (err) {
-    if (previewTab && !previewTab.closed) {
-      previewTab.close();
-    }
-    console.error("[openAuthenticatedDriveFile]", err);
-    if (fb && !isProtectedDriveUrl(fb)) {
-      window.open(fb, "_blank", "noopener,noreferrer");
-    }
+  // Extract Drive file ID if raw is a Google Drive file URL or protected API URL
+  const extractedDriveId = extractGoogleDriveFileId(raw);
+  if (extractedDriveId || isProtectedDriveUrl(raw)) {
+    openDocumentPreview({
+      driveFileId: extractedDriveId || undefined,
+      url: isProtectedDriveUrl(raw) ? raw : undefined,
+      fallbackUrl: fb || undefined,
+      name: options?.name,
+      mimeType: options?.mimeType,
+      subtitle: options?.subtitle,
+      downloadOnly: options?.downloadOnly,
+      allowDownload: options?.allowDownload,
+    });
+    return;
   }
+
+  // Raw Drive file ID (no protocol, no leading slash)
+  if (
+    !raw.startsWith("http://") &&
+    !raw.startsWith("https://") &&
+    !raw.startsWith("data:") &&
+    !raw.startsWith("blob:") &&
+    !raw.startsWith("/")
+  ) {
+    openDocumentPreview({
+      driveFileId: raw,
+      fallbackUrl: fb || undefined,
+      name: options?.name,
+      mimeType: options?.mimeType,
+      subtitle: options?.subtitle,
+      downloadOnly: options?.downloadOnly,
+      allowDownload: options?.allowDownload,
+    });
+    return;
+  }
+
+  // Local data: or blob: URLs open in the unified in-app modal
+  if (raw.startsWith("data:") || raw.startsWith("blob:")) {
+    openDocumentPreview({
+      url: raw,
+      fallbackUrl: fb || undefined,
+      name: options?.name,
+      mimeType: options?.mimeType,
+      subtitle: options?.subtitle,
+      downloadOnly: options?.downloadOnly,
+      allowDownload: options?.allowDownload,
+    });
+    return;
+  }
+
+  // Direct previewable/downloadable file URLs (same-origin or explicit file name/extension)
+  const looksLikeDocumentUrl =
+    raw.startsWith("/") ||
+    /\.(pdf|jpe?g|png|gif|webp|bmp|svg|docx?|xlsx?|pptx?|hwpx?|csv|zip)(\?.*)?$/i.test(raw) ||
+    Boolean(options?.name);
+  if (looksLikeDocumentUrl) {
+    openDocumentPreview({
+      url: raw,
+      fallbackUrl: fb || undefined,
+      name: options?.name,
+      mimeType: options?.mimeType,
+      subtitle: options?.subtitle,
+      downloadOnly: options?.downloadOnly,
+      allowDownload: options?.allowDownload,
+    });
+    return;
+  }
+
+  // External websites (e.g. job postings, external portals) keep opening in a new tab
+  window.open(raw, "_blank", "noopener,noreferrer");
 }
 
 /**

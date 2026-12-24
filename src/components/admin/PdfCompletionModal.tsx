@@ -16,6 +16,7 @@ import {
 import { Document, Page } from "react-pdf";
 import { cn } from "../../lib/utils";
 import { PdfFieldMapping } from "../../types/pdfMapping";
+import { openDocumentPreview } from "../../utils/documentPreviewStore";
 
 interface PdfCompletionModalProps {
   isOpen: boolean;
@@ -58,12 +59,11 @@ export default function PdfCompletionModal({
 
   const handlePrint = () => {
     if (!pdfBlobUrl) return;
-    const printWindow = window.open(pdfBlobUrl);
-    if (printWindow) {
-      printWindow.addEventListener("load", () => {
-        printWindow.print();
-      });
-    }
+    openDocumentPreview({
+      url: pdfBlobUrl,
+      name: `[미리보기]_${templateDisplayName}_v${versionNumber}.pdf`,
+      mimeType: "application/pdf",
+    });
   };
 
   return (

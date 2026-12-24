@@ -1687,7 +1687,12 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                                     {(file.driveFileId || file.webViewLink) && (
                                       <button
                                         type="button"
-                                        onClick={() => openAuthenticatedDriveFile(file.driveFileId, file.webViewLink)}
+                                        onClick={() =>
+                                          openAuthenticatedDriveFile(file.driveFileId, file.webViewLink, {
+                                            name: file.name,
+                                            mimeType: file.type,
+                                          })
+                                        }
                                         className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
                                         title="미리보기 / 열기"
                                       >

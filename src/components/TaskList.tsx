@@ -118,6 +118,7 @@ import WarrantModal from "./WarrantModal";
 import AgencyConfirmationModal from "./AgencyConfirmationModal";
 import AgencyReceiptLedgerModal from "./AgencyReceiptLedgerModal";
 import DocumentViewerModal from "./DocumentViewerModal";
+import { openDocumentPreview } from "../utils/documentPreviewStore";
 import LinkedExpenseAccordion from "./LinkedExpenseAccordion";
 import ContactScheduleSection from "./ContactScheduleSection";
 import { DocumentOcrButton } from "./document-ocr/DocumentOcrButton";
@@ -3517,24 +3518,27 @@ export default function TaskList({
     const fileId = file.driveFileId || (file.id && typeof file.id === "string" && !file.id.startsWith("temp") && file.id.length > 20 ? file.id : null);
     if (!forceDownload) {
       if (fileId) {
-        await openAuthenticatedDriveFile(fileId, file.webViewLink);
+        await openAuthenticatedDriveFile(fileId, file.webViewLink, {
+          name: file.name || file.fileName,
+          mimeType: file.type || file.mimeType,
+        });
         return;
       }
       const viewUrl =
         file.webViewLink ||
         (file.data?.startsWith("http") ? file.data : "");
       if (viewUrl && viewUrl.startsWith("http")) {
-        window.open(viewUrl, "_blank", "noopener,noreferrer");
+        await openAuthenticatedDriveFile(viewUrl, undefined, {
+          name: file.name || file.fileName,
+          mimeType: file.type || file.mimeType,
+        });
         return;
-      } else if (file.data && file.data.startsWith("data:")) {
-        try {
-          const res = await fetch(file.data);
-          const blob = await res.blob();
-          const blobUrl = URL.createObjectURL(blob);
-          window.open(blobUrl, "_blank", "noopener,noreferrer");
-        } catch (e) {
-          console.error("Failed to view file:", e);
-        }
+      } else if (file.data && (file.data.startsWith("data:") || file.data.startsWith("blob:"))) {
+        openDocumentPreview({
+          url: file.data,
+          name: file.name || file.fileName,
+          mimeType: file.type || file.mimeType,
+        });
         return;
       }
     }
@@ -8474,7 +8478,14 @@ export default function TaskList({
             onClick={(e) => {
               e.stopPropagation();
               if (linkedTemplate && previewUrl) {
-                window.open(previewUrl, "_blank");
+                openDocumentPreview({
+                  driveFileId: previewFile?.driveFileId || linkedTemplate?.driveFileId,
+                  url: previewUrl,
+                  name: previewFile?.fileName || linkedTemplate?.fileName || linkedTemplate?.name,
+                  mimeType: previewFile?.mimeType || linkedTemplate?.mimeType,
+                  downloadOnly: previewFile?.useFor === "download",
+                  allowDownload: previewFile?.useFor !== "preview",
+                });
               } else if (uploadedFile) {
                 handleFileDownload(uploadedFile, false);
               }
@@ -15782,7 +15793,12 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             {(doc.driveFileId || doc.webViewLink) && (
                               <button
                                 type="button"
-                                onClick={() => openAuthenticatedDriveFile(doc.driveFileId, doc.webViewLink)}
+                                onClick={() =>
+                                  openAuthenticatedDriveFile(doc.driveFileId, doc.webViewLink, {
+                                    name: doc.fileName,
+                                    mimeType: doc.mimeType,
+                                  })
+                                }
                                 className="p-2 border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-lg text-neutral-600 dark:text-neutral-400 transition bg-white dark:bg-neutral-900 cursor-pointer"
                                 title="미리보기"
                               >

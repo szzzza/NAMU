@@ -51,7 +51,7 @@ import { useData } from '../contexts/DataContext';
 import { ensureCompanyFolder, uploadFileToDrive, trashDriveFile, getDriveFileStreamUrl } from '../services/googleApiService';
 import { downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
 import { firestoreReadManager } from '../services/firestoreReadManager';
-import DocumentViewerModal from './DocumentViewerModal';
+import { openDocumentPreview } from '../utils/documentPreviewStore';
 import ForeignJobSeekerDetailModal from './ForeignJobSeekerDetailModal';
 
 export interface UnifiedJobCard {
@@ -518,7 +518,6 @@ export default function ImmigrationTasksJobs({
   }[]>([]);
   const [editingFileItem, setEditingFileItem] = useState<{ id: string; currentName: string; ext: string } | null>(null);
   const [isSavingFileName, setIsSavingFileName] = useState(false);
-  const [viewingDocFiles, setViewingDocFiles] = useState<any[] | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Helper to fetch company files
@@ -737,6 +736,21 @@ export default function ImmigrationTasksJobs({
     }
   };
 
+  const handlePreviewCompanyFile = (targetFile: CompanyFile) => {
+    const items = companyFiles.map((f) => ({
+      name: f.fileName || f.originalName || '첨부파일',
+      mimeType: f.mimeType || undefined,
+      driveFileId: f.driveFileId || undefined,
+      url: f.webViewLink || undefined,
+      fallbackUrl: f.webViewLink || undefined,
+    }));
+    const idx = Math.max(
+      0,
+      companyFiles.findIndex((f) => f.id === targetFile.id)
+    );
+    openDocumentPreview(items, idx);
+  };
+
   const handleDownloadCompanyFile = (file: CompanyFile) => {
     if (file.driveFileId) {
       downloadAuthenticatedDriveFile(
@@ -745,7 +759,11 @@ export default function ImmigrationTasksJobs({
         file.webViewLink
       ).catch((err) => console.error('[ImmigrationTasksJobs] download failed:', err));
     } else if (file.webViewLink) {
-      window.open(file.webViewLink, '_blank');
+      openDocumentPreview({
+        name: file.fileName || file.originalName || '첨부파일',
+        mimeType: file.mimeType || undefined,
+        url: file.webViewLink,
+      });
     }
   };
 
@@ -3277,7 +3295,7 @@ export default function ImmigrationTasksJobs({
                               <div className="flex items-center gap-2 min-w-0 flex-1 mr-2">
                                 <FileText size={16} className="text-blue-500 shrink-0" />
                                 <span
-                                  onClick={() => setViewingDocFiles([file])}
+                                  onClick={() => handlePreviewCompanyFile(file)}
                                   className="font-bold text-neutral-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 truncate cursor-pointer"
                                   title="미리보기"
                                 >
@@ -3895,7 +3913,7 @@ export default function ImmigrationTasksJobs({
                             <div className="flex items-center gap-2 min-w-0 flex-1 mr-2">
                               <FileText size={16} className="text-blue-500 shrink-0" />
                               <span
-                                onClick={() => setViewingDocFiles([file])}
+                                onClick={() => handlePreviewCompanyFile(file)}
                                 className="font-semibold text-neutral-900 dark:text-white hover:text-blue-600 dark:hover:text-blue-400 truncate cursor-pointer"
                                 title="미리보기"
                               >

@@ -73,6 +73,8 @@ import {
   setPersonalCacheWriteBlocked,
   isPersonalCacheWriteBlocked,
 } from './utils/personalCache';
+import { initGlobalAutoHideScrollbar } from './utils/globalAutoHideScrollbar';
+import { UnifiedDocumentPreviewHost } from './components/common/UnifiedDocumentPreviewModal';
 import { 
   UserProfile, 
   Customer, 
@@ -269,8 +271,6 @@ export default function App() {
   const [isCustomersOpen, setIsCustomersOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
-  const [isSidebarScrolling, setIsSidebarScrolling] = useState(false);
-  const sidebarScrollTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const appHeaderRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
@@ -290,22 +290,8 @@ export default function App() {
     };
   }, [user, profile, loading]);
 
-  const handleSidebarScroll = () => {
-    setIsSidebarScrolling(true);
-    if (sidebarScrollTimeoutRef.current) {
-      clearTimeout(sidebarScrollTimeoutRef.current);
-    }
-    sidebarScrollTimeoutRef.current = setTimeout(() => {
-      setIsSidebarScrolling(false);
-    }, 1000);
-  };
-
   useEffect(() => {
-    return () => {
-      if (sidebarScrollTimeoutRef.current) {
-        clearTimeout(sidebarScrollTimeoutRef.current);
-      }
-    };
+    return initGlobalAutoHideScrollbar();
   }, []);
   const [isProfileSettingsOpen, setIsProfileSettingsOpen] = useState(false);
   const [isNotificationsOpen, setIsNotificationsOpen] = useState(false);
@@ -1250,11 +1236,9 @@ export default function App() {
 
         {/* Sidebar Scrollable Menu Area (Scrolls only when overflowing) */}
         <div 
-          onScroll={handleSidebarScroll}
           className={cn(
             "flex-1 min-h-0 py-2 space-y-2 sidebar-scroll-container",
-            isSidebarOpen ? "px-4 is-expanded" : "px-0 flex flex-col items-center w-full",
-            isSidebarScrolling && "is-scrolling"
+            isSidebarOpen ? "px-4 is-expanded" : "px-0 flex flex-col items-center w-full"
           )}
         >
           <nav className={cn("space-y-2", !isSidebarOpen && "w-full flex flex-col items-center")}>
@@ -2011,6 +1995,7 @@ export default function App() {
           setOpenWorkFieldId(null);
         }}
       />
+      <UnifiedDocumentPreviewHost />
     </div>
   );
 }

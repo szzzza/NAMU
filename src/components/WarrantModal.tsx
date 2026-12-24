@@ -20,6 +20,7 @@ import { resolveProductionPdfSource } from '../services/productionPdfTemplateSer
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
 import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureService';
 import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
+import { openDocumentPreview } from '../utils/documentPreviewStore';
 
 registerLocale('ko', ko);
 
@@ -396,10 +397,11 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
 
   const handlePrint = () => {
     if (!pdfUrl) return;
-    const newWindow = window.open(pdfUrl, '_blank');
-    if (!newWindow) {
-      alert('팝업 차단이 설정되어 있을 수 있습니다. 다운로드 버튼을 이용해주세요.');
-    }
+    openDocumentPreview({
+      url: pdfUrl,
+      name: `${formData.delegatorName || '고객'}_위임장.pdf`,
+      mimeType: 'application/pdf',
+    });
   };
 
   if (!isOpen) return null;

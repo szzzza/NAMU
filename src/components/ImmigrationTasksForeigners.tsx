@@ -987,26 +987,12 @@ export default function ImmigrationTasksForeigners({
 
   const handleOpenFilePreview = (fileItem: any) => {
     if (!fileItem) return;
-    if (fileItem.driveFileId) {
-      openAuthenticatedDriveFile(fileItem.driveFileId, fileItem.webViewLink);
-      return;
-    }
-    const driveUrl = fileItem.webViewLink;
-    if (driveUrl && (driveUrl.startsWith('http') || driveUrl.includes('drive.google.com'))) {
-      window.open(driveUrl, '_blank', 'noopener,noreferrer');
-      return;
-    }
-    const webViewLink = fileItem.webViewLink || fileItem.data || '';
-    if (webViewLink && (webViewLink.startsWith('http') || webViewLink.startsWith('blob:') || webViewLink.startsWith('data:'))) {
-      window.open(webViewLink, '_blank', 'noopener,noreferrer');
-      return;
-    }
     const formatted = {
       id: fileItem.id || fileItem.driveFileId,
-      name: fileItem.name || '첨부파일 미리보기',
-      webViewLink: webViewLink,
+      name: fileItem.name || fileItem.fileName || '첨부파일 미리보기',
+      webViewLink: fileItem.webViewLink || '',
       driveFileId: fileItem.driveFileId,
-      data: fileItem.data || webViewLink,
+      data: fileItem.data || fileItem.url || '',
       type: fileItem.type || fileItem.mimeType || ''
     };
     setPreviewViewerFiles([formatted]);

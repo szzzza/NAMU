@@ -1,62 +1,14 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback } from 'react';
 
 /**
- * Attaches a passive scroll listener to a scrollable element and adds the
- * `is-scrolling` class while actively scrolling, removing it after `delayMs`
- * (default 800ms) of inactivity. Safe for both always-mounted and conditionally
- * mounted elements (e.g., modals and dropdowns).
+ * Scrollbar auto-hiding is now managed globally via `initGlobalAutoHideScrollbar`
+ * (single capture-phase scroll listener on `document`).
+ * Kept as a compatible no-op ref hook for existing callers.
  */
 export function useAutoHideScrollbar<T extends HTMLElement = HTMLDivElement>(
-  delayMs = 800
+  _delayMs = 1000
 ) {
-  const elementRef = useRef<T | null>(null);
-  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const cleanupListenerRef = useRef<(() => void) | null>(null);
-
-  const detach = useCallback(() => {
-    if (cleanupListenerRef.current) {
-      cleanupListenerRef.current();
-      cleanupListenerRef.current = null;
-    }
-    if (timerRef.current !== null) {
-      clearTimeout(timerRef.current);
-      timerRef.current = null;
-    }
+  return useCallback((_node: T | null) => {
+    // Handled globally by initGlobalAutoHideScrollbar
   }, []);
-
-  const setRef = useCallback(
-    (node: T | null) => {
-      if (elementRef.current === node) return;
-      detach();
-      elementRef.current = node;
-
-      if (!node) return;
-
-      const handleScroll = () => {
-        node.classList.add('is-scrolling');
-        if (timerRef.current !== null) {
-          clearTimeout(timerRef.current);
-        }
-        timerRef.current = setTimeout(() => {
-          node.classList.remove('is-scrolling');
-          timerRef.current = null;
-        }, delayMs);
-      };
-
-      node.addEventListener('scroll', handleScroll, { passive: true });
-      cleanupListenerRef.current = () => {
-        node.removeEventListener('scroll', handleScroll);
-        node.classList.remove('is-scrolling');
-      };
-    },
-    [delayMs, detach]
-  );
-
-  useEffect(() => {
-    return () => {
-      detach();
-    };
-  }, [detach]);
-
-  return setRef;
 }

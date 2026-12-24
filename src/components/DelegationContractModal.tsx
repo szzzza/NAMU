@@ -19,6 +19,7 @@ import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingServi
 import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureService';
 import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
 import { isOtherTaskContent } from '../utils/taskContentUtils';
+import { openDocumentPreview } from '../utils/documentPreviewStore';
 
 registerLocale('ko', ko);
 
@@ -345,10 +346,11 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
 
   const handlePrint = () => {
     if (!pdfUrl) return;
-    const newWindow = window.open(pdfUrl, '_blank');
-    if (!newWindow) {
-      alert('팝업 차단이 설정되어 있을 수 있습니다. 다운로드 버튼을 이용해주세요.');
-    }
+    openDocumentPreview({
+      url: pdfUrl,
+      name: `${formData.gapName || '고객'}_위임계약서.pdf`,
+      mimeType: 'application/pdf',
+    });
   };
 
   if (!isOpen) return null;

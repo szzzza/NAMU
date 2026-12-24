@@ -520,7 +520,11 @@ export default function LinkedExpenseAccordion({
                         {exp.receiptUrl ? (
                           <button
                             type="button"
-                            onClick={() => openAuthenticatedDriveFile(exp.receiptUrl)}
+                            onClick={() =>
+                              openAuthenticatedDriveFile(exp.receiptUrl, undefined, {
+                                name: exp.category ? `${exp.category}_영수증` : '영수증',
+                              })
+                            }
                             className="inline-flex items-center gap-1 text-[11px] text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
                             title="증빙/영수증 보기"
                           >

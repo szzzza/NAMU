@@ -16,7 +16,8 @@ import {
   cleanupMarkdownImages,
   getDriveFileStreamUrl,
 } from "../services/googleApiService";
-import { downloadAuthenticatedDriveFile } from "../utils/apiAuthClient";
+import { downloadAuthenticatedDriveFile, openAuthenticatedDriveFile } from "../utils/apiAuthClient";
+import { openDocumentPreview } from "../utils/documentPreviewStore";
 import {
   collection,
   onSnapshot,
@@ -1120,7 +1121,14 @@ const SortableTemplateItem = ({
                     key={index}
                     onClick={(e) => {
                       e.stopPropagation();
-                      window.open(file.fileData, "_blank");
+                      openDocumentPreview({
+                        driveFileId: file.driveFileId || template.driveFileId,
+                        url: file.fileData,
+                        name: file.fileName || template.fileName || template.name,
+                        mimeType: file.mimeType || template.mimeType,
+                        downloadOnly: file.useFor === "download",
+                        allowDownload: file.useFor !== "preview",
+                      });
                     }}
                     className="flex-1 flex flex-col items-center justify-center gap-1 py-2 bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 text-xs font-bold rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors"
                     title={`${label} 다운로드`}
@@ -5288,7 +5296,10 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         fileToDownload.fileData &&
         fileToDownload.fileData.startsWith("http")
       ) {
-        window.open(fileToDownload.fileData, "_blank");
+        openAuthenticatedDriveFile(fileToDownload.fileData, undefined, {
+          name: fileToDownload.fileName || template.name,
+          mimeType: fileToDownload.mimeType,
+        });
         return;
       } else if (fileToDownload.fileData) {
         const link = document.createElement("a");
@@ -5306,7 +5317,10 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     }
 
     if (template.fileData && template.fileData.startsWith("http")) {
-      window.open(template.fileData, "_blank");
+      openAuthenticatedDriveFile(template.fileData, undefined, {
+        name: template.fileName || template.name,
+        mimeType: template.mimeType,
+      });
       return;
     }
 
