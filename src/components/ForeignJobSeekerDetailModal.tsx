@@ -28,6 +28,13 @@ import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks } from '../services/jo
 import { syncJobSeekerFeesToIncome } from '../services/incomeSyncService';
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { JobSeekerTypeItem, getFullStatusConfig } from '../services/jobSeekerStatusMappingService';
+import {
+  saveOrUpdateJobSeeker,
+  formatUploadFailureToast,
+  type FailedUploadFile,
+} from '../services/jobSeekerRegistrationService';
+import UploadLockOverlay from './common/UploadLockOverlay';
+import ConfirmModal from './ConfirmModal';
 import { UserProfile } from '../types';
 import { RolePermissionsMap } from '../utils/menuPermissionUtils';
 
@@ -62,6 +69,11 @@ export default function ForeignJobSeekerDetailModal({
   const [isViewMode, setIsViewMode] = useState<boolean>(initialViewMode);
   const [isMaximized, setIsMaximized] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = React.useRef(false);
+  const [saveUploadProgress, setSaveUploadProgress] = useState(0);
+  const [saveHasFiles, setSaveHasFiles] = useState(false);
+  const [failedUploadDetails, setFailedUploadDetails] = useState<FailedUploadFile[]>([]);
+  const [isUnsavedCloseConfirmOpen, setIsUnsavedCloseConfirmOpen] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
   const [uploadStatusMsg, setUploadStatusMsg] = useState<string>('');
   const [hasChanges, setHasChanges] = useState(false);
@@ -159,10 +171,29 @@ export default function ForeignJobSeekerDetailModal({
     }
   };
 
-  // Handle saving form edits
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const hasPendingFiles = Boolean(
+    profilePhotoFile ||
+      passportFile ||
+      arcFile ||
+      checklistFile ||
+      additionalFiles.length > 0
+  );
+
+  const handleRequestClose = () => {
+    if (submittingRef.current || submitting) return;
+    if (hasPendingFiles && !isViewMode) {
+      setIsUnsavedCloseConfirmOpen(true);
+      return;
+    }
+    setFailedUploadDetails([]);
+    onClose();
+  };
+
+  // Handle saving form edits + uploading queued files together
+  const handleSubmit = async (e?: React.FormEvent) => {
+    if (e) e.preventDefault();
     if (!effectiveId) return;
+    if (submittingRef.current || submitting) return;
 
     const missingExpensePayer = (formData.itemizedFees || []).find(
       (item: any) =>
@@ -175,8 +206,13 @@ export default function ForeignJobSeekerDetailModal({
       return;
     }
 
+    submittingRef.current = true;
+    const uploadingAnyFiles = hasPendingFiles;
+    setSaveHasFiles(uploadingAnyFiles);
+    setSaveUploadProgress(0);
+    setFailedUploadDetails([]);
     setSubmitting(true);
-    setUploadStatusMsg('구직자 정보를 저장하고 있습니다...');
+    setUploadStatusMsg(uploadingAnyFiles ? '파일 업로드 및 저장 중...' : '구직자 정보를 저장하고 있습니다...');
 
     try {
       const nowIso = new Date().toISOString();
@@ -188,30 +224,84 @@ export default function ForeignJobSeekerDetailModal({
         : formData.itemizedFees;
       const sanitizedFormData = {
         ...formData,
+        id: effectiveId,
         itemizedFees: cleanedItemizedFees,
+        statusUpdatedAt: formData.statusUpdatedAt || nowIso,
       };
-      const updates = {
-        ...sanitizedFormData,
-        updatedAt: serverTimestamp(),
-        statusUpdatedAt: sanitizedFormData.statusUpdatedAt || nowIso
-      };
-      delete updates.id;
 
-      await updateDoc(doc(db, 'foreign_job_seekers', effectiveId), updates);
+      if (uploadingAnyFiles) {
+        const result = await saveOrUpdateJobSeeker(
+          sanitizedFormData,
+          {
+            profilePhotoFile,
+            passportFile,
+            arcFrontFile: null,
+            arcBackFile: null,
+            arcFile,
+            checklistFile,
+            commonFiles: [],
+            additionalFiles,
+          },
+          existingFiles,
+          profile?.uid || '',
+          profile?.displayName || '담당자',
+          customers || [],
+          profile?.uid || '',
+          profile?.displayName || '담당자',
+          (msg) => setUploadStatusMsg(msg),
+          {
+            previousManagementNo: initialSeeker?.managementNo || formData?.managementNo,
+            onByteProgress: (pct) => setSaveUploadProgress(pct),
+          }
+        );
 
-      // Cross-sync with related task entities and financial income/expense
-      await syncJobSeekerToTasks({
-        ...sanitizedFormData,
-        id: effectiveId
-      });
-      await syncJobSeekerFeesToIncome({
-        ...sanitizedFormData,
-        id: effectiveId
-      });
-      await syncFromJobSeeker({
-        ...sanitizedFormData,
-        id: effectiveId
-      });
+        const failedFiles = result.failedFiles || [];
+        if (failedFiles.length > 0) {
+          const failedSlots = new Set(failedFiles.map((f) => f.slot).filter(Boolean));
+          const failedAdditionalIndices = new Set(
+            failedFiles
+              .filter((f) => f.slot === 'additionalFile' && typeof f.itemIndex === 'number')
+              .map((f) => f.itemIndex as number)
+          );
+          if (!failedSlots.has('profilePhotoFile')) setProfilePhotoFile(null);
+          if (!failedSlots.has('passportFile')) setPassportFile(null);
+          if (!failedSlots.has('arcFile')) setArcFile(null);
+          if (!failedSlots.has('checklistFile')) setChecklistFile(null);
+          setAdditionalFiles((prev) => prev.filter((_, idx) => failedAdditionalIndices.has(idx)));
+          setFailedUploadDetails(failedFiles);
+          onToast?.(formatUploadFailureToast(failedFiles), 'error');
+          return;
+        }
+
+        setProfilePhotoFile(null);
+        setPassportFile(null);
+        setArcFile(null);
+        setChecklistFile(null);
+        setAdditionalFiles([]);
+        setFailedUploadDetails([]);
+      } else {
+        const updates: any = {
+          ...sanitizedFormData,
+          updatedAt: serverTimestamp(),
+          statusUpdatedAt: sanitizedFormData.statusUpdatedAt || nowIso,
+        };
+        delete updates.id;
+
+        await updateDoc(doc(db, 'foreign_job_seekers', effectiveId), updates);
+
+        await syncJobSeekerToTasks({
+          ...sanitizedFormData,
+          id: effectiveId,
+        });
+        await syncJobSeekerFeesToIncome({
+          ...sanitizedFormData,
+          id: effectiveId,
+        });
+        await syncFromJobSeeker({
+          ...sanitizedFormData,
+          id: effectiveId,
+        });
+      }
 
       setHasChanges(false);
       setIsViewMode(true);
@@ -221,7 +311,10 @@ export default function ForeignJobSeekerDetailModal({
       console.error('Failed to save seeker edits:', err);
       onToast?.('구직자 정보 저장 중 오류가 발생했습니다.', 'error');
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
+      setSaveUploadProgress(0);
+      setSaveHasFiles(false);
       setUploadStatusMsg('');
     }
   };
@@ -299,21 +392,11 @@ export default function ForeignJobSeekerDetailModal({
           )}
         >
           {/* Loading / Saving Overlay */}
-          {submitting && (
-            <div className="absolute inset-0 z-50 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-xs flex flex-col items-center justify-center gap-4 select-none pointer-events-auto">
-              <div className="p-6 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl border border-neutral-200/80 dark:border-neutral-700 flex items-center gap-4 animate-in fade-in zoom-in-95 duration-200 max-w-md mx-4">
-                <Loader2 size={28} className="animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
-                <div className="flex flex-col">
-                  <span className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">
-                    {uploadStatusMsg || '구직자 정보 저장 중...'}
-                  </span>
-                  <span className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-                    저장 및 동기화 작업이 진행 중입니다. 잠시만 기다려주세요.
-                  </span>
-                </div>
-              </div>
-            </div>
-          )}
+          <UploadLockOverlay
+            open={submitting}
+            hasFiles={saveHasFiles}
+            progress={saveUploadProgress}
+          />
 
           {/* Modal Header */}
           <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between shrink-0">
@@ -400,7 +483,7 @@ export default function ForeignJobSeekerDetailModal({
               <button 
                 type="button"
                 disabled={submitting}
-                onClick={onClose}
+                onClick={handleRequestClose}
                 className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors text-neutral-500 disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 <X size={20} />
@@ -438,15 +521,15 @@ export default function ForeignJobSeekerDetailModal({
                   }
                 }}
                 profilePhotoFile={profilePhotoFile}
-                setProfilePhotoFile={setProfilePhotoFile}
+                setProfilePhotoFile={(v) => { setProfilePhotoFile(v); setHasChanges(true); }}
                 passportFile={passportFile}
-                setPassportFile={setPassportFile}
+                setPassportFile={(v) => { setPassportFile(v); setHasChanges(true); }}
                 arcFile={arcFile}
-                setArcFile={setArcFile}
+                setArcFile={(v) => { setArcFile(v); setHasChanges(true); }}
                 checklistFile={checklistFile}
-                setChecklistFile={setChecklistFile}
+                setChecklistFile={(v) => { setChecklistFile(v); setHasChanges(true); }}
                 additionalFiles={additionalFiles}
-                setAdditionalFiles={setAdditionalFiles}
+                setAdditionalFiles={(v) => { setAdditionalFiles(v); setHasChanges(true); }}
                 existingFiles={existingFiles}
                 handleDeleteSingleFile={(fileRecord) => {
                   setExistingFiles(prev => prev.filter(f => f.id !== fileRecord.id));
@@ -465,7 +548,32 @@ export default function ForeignJobSeekerDetailModal({
           </div>
 
           {/* Modal Footer */}
-          <div className="p-6 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-3 shrink-0 bg-neutral-50 dark:bg-neutral-900">
+          <div className="p-6 border-t border-neutral-100 dark:border-neutral-800 flex flex-col gap-3 shrink-0 bg-neutral-50 dark:bg-neutral-900">
+            {failedUploadDetails.length > 0 && !isViewMode && (
+              <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl flex items-start justify-between gap-3">
+                <div className="min-w-0 flex-1 space-y-1">
+                  <p className="text-xs font-bold text-red-700 dark:text-red-300">
+                    정보는 저장되었지만 아래 파일 {failedUploadDetails.length}건 업로드에 실패했습니다.
+                  </p>
+                  <div className="space-y-0.5 max-h-24 overflow-y-auto">
+                    {failedUploadDetails.map((f, i) => (
+                      <p key={`detail-fail-${i}`} className="text-xs text-red-600 dark:text-red-400 truncate">
+                        • {f.name}: {f.message || '업로드 실패'}
+                      </p>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => handleSubmit()}
+                  disabled={submitting}
+                  className="shrink-0 px-3 py-1.5 text-xs font-bold rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors disabled:opacity-50 cursor-pointer"
+                >
+                  다시 올리기
+                </button>
+              </div>
+            )}
+            <div className="flex items-center justify-between gap-3">
             <div className="flex items-center gap-2">
               {formData.id && !isViewMode && (
                 <button
@@ -484,13 +592,13 @@ export default function ForeignJobSeekerDetailModal({
               <button
                 type="button"
                 disabled={submitting}
-                onClick={onClose}
+                onClick={handleRequestClose}
                 className="px-5 py-2.5 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-xl hover:bg-white dark:hover:bg-neutral-800 transition-colors font-medium text-sm disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer"
               >
                 {isViewMode ? '닫기' : '취소'}
               </button>
 
-              {(!isViewMode && (hasChanges || submitting)) && (
+              {(!isViewMode && (hasChanges || hasPendingFiles || submitting)) && (
                 <button
                   form="foreign-job-seeker-detail-form"
                   type="submit"
@@ -501,6 +609,7 @@ export default function ForeignJobSeekerDetailModal({
                   <span>{submitting ? (uploadStatusMsg || '저장 중...') : '저장하기'}</span>
                 </button>
               )}
+            </div>
             </div>
           </div>
         </motion.div>
@@ -552,6 +661,26 @@ export default function ForeignJobSeekerDetailModal({
           </div>
         )}
       </div>
+
+      <ConfirmModal
+        isOpen={isUnsavedCloseConfirmOpen}
+        title="저장하지 않고 닫기"
+        message="저장 대기 중인 파일이 있습니다. 저장하지 않고 닫으면 대기 중인 파일이 사라집니다. 닫으시겠습니까?"
+        confirmText="닫기"
+        cancelText="계속 작성"
+        type="warning"
+        onConfirm={() => {
+          setIsUnsavedCloseConfirmOpen(false);
+          setFailedUploadDetails([]);
+          setProfilePhotoFile(null);
+          setPassportFile(null);
+          setArcFile(null);
+          setChecklistFile(null);
+          setAdditionalFiles([]);
+          onClose();
+        }}
+        onCancel={() => setIsUnsavedCloseConfirmOpen(false)}
+      />
     </AnimatePresence>
   );
 }

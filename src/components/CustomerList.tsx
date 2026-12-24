@@ -57,6 +57,7 @@ import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import { uploadFileToDrive, ensureCustomerFolder, getDriveFileStreamUrl } from '../services/googleApiService';
 import { openAuthenticatedDriveFile, downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
 import { AuthDriveImage } from './common/AuthDriveImage';
+import UploadLockOverlay from './common/UploadLockOverlay';
 import {
   openCustomerDocumentPreview,
   toPreviewItemFromFile,
@@ -133,6 +134,9 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   const [zoomedPhotoUrl, setZoomedPhotoUrl] = useState<string | null>(null);
   const [isUploadingPhoto, setIsUploadingPhoto] = useState(false);
   const [pendingPhotoFile, setPendingPhotoFile] = useState<File | null>(null);
+  const [customerUploadProgress, setCustomerUploadProgress] = useState(0);
+  const [customerUploadHasFiles, setCustomerUploadHasFiles] = useState(false);
+  const [isUnsavedPhotoCloseOpen, setIsUnsavedPhotoCloseOpen] = useState(false);
   const [imageErrorIds, setImageErrorIds] = useState<Set<string>>(new Set());
   const [selectedDescriptionModal, setSelectedDescriptionModal] = useState<{ title: string, content: string } | null>(null);
 
@@ -351,6 +355,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
 
   const handleUploadCustomerDoc = async (file: File, category: string) => {
     if (!selectedCustomer?.id) return;
+    setCustomerUploadHasFiles(true);
+    setCustomerUploadProgress(0);
     setUploadingCategory(category);
     try {
       const customerId = selectedCustomer.id;
@@ -363,7 +369,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         file,
         '고객 공통서류',
         customerName,
-        undefined,
+        (pct) => setCustomerUploadProgress((prev) => Math.max(prev, Math.min(99, Math.round(pct * 0.99)))),
         undefined,
         undefined,
         targetFolderId
@@ -386,17 +392,22 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         displayName: profile.displayName || '담당자'
       });
 
+      setCustomerUploadProgress(100);
       setToast({ message: `${category} 파일이 등록되었습니다.`, type: 'success' });
     } catch (err: any) {
       console.error('Failed to upload customer document:', err);
       setToast({ message: err.message || '파일 업로드 중 오류가 발생했습니다.', type: 'error' });
     } finally {
       setUploadingCategory(null);
+      setCustomerUploadHasFiles(false);
+      setCustomerUploadProgress(0);
     }
   };
 
   const handleReplaceCustomerDoc = async (oldFile: UnifiedFileRecord, newFile: File) => {
     if (!selectedCustomer?.id) return;
+    setCustomerUploadHasFiles(true);
+    setCustomerUploadProgress(0);
     setReplacingFileId(oldFile.id);
     try {
       const customerId = selectedCustomer.id;
@@ -410,7 +421,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         newFile,
         '고객 공통서류',
         customerName,
-        undefined,
+        (pct) => setCustomerUploadProgress((prev) => Math.max(prev, Math.min(99, Math.round(pct * 0.99)))),
         undefined,
         undefined,
         targetFolderId
@@ -437,12 +448,15 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         }
       );
 
+      setCustomerUploadProgress(100);
       setToast({ message: '파일이 성공적으로 교체되었습니다 (기존 파일은 휴지통으로 이동됨).', type: 'success' });
     } catch (err: any) {
       console.error('Failed to replace customer document:', err);
       setToast({ message: err.message || '파일 교체 중 오류가 발생했습니다.', type: 'error' });
     } finally {
       setReplacingFileId(null);
+      setCustomerUploadHasFiles(false);
+      setCustomerUploadProgress(0);
     }
   };
 
@@ -606,6 +620,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       return;
     }
 
+    setCustomerUploadHasFiles(Boolean(!selectedCustomer && pendingPhotoFile));
+    setCustomerUploadProgress(0);
     setIsSaving(true);
     try {
       // Sanitize data to remove undefined values before sending to Firestore
@@ -711,7 +727,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                   pendingPhotoFile,
                   '고객 사진',
                   profile.displayName || '',
-                  undefined,
+                  (pct) => setCustomerUploadProgress((prev) => Math.max(prev, Math.min(99, Math.round(pct * 0.99)))),
                   undefined,
                   undefined,
                   targetFolderId || undefined
@@ -737,6 +753,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                     fileScope: 'CUSTOMER' as const,
                     scopeKey: `CUSTOMER:${docRef.id}`,
                   }, { uid: profile.uid, displayName: profile.displayName || '담당자' });
+                  setCustomerUploadProgress(100);
                 }
               } catch (photoUploadErr) {
                 console.warn('Failed to upload pending photo to Drive after customer creation:', photoUploadErr);
@@ -758,6 +775,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       setToast({ message: '저장 중 오류가 발생했습니다.', type: 'error' });
     } finally {
       setIsSaving(false);
+      setCustomerUploadHasFiles(false);
+      setCustomerUploadProgress(0);
     }
   };
 
@@ -825,6 +844,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       return;
     }
 
+    setCustomerUploadHasFiles(Boolean(selectedCustomer?.id));
+    setCustomerUploadProgress(0);
     setIsUploadingPhoto(true);
     // Reset input value to allow uploading same file again
     e.target.value = '';
@@ -867,7 +888,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             uploadFileObj, 
             '고객 사진', 
             profile.displayName || '', 
-            undefined,
+            (pct) => setCustomerUploadProgress((prev) => Math.max(prev, Math.min(99, Math.round(pct * 0.99)))),
             undefined,
             undefined,
             targetFolderId || undefined
@@ -941,6 +962,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             await updateDoc(doc(db, 'foreign_job_seekers', linkedSeeker.id), photoPayload).catch(() => {});
           }
 
+          setCustomerUploadProgress(100);
           setToast({ message: '사진이 성공적으로 업로드되었습니다.', type: 'success' });
         }
       }
@@ -948,6 +970,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       setToast({ message: error.message || '사진 업로드 중 오류가 발생했습니다.', type: 'error' });
     } finally {
       setIsUploadingPhoto(false);
+      setCustomerUploadHasFiles(false);
+      setCustomerUploadProgress(0);
     }
   };
 
@@ -1204,8 +1228,22 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
               initial={{ scale: 0.9, opacity: 0 }}
               animate={{ scale: 1, opacity: 1 }}
               exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white dark:bg-neutral-900 w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden"
+              className="relative bg-white dark:bg-neutral-900 w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden"
             >
+              <UploadLockOverlay
+                open={
+                  isSaving ||
+                  isUploadingPhoto ||
+                  uploadingCategory !== null ||
+                  replacingFileId !== null
+                }
+                hasFiles={
+                  customerUploadHasFiles ||
+                  uploadingCategory !== null ||
+                  replacingFileId !== null
+                }
+                progress={customerUploadProgress}
+              />
               <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
                 <h3 className="text-xl font-bold dark:text-white">
                   {isViewMode ? '고객 정보 조회' : selectedCustomer ? '고객 정보 수정' : '신규 고객 등록'}
@@ -1235,7 +1273,20 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                       수정하기
                     </button>
                   )}
-                  <button onClick={() => setIsModalOpen(false)} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"><X size={20} /></button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (isSaving || isUploadingPhoto || uploadingCategory !== null || replacingFileId !== null) return;
+                      if (!selectedCustomer && pendingPhotoFile && !isViewMode) {
+                        setIsUnsavedPhotoCloseOpen(true);
+                        return;
+                      }
+                      setIsModalOpen(false);
+                    }}
+                    className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"
+                  >
+                    <X size={20} />
+                  </button>
                 </div>
               </div>
               <form onSubmit={handleSubmit} className="p-6 space-y-6 max-h-[80vh] overflow-y-auto">
@@ -1862,7 +1913,14 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                 <div className="pt-6 flex gap-3">
                   <button 
                     type="button"
-                    onClick={() => setIsModalOpen(false)}
+                    onClick={() => {
+                      if (isSaving || isUploadingPhoto || uploadingCategory !== null || replacingFileId !== null) return;
+                      if (!selectedCustomer && pendingPhotoFile && !isViewMode) {
+                        setIsUnsavedPhotoCloseOpen(true);
+                        return;
+                      }
+                      setIsModalOpen(false);
+                    }}
                     className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
                   >
                     {isViewMode ? '닫기' : '취소'}
@@ -2157,6 +2215,21 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         onCancel={() => setSaveConfirm(false)}
         type="info"
         isLoading={isSaving}
+      />
+
+      <ConfirmModal
+        isOpen={isUnsavedPhotoCloseOpen}
+        title="저장하지 않고 닫기"
+        message="저장 대기 중인 사진이 있습니다. 저장하지 않고 닫으면 대기 중인 사진이 사라집니다. 닫으시겠습니까?"
+        confirmText="닫기"
+        cancelText="계속 작성"
+        type="warning"
+        onConfirm={() => {
+          setIsUnsavedPhotoCloseOpen(false);
+          setPendingPhotoFile(null);
+          setIsModalOpen(false);
+        }}
+        onCancel={() => setIsUnsavedPhotoCloseOpen(false)}
       />
 
       <AnimatePresence>

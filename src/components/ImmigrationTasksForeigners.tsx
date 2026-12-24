@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Users, Plus, Search, Loader2, X, MapPin, Briefcase, Phone, CheckCircle2, Calendar, User, Trash2, GraduationCap, Building2, Edit2, Pencil, UserPlus, Sparkles, FileText, Save, Maximize2, Minimize2, ExternalLink, Folder, Upload, Image, FileCheck, AlertCircle, Paperclip, Eye, BookOpen, Coins, Link, RefreshCw } from 'lucide-react';
 import { cn, parseDate, formatDate, formatPhoneNumber, formatRegistrationNumber, getCustomerDisplayName, numberToKorean, removeUndefinedDeep } from '../lib/utils';
@@ -25,7 +25,13 @@ import { parseBilingualName, mapDormitory } from '../utils/checklistOcrMapper';
 import { findExistingCustomer, mergeCustomerPayload } from '../utils/customerMatcher';
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { prepareImageForOcr } from '../utils/ocrImageResizer';
-import { saveOrUpdateJobSeeker, generateJobSeekerManagementNo, formatUploadFailureToast } from '../services/jobSeekerRegistrationService';
+import {
+  saveOrUpdateJobSeeker,
+  generateJobSeekerManagementNo,
+  formatUploadFailureToast,
+  type FailedUploadFile,
+} from '../services/jobSeekerRegistrationService';
+import UploadLockOverlay from './common/UploadLockOverlay';
 import { 
   getJobSeekerTypes, 
   JobSeekerTypeItem, 
@@ -687,6 +693,11 @@ export default function ImmigrationTasksForeigners({
   const [formData, setFormData] = useState(initialFormState);
   const [initialSnapshot, setInitialSnapshot] = useState<string>('');
   const [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false);
+  const [saveUploadProgress, setSaveUploadProgress] = useState(0);
+  const [saveHasFiles, setSaveHasFiles] = useState(false);
+  const [failedUploadDetails, setFailedUploadDetails] = useState<FailedUploadFile[]>([]);
+  const [isUnsavedCloseConfirmOpen, setIsUnsavedCloseConfirmOpen] = useState(false);
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
   const [postcodeTarget, setPostcodeTarget] = useState<PostcodeTarget | null>(null);
 
@@ -2002,6 +2013,21 @@ export default function ImmigrationTasksForeigners({
       ? (depositClearDecision || (clearEval.shouldAutoRevert ? 'revert' : 'keep'))
       : undefined;
 
+    if (submittingRef.current || submitting) return;
+    submittingRef.current = true;
+    const hasAnyUploadFiles = Boolean(
+      profilePhotoFile ||
+        passportFile ||
+        arcFrontFile ||
+        arcBackFile ||
+        arcFile ||
+        checklistFile ||
+        commonFiles.length > 0 ||
+        additionalFiles.length > 0
+    );
+    setSaveHasFiles(hasAnyUploadFiles);
+    setSaveUploadProgress(0);
+    setFailedUploadDetails([]);
     setSubmitting(true);
     setUploadStatusMsg('구직자 정보 저장 중');
     try {
@@ -2080,6 +2106,7 @@ export default function ImmigrationTasksForeigners({
         },
         {
           previousManagementNo: existingSavedSeeker?.managementNo,
+          onByteProgress: (pct) => setSaveUploadProgress(pct),
         }
       );
 
@@ -2133,6 +2160,7 @@ export default function ImmigrationTasksForeigners({
         if (!failedSlots.has('checklistFile')) setChecklistFile(null);
         setCommonFiles((prev) => prev.filter((_, idx) => failedCommonIndices.has(idx)));
         setAdditionalFiles((prev) => prev.filter((_, idx) => failedAdditionalIndices.has(idx)));
+        setFailedUploadDetails(failedFiles);
 
         setUploadStatusMsg('');
         loadExistingFiles(
@@ -2153,6 +2181,7 @@ export default function ImmigrationTasksForeigners({
 
       savedDownPaymentDateRef.current = '';
       downPaymentDateChangedRef.current = false;
+      setFailedUploadDetails([]);
       setIsModalOpen(false);
       setFormData(initialFormState);
       setProfilePhotoFile(null);
@@ -2183,7 +2212,10 @@ export default function ImmigrationTasksForeigners({
         type: "error"
       });
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
+      setSaveUploadProgress(0);
+      setSaveHasFiles(false);
       setUploadStatusMsg('');
     }
   };
@@ -3394,21 +3426,11 @@ export default function ImmigrationTasksForeigners({
               )}
             >
               {/* 등록 및 수정 저장 진행 시 전체 모달(헤더, 본문 스크롤 영역, 푸터)을 일괄 차단 및 커버하는 풀사이즈 오버레이 */}
-              {submitting && (
-                <div className="absolute inset-0 z-50 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-xs flex flex-col items-center justify-center gap-4 select-none pointer-events-auto">
-                  <div className="p-6 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl border border-neutral-200/80 dark:border-neutral-700 flex items-center gap-4 animate-in fade-in zoom-in-95 duration-200 max-w-md mx-4">
-                    <Loader2 size={28} className="animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
-                    <div className="flex flex-col">
-                      <span className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">
-                        {uploadStatusMsg || ((formData as any).id ? '구직자 정보 수정 저장 중...' : '신규 구직자 등록 중...')}
-                      </span>
-                      <span className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-                        저장 및 등록 작업이 진행 중입니다. 잠시만 기다려주세요.
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
+              <UploadLockOverlay
+                open={submitting}
+                hasFiles={saveHasFiles}
+                progress={saveUploadProgress}
+              />
               <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between shrink-0">
                 <h3 className="text-xl font-bold dark:text-white flex items-center gap-2">
                   <UserPlus className="text-blue-500" size={24} />
@@ -3511,7 +3533,25 @@ export default function ImmigrationTasksForeigners({
                   <button 
                     type="button"
                     disabled={submitting}
-                    onClick={() => setIsModalOpen(false)}
+                    onClick={() => {
+                      if (submittingRef.current || submitting) return;
+                      const hasPending = Boolean(
+                        profilePhotoFile ||
+                          passportFile ||
+                          arcFile ||
+                          arcFrontFile ||
+                          arcBackFile ||
+                          checklistFile ||
+                          commonFiles.length > 0 ||
+                          additionalFiles.length > 0
+                      );
+                      if (hasPending && !isViewMode) {
+                        setIsUnsavedCloseConfirmOpen(true);
+                        return;
+                      }
+                      setFailedUploadDetails([]);
+                      setIsModalOpen(false);
+                    }}
                     className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full transition-colors text-neutral-500 disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     <X size={20} />
@@ -3569,7 +3609,32 @@ export default function ImmigrationTasksForeigners({
                 </form>
               </div>
 
-              <div className="p-6 border-t border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-3 shrink-0 bg-neutral-50 dark:bg-neutral-900">
+              <div className="p-6 border-t border-neutral-100 dark:border-neutral-800 flex flex-col gap-3 shrink-0 bg-neutral-50 dark:bg-neutral-900">
+                {failedUploadDetails.length > 0 && !isViewMode && (
+                  <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl flex items-start justify-between gap-3">
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <p className="text-xs font-bold text-red-700 dark:text-red-300">
+                        정보는 저장되었지만 아래 파일 {failedUploadDetails.length}건 업로드에 실패했습니다.
+                      </p>
+                      <div className="space-y-0.5 max-h-24 overflow-y-auto">
+                        {failedUploadDetails.map((f, i) => (
+                          <p key={`seeker-fail-${i}`} className="text-xs text-red-600 dark:text-red-400 truncate">
+                            • {f.name}: {f.message || '업로드 실패'}
+                          </p>
+                        ))}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleSubmit()}
+                      disabled={submitting}
+                      className="shrink-0 px-3 py-1.5 text-xs font-bold rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors disabled:opacity-50 cursor-pointer"
+                    >
+                      다시 올리기
+                    </button>
+                  </div>
+                )}
+                <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   {(formData as any).id && !isViewMode && (
                     <button
@@ -3588,7 +3653,25 @@ export default function ImmigrationTasksForeigners({
                   <button
                     type="button"
                     disabled={submitting}
-                    onClick={() => setIsModalOpen(false)}
+                    onClick={() => {
+                      if (submittingRef.current || submitting) return;
+                      const hasPending = Boolean(
+                        profilePhotoFile ||
+                          passportFile ||
+                          arcFile ||
+                          arcFrontFile ||
+                          arcBackFile ||
+                          checklistFile ||
+                          commonFiles.length > 0 ||
+                          additionalFiles.length > 0
+                      );
+                      if (hasPending && !isViewMode) {
+                        setIsUnsavedCloseConfirmOpen(true);
+                        return;
+                      }
+                      setFailedUploadDetails([]);
+                      setIsModalOpen(false);
+                    }}
                     className="px-5 py-2.5 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-300 rounded-xl hover:bg-white dark:hover:bg-neutral-800 transition-colors font-medium text-sm disabled:opacity-40 disabled:cursor-not-allowed"
                   >
                     {isViewMode ? '닫기' : '취소'}
@@ -3609,6 +3692,7 @@ export default function ImmigrationTasksForeigners({
                       </span>
                     </button>
                   )}
+                </div>
                 </div>
               </div>
             </motion.div>
@@ -3746,6 +3830,29 @@ export default function ImmigrationTasksForeigners({
             handleSubmit(undefined, 'keep');
           }
         }}
+      />
+
+      <ConfirmModal
+        isOpen={isUnsavedCloseConfirmOpen}
+        title="저장하지 않고 닫기"
+        message="저장 대기 중인 파일이 있습니다. 저장하지 않고 닫으면 대기 중인 파일이 사라집니다. 닫으시겠습니까?"
+        confirmText="닫기"
+        cancelText="계속 작성"
+        type="warning"
+        onConfirm={() => {
+          setIsUnsavedCloseConfirmOpen(false);
+          setFailedUploadDetails([]);
+          setProfilePhotoFile(null);
+          setPassportFile(null);
+          setArcFile(null);
+          setArcFrontFile(null);
+          setArcBackFile(null);
+          setChecklistFile(null);
+          setCommonFiles([]);
+          setAdditionalFiles([]);
+          setIsModalOpen(false);
+        }}
+        onCancel={() => setIsUnsavedCloseConfirmOpen(false)}
       />
 
       {toast && (

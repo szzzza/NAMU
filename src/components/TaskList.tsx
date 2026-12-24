@@ -15,11 +15,14 @@ import {
   uploadOrReplaceCustomerStandardFile,
   createSaveFolderCache,
   ensureCustomerFolderCached,
+  ensureTaskFolderCached,
   SaveFolderCache,
   FailedUploadFile,
   extractUploadErrorMessage,
   formatUploadFailureToast,
 } from "../services/jobSeekerRegistrationService";
+import { UploadLockOverlay } from "./common/UploadLockOverlay";
+import { ByteProgressTracker } from "../utils/uploadQueueUtils";
 import { isFileDirty } from "../utils/fileDirtyUtils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
@@ -1303,10 +1306,39 @@ export default function TaskList({
       webViewLink?: string;
     }[]
   >([]);
+  const [pendingLocalTaskFiles, setPendingLocalTaskFiles] = useState<
+    {
+      id: string;
+      file: File;
+      docName?: string;
+      name: string;
+      size: number;
+      type: string;
+      category: string;
+      registerAsLatestDocType?: "passport" | "alien_registration_card" | "profile_image";
+    }[]
+  >([]);
+  const [pendingResidenceCardFiles, setPendingResidenceCardFiles] = useState<
+    {
+      id: string;
+      file: File;
+      docName: string;
+      side: "front" | "back" | "both";
+      cardType:
+        | "alien_registration_card_blue"
+        | "overseas_korean_resident_card_yellow"
+        | "permanent_resident_card_green";
+      documentGroupId: string;
+    }[]
+  >([]);
   const [currentDriveFolderId, setCurrentDriveFolderId] = useState<
     string | null
   >(null);
   const [isUploading, setIsUploading] = useState(false);
+  const [saveUploadProgress, setSaveUploadProgress] = useState(0);
+  const [saveHasFiles, setSaveHasFiles] = useState(false);
+  const [saveFailedFiles, setSaveFailedFiles] = useState<FailedUploadFile[]>([]);
+  const isSavingRef = useRef(false);
   const [isSyncingDrive, setIsSyncingDrive] = useState(false);
   const [isCancelConfirmOpen, setIsCancelConfirmOpen] = useState(false);
   const [fileToDelete, setFileToDelete] = useState<{
@@ -2606,116 +2638,80 @@ export default function TaskList({
       setResidenceCardGroupId(documentGroupId);
     }
 
-    setIsUploading(true);
-    setUploadProgress(0);
+    const legacyBase =
+      cardType === "overseas_korean_resident_card_yellow"
+        ? "거소증"
+        : cardType === "permanent_resident_card_green"
+          ? "영주증"
+          : "외국인등록증";
 
-    let allSucceeded = true;
+    const nextQueuedItems: typeof pendingResidenceCardFiles = [];
 
     if (saveMeta?.saveFiles && saveMeta.saveFiles.length > 0) {
-      for (const item of saveMeta.saveFiles) {
-        const docSide = item.side === "both" ? undefined : item.side;
-        if (item.side === "front" || item.side === "both") setFrontStatus("uploading");
-        if (item.side === "back" || item.side === "both") setBackStatus("uploading");
-        try {
-          const id = await uploadAsLatestDocument(
-            item.file,
-            "alien_registration_card",
-            item.docName,
-            true,
-            docSide,
-            documentGroupId
-          );
-          if (id) {
-            if (item.side === "front" || item.side === "both") setFrontStatus("saved");
-            if (item.side === "back" || item.side === "both") setBackStatus("saved");
-          } else {
-            allSucceeded = false;
-            if (item.side === "front" || item.side === "both") setFrontStatus("upload_failed");
-            if (item.side === "back" || item.side === "both") setBackStatus("upload_failed");
-          }
-        } catch (e) {
-          console.error("Card upload failed:", e);
-          allSucceeded = false;
-          if (item.side === "front" || item.side === "both") setFrontStatus("upload_failed");
-          if (item.side === "back" || item.side === "both") setBackStatus("upload_failed");
-        }
-      }
+      saveMeta.saveFiles.forEach((item, idx) => {
+        nextQueuedItems.push({
+          id: `res_${Date.now()}_${idx}_${Math.random().toString(36).slice(2, 7)}`,
+          file: item.file,
+          docName: item.docName,
+          side: item.side,
+          cardType,
+          documentGroupId,
+        });
+      });
     } else {
-      const legacyBase =
-        cardType === "overseas_korean_resident_card_yellow"
-          ? "거소증"
-          : cardType === "permanent_resident_card_green"
-            ? "영주증"
-            : "외국인등록증";
-
       if (frontFile) {
-        setFrontStatus("uploading");
-        try {
-          const id = await uploadAsLatestDocument(
-            frontFile,
-            "alien_registration_card",
-            `${legacyBase}(앞면)`,
-            true,
-            "front",
-            documentGroupId
-          );
-          if (id) setFrontStatus("saved");
-          else {
-            allSucceeded = false;
-            setFrontStatus("upload_failed");
-          }
-        } catch (e) {
-          console.error("Front upload failed:", e);
-          allSucceeded = false;
-          setFrontStatus("upload_failed");
-        }
+        nextQueuedItems.push({
+          id: `res_${Date.now()}_front_${Math.random().toString(36).slice(2, 7)}`,
+          file: frontFile,
+          docName: `${legacyBase}(앞면)`,
+          side: "front",
+          cardType,
+          documentGroupId,
+        });
       }
-
       if (backFile) {
-        setBackStatus("uploading");
-        try {
-          const id = await uploadAsLatestDocument(
-            backFile,
-            "alien_registration_card",
-            `${legacyBase}(뒷면)`,
-            true,
-            "back",
-            documentGroupId
-          );
-          if (id) setBackStatus("saved");
-          else {
-            allSucceeded = false;
-            setBackStatus("upload_failed");
-          }
-        } catch (e) {
-          console.error("Back upload failed:", e);
-          allSucceeded = false;
-          setBackStatus("upload_failed");
-        }
+        nextQueuedItems.push({
+          id: `res_${Date.now()}_back_${Math.random().toString(36).slice(2, 7)}`,
+          file: backFile,
+          docName: `${legacyBase}(뒷면)`,
+          side: "back",
+          cardType,
+          documentGroupId,
+        });
       }
     }
 
-    setIsUploading(false);
-
-    if (!allSucceeded) {
-      setToast({ message: "일부 파일 저장 실패. 다시 시도해 주세요.", type: "error" });
+    if (nextQueuedItems.length === 0) {
+      setToast({ message: "저장할 신분증 파일이 없습니다.", type: "error" });
       return false;
     }
 
-    if (formData.customerId) {
-      await fetchCustomerDocuments(formData.customerId);
-    }
+    // Queue locally — actual Drive upload happens once when the user clicks "저장"
+    setPendingResidenceCardFiles(nextQueuedItems);
+    const hasFrontQueued = nextQueuedItems.some((it) => it.side === "front" || it.side === "both");
+    const hasBackQueued = nextQueuedItems.some((it) => it.side === "back" || it.side === "both");
+    if (hasFrontQueued) setFrontStatus("selected");
+    if (hasBackQueued) setBackStatus("selected");
 
     if (performOcr && reviewedFields) {
       try {
         await handleApplyOcrToCustomer(reviewedFields, false);
-        setToast({ message: "인식 정보와 파일이 성공적으로 저장되었습니다.", type: "success" });
+        setToast({
+          message: "인식 정보가 반영되었으며, 신분증 파일은 '저장 대기' 상태입니다. 저장 버튼을 누르면 함께 업로드됩니다.",
+          type: "success",
+        });
       } catch (err) {
         console.error("Failed to apply reviewed values:", err);
-        setToast({ message: "정보 반영 중 오류가 발생했습니다. 파일은 저장되었습니다.", type: "error" });
+        setToast({
+          message: "신분증 파일은 '저장 대기' 상태로 추가되었지만, 정보 반영 중 오류가 발생했습니다.",
+          type: "error",
+        });
       }
     } else {
-      setToast({ message: "파일이 성공적으로 저장되었습니다.", type: "success" });
+      setToast({
+        message: "신분증 파일이 '저장 대기' 상태로 추가되었습니다. 저장 버튼을 누르면 함께 업로드됩니다.",
+        type: "info",
+      });
     }
 
     return true;
@@ -3546,6 +3542,19 @@ export default function TaskList({
         return updated;
       });
       setToast({ message: "대기 파일명이 변경되었습니다.", type: "success" });
+    } else if (file?.__localTaskId) {
+      setPendingLocalTaskFiles((prev) =>
+        prev.map((item) =>
+          item.id === file.__localTaskId
+            ? {
+                ...item,
+                name: finalNewName,
+                file: new File([item.file], finalNewName, { type: item.file.type }),
+              }
+            : item
+        )
+      );
+      setToast({ message: "대기 파일명이 변경되었습니다.", type: "success" });
     } else if (file.id) {
       try {
         setIsSaving(true);
@@ -3569,6 +3578,53 @@ export default function TaskList({
 
   const buildTaskCustomerPreviewItems = (): SortablePreviewItem[] => {
     const items: SortablePreviewItem[] = [];
+
+    pendingResidenceCardFiles.forEach((rf) => {
+      items.push(
+        toPreviewItemFromFile(rf.file, {
+          key: `pending-res-${rf.id}`,
+          name: `${rf.docName}_${rf.file.name}`,
+          category: "외국인등록증",
+        })
+      );
+    });
+
+    if (passportFile) {
+      items.push(
+        toPreviewItemFromFile(passportFile, {
+          key: "pending-passport",
+          category: "여권",
+        })
+      );
+    }
+
+    if (checklistFile) {
+      items.push(
+        toPreviewItemFromFile(checklistFile, {
+          key: "pending-checklist",
+          category: "체크리스트",
+        })
+      );
+    }
+
+    if (profilePhotoFile) {
+      items.push(
+        toPreviewItemFromFile(profilePhotoFile, {
+          key: "pending-profile-photo",
+          category: "프로필사진",
+        })
+      );
+    }
+
+    pendingLocalTaskFiles.forEach((lf) => {
+      items.push(
+        toPreviewItemFromFile(lf.file, {
+          key: `pending-local-${lf.id}`,
+          name: lf.name,
+          category: lf.category || "기타",
+        })
+      );
+    });
 
     pendingFiles.forEach((pf, idx) => {
       items.push(
@@ -3761,6 +3817,11 @@ export default function TaskList({
     initialTab?: TaskFormTab,
   ) => {
     setPendingFiles([]);
+    setPendingLocalTaskFiles([]);
+    setPendingResidenceCardFiles([]);
+    setSaveFailedFiles([]);
+    setSaveUploadProgress(0);
+    setSaveHasFiles(false);
     setIsReadOnly(readOnly);
     setIsFeeEditing(false);
     setPendingVisaChange(null);
@@ -4353,10 +4414,34 @@ export default function TaskList({
     }
   };
 
+  const hasUnsavedQueuedFiles = () => {
+    return Boolean(
+      pendingFiles.length > 0 ||
+        pendingLocalTaskFiles.length > 0 ||
+        pendingResidenceCardFiles.length > 0 ||
+        passportFile ||
+        checklistFile ||
+        alienRegistrationCardFile ||
+        profilePhotoFile ||
+        arcFrontFile ||
+        arcBackFile ||
+        arcFile ||
+        commonFiles.length > 0 ||
+        additionalFiles.length > 0 ||
+        currentDriveFolderId
+    );
+  };
+
   const handleCloseModal = () => {
+    if (isSavingRef.current || isSaving) return;
     downPaymentDateChangedRef.current = false;
     setPendingDepositRevertConfirm(null);
     setPendingFiles([]);
+    setPendingLocalTaskFiles([]);
+    setPendingResidenceCardFiles([]);
+    setSaveFailedFiles([]);
+    setSaveUploadProgress(0);
+    setSaveHasFiles(false);
     setPassportFile(null);
     setChecklistFile(null);
     setAlienRegistrationCardFile(null);
@@ -4386,7 +4471,14 @@ export default function TaskList({
   };
 
   const handleCancel = () => {
+    if (isSavingRef.current || isSaving) return;
     setOtherTaskContentErrors({});
+
+    if (hasUnsavedQueuedFiles() && !isReadOnly) {
+      setIsCancelConfirmOpen(true);
+      return;
+    }
+
     // If we are currently editing an existing task, go back to read-only view
     if (selectedTask && !isReadOnly) {
       setIsReadOnly(true);
@@ -4404,13 +4496,7 @@ export default function TaskList({
     }
 
     setIsFeeEditing(false);
-
-    // If it's a new task registration and there are pending files or a folder was created
-    if (!selectedTask && (pendingFiles.length > 0 || currentDriveFolderId)) {
-      setIsCancelConfirmOpen(true);
-    } else {
-      handleCloseModal();
-    }
+    handleCloseModal();
   };
 
   const handleCancelConfirm = async () => {
@@ -4806,19 +4892,35 @@ export default function TaskList({
     docName?: string,
     skipOcrModal?: boolean,
     documentSide?: "front" | "back",
-    documentGroupId?: string
+    documentGroupId?: string,
+    options?: {
+      customerId?: string;
+      taskId?: string;
+      folderCache?: SaveFolderCache;
+      onProgress?: (pct: number) => void;
+      suppressToast?: boolean;
+    }
   ): Promise<string | undefined> => {
-    setIsUploading(true);
-    setUploadProgress(0);
+    if (!options?.suppressToast) {
+      setIsUploading(true);
+      setUploadProgress(0);
+    }
     const abortController = new AbortController();
     uploadAbortControllerRef.current = abortController;
 
     try {
-      const customerId = formData.customerId!;
+      const customerId = options?.customerId || formData.customerId || "";
+      if (!customerId) {
+        throw new Error("고객 정보가 확정되지 않아 파일을 업로드할 수 없습니다.");
+      }
       const customerName = formData.customerName || "알수없음";
 
-      // 1. Ensure the customer folder structure in Google Drive
-      const folderResult = await ensureCustomerFolder(customerId, customerName);
+      // 1. Ensure the customer folder structure in Google Drive (cached per save)
+      const folderResult = await ensureCustomerFolderCached(
+        options?.folderCache,
+        customerId,
+        customerName
+      );
       const targetFolderId = folderResult?.subfolders?.common || folderResult?.folderId;
 
       // 2. Prepare file with custom filename
@@ -4842,7 +4944,8 @@ export default function TaskList({
         "고객 공통서류",
         customerName,
         (progress) => {
-          setUploadProgress(progress);
+          if (options?.onProgress) options.onProgress(progress);
+          else setUploadProgress(progress);
         },
         abortController.signal,
         undefined,
@@ -4892,8 +4995,9 @@ export default function TaskList({
           linkedDocuments: updatedLinkedDocs
         }));
 
-        if (selectedTask) {
-          await updateDoc(doc(db, "tasks", selectedTask.id), {
+        const targetTaskId = options?.taskId || selectedTask?.id || "";
+        if (targetTaskId) {
+          await updateDoc(doc(db, "tasks", targetTaskId), {
             linkedDocuments: updatedLinkedDocs
           });
         }
@@ -4917,7 +5021,7 @@ export default function TaskList({
 
         const unifiedPayload = {
           customerId: customerIdVal,
-          taskId: selectedTask?.id || "",
+          taskId: targetTaskId,
           jobSeekerId: jobSeekerIdVal,
           managementNo: managementNoVal,
           name: uploadFileObj.name,
@@ -4951,7 +5055,9 @@ export default function TaskList({
         updateChecklistProgressForFile(uploadFileObj.name, docName);
         await syncCustomerPhotoIfApplicable(uploadFileObj.name, driveFile.id, driveFile.webViewLink);
 
-        setToast({ message: "최신 고객 공통문서로 등록 및 업무에 연결되었습니다.", type: "success" });
+        if (!options?.suppressToast) {
+          setToast({ message: "최신 고객 공통문서로 등록 및 업무에 연결되었습니다.", type: "success" });
+        }
         await fetchCustomerDocuments(customerId);
 
         if (!skipOcrModal && documentType === "passport") {
@@ -4970,10 +5076,16 @@ export default function TaskList({
       }
     } catch (err: any) {
       console.error("Failed to upload as latest document:", err);
-      setToast({ message: err.message || "파일 업로드 중 오류가 발생했습니다.", type: "error" });
+      if (!options?.suppressToast) {
+        setToast({ message: err.message || "파일 업로드 중 오류가 발생했습니다.", type: "error" });
+      } else {
+        throw err;
+      }
     } finally {
-      setIsUploading(false);
-      setUploadProgress(0);
+      if (!options?.suppressToast) {
+        setIsUploading(false);
+        setUploadProgress(0);
+      }
       uploadAbortControllerRef.current = null;
       setUploadChoiceModal(null);
     }
@@ -4985,17 +5097,41 @@ export default function TaskList({
     abortSignal?: AbortSignal,
     onProgress?: (pct: number) => void,
     explicitTargetFolderId?: string,
-    options?: { suppressToast?: boolean; folderCache?: SaveFolderCache }
+    options?: {
+      suppressToast?: boolean;
+      folderCache?: SaveFolderCache;
+      taskId?: string;
+      customerId?: string;
+      serialNumber?: string;
+      taskContent?: string;
+      customTaskContent?: string;
+      taskDriveFolderId?: string;
+      jobSeekerId?: string;
+      managementNo?: string;
+    }
   ) => {
 
     try {
       let uploadFileObj = file;
       let finalSubfolder = undefined;
+      const effectiveTaskId = options?.taskId || selectedTask?.id || "";
+      const effectiveCustomerId = options?.customerId || selectedTask?.customerId || formData.customerId || "";
+      const effectiveSerialNumber = options?.serialNumber || selectedTask?.serialNumber || formData.serialNumber || "";
+      const effectiveTaskContent = options?.taskContent ?? selectedTask?.taskContent ?? formData.taskContent;
+      const effectiveCustomTaskContent = options?.customTaskContent ?? selectedTask?.customTaskContent ?? formData.customTaskContent;
+      const effectiveJobSeekerId =
+        options?.jobSeekerId ||
+        selectedTask?.jobSeekerId ||
+        (selectedTask as any)?.foreignJobSeekerId ||
+        formData.jobSeekerId ||
+        (formData as any)?.foreignJobSeekerId ||
+        "";
+      const effectiveManagementNo = options?.managementNo || selectedTask?.managementNo || formData.managementNo || "";
       const today = format(new Date(), "yyMMdd");
       const docFolder =
         getTaskDriveFolderContent(
-          selectedTask?.taskContent,
-          selectedTask?.customTaskContent,
+          effectiveTaskContent,
+          effectiveCustomTaskContent,
         ) || "신규업무";
       finalSubfolder = `${today}_${docFolder}`;
 
@@ -5035,23 +5171,24 @@ export default function TaskList({
         type: file.type,
       });
 
-      let targetFolderId: string | undefined = explicitTargetFolderId || currentDriveFolderId || undefined;
+      let targetFolderId: string | undefined = explicitTargetFolderId || options?.taskDriveFolderId || currentDriveFolderId || undefined;
 
-      if (selectedTask) {
-        const customerIdVal = selectedTask.customerId || formData.customerId || "";
-        const jobSeekerIdVal = selectedTask.jobSeekerId || (selectedTask as any).foreignJobSeekerId || formData.jobSeekerId || (formData as any).foreignJobSeekerId || "";
+      if (effectiveTaskId) {
         const categoryVal = docName || "기타";
         const { fileScope } = getUploadFileScopeAndKey(
           categoryVal,
           uploadFileObj.name,
-          { customerId: customerIdVal, jobSeekerId: jobSeekerIdVal, taskId: selectedTask.id }
+          { customerId: effectiveCustomerId, jobSeekerId: effectiveJobSeekerId, taskId: effectiveTaskId }
         );
 
         if (fileScope === "CUSTOMER") {
           try {
+            if (!effectiveCustomerId) {
+              throw new Error("고객 정보가 확정되지 않아 공통서류 폴더를 준비할 수 없습니다.");
+            }
             const folderResult = await ensureCustomerFolderCached(
               options?.folderCache,
-              customerIdVal,
+              effectiveCustomerId,
               formData.customerName || "알수없음"
             );
             targetFolderId = folderResult.subfolders.common || folderResult.folderId;
@@ -5059,31 +5196,31 @@ export default function TaskList({
             console.error("Failed to ensure customer folder for customer scope file:", err);
           }
         } else if (fileScope === "TASK") {
-          if (selectedTask.driveFolderId) {
-            targetFolderId = selectedTask.driveFolderId;
-          } else {
+          const existingTaskFolderId = options?.taskDriveFolderId || selectedTask?.driveFolderId || targetFolderId;
+          if (existingTaskFolderId) {
+            targetFolderId = existingTaskFolderId;
+          } else if (effectiveCustomerId) {
             try {
-              const taskFolderRes = await ensureTaskFolderInDrive({
-                customerId: customerIdVal,
-                taskId: selectedTask.id,
-                serialNumber: selectedTask.serialNumber,
-                taskContent: getTaskDriveFolderContent(
-                  selectedTask.taskContent,
-                  selectedTask.customTaskContent,
-                ),
+              const taskFolderRes = await ensureTaskFolderCached(options?.folderCache, {
+                customerId: effectiveCustomerId,
+                taskId: effectiveTaskId,
+                serialNumber: effectiveSerialNumber,
+                taskContent: docFolder,
                 customerName: formData.customerName || "",
               });
               targetFolderId = taskFolderRes.driveFolderId;
-              
+
               // Save it in Firestore and local selectedTask
-              await updateDoc(doc(db, "tasks", selectedTask.id), {
+              await updateDoc(doc(db, "tasks", effectiveTaskId), {
                 driveFolderId: taskFolderRes.driveFolderId,
                 driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
                 driveFolderName: taskFolderRes.driveFolderName,
               });
-              selectedTask.driveFolderId = taskFolderRes.driveFolderId;
-              selectedTask.driveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
-              selectedTask.driveFolderName = taskFolderRes.driveFolderName;
+              if (selectedTask && selectedTask.id === effectiveTaskId) {
+                selectedTask.driveFolderId = taskFolderRes.driveFolderId;
+                selectedTask.driveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
+                selectedTask.driveFolderName = taskFolderRes.driveFolderName;
+              }
             } catch (folderErr) {
               console.error("Failed to create task folder during upload:", folderErr);
             }
@@ -5108,27 +5245,23 @@ export default function TaskList({
         throw new Error("Google Drive 업로드 결과를 받지 못했습니다.");
       }
 
-      if (driveFile.folderId) {
+      if (driveFile.folderId && !options?.suppressToast) {
         setCurrentDriveFolderId(driveFile.folderId);
       }
 
-      if (selectedTask) {
-        if (!selectedTask.driveFolderId && driveFile.folderId && !targetFolderId) {
-          // If task didn't have folder but driveFile returned a folderId and we didn't specify targetFolderId
-          await updateDoc(doc(db, "tasks", selectedTask.id), {
+      if (effectiveTaskId) {
+        if (!options?.taskDriveFolderId && selectedTask && !selectedTask.driveFolderId && driveFile.folderId && !targetFolderId) {
+          await updateDoc(doc(db, "tasks", effectiveTaskId), {
             driveFolderId: driveFile.folderId,
           });
           selectedTask.driveFolderId = driveFile.folderId;
         }
 
-        const customerIdVal = selectedTask.customerId || formData.customerId || "";
-        const jobSeekerIdVal = selectedTask.jobSeekerId || (selectedTask as any).foreignJobSeekerId || formData.jobSeekerId || (formData as any).foreignJobSeekerId || "";
-
         await addUnifiedFile({
-          taskId: selectedTask.id,
-          customerId: customerIdVal,
-          jobSeekerId: jobSeekerIdVal,
-          managementNo: selectedTask.managementNo || formData.managementNo || "",
+          taskId: effectiveTaskId,
+          customerId: effectiveCustomerId,
+          jobSeekerId: effectiveJobSeekerId,
+          managementNo: effectiveManagementNo,
           name: uploadFileObj.name,
           size: uploadFileObj.size,
           type: uploadFileObj.type,
@@ -5375,6 +5508,39 @@ export default function TaskList({
     return { successCount, failedFiles };
   }
 
+  const queueLocalTaskFile = (
+    file: File,
+    docName?: string,
+    registerAsLatestDocType?: "passport" | "alien_registration_card" | "profile_image"
+  ) => {
+    const MAX_SIZE = 1000 * 1024 * 1024;
+    if (file.size > MAX_SIZE) {
+      setToast({
+        message: `파일 크기가 너무 큽니다. (최대 1GB 지원. 현재: ${(file.size / (1024 * 1024)).toFixed(1)}MB)`,
+        type: "error",
+      });
+      return;
+    }
+
+    const newItem = {
+      id: `local_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
+      file,
+      docName,
+      name: file.name,
+      size: file.size,
+      type: file.type,
+      category: docName || "기타",
+      registerAsLatestDocType,
+    };
+
+    setPendingLocalTaskFiles((prev) => [...prev, newItem]);
+    setUploadChoiceModal(null);
+    setToast({
+      message: `'${file.name}' 파일이 '저장 대기' 상태로 추가되었습니다. 저장 버튼을 누르면 함께 업로드됩니다.`,
+      type: "info",
+    });
+  };
+
   const uploadFile = async (file: File, docName?: string) => {
     // Check file size (1GB)
     const MAX_SIZE = 1000 * 1024 * 1024;
@@ -5406,7 +5572,6 @@ export default function TaskList({
           ? customerDocs.profile_image
           : customerDocs.alien_registration_card;
       if (existingDoc) {
-        // Show choice modal!
         setUploadChoiceModal({
           file,
           documentType,
@@ -5415,14 +5580,13 @@ export default function TaskList({
         });
         return;
       } else {
-        // First upload for this customer - register as latest!
-        await uploadAsLatestDocument(file, documentType, docName);
+        queueLocalTaskFile(file, docName, documentType);
         return;
       }
     }
 
-    // Default standard task file upload (when no customer selected or not a basic doc)
-    await uploadAsTaskFileOnly(file, docName);
+    // Queue locally — upload happens once when the user clicks "저장"
+    queueLocalTaskFile(file, docName);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -5436,7 +5600,7 @@ export default function TaskList({
         customName: files[0].name,
       });
     } else {
-      uploadMultipleFiles(files);
+      files.forEach((f) => queueLocalTaskFile(f));
     }
   };
 
@@ -5444,7 +5608,7 @@ export default function TaskList({
     e: React.ChangeEvent<HTMLInputElement>,
     docName: string,
   ) => {
-    if (isUploading) return;
+    if (isUploading || isSaving) return;
     if (!e.target.files || e.target.files.length === 0) return;
     const files = Array.from(e.target.files);
     e.target.value = "";
@@ -5456,7 +5620,7 @@ export default function TaskList({
         customName: files[0].name,
       });
     } else {
-      uploadMultipleFiles(files, docName);
+      files.forEach((f) => queueLocalTaskFile(f, docName));
     }
   };
 
@@ -5472,6 +5636,7 @@ export default function TaskList({
   const handleSubmit = async (
     e?: React.FormEvent,
     depositClearDecision?: "revert" | "keep",
+    skipSaveConfirm?: boolean,
   ) => {
     if (e) e.preventDefault();
 
@@ -5689,7 +5854,7 @@ export default function TaskList({
       return;
     }
 
-    if (!depositClearDecision && !saveConfirm) {
+    if (!skipSaveConfirm && !depositClearDecision && !saveConfirm) {
       setSaveConfirm(true);
       return;
     }
@@ -5713,8 +5878,53 @@ export default function TaskList({
       ? false
       : !!formData.downPaymentDate;
 
-    if (isSaving) return;
+    if (isSavingRef.current || isSaving) return;
+    isSavingRef.current = true;
     setIsSaving(true);
+    setSaveFailedFiles([]);
+
+    // Register ALL queued files in ONE monotonic byte-weighted progress tracker (0 → 99% during upload, 100% after DB save finishes)
+    const trackerSlotIndexMap = new Map<string, number>();
+    const trackerSizes: number[] = [];
+    const registerTrackerSlot = (key: string, fileSize: number) => {
+      if (!trackerSlotIndexMap.has(key)) {
+        trackerSlotIndexMap.set(key, trackerSizes.length);
+        trackerSizes.push(fileSize > 0 ? fileSize : 1);
+      }
+    };
+    if (isForeignerJobSeeker) {
+      if (profilePhotoFile) registerTrackerSlot("profilePhotoFile", profilePhotoFile.size);
+      if (arcFrontFile) registerTrackerSlot("arcFrontFile", arcFrontFile.size);
+      if (arcBackFile) registerTrackerSlot("arcBackFile", arcBackFile.size);
+      if (checklistFile) registerTrackerSlot("checklistFile", checklistFile.size);
+      commonFiles.forEach((f, idx) => registerTrackerSlot(`commonFile:${idx}`, f.size));
+      additionalFiles.forEach((item, idx) => registerTrackerSlot(`additionalFile:${idx}`, item.file.size));
+    } else if (checklistFile) {
+      registerTrackerSlot("checklistFile", checklistFile.size);
+    }
+    if (passportFile) registerTrackerSlot("passportFile", passportFile.size);
+    if (arcFile) registerTrackerSlot("arcFile", arcFile.size);
+    pendingResidenceCardFiles.forEach((rf) => registerTrackerSlot(`res:${rf.id}`, rf.file.size));
+    pendingLocalTaskFiles.forEach((lf) => registerTrackerSlot(`local:${lf.id}`, lf.file.size));
+
+    const hasQueuedUploads = trackerSizes.length > 0;
+    setSaveHasFiles(hasQueuedUploads);
+    setSaveUploadProgress(0);
+    const byteTracker = hasQueuedUploads
+      ? new ByteProgressTracker(trackerSizes, (pct) => setSaveUploadProgress(pct))
+      : null;
+    const reportTrackerProgress = (key: string, pct: number) => {
+      const idx = trackerSlotIndexMap.get(key);
+      if (idx !== undefined && byteTracker) {
+        byteTracker.updateFilePercent(idx, pct);
+      }
+    };
+    const markTrackerSlotDone = (key: string) => {
+      const idx = trackerSlotIndexMap.get(key);
+      if (idx !== undefined && byteTracker) {
+        byteTracker.markFileUploaded(idx);
+      }
+    };
 
     // Build shared linkedDocuments & normalized task fields
     const linkedDocsObj: any = {};
@@ -5909,7 +6119,9 @@ export default function TaskList({
               currentUserId: profile.uid || "system",
               currentUserName: profile.displayName || "담당자",
               folderCache: activeFolderCache,
+              onProgress: (pct) => reportTrackerProgress("passportFile", pct),
             });
+            markTrackerSlotDone("passportFile");
             uploadedPassport = true;
             setPassportFile(null);
             setOcrResult(null);
@@ -5943,7 +6155,9 @@ export default function TaskList({
               currentUserId: profile.uid || "system",
               currentUserName: profile.displayName || "담당자",
               folderCache: activeFolderCache,
+              onProgress: (pct) => reportTrackerProgress("arcFile", pct),
             });
+            markTrackerSlotDone("arcFile");
             uploadedArc = true;
             setArcFile(null);
           } catch (err) {
@@ -5959,19 +6173,7 @@ export default function TaskList({
       }
 
       if (docJobs.length > 0) {
-        let completedDocs = 0;
-        const totalDocs = docJobs.length;
-        setToast({ message: `파일 업로드 중 (0/${totalDocs})`, type: "info" });
-        await Promise.allSettled(
-          docJobs.map(async (job) => {
-            try {
-              await job();
-            } finally {
-              completedDocs += 1;
-              setToast({ message: `파일 업로드 중 (${completedDocs}/${totalDocs})`, type: "info" });
-            }
-          })
-        );
+        await Promise.allSettled(docJobs.map((job) => job()));
       }
 
       let updatedLinkedDocuments: any = undefined;
@@ -6022,11 +6224,118 @@ export default function TaskList({
       return { failedFiles, uploadedPassport, uploadedArc, updatedLinkedDocuments };
     };
 
+    // Helper: upload queued residence card files & local task attachment files AFTER customerId & taskId are guaranteed
+    const uploadQueuedExtraFiles = async (params: {
+      customerId: string;
+      taskId: string;
+      jobSeekerId?: string;
+      managementNo?: string;
+      customerName: string;
+      serialNumber?: string;
+      taskDriveFolderId?: string;
+      taskContent?: string;
+      customTaskContent?: string;
+    }): Promise<{
+      failedFiles: FailedUploadFile[];
+      succeededResidenceIds: Set<string>;
+      succeededLocalIds: Set<string>;
+    }> => {
+      const failedFiles: FailedUploadFile[] = [];
+      const succeededResidenceIds = new Set<string>();
+      const succeededLocalIds = new Set<string>();
+
+      for (const rf of pendingResidenceCardFiles) {
+        try {
+          if (!params.customerId) {
+            throw new Error("고객 정보가 확정되지 않아 등록증을 업로드할 수 없습니다.");
+          }
+          await uploadAsLatestDocument(
+            rf.file,
+            "alien_registration_card",
+            rf.docName,
+            true,
+            rf.side === "front" ? "front" : rf.side === "back" ? "back" : undefined,
+            rf.documentGroupId,
+            {
+              customerId: params.customerId,
+              taskId: params.taskId,
+              folderCache: saveFolderCache,
+              suppressToast: true,
+              onProgress: (pct) => reportTrackerProgress(`res:${rf.id}`, pct),
+            }
+          );
+          markTrackerSlotDone(`res:${rf.id}`);
+          succeededResidenceIds.add(rf.id);
+        } catch (err) {
+          console.error("Failed to upload queued residence card:", err);
+          failedFiles.push({
+            name: rf.file.name || rf.docName,
+            category: "외국인등록증",
+            message: extractUploadErrorMessage(err),
+          });
+        }
+      }
+
+      for (const lf of pendingLocalTaskFiles) {
+        try {
+          if (lf.registerAsLatestDocType) {
+            if (!params.customerId) {
+              throw new Error("고객 정보가 확정되지 않아 파일을 업로드할 수 없습니다.");
+            }
+            await uploadAsLatestDocument(
+              lf.file,
+              lf.registerAsLatestDocType,
+              lf.docName,
+              true,
+              undefined,
+              undefined,
+              {
+                customerId: params.customerId,
+                taskId: params.taskId,
+                folderCache: saveFolderCache,
+                suppressToast: true,
+                onProgress: (pct) => reportTrackerProgress(`local:${lf.id}`, pct),
+              }
+            );
+          } else {
+            await uploadSingleTaskFile(
+              lf.file,
+              lf.docName,
+              undefined,
+              (pct) => reportTrackerProgress(`local:${lf.id}`, pct),
+              params.taskDriveFolderId || undefined,
+              {
+                suppressToast: true,
+                folderCache: saveFolderCache,
+                taskId: params.taskId,
+                customerId: params.customerId,
+                serialNumber: params.serialNumber,
+                taskContent: params.taskContent,
+                customTaskContent: params.customTaskContent,
+                taskDriveFolderId: params.taskDriveFolderId,
+                jobSeekerId: params.jobSeekerId,
+                managementNo: params.managementNo,
+              }
+            );
+          }
+          markTrackerSlotDone(`local:${lf.id}`);
+          succeededLocalIds.add(lf.id);
+        } catch (err) {
+          console.error("Failed to upload queued local task file:", err);
+          failedFiles.push({
+            name: lf.name || lf.file.name,
+            category: lf.category || "추가첨부파일",
+            message: extractUploadErrorMessage(err),
+          });
+        }
+      }
+
+      return { failedFiles, succeededResidenceIds, succeededLocalIds };
+    };
+
     // CASE A: New task + 외국인 + 구직자로도 등록 (1 task + 1 job seeker, NEVER 2 tasks)
     if (isForeignerJobSeeker && !selectedTask) {
       try {
-        setToast({ message: "업무 및 구직자 정보를 등록하는 중...", type: "info" });
-
         const compiledSeekerFormData = buildCompiledSeekerPayload();
         const seekerFilesPayload = {
           profilePhotoFile,
@@ -6048,8 +6357,11 @@ export default function TaskList({
           customers,
           profile.uid || "system",
           profile.displayName || "담당자",
-          (msg) => setToast({ message: msg, type: "info" }),
-          { folderCache: saveFolderCache },
+          undefined,
+          {
+            folderCache: saveFolderCache,
+            onFileByteProgress: (slotKey, pct) => reportTrackerProgress(slotKey, pct),
+          },
         );
 
         const sharedFieldsForTask = getSharedJobSeekerTaskFields(
@@ -6328,10 +6640,34 @@ export default function TaskList({
           }
         }
 
+        let caseAExtraUploadResult: {
+          failedFiles: FailedUploadFile[];
+          succeededResidenceIds: Set<string>;
+          succeededLocalIds: Set<string>;
+        } = {
+          failedFiles: [],
+          succeededResidenceIds: new Set<string>(),
+          succeededLocalIds: new Set<string>(),
+        };
+        if (pendingResidenceCardFiles.length > 0 || pendingLocalTaskFiles.length > 0) {
+          caseAExtraUploadResult = await uploadQueuedExtraFiles({
+            customerId: caseACustomerId,
+            taskId: finalTaskId,
+            jobSeekerId: result.savedSeekerId,
+            managementNo: result.managementNo,
+            customerName: (formData.customerName || "").trim(),
+            serialNumber: finalSerialNumber,
+            taskDriveFolderId: finalSavedTaskData?.driveFolderId || "",
+            taskContent: finalSavedTaskData?.taskContent || formData.taskContent,
+            customTaskContent: finalSavedTaskData?.customTaskContent ?? normalizedCustomTaskContent,
+          });
+        }
+
         const caseAAllFailedFiles: FailedUploadFile[] = [
           ...(result.failedFiles || []),
           ...caseAPendingFailedFiles,
           ...(caseADocUploadResult.failedFiles || []),
+          ...caseAExtraUploadResult.failedFiles,
         ];
 
         if (caseAAllFailedFiles.length > 0) {
@@ -6386,6 +6722,12 @@ export default function TaskList({
           );
 
           setPendingFiles((prev) => prev.filter((_, idx) => caseAFailedPendingIndices.has(idx)));
+          setPendingResidenceCardFiles((prev) =>
+            prev.filter((rf) => !caseAExtraUploadResult.succeededResidenceIds.has(rf.id))
+          );
+          setPendingLocalTaskFiles((prev) =>
+            prev.filter((lf) => !caseAExtraUploadResult.succeededLocalIds.has(lf.id))
+          );
           if (!failedSlots.has("profilePhotoFile")) setProfilePhotoFile(null);
           if (!failedSlots.has("passportFile")) {
             setPassportFile(null);
@@ -6401,6 +6743,7 @@ export default function TaskList({
           setCurrentDriveFolderId(null);
           setSaveConfirm(false);
           setIsJobSeekerNewlyAdded(false);
+          setSaveFailedFiles(caseAAllFailedFiles);
 
           setToast({
             message: formatUploadFailureToast(caseAAllFailedFiles),
@@ -6409,7 +6752,11 @@ export default function TaskList({
           return;
         }
 
+        byteTracker?.markComplete();
         setPendingFiles([]);
+        setPendingLocalTaskFiles([]);
+        setPendingResidenceCardFiles([]);
+        setSaveFailedFiles([]);
         setPassportFile(null);
         setChecklistFile(null);
         setAlienRegistrationCardFile(null);
@@ -6439,21 +6786,28 @@ export default function TaskList({
           type: "error",
         });
       } finally {
+        isSavingRef.current = false;
         setIsSaving(false);
+        setSaveUploadProgress(0);
+        setSaveHasFiles(false);
         setSaveConfirm(false);
       }
       return;
     }
 
     try {
-      // Check if any file modifications exist
-      const taskHasFileChanges = isFileDirty({
-        pendingFiles,
-        passportFile,
-        arcFile,
-        commonFiles,
-        additionalFiles,
-      });
+      // Check if any file modifications exist (including newly queued local/residence files)
+      const taskHasFileChanges =
+        isFileDirty({
+          pendingFiles,
+          passportFile,
+          arcFile,
+          commonFiles,
+          additionalFiles,
+        }) ||
+        pendingLocalTaskFiles.length > 0 ||
+        pendingResidenceCardFiles.length > 0 ||
+        Boolean(checklistFile);
 
       const isUnlinkingSeeker = Boolean(
         selectedTask &&
@@ -6562,33 +6916,8 @@ export default function TaskList({
           handleFirestoreError(err, OperationType.CREATE, "tasks");
         }
 
-        // Create the task-specific subfolder in Google Drive (only if files have changed)
-        let taskDriveFolderId = "";
-        let taskDriveFolderWebViewLink = "";
-        let taskDriveFolderName = "";
-
-        if (taskId && taskHasFileChanges) {
-          try {
-            const taskFolderRes = await ensureTaskFolderInDrive({
-              customerId: formData.customerId || "",
-              taskId,
-              serialNumber: actualSerialNumber,
-              taskContent: nextDriveTaskContent,
-              customerName: formData.customerName || "",
-            });
-            taskDriveFolderId = taskFolderRes.driveFolderId;
-            taskDriveFolderWebViewLink = taskFolderRes.driveFolderWebViewLink;
-            taskDriveFolderName = taskFolderRes.driveFolderName;
-
-            await updateDoc(doc(db, "tasks", taskId), {
-              driveFolderId: taskDriveFolderId,
-              driveFolderWebViewLink: taskDriveFolderWebViewLink,
-              driveFolderName: taskDriveFolderName,
-            });
-          } catch (folderErr) {
-            console.error("Failed to create task-specific subfolder:", folderErr);
-          }
-        }
+        // NOTE: Do NOT create Drive folders here when customerId isn't created/linked yet!
+        // Task Drive folder creation runs AFTER step 2 establishes matchedCustomerId to prevent "Missing customerId".
 
         // Send notification for new task
         try {
@@ -6603,15 +6932,6 @@ export default function TaskList({
           });
         } catch (err) {
           console.error("Failed to send assignment notification:", err);
-        }
-
-        if (taskDriveFolderId) {
-          savedData = {
-            ...savedData,
-            driveFolderId: taskDriveFolderId,
-            driveFolderWebViewLink: taskDriveFolderWebViewLink,
-            driveFolderName: taskDriveFolderName,
-          };
         }
       }
 
@@ -6836,6 +7156,44 @@ export default function TaskList({
               console.error("Failed to ensure customer folder structure on Drive:", folderErr);
               setToast({ message: "고객정보는 저장되었지만 문서 폴더를 준비하지 못했습니다.", type: "error" });
             }
+
+            // Now that matchedCustomerId is guaranteed, ensure the task subfolder ONCE via saveFolderCache
+            if (taskId && !(savedData?.driveFolderId || selectedTask?.driveFolderId)) {
+              const needsTaskSubfolder =
+                pendingFiles.length > 0 ||
+                pendingLocalTaskFiles.some((lf) => !lf.registerAsLatestDocType) ||
+                (Boolean(checklistFile) && !(selectedTask && isForeignerJobSeeker));
+              if (needsTaskSubfolder) {
+                try {
+                  const taskFolderRes = await ensureTaskFolderCached(saveFolderCache, {
+                    customerId: matchedCustomerId,
+                    taskId,
+                    serialNumber: savedData?.serialNumber || selectedTask?.serialNumber || "",
+                    taskContent: nextDriveTaskContent,
+                    customerName: customerName || formData.customerName || "",
+                  });
+                  await updateDoc(doc(db, "tasks", taskId), {
+                    driveFolderId: taskFolderRes.driveFolderId,
+                    driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
+                    driveFolderName: taskFolderRes.driveFolderName,
+                  });
+                  savedData = {
+                    ...savedData,
+                    driveFolderId: taskFolderRes.driveFolderId,
+                    driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
+                    driveFolderName: taskFolderRes.driveFolderName,
+                  };
+                  updatedTaskExtraFields = {
+                    ...updatedTaskExtraFields,
+                    driveFolderId: taskFolderRes.driveFolderId,
+                    driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
+                    driveFolderName: taskFolderRes.driveFolderName,
+                  };
+                } catch (taskFolderErr) {
+                  console.error("Failed to create task-specific subfolder:", taskFolderErr);
+                }
+              }
+            }
           }
 
           for (const pFile of pendingFiles) {
@@ -6900,10 +7258,11 @@ export default function TaskList({
               customers,
               profile.uid || "system",
               profile.displayName || "담당자",
-              (msg) => setToast({ message: msg, type: "info" }),
+              undefined,
               {
                 previousManagementNo: existingSavedSeeker?.managementNo,
                 folderCache: saveFolderCache,
+                onFileByteProgress: (slotKey, pct) => reportTrackerProgress(slotKey, pct),
               },
             );
 
@@ -7012,14 +7371,34 @@ export default function TaskList({
 
               const uploadFileObj = new File([checklistFile], finalFileName, { type: checklistFile.type });
 
+              let checklistTargetFolderId: string | undefined =
+                savedData?.driveFolderId || selectedTask?.driveFolderId || undefined;
+              const checklistCustomerId = matchedCustomerId || formData.customerId || "";
+              if (!checklistTargetFolderId && checklistCustomerId && taskId) {
+                try {
+                  const taskFolderRes = await ensureTaskFolderCached(saveFolderCache, {
+                    customerId: checklistCustomerId,
+                    taskId,
+                    serialNumber: savedData?.serialNumber || selectedTask?.serialNumber || "",
+                    taskContent: nextDriveTaskContent,
+                    customerName: cName,
+                  });
+                  checklistTargetFolderId = taskFolderRes.driveFolderId;
+                } catch (folderErr) {
+                  console.warn("Failed to ensure task folder for checklist:", folderErr);
+                }
+              }
+
               const driveFile = await uploadFileToDrive(
                 uploadFileObj,
                 "업무 제출서류",
                 cName,
+                (pct) => reportTrackerProgress("checklistFile", pct),
                 undefined,
-                undefined,
-                `${today}_신규업무`
+                `${today}_신규업무`,
+                checklistTargetFolderId
               );
+              markTrackerSlotDone("checklistFile");
 
               if (!driveFile?.id) {
                 throw new Error("Google Drive 업로드 결과를 받지 못했습니다.");
@@ -7121,11 +7500,35 @@ export default function TaskList({
         };
       }
 
+      let extraUploadResult: {
+        failedFiles: FailedUploadFile[];
+        succeededResidenceIds: Set<string>;
+        succeededLocalIds: Set<string>;
+      } = {
+        failedFiles: [],
+        succeededResidenceIds: new Set<string>(),
+        succeededLocalIds: new Set<string>(),
+      };
+      if (pendingResidenceCardFiles.length > 0 || pendingLocalTaskFiles.length > 0) {
+        extraUploadResult = await uploadQueuedExtraFiles({
+          customerId: finalCustomerIdForDocs,
+          taskId: finalTaskIdForDocs,
+          jobSeekerId: resolvedSeekerId || "",
+          managementNo: resolvedManagementNo || "",
+          customerName: (formData.customerName || savedData?.customerName || "").trim(),
+          serialNumber: savedData?.serialNumber || selectedTask?.serialNumber || "",
+          taskDriveFolderId: savedData?.driveFolderId || selectedTask?.driveFolderId || "",
+          taskContent: savedData?.taskContent || formData.taskContent,
+          customTaskContent: savedData?.customTaskContent ?? normalizedCustomTaskContent,
+        });
+      }
+
       const allFailedFiles: FailedUploadFile[] = [
         ...pendingFailedFiles,
         ...seekerFailedFiles,
         ...standaloneFailedFiles,
         ...(docUploadResult.failedFiles || []),
+        ...extraUploadResult.failedFiles,
       ];
 
       if (allFailedFiles.length > 0) {
@@ -7142,6 +7545,12 @@ export default function TaskList({
         );
 
         setPendingFiles((prev) => prev.filter((_, idx) => failedPendingIndices.has(idx)));
+        setPendingResidenceCardFiles((prev) =>
+          prev.filter((rf) => !extraUploadResult.succeededResidenceIds.has(rf.id))
+        );
+        setPendingLocalTaskFiles((prev) =>
+          prev.filter((lf) => !extraUploadResult.succeededLocalIds.has(lf.id))
+        );
         if (!failedSlots.has("checklistFile")) setChecklistFile(null);
         setAlienRegistrationCardFile(null);
         if (!failedSlots.has("profilePhotoFile")) setProfilePhotoFile(null);
@@ -7157,6 +7566,7 @@ export default function TaskList({
         setCurrentDriveFolderId(null);
         setSaveConfirm(false);
         setIsJobSeekerNewlyAdded(false);
+        setSaveFailedFiles(allFailedFiles);
 
         if (selectedTask) {
           setSelectedTask({ ...selectedTask, ...formData, ...updatedTaskExtraFields } as Task);
@@ -7175,7 +7585,11 @@ export default function TaskList({
         return;
       }
 
+      byteTracker?.markComplete();
       setPendingFiles([]);
+      setPendingLocalTaskFiles([]);
+      setPendingResidenceCardFiles([]);
+      setSaveFailedFiles([]);
       setPassportFile(null);
       setChecklistFile(null);
       setAlienRegistrationCardFile(null);
@@ -7220,7 +7634,10 @@ export default function TaskList({
       }
       setToast({ message, type: "error" });
     } finally {
+      isSavingRef.current = false;
       setIsSaving(false);
+      setSaveUploadProgress(0);
+      setSaveHasFiles(false);
     }
   };
 
@@ -10670,21 +11087,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   : "w-full max-w-4xl max-h-[90vh] rounded-3xl",
               )}
             >
-              {isSaving && (
-                <div className="absolute inset-0 z-50 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-xs flex flex-col items-center justify-center gap-4 select-none pointer-events-auto">
-                  <div className="p-6 bg-white dark:bg-neutral-800 rounded-2xl shadow-2xl border border-neutral-200/80 dark:border-neutral-700 flex items-center gap-3.5 animate-in fade-in zoom-in-95 duration-200">
-                    <Loader2 size={26} className="animate-spin text-blue-600 dark:text-blue-400 shrink-0" />
-                    <div className="flex flex-col">
-                      <span className="font-bold text-neutral-900 dark:text-neutral-100 text-sm">
-                        {selectedTask ? "업무 변경사항 저장 중..." : "신규 업무 등록 중..."}
-                      </span>
-                      <span className="text-xs text-neutral-500 dark:text-neutral-400 mt-1">
-                        저장 및 등록 작업이 진행 중입니다. 잠시만 기다려주세요.
-                      </span>
-                    </div>
-                  </div>
-                </div>
-              )}
+              <UploadLockOverlay
+                open={isSaving}
+                hasFiles={saveHasFiles}
+                progress={saveUploadProgress}
+              />
               <div className="shrink-0 px-4 sm:px-6 py-4 sm:py-5 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-2 sm:gap-3">
                 <h3 className="text-lg sm:text-xl font-bold dark:text-white flex items-center gap-2 sm:gap-3 min-w-0 flex-wrap">
                   <span className="truncate">
@@ -11217,8 +11624,18 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       <div className="flex items-center justify-between p-2.5 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-sm">
                                         <div className="flex items-center gap-2 overflow-hidden">
                                           <FileText size={14} className="text-blue-500 shrink-0" />
-                                          <span className="text-xs text-neutral-700 dark:text-neutral-200 truncate max-w-[200px] font-medium">
+                                          <span
+                                            className="text-xs text-neutral-700 dark:text-neutral-200 truncate max-w-[200px] font-medium cursor-pointer hover:text-blue-500 transition-colors"
+                                            title="클릭하여 미리보기"
+                                            onClick={() => {
+                                              const items = buildTaskCustomerPreviewItems();
+                                              openCustomerDocumentPreview(items, "pending-passport");
+                                            }}
+                                          >
                                             여권: {passportFile.name}
+                                          </span>
+                                          <span className="text-[10px] bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded font-bold shrink-0">
+                                            저장 대기
                                           </span>
                                         </div>
                                         <div className="flex items-center gap-2 shrink-0">
@@ -14090,6 +14507,158 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           </div>
                         )}
 
+                        {/* Queued Residence Card Files (저장 대기) */}
+                        {pendingResidenceCardFiles.map((rf, idx) => (
+                          <div
+                            key={`pending-res-${rf.id}`}
+                            className="flex items-center justify-between p-3 bg-amber-50/50 dark:bg-amber-900/10 rounded-xl border border-amber-200/80 dark:border-amber-800/60"
+                          >
+                            <div className="flex items-center gap-3 overflow-hidden flex-1 mr-2">
+                              <span className="text-xs font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                                {idx + 1}
+                              </span>
+                              <FileText size={16} className="text-amber-500 shrink-0" />
+                              <span
+                                className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors"
+                                title="클릭하여 미리보기"
+                                onClick={() => {
+                                  const items = buildTaskCustomerPreviewItems();
+                                  openCustomerDocumentPreview(items, `pending-res-${rf.id}`);
+                                }}
+                              >
+                                {rf.docName} ({rf.file.name})
+                              </span>
+                              <span className="text-xs text-neutral-400 shrink-0">
+                                ({Math.round(rf.file.size / 1024)} KB)
+                              </span>
+                              <span className="text-[10px] bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded font-bold shrink-0">
+                                저장 대기
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingResidenceCardFiles((prev) =>
+                                  prev.filter((item) => item.id !== rf.id)
+                                )
+                              }
+                              className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-500 transition-all shrink-0"
+                              title="삭제"
+                            >
+                              <X size={14} />
+                            </button>
+                          </div>
+                        ))}
+
+                        {/* Queued Local Task Files (저장 대기) */}
+                        {pendingLocalTaskFiles.map((lf, idx) => {
+                          const isEditing = editingFileId === `pending-local-${lf.id}`;
+                          return (
+                            <div
+                              key={`pending-local-${lf.id}`}
+                              className="flex items-center justify-between p-3 bg-amber-50/50 dark:bg-amber-900/10 rounded-xl border border-amber-200/80 dark:border-amber-800/60"
+                            >
+                              <div className="flex items-center gap-3 overflow-hidden flex-1 mr-2">
+                                <span className="text-xs font-bold text-amber-600 dark:text-amber-400 shrink-0">
+                                  {pendingResidenceCardFiles.length + idx + 1}
+                                </span>
+                                <FileText size={16} className="text-amber-500 shrink-0" />
+                                {isEditing ? (
+                                  <div className="flex items-center gap-1.5 flex-1 max-w-[250px] md:max-w-[400px]">
+                                    <input
+                                      type="text"
+                                      value={editingFileName}
+                                      onChange={(e) => setEditingFileName(e.target.value)}
+                                      className="text-sm font-medium bg-white dark:bg-neutral-800 border border-blue-400 dark:border-blue-500 focus:outline-none px-2 py-0.5 rounded-lg w-full dark:text-white"
+                                      autoFocus
+                                      onKeyDown={(e) => {
+                                        if (e.key === "Enter") {
+                                          if (e.nativeEvent.isComposing) return;
+                                          handleSaveRename({ name: lf.name, __localTaskId: lf.id }, false);
+                                        } else if (e.key === "Escape") {
+                                          setEditingFileId(null);
+                                          setEditingFileName("");
+                                        }
+                                      }}
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => handleSaveRename({ name: lf.name, __localTaskId: lf.id }, false)}
+                                      className="p-1 text-emerald-500 hover:bg-emerald-50 dark:hover:bg-emerald-900/20 rounded transition-colors"
+                                      title="확인"
+                                    >
+                                      <Check size={14} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={() => {
+                                        setEditingFileId(null);
+                                        setEditingFileName("");
+                                      }}
+                                      className="p-1 text-red-500 hover:bg-red-50 dark:hover:bg-red-900/20 rounded transition-colors"
+                                      title="취소"
+                                    >
+                                      <X size={14} />
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <span
+                                    className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors"
+                                    title="클릭하여 미리보기"
+                                    onClick={() => {
+                                      const items = buildTaskCustomerPreviewItems();
+                                      openCustomerDocumentPreview(items, `pending-local-${lf.id}`);
+                                    }}
+                                  >
+                                    {lf.name}
+                                  </span>
+                                )}
+                                {!isEditing && (
+                                  <span className="text-xs text-neutral-400 shrink-0">
+                                    ({Math.round(lf.size / 1024)} KB)
+                                  </span>
+                                )}
+                                <span className="text-[10px] bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded font-bold shrink-0">
+                                  저장 대기
+                                </span>
+                                {lf.registerAsLatestDocType && (
+                                  <span className="text-[10px] bg-emerald-100 dark:bg-emerald-900/40 text-emerald-700 dark:text-emerald-300 px-1.5 py-0.5 rounded font-bold shrink-0">
+                                    고객 최신문서
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                {!isEditing && (
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setEditingFileId(`pending-local-${lf.id}`);
+                                      const lastDot = lf.name.lastIndexOf(".");
+                                      setEditingFileName(lastDot !== -1 ? lf.name.substring(0, lastDot) : lf.name);
+                                    }}
+                                    className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all"
+                                    title="파일명 변경"
+                                  >
+                                    <Edit2 size={14} />
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setPendingLocalTaskFiles((prev) =>
+                                      prev.filter((item) => item.id !== lf.id)
+                                    )
+                                  }
+                                  className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-500 transition-all"
+                                  title="삭제"
+                                >
+                                  <X size={14} />
+                                </button>
+                              </div>
+                            </div>
+                          );
+                        })}
+
                         {/* Pending Files (for new tasks) */}
                         {(() => {
                           const getFileSortScore = (file: any) => {
@@ -15223,7 +15792,32 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   }
 
                   return (
-                    <div className="shrink-0 sticky bottom-0 z-20 px-6 py-4 bg-white/95 dark:bg-neutral-900/95 backdrop-blur-sm border-t border-neutral-100 dark:border-neutral-800 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                    <div className="shrink-0 sticky bottom-0 z-20 px-6 py-4 bg-white/95 dark:bg-neutral-900/95 backdrop-blur-sm border-t border-neutral-100 dark:border-neutral-800 flex flex-col gap-3">
+                      {saveFailedFiles.length > 0 && !isReadOnly && (
+                        <div className="p-3 bg-red-50 dark:bg-red-900/20 border border-red-200 dark:border-red-800 rounded-xl flex items-start justify-between gap-3">
+                          <div className="min-w-0 flex-1 space-y-1">
+                            <p className="text-xs font-bold text-red-700 dark:text-red-300">
+                              업무는 저장되었지만 아래 파일 {saveFailedFiles.length}건 업로드에 실패했습니다.
+                            </p>
+                            <div className="space-y-0.5 max-h-24 overflow-y-auto">
+                              {saveFailedFiles.map((f, i) => (
+                                <p key={`save-fail-${i}`} className="text-xs text-red-600 dark:text-red-400 truncate">
+                                  • {f.name}: {f.message || "업로드 실패"}
+                                </p>
+                              ))}
+                            </div>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => handleSubmit(undefined, undefined, true)}
+                            disabled={isSaving}
+                            className="shrink-0 px-3 py-1.5 text-xs font-bold rounded-lg bg-red-600 text-white hover:bg-red-700 transition-colors disabled:opacity-50 cursor-pointer"
+                          >
+                            다시 올리기
+                          </button>
+                        </div>
+                      )}
+                      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
                       <div className="flex items-center">
                         {!formData.isDeleted && !isReadOnly && (
                           missingRequiredCount > 0 ? (
@@ -15295,6 +15889,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             {isSaving ? "저장 중..." : "저장"}
                           </button>
                         )}
+                      </div>
                       </div>
                     </div>
                   );
@@ -15370,8 +15965,12 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
       </React.Suspense>
       <ConfirmModal
         isOpen={isCancelConfirmOpen}
-        title="업무 등록 취소"
-        message="정말 업무 등록을 취소하시겠습니까? 업로드된 파일과 생성된 폴더가 모두 삭제됩니다."
+        title={selectedTask ? "저장하지 않고 닫기" : "업무 등록 취소"}
+        message={
+          selectedTask
+            ? "저장 대기 중인 파일이 있습니다. 저장하지 않고 닫으면 대기 중인 파일이 사라집니다. 닫으시겠습니까?"
+            : "저장 대기 중인 파일이 있습니다. 정말 업무 등록을 취소하시겠습니까?"
+        }
         confirmText="취소하기"
         cancelText="계속 작성"
         onConfirm={handleCancelConfirm}
@@ -15797,10 +16396,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   {/* Option 1: Register as Latest */}
                   <button
                     onClick={() =>
-                      uploadAsLatestDocument(
+                      queueLocalTaskFile(
                         uploadChoiceModal.file,
-                        uploadChoiceModal.documentType,
-                        uploadChoiceModal.docName
+                        uploadChoiceModal.docName,
+                        uploadChoiceModal.documentType
                       )
                     }
                     className="w-full text-left p-4 border border-emerald-200 hover:border-emerald-500 bg-emerald-50/30 hover:bg-emerald-50/60 dark:border-emerald-900/30 dark:hover:border-emerald-800 dark:bg-emerald-950/10 dark:hover:bg-emerald-950/20 rounded-lg transition group"
@@ -15810,14 +16409,14 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       고객 최신 문서로 등록
                     </div>
                     <p className="mt-1 text-xs text-emerald-700/80 dark:text-emerald-400/80 leading-relaxed">
-                      고객 보관함의 기존 문서를 보관(Archived) 처리하고 새 문서를 최신(Current) 대표 문서로 설정합니다. 현재 업무에도 이 새 문서가 연결됩니다.
+                      저장 버튼을 누르면 고객 보관함의 기존 문서를 보관(Archived) 처리하고 새 문서를 최신(Current) 대표 문서로 설정합니다.
                     </p>
                   </button>
 
                   {/* Option 2: Use for task only */}
                   <button
                     onClick={() =>
-                      uploadAsTaskFileOnly(
+                      queueLocalTaskFile(
                         uploadChoiceModal.file,
                         uploadChoiceModal.docName
                       )

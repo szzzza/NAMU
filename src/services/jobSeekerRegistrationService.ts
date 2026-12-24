@@ -35,6 +35,11 @@ import {
 import { format } from 'date-fns';
 import { isFileDirty } from '../utils/fileDirtyUtils';
 import { normalizeVisaType } from '../utils/visaNormalizer';
+import {
+  ByteProgressTracker,
+  FOLDER_REQUEST_TIMEOUT_MS,
+  withTimeout,
+} from '../utils/uploadQueueUtils';
 
 /**
  * Calculates the next sequence for a management number.
@@ -320,11 +325,13 @@ export const isTaskDuplicate = async (
 export interface SaveFolderCache {
   customerFolders: Map<string, Promise<any>>;
   jobSeekerFolders: Map<string, Promise<any>>;
+  taskFolders: Map<string, Promise<any>>;
 }
 
 export const createSaveFolderCache = (): SaveFolderCache => ({
   customerFolders: new Map(),
   jobSeekerFolders: new Map(),
+  taskFolders: new Map(),
 });
 
 export const ensureCustomerFolderCached = async (
@@ -333,14 +340,20 @@ export const ensureCustomerFolderCached = async (
   customerData?: string | Record<string, any>
 ) => {
   const trimmedId = (customerId || '').trim();
+  const callEnsure = () =>
+    withTimeout(
+      ensureCustomerFolder(trimmedId || customerId, customerData),
+      FOLDER_REQUEST_TIMEOUT_MS,
+      '고객 폴더 준비 요청 시간이 초과되었습니다.'
+    );
   if (!trimmedId || !cache) {
-    return ensureCustomerFolder(customerId, customerData);
+    return callEnsure();
   }
   const existingPromise = cache.customerFolders.get(trimmedId);
   if (existingPromise) {
     return existingPromise;
   }
-  const pending = ensureCustomerFolder(trimmedId, customerData).catch((err) => {
+  const pending = callEnsure().catch((err) => {
     cache.customerFolders.delete(trimmedId);
     throw err;
   });
@@ -356,15 +369,21 @@ export const ensureJobSeekerFolderCached = async (
 ) => {
   const trimmedCustId = (customerId || '').trim();
   const trimmedMgmtNo = (managementNo || '').trim();
+  const callEnsure = () =>
+    withTimeout(
+      ensureJobSeekerFolder(trimmedCustId || customerId, trimmedMgmtNo || managementNo, customerData),
+      FOLDER_REQUEST_TIMEOUT_MS,
+      '구직자 폴더 준비 요청 시간이 초과되었습니다.'
+    );
   if (!trimmedCustId || !trimmedMgmtNo || !cache) {
-    return ensureJobSeekerFolder(customerId, managementNo, customerData);
+    return callEnsure();
   }
   const cacheKey = `${trimmedCustId}:${trimmedMgmtNo}`;
   const existingPromise = cache.jobSeekerFolders.get(cacheKey);
   if (existingPromise) {
     return existingPromise;
   }
-  const pending = ensureJobSeekerFolder(trimmedCustId, trimmedMgmtNo, customerData).catch((err) => {
+  const pending = callEnsure().catch((err) => {
     cache.jobSeekerFolders.delete(cacheKey);
     throw err;
   });
@@ -372,9 +391,39 @@ export const ensureJobSeekerFolderCached = async (
   return pending;
 };
 
+export const ensureTaskFolderCached = async (
+  cache: SaveFolderCache | undefined,
+  params: Parameters<typeof ensureTaskFolderInDrive>[0]
+) => {
+  const key = (params.taskId || params.serialNumber || '').trim();
+  const callEnsure = () =>
+    withTimeout(
+      ensureTaskFolderInDrive(params),
+      FOLDER_REQUEST_TIMEOUT_MS,
+      '업무 폴더 준비 요청 시간이 초과되었습니다.'
+    );
+  if (!key || !cache) {
+    return callEnsure();
+  }
+  const existingPromise = cache.taskFolders.get(key);
+  if (existingPromise) {
+    return existingPromise;
+  }
+  const pending = callEnsure().catch((err) => {
+    cache.taskFolders.delete(key);
+    throw err;
+  });
+  cache.taskFolders.set(key, pending);
+  return pending;
+};
+
 export interface SaveOrUpdateJobSeekerOptions {
   previousManagementNo?: string | null;
   folderCache?: SaveFolderCache;
+  /** Monotonic byte-weighted progress (0~99 during upload, 100 after DB save completes). */
+  onByteProgress?: (percent: number) => void;
+  /** Optional external per-file progress reporter for unified multi-step saves (e.g. TaskList). */
+  onFileByteProgress?: (slotKey: string, filePct0to100: number) => void;
 }
 
 export interface FailedUploadFile {
@@ -631,7 +680,9 @@ export const saveOrUpdateJobSeeker = async (
     category: string;
     slot: FailedUploadFile['slot'];
     itemIndex?: number;
-    run: () => Promise<UploadedFileDescriptor>;
+    fileSize: number;
+    progressKey: string;
+    run: (onFilePct: (pct: number) => void) => Promise<UploadedFileDescriptor>;
   }
 
   const failedFiles: FailedUploadFile[] = [];
@@ -771,7 +822,9 @@ export const saveOrUpdateJobSeeker = async (
       name: file.name || category,
       category,
       slot,
-      run: async () => {
+      fileSize: file.size || 1,
+      progressKey: String(slot || category),
+      run: async (onFilePct) => {
         const oldFilesToTrash = existingFiles.filter(f => {
           if (category === '외국인등록증') {
             return f.category === '외국인등록증' || f.category === '외국인등록증_앞면' || f.category === '외국인등록증_뒷면';
@@ -805,7 +858,7 @@ export const saveOrUpdateJobSeeker = async (
           renamedFile,
           category === '외국인등록증' || category === '프로필사진' || category === '여권' ? '공통서류' : category,
           (formData.name || '').trim(),
-          undefined,
+          onFilePct,
           undefined,
           undefined,
           targetFolderId
@@ -931,12 +984,14 @@ export const saveOrUpdateJobSeeker = async (
             category: '공통서류',
             slot: 'commonFile',
             itemIndex: idx,
-            run: async () => {
+            fileSize: f.size || 1,
+            progressKey: `commonFile:${idx}`,
+            run: async (onFilePct) => {
               const driveResult = await uploadFileToDrive(
                 f,
                 '공통서류',
                 (formData.name || '').trim(),
-                undefined,
+                onFilePct,
                 undefined,
                 undefined,
                 commonOrDriveFolder
@@ -980,14 +1035,16 @@ export const saveOrUpdateJobSeeker = async (
             category: '추가첨부파일',
             slot: 'additionalFile',
             itemIndex: idx,
-            run: async () => {
+            fileSize: item.file.size || 1,
+            progressKey: `additionalFile:${idx}`,
+            run: async (onFilePct) => {
               const finalFileName = item.name || item.file.name;
               const renamedFile = new File([item.file], finalFileName, { type: item.file.type });
               const driveResult = await uploadFileToDrive(
                 renamedFile,
                 '기타',
                 (formData.name || '').trim(),
-                undefined,
+                onFilePct,
                 undefined,
                 undefined,
                 seekerDriveFolderId
@@ -1023,14 +1080,27 @@ export const saveOrUpdateJobSeeker = async (
     }
 
     const totalUploads = uploadJobs.length;
+    const byteTracker =
+      totalUploads > 0
+        ? new ByteProgressTracker(
+            uploadJobs.map((j) => j.fileSize),
+            options?.onByteProgress
+          )
+        : null;
+
     if (totalUploads > 0) {
       let completedUploads = 0;
       if (onProgress) onProgress(`파일 업로드 중 (0/${totalUploads})`);
       const settledResults = await Promise.allSettled(
-        uploadJobs.map(async (job) => {
+        uploadJobs.map(async (job, jobIdx) => {
           try {
-            return await job.run();
+            return await job.run((pct) => {
+              byteTracker?.updateFilePercent(jobIdx, pct);
+              options?.onFileByteProgress?.(job.progressKey, pct);
+            });
           } finally {
+            byteTracker?.markFileUploaded(jobIdx);
+            options?.onFileByteProgress?.(job.progressKey, 100);
             completedUploads += 1;
             if (onProgress) onProgress(`파일 업로드 중 (${completedUploads}/${totalUploads})`);
           }
@@ -1416,6 +1486,10 @@ export const saveOrUpdateJobSeeker = async (
     console.error('Cross-entity synchronization failed:', syncErr);
   }
 
+  if (options?.onByteProgress) {
+    options.onByteProgress(100);
+  }
+
   return {
     savedSeekerId,
     customerId: finalCustomerId,
@@ -1444,6 +1518,7 @@ export interface UploadCustomerStandardFileParams {
   currentUserId: string;
   currentUserName: string;
   folderCache?: SaveFolderCache;
+  onProgress?: (percent: number) => void;
 }
 
 /**
@@ -1467,6 +1542,7 @@ export const uploadOrReplaceCustomerStandardFile = async (
     currentUserId,
     currentUserName,
     folderCache,
+    onProgress,
   } = params;
 
   const trimmedCustomerId = (customerId || '').trim();
@@ -1499,7 +1575,7 @@ export const uploadOrReplaceCustomerStandardFile = async (
     renamedFile,
     '공통서류',
     (customerName || customerNameKor || '고객').trim(),
-    undefined,
+    onProgress,
     undefined,
     undefined,
     targetFolderId

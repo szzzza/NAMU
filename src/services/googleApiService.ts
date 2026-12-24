@@ -2,6 +2,11 @@ import { signInWithPopup, GoogleAuthProvider } from 'firebase/auth';
 import { auth, googleProvider } from '../firebase';
 import axios from 'axios';
 import { fetchAuthenticatedApi, getAuthHeaders } from '../utils/apiAuthClient';
+import {
+  createTimeoutSignal,
+  FOLDER_REQUEST_TIMEOUT_MS,
+  UPLOAD_REQUEST_TIMEOUT_MS,
+} from '../utils/uploadQueueUtils';
 
 export const getGoogleAccessToken = () => {
   const token = localStorage.getItem('googleAccessToken');
@@ -191,18 +196,29 @@ export const uploadFileToDrive = async (
     
     if (!folderId) {
       // 1. Prepare folder structure through server (using admin credentials)
-      if (onProgress) onProgress(10);
-      const folderRes = await fetchAuthenticatedApi('/api/ensure-folder', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ 
-          category, 
-          userName, 
-          taskFolder,
-          userEmail: auth.currentUser?.email 
-        }),
-        signal
-      });
+      if (onProgress) onProgress(5);
+      const folderTimeout = createTimeoutSignal(FOLDER_REQUEST_TIMEOUT_MS, signal);
+      let folderRes: Response;
+      try {
+        folderRes = await fetchAuthenticatedApi('/api/ensure-folder', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ 
+            category, 
+            userName, 
+            taskFolder,
+            userEmail: auth.currentUser?.email 
+          }),
+          signal: folderTimeout.signal
+        });
+      } catch (err: any) {
+        if (folderTimeout.didTimeout()) {
+          throw new Error('폴더 준비 요청 시간이 초과되었습니다. 다시 시도해 주세요.');
+        }
+        throw err;
+      } finally {
+        folderTimeout.cleanup();
+      }
       
       let folderData;
       const folderText = await folderRes.text();
@@ -219,22 +235,33 @@ export const uploadFileToDrive = async (
       folderId = folderData.folderId as string;
     }
     
-    if (onProgress) onProgress(30);
+    if (onProgress) onProgress(10);
 
     // 2. Get a resumable upload session URL from the server
-    const sessionRes = await fetchAuthenticatedApi('/api/drive-action', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        action: 'UPLOAD_SESSION',
-        folderId,
-        filename: file.name,
-        contentType: file.type,
-        fileSize: file.size,
-        origin: window.location.origin // CRITICAL for CORS
-      }),
-      signal
-    });
+    const sessionTimeout = createTimeoutSignal(FOLDER_REQUEST_TIMEOUT_MS, signal);
+    let sessionRes: Response;
+    try {
+      sessionRes = await fetchAuthenticatedApi('/api/drive-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          action: 'UPLOAD_SESSION',
+          folderId,
+          filename: file.name,
+          contentType: file.type,
+          fileSize: file.size,
+          origin: window.location.origin // CRITICAL for CORS
+        }),
+        signal: sessionTimeout.signal
+      });
+    } catch (err: any) {
+      if (sessionTimeout.didTimeout()) {
+        throw new Error('업로드 세션 생성 시간이 초과되었습니다. 다시 시도해 주세요.');
+      }
+      throw err;
+    } finally {
+      sessionTimeout.cleanup();
+    }
 
     let sessionData;
     const sessionText = await sessionRes.text();
@@ -297,16 +324,50 @@ const uploadDirectlyToGoogle = async (
     const xhr = new XMLHttpRequest();
     xhr.open('PUT', uploadUrl);
     xhr.setRequestHeader('Content-Type', file.type);
-    
-    xhr.upload.onprogress = (event) => {
-      if (event.lengthComputable && onProgress) {
-        const percent = 30 + Math.round((event.loaded * 70) / event.total);
-        onProgress(percent);
+
+    let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
+
+    const clearInactivityTimer = () => {
+      if (inactivityTimer) {
+        clearTimeout(inactivityTimer);
+        inactivityTimer = null;
       }
     };
 
+    const resetInactivityTimer = () => {
+      clearInactivityTimer();
+      inactivityTimer = setTimeout(() => {
+        timedOut = true;
+        xhr.abort();
+      }, UPLOAD_REQUEST_TIMEOUT_MS);
+    };
+
+    resetInactivityTimer();
+
+    xhr.upload.onprogress = (event) => {
+      resetInactivityTimer();
+      if (event.lengthComputable && onProgress) {
+        const percent = 10 + Math.round((event.loaded * 90) / event.total);
+        onProgress(Math.min(100, percent));
+      }
+    };
+
+    const cleanupAbort = () => {
+      clearInactivityTimer();
+      if (signal && onAbortHandler) {
+        signal.removeEventListener('abort', onAbortHandler);
+      }
+    };
+
+    const onAbortHandler = () => {
+      xhr.abort();
+    };
+
     xhr.onload = () => {
+      cleanupAbort();
       if (xhr.status >= 200 && xhr.status < 300) {
+        if (onProgress) onProgress(100);
         try {
           const response = JSON.parse(xhr.responseText);
           const fileId = response.id || 'done';
@@ -336,13 +397,25 @@ const uploadDirectlyToGoogle = async (
     };
 
     xhr.onerror = () => {
+      cleanupAbort();
       reject(new Error('네트워크 차단됨 (CORS/광고차단 등)'));
     };
 
-    xhr.onabort = () => reject(new Error('업로드가 취소되었습니다.'));
-    
+    xhr.onabort = () => {
+      cleanupAbort();
+      if (timedOut) {
+        reject(new Error('업로드 응답 시간이 초과되었습니다. 네트워크 상태를 확인하고 다시 시도해 주세요.'));
+      } else {
+        reject(new Error('업로드가 취소되었습니다.'));
+      }
+    };
+
     if (signal) {
-      signal.addEventListener('abort', () => xhr.abort());
+      if (signal.aborted) {
+        cleanupAbort();
+        return reject(new Error('업로드가 취소되었습니다.'));
+      }
+      signal.addEventListener('abort', onAbortHandler, { once: true });
     }
 
     xhr.send(file);

@@ -243,7 +243,10 @@ const AdditionalFileItem: React.FC<AdditionalFileItemProps> = ({
           placeholder="저장할 파일명 입력"
         />
       </div>
-      <div className="flex items-center gap-1 shrink-0">
+      <div className="flex items-center gap-1.5 shrink-0">
+        <span className="text-[10px] bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded font-bold shrink-0">
+          저장 대기
+        </span>
         <button
           type="button"
           onClick={(e) => {
@@ -3189,7 +3192,10 @@ export default function ForeignJobSeekerFormFields({
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[10px] bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded font-bold shrink-0">
+                          저장 대기
+                        </span>
                         <button
                           type="button"
                           onClick={() => setProfilePhotoFile(null)}
@@ -3306,7 +3312,10 @@ export default function ForeignJobSeekerFormFields({
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[10px] bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded font-bold shrink-0">
+                          저장 대기
+                        </span>
                         <button
                           type="button"
                           onClick={() => setChecklistFile(null)}
@@ -3423,7 +3432,10 @@ export default function ForeignJobSeekerFormFields({
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[10px] bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded font-bold shrink-0">
+                          저장 대기
+                        </span>
                         <button
                           type="button"
                           onClick={() => setArcFile(null)}
@@ -3540,7 +3552,10 @@ export default function ForeignJobSeekerFormFields({
                           </p>
                         </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0">
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span className="text-[10px] bg-amber-100 dark:bg-amber-900/40 text-amber-700 dark:text-amber-300 px-1.5 py-0.5 rounded font-bold shrink-0">
+                          저장 대기
+                        </span>
                         <button
                           type="button"
                           onClick={() => setPassportFile(null)}
