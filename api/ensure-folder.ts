@@ -153,6 +153,21 @@ export function buildJobSeekerFolderName(
 
 let cachedAdminApp: any = null;
 let cachedAdminDb: any = null;
+let lastAdminDbInitError: string | null = null;
+
+function sanitizeErrorReason(err: unknown, fallback: string): string {
+  const raw =
+    typeof err === "string"
+      ? err
+      : (err as any)?.message || (err as any)?.code || "";
+  if (!raw || typeof raw !== "string") return fallback;
+  const cleaned = raw
+    .replace(/-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g, "[REDACTED]")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!cleaned) return fallback;
+  return cleaned.length > 200 ? `${cleaned.slice(0, 200)}...` : cleaned;
+}
 
 function isGcpMetadataEnvironment(): boolean {
   return !!(
@@ -193,6 +208,7 @@ function parseServiceAccount(raw: string): any {
 
 async function getLocalAdminApp(): Promise<any> {
   if (cachedAdminApp) return cachedAdminApp;
+  lastAdminDbInitError = null;
 
   const adminApp = await import("firebase-admin/app");
   if (adminApp.getApps().length > 0) {
@@ -222,6 +238,7 @@ async function getLocalAdminApp(): Promise<any> {
       serviceAccount = parseServiceAccount(saKeyEnv);
     } catch (err: any) {
       console.warn("[ensure-folder] Failed to parse FIREBASE_SERVICE_ACCOUNT_KEY:", err?.message || err);
+      lastAdminDbInitError = "FIREBASE_SERVICE_ACCOUNT_KEY 환경변수 형식을 해석할 수 없습니다.";
       return null;
     }
   } else if (saPath && fs.existsSync(saPath)) {
@@ -229,6 +246,7 @@ async function getLocalAdminApp(): Promise<any> {
       serviceAccount = parseServiceAccount(fs.readFileSync(saPath, "utf8"));
     } catch (err: any) {
       console.warn("[ensure-folder] Failed to read GOOGLE_APPLICATION_CREDENTIALS:", err?.message || err);
+      lastAdminDbInitError = "GOOGLE_APPLICATION_CREDENTIALS 서비스 계정 파일을 읽을 수 없습니다.";
       return null;
     }
   } else if (fs.existsSync(localSaPath)) {
@@ -236,6 +254,7 @@ async function getLocalAdminApp(): Promise<any> {
       serviceAccount = parseServiceAccount(fs.readFileSync(localSaPath, "utf8"));
     } catch (err: any) {
       console.warn("[ensure-folder] Failed to read service-account.json:", err?.message || err);
+      lastAdminDbInitError = "service-account.json 파일을 읽을 수 없습니다.";
       return null;
     }
   }
@@ -250,12 +269,14 @@ async function getLocalAdminApp(): Promise<any> {
       return cachedAdminApp;
     } catch (initErr: any) {
       console.warn("[ensure-folder] Firebase Admin cert init warning:", initErr?.message || initErr);
+      lastAdminDbInitError = `Firebase Admin 인증서 초기화 실패: ${sanitizeErrorReason(initErr, "인증 정보 오류")}`;
       return null;
     }
   }
 
   if (isVercelOrExternalProduction()) {
     console.warn("[ensure-folder] FIREBASE_SERVICE_ACCOUNT_KEY is not configured on Vercel. Skipping Admin init.");
+    lastAdminDbInitError = "서버 환경에 FIREBASE_SERVICE_ACCOUNT_KEY가 설정되어 있지 않습니다.";
     return null;
   }
 
@@ -271,16 +292,23 @@ async function getLocalAdminApp(): Promise<any> {
     return cachedAdminApp;
   } catch (adcErr: any) {
     console.warn("[ensure-folder] Firebase Admin ADC init warning:", adcErr?.message || adcErr);
+    lastAdminDbInitError = `Firebase Admin 기본 인증 초기화 실패: ${sanitizeErrorReason(adcErr, "초기화 오류")}`;
     return null;
   }
 }
 
 async function getLocalAdminDb(): Promise<any> {
   if (cachedAdminDb) return cachedAdminDb;
+  lastAdminDbInitError = null;
 
   try {
     const app = await getLocalAdminApp();
-    if (!app) return null;
+    if (!app) {
+      if (!lastAdminDbInitError) {
+        lastAdminDbInitError = "Firebase Admin 앱을 초기화할 수 없습니다.";
+      }
+      return null;
+    }
 
     const adminFirestore = await import("firebase-admin/firestore");
 
@@ -301,6 +329,7 @@ async function getLocalAdminDb(): Promise<any> {
     return cachedAdminDb;
   } catch (err) {
     console.warn("[ensure-folder] Firebase Admin DB init warning:", err);
+    lastAdminDbInitError = `Firestore 연결 초기화 실패: ${sanitizeErrorReason(err, "초기화 오류")}`;
     return null;
   }
 }
@@ -789,38 +818,81 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       return;
     }
 
+    if (typeof customerId !== "string" || !customerId.trim() || customerId.includes("/")) {
+      res.statusCode = 400;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ error: "Invalid customerId" }));
+      return;
+    }
+
+    // 1. Initialize Firestore Admin DB first — never create a customer folder if DB is unavailable
+    let db: any = null;
+    let dbInitReason: string | null = null;
+    try {
+      db = await getLocalAdminDb();
+      if (!db) {
+        dbInitReason =
+          lastAdminDbInitError ||
+          "Firebase Admin 데이터베이스 연결을 초기화하지 못했습니다.";
+      }
+    } catch (e) {
+      console.error("[ensure-folder] Firebase Admin not initialized:", e);
+      dbInitReason = sanitizeErrorReason(
+        e,
+        "Firebase Admin 데이터베이스 연결 초기화 중 오류가 발생했습니다."
+      );
+    }
+
+    if (!db) {
+      console.error(
+        "[ensure-folder] Aborting customer folder lookup/creation: Firestore Admin DB unavailable -",
+        dbInitReason
+      );
+      res.statusCode = 503;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(
+        JSON.stringify({
+          error: `데이터베이스에 연결할 수 없어 고객 폴더를 생성하지 않았습니다. (${dbInitReason})`,
+        })
+      );
+      return;
+    }
+
+    // 2. Fetch customer from Firestore before accessing or creating any Drive folders
+    let existingDriveFolderId: string | null = null;
+    let customerDocExists = false;
+    let cData: any = {};
+    try {
+      const docRef = db.collection("customers").doc(customerId.trim());
+      const docSnap = await docRef.get();
+      if (docSnap.exists) {
+        customerDocExists = true;
+        cData = docSnap.data() || {};
+        existingDriveFolderId = cData.driveFolderId || null;
+      }
+    } catch (dbErr) {
+      console.error("[ensure-folder] Failed to fetch customer from Firestore:", dbErr);
+      const reason = sanitizeErrorReason(
+        dbErr,
+        "고객 문서 조회 중 데이터베이스 오류가 발생했습니다."
+      );
+      res.statusCode = 503;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(
+        JSON.stringify({
+          error: `데이터베이스에서 고객 정보를 읽지 못해 새 고객 폴더를 생성하지 않았습니다. (${reason})`,
+        })
+      );
+      return;
+    }
+
     const { google } = await import("googleapis");
     const client = getOAuth2Client(google);
     const drive = google.drive({ version: "v3", auth: client });
 
-    let db: any = null;
-    try {
-      db = await getLocalAdminDb();
-    } catch (e) {
-      console.warn("[ensure-folder] Firebase Admin not initialized:", e);
-    }
-
-    // 1. Ensure root and "고객문서" folders
+    // 3. Ensure root and "고객문서" folders
     const rootFolder = await getFolderId(drive, null, "NAMU_Uploads", userEmail);
     const customerDocsFolder = await getFolderId(drive, rootFolder, "고객문서", userEmail);
-
-    // 2. Fetch customer from Firestore if exists
-    let existingDriveFolderId: string | null = null;
-    let customerDocExists = false;
-    let cData: any = {};
-    if (db) {
-      try {
-        const docRef = db.collection("customers").doc(customerId);
-        const docSnap = await docRef.get();
-        if (docSnap.exists) {
-          customerDocExists = true;
-          cData = docSnap.data() || {};
-          existingDriveFolderId = cData.driveFolderId || null;
-        }
-      } catch (dbErr) {
-        console.error("[ensure-folder] Failed to fetch customer from Firestore:", dbErr);
-      }
-    }
 
     const mergedData = {
       ...cData,
