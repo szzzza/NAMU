@@ -102,6 +102,7 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
   const [history, setHistory] = useState<CustomerMergeHistoryEntry[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
   const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
   const [retryingUndoLogId, setRetryingUndoLogId] = useState<string | null>(null);
   const [undoTarget, setUndoTarget] = useState<CustomerMergeHistoryEntry | null>(null);
@@ -444,14 +445,22 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
                 중복 고객 합치기
               </h2>
             </div>
-            <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1.5">
-              등록번호, 여권번호, 또는 이름+연락처가 같은 고객을 묶어 확인합니다. 이름만 같은 고객은 묶지 않습니다.
-            </p>
-            <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-1">
-              적용 시 8개 컬렉션의 <code className="px-1 py-0.5 bg-neutral-100 dark:bg-neutral-800 rounded">customerId</code>를 옮기고,
-              드라이브 공통서류는 남길 고객의 <code className="px-1 py-0.5 bg-neutral-100 dark:bg-neutral-800 rounded">공통서류</code> 폴더로, 업무·구직자 폴더는 폴더째 남길 고객 폴더 아래로 이동(ID 유지, 복사 없음)합니다.
-              같은 이름 파일은 둘 다 남기며 비게 된 옛 폴더는 삭제하지 않습니다.
-            </p>
+            <div className="flex flex-wrap items-center gap-2 mt-1.5">
+              <p className="text-sm text-neutral-500 dark:text-neutral-400">
+                등록번호, 여권번호, 또는 이름+연락처가 같은 고객을 묶어 확인합니다. 이름만 같은 고객은 묶지 않습니다.
+              </p>
+              <button
+                type="button"
+                onClick={() => setShowDetails((prev) => !prev)}
+                className="inline-flex items-center gap-1 text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer shrink-0"
+              >
+                자세히
+                <ChevronDown
+                  size={13}
+                  className={cn('transition-transform duration-150', showDetails && 'rotate-180')}
+                />
+              </button>
+            </div>
           </div>
           <div className="flex items-center gap-2 shrink-0">
             <button
@@ -478,22 +487,31 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
           </div>
         </div>
 
-        {/* Reference collections summary */}
-        <div className="bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700/70 rounded-2xl p-4 mb-6">
-          <div className="text-xs font-bold text-neutral-600 dark:text-neutral-300 mb-2">
-            합치기 시 <code className="px-1 py-0.5 bg-white dark:bg-neutral-900 rounded">customerId</code>를 옮기는 컬렉션 ({CUSTOMER_REFERENCE_COLLECTIONS.length}개)
+        {/* Collapsible details & reference collections summary */}
+        {showDetails && (
+          <div className="bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-200 dark:border-neutral-700/70 rounded-2xl p-4 mb-6 space-y-3">
+            <p className="text-xs text-neutral-500 dark:text-neutral-400 leading-relaxed">
+              적용 시 8개 컬렉션의 <code className="px-1 py-0.5 bg-white dark:bg-neutral-900 rounded">customerId</code>를 옮기고,
+              드라이브 공통서류는 남길 고객의 <code className="px-1 py-0.5 bg-white dark:bg-neutral-900 rounded">공통서류</code> 폴더로, 업무·구직자 폴더는 폴더째 남길 고객 폴더 아래로 이동(ID 유지, 복사 없음)합니다.
+              같은 이름 파일은 둘 다 남기며 비게 된 옛 폴더는 삭제하지 않습니다.
+            </p>
+            <div>
+              <div className="text-xs font-bold text-neutral-600 dark:text-neutral-300 mb-2">
+                합치기 시 <code className="px-1 py-0.5 bg-white dark:bg-neutral-900 rounded">customerId</code>를 옮기는 컬렉션 ({CUSTOMER_REFERENCE_COLLECTIONS.length}개)
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {CUSTOMER_REFERENCE_COLLECTIONS.map((spec) => (
+                  <span
+                    key={spec.collection}
+                    className="text-xs px-2.5 py-1 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
+                  >
+                    {spec.label}
+                  </span>
+                ))}
+              </div>
+            </div>
           </div>
-          <div className="flex flex-wrap gap-2">
-            {CUSTOMER_REFERENCE_COLLECTIONS.map((spec) => (
-              <span
-                key={spec.collection}
-                className="text-xs px-2.5 py-1 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-neutral-600 dark:text-neutral-300"
-              >
-                {spec.label}
-              </span>
-            ))}
-          </div>
-        </div>
+        )}
 
         {!hasScanned && !isScanning && (
           <div className="text-center py-12 text-neutral-500 dark:text-neutral-400">

@@ -41,7 +41,10 @@ import {
   limit,
   writeBatch,
 } from "firebase/firestore";
-import { backfillCustomerProfilePhotos } from "../services/profilePhotoMigrationService";
+import {
+  backfillCustomerProfilePhotos,
+  ProfilePhotoMigrationResult,
+} from "../services/profilePhotoMigrationService";
 import {
   Settings,
   Camera,
@@ -61,6 +64,7 @@ import {
   Search,
   FileText,
   Download,
+  ArrowLeft,
   ArrowRight,
   Users,
   CheckCircle,
@@ -195,7 +199,7 @@ const VISA_TASK_CONTENTS = [
 
 interface AdminSettingsProps {
   profile: UserProfile;
-  initialTab?: "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr" | "merge";
+  initialTab?: "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr" | "merge" | "data";
 }
 
 
@@ -1404,21 +1408,39 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
   const [isRoleSettingsModalOpen, setIsRoleSettingsModalOpen] = useState(false);
   const [isMigratingPhotos, setIsMigratingPhotos] = useState(false);
+  const [isPhotoMigrationConfirmOpen, setIsPhotoMigrationConfirmOpen] =
+    useState(false);
+  const [photoMigrationProgress, setPhotoMigrationProgress] = useState("");
+  const [photoMigrationResult, setPhotoMigrationResult] =
+    useState<ProfilePhotoMigrationResult | null>(null);
 
-  const handleRunProfilePhotoMigration = async () => {
+  const handleRunProfilePhotoMigration = () => {
     if (isMigratingPhotos) return;
-    if (!window.confirm("기존 task_files의 프로필사진 데이터를 1회성으로 동기화(백필)하시겠습니까?")) return;
+    setIsPhotoMigrationConfirmOpen(true);
+  };
+
+  const handleConfirmProfilePhotoMigration = async () => {
+    if (isMigratingPhotos) return;
+    setIsPhotoMigrationConfirmOpen(false);
+    setPhotoMigrationResult(null);
+    setPhotoMigrationProgress("업무 파일 목록을 불러오는 중...");
     setIsMigratingPhotos(true);
     try {
-      const res = await backfillCustomerProfilePhotos();
-      setToast({
-        message: `프로필사진 동기화 완료: 고객 ${res.customersUpdated}명, 구직자 ${res.jobSeekersUpdated}명 업데이트 되었습니다.`,
-        type: "success",
+      const res = await backfillCustomerProfilePhotos((progress) => {
+        setPhotoMigrationProgress(progress.stage);
       });
+      setPhotoMigrationResult(res);
     } catch (e: any) {
-      setToast({ message: `동기화 중 오류 발생: ${e.message}`, type: "error" });
+      setPhotoMigrationResult({
+        totalTaskFilesScanned: 0,
+        profileFilesFound: 0,
+        customersUpdated: 0,
+        jobSeekersUpdated: 0,
+        errors: [e?.message || "동기화 중 알 수 없는 오류가 발생했습니다."],
+      });
     } finally {
       setIsMigratingPhotos(false);
+      setPhotoMigrationProgress("");
     }
   };
   const [selectedRoleSetting, setSelectedRoleSetting] = useState<
@@ -1456,9 +1478,17 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     fetchRolePermissions();
   }, [selectedRoleSetting, isRoleSettingsModalOpen]);
   const [activeTab, setActiveTab] = useState<
-    "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr" | "merge"
+    "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr" | "merge" | "data"
   >(initialTab || "users");
+  const [isDataMergeOpen, setIsDataMergeOpen] = useState(false);
   const [isCustomerNameSyncOpen, setIsCustomerNameSyncOpen] = useState(false);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+      setIsDataMergeOpen(false);
+    }
+  }, [initialTab]);
 
   type ExcelRestoreAction = "create" | "update" | "duplicate_suspect";
   interface ExcelRestoreItem {
@@ -6408,138 +6438,33 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     );
   }
 
+  const sectionTitle =
+    activeTab === "users"
+      ? "직원관리"
+      : activeTab === "visa"
+        ? "업무설정"
+        : activeTab === "templates"
+          ? "서식관리"
+          : activeTab === "dashboard"
+            ? "대시보드 관리"
+            : activeTab === "ocr"
+              ? "문서인식"
+              : "데이터 관리";
+
   return (
     <div className="space-y-8">
-      <div className="flex flex-wrap gap-4 items-center justify-between">
-        <div className="flex flex-wrap gap-4">
-          <button
-            onClick={() => setActiveTab("users")}
-            className={cn(
-              "px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2",
-              activeTab === "users"
-                ? "bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none"
-                : "bg-white dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800",
-            )}
-          >
-            <Users size={18} />
-            직원관리
-          </button>
-          <button
-            onClick={() => setActiveTab("visa")}
-            className={cn(
-              "px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2",
-              activeTab === "visa"
-                ? "bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none"
-                : "bg-white dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800",
-            )}
-          >
-            <Shield size={18} />
-            업무설정
-          </button>
-          <button
-            onClick={() => setActiveTab("templates")}
-            className={cn(
-              "px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2",
-              activeTab === "templates"
-                ? "bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none"
-                : "bg-white dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800",
-            )}
-          >
-            <FileText size={18} />
-            서식관리
-          </button>
-          <button
-            onClick={() => setActiveTab("dashboard")}
-            className={cn(
-              "px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2",
-              activeTab === "dashboard"
-                ? "bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none"
-                : "bg-white dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800",
-            )}
-          >
-            <LayoutDashboard size={18} />
-            대시보드 관리
-          </button>
-          <button
-            onClick={() => setActiveTab("ocr")}
-            className={cn(
-              "px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2",
-              activeTab === "ocr"
-                ? "bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none"
-                : "bg-white dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800",
-            )}
-          >
-            <Sparkles size={18} />
-            문서 인식 설정
-          </button>
-          {profile.role === "admin" && (
-            <button
-              onClick={() => setActiveTab("merge")}
-              className={cn(
-                "px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2",
-                activeTab === "merge"
-                  ? "bg-blue-600 text-white shadow-lg shadow-blue-200 dark:shadow-none"
-                  : "bg-white dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800",
-              )}
-            >
-              <Users size={18} />
-              중복 고객 합치기
-            </button>
-          )}
-          {profile.role === "admin" && (
-            <button
-              type="button"
-              onClick={() => setIsCustomerNameSyncOpen(true)}
-              className="px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2 bg-white dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800"
-            >
-              <UserCheck size={18} />
-              고객 이름 맞추기
-            </button>
-          )}
-        </div>
-        <div className="flex gap-2">
-          <button
-            onClick={handleExcelDownload}
-            title="엑셀 다운로드"
-            className="p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
-          >
-            <Download size={20} />
-          </button>
+      <input
+        type="file"
+        ref={backupFileInputRef}
+        className="hidden"
+        accept=".xlsx"
+        onChange={handleAdminExcelUpload}
+      />
 
-          <input
-            type="file"
-            ref={backupFileInputRef}
-            className="hidden"
-            accept=".xlsx"
-            onChange={handleAdminExcelUpload}
-          />
-          <button
-            onClick={() => backupFileInputRef.current?.click()}
-            disabled={isAnalyzingExcelRestore}
-            title="데이터 임포트 (엑셀)"
-            className="p-2.5 bg-sky-50 text-sky-500 dark:bg-sky-900/20 dark:text-sky-400 rounded-xl hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors disabled:opacity-50"
-          >
-            <Upload size={20} />
-          </button>
-
-          <button
-            onClick={handleRunProfilePhotoMigration}
-            disabled={isMigratingPhotos}
-            title="프로필사진 데이터 동기화 (1회성 백필)"
-            className="p-2.5 bg-amber-50 text-amber-600 dark:bg-amber-900/20 dark:text-amber-400 rounded-xl hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors disabled:opacity-50"
-          >
-            <Camera size={20} />
-          </button>
-
-          <button
-            onClick={() => setIsClearDataConfirmOpen(true)}
-            disabled={isClearingData}
-            title="데이터 초기화"
-            className="p-2.5 bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400 rounded-xl hover:bg-red-100 dark:hover:bg-red-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-          >
-            <Trash2 size={20} />
-          </button>
-        </div>
+      <div className="flex items-center justify-between">
+        <h2 className="text-2xl font-bold text-neutral-900 dark:text-white">
+          {sectionTitle}
+        </h2>
       </div>
 
       {activeTab === "users" && (
@@ -6747,6 +6672,171 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
       {activeTab === "merge" && profile.role === "admin" && (
         <AdminCustomerMergePanel profile={profile} setToast={setToast} />
+      )}
+
+      {activeTab === "data" && (
+        isDataMergeOpen && profile.role === "admin" ? (
+          <div className="space-y-4">
+            <button
+              type="button"
+              onClick={() => setIsDataMergeOpen(false)}
+              className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 text-sm font-bold text-neutral-600 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors cursor-pointer"
+            >
+              <ArrowLeft size={16} />
+              데이터 관리로 돌아가기
+            </button>
+            <AdminCustomerMergePanel profile={profile} setToast={setToast} />
+          </div>
+        ) : (
+          <div className="space-y-6">
+            {/* Group 1: 엑셀 내려받기 / 엑셀 가져오기 */}
+            <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm divide-y divide-neutral-100 dark:divide-neutral-800 overflow-hidden">
+              <button
+                type="button"
+                onClick={handleExcelDownload}
+                className="w-full px-6 py-5 flex items-center gap-4 text-left hover:bg-neutral-50 dark:hover:bg-neutral-800/50 transition-colors cursor-pointer"
+              >
+                <div className="w-11 h-11 rounded-2xl bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 flex items-center justify-center shrink-0">
+                  <Download size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-neutral-900 dark:text-white">
+                    엑셀 내려받기
+                  </div>
+                  <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-0.5 truncate">
+                    고객과 업무 데이터를 문서 ID가 포함된 엑셀(.xlsx) 백업 파일로 내려받습니다.
+                  </p>
+                </div>
+                <ChevronRight size={18} className="text-neutral-400 shrink-0" />
+              </button>
+
+              <button
+                type="button"
+                onClick={() => backupFileInputRef.current?.click()}
+                disabled={isAnalyzingExcelRestore}
+                className="w-full px-6 py-5 flex items-center gap-4 text-left hover:bg-neutral-50 dark:hover:bg-neutral-800/50 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <div className="w-11 h-11 rounded-2xl bg-sky-50 text-sky-600 dark:bg-sky-900/20 dark:text-sky-400 flex items-center justify-center shrink-0">
+                  <Upload size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-neutral-900 dark:text-white">
+                    엑셀 가져오기
+                  </div>
+                  <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-0.5 truncate">
+                    {isAnalyzingExcelRestore
+                      ? "엑셀 파일의 고객·업무 시트를 분석하고 있습니다..."
+                      : "백업 엑셀(.xlsx)의 고객·업무 시트를 분석하고 중복을 확인한 뒤 복원합니다."}
+                  </p>
+                </div>
+                <ChevronRight size={18} className="text-neutral-400 shrink-0" />
+              </button>
+            </div>
+
+            {/* Group 2: 중복 고객 합치기 / 고객 이름 맞추기 / 프로필 사진 동기화 */}
+            <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm divide-y divide-neutral-100 dark:divide-neutral-800 overflow-hidden">
+              {profile.role === "admin" && (
+                <button
+                  type="button"
+                  onClick={() => setIsDataMergeOpen(true)}
+                  className="w-full px-6 py-5 flex items-center gap-4 text-left hover:bg-neutral-50 dark:hover:bg-neutral-800/50 transition-colors cursor-pointer"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400 flex items-center justify-center shrink-0">
+                    <Users size={20} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-neutral-900 dark:text-white">
+                      중복 고객 합치기
+                    </div>
+                    <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-0.5 truncate">
+                      등록번호·여권번호·이름+연락처가 같은 중복 고객을 찾아 백업 후 하나로 합칩니다.
+                    </p>
+                  </div>
+                  <ChevronRight size={18} className="text-neutral-400 shrink-0" />
+                </button>
+              )}
+
+              {profile.role === "admin" && (
+                <button
+                  type="button"
+                  onClick={() => setIsCustomerNameSyncOpen(true)}
+                  className="w-full px-6 py-5 flex items-center gap-4 text-left hover:bg-neutral-50 dark:hover:bg-neutral-800/50 transition-colors cursor-pointer"
+                >
+                  <div className="w-11 h-11 rounded-2xl bg-indigo-50 text-indigo-600 dark:bg-indigo-900/20 dark:text-indigo-400 flex items-center justify-center shrink-0">
+                    <UserCheck size={20} />
+                  </div>
+                  <div className="min-w-0 flex-1">
+                    <div className="font-bold text-neutral-900 dark:text-white">
+                      고객 이름 맞추기
+                    </div>
+                    <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-0.5 truncate">
+                      고객 이름과 최근 수정 업무의 이름이 다른 항목을 미리 확인하고 선택한 고객만 맞춥니다.
+                    </p>
+                  </div>
+                  <ChevronRight size={18} className="text-neutral-400 shrink-0" />
+                </button>
+              )}
+
+              <button
+                type="button"
+                onClick={handleRunProfilePhotoMigration}
+                disabled={isMigratingPhotos}
+                className="w-full px-6 py-5 flex items-center gap-4 text-left hover:bg-neutral-50 dark:hover:bg-neutral-800/50 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <div className="w-11 h-11 rounded-2xl bg-amber-50 text-amber-600 dark:bg-amber-900/20 dark:text-amber-400 flex items-center justify-center shrink-0">
+                  <Camera size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-neutral-900 dark:text-white">
+                    프로필 사진 동기화
+                  </div>
+                  <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-0.5 truncate">
+                    {isMigratingPhotos
+                      ? photoMigrationProgress ||
+                        "기존 업무 파일의 프로필 사진을 동기화하고 있습니다..."
+                      : "기존 업무 파일에 저장된 프로필 사진을 고객과 구직자 문서에 일괄 반영합니다."}
+                  </p>
+                </div>
+                {isMigratingPhotos ? (
+                  <RotateCw
+                    size={18}
+                    className="text-amber-500 animate-spin shrink-0"
+                  />
+                ) : (
+                  <ChevronRight
+                    size={18}
+                    className="text-neutral-400 shrink-0"
+                  />
+                )}
+              </button>
+            </div>
+
+            {/* Group 3: 데이터 초기화 (빨간 글씨로 분리) */}
+            <div className="bg-white dark:bg-neutral-900 rounded-3xl border border-red-200/80 dark:border-red-900/50 shadow-sm overflow-hidden">
+              <button
+                type="button"
+                onClick={() => setIsClearDataConfirmOpen(true)}
+                disabled={isClearingData}
+                className="w-full px-6 py-5 flex items-center gap-4 text-left hover:bg-red-50/50 dark:hover:bg-red-950/20 transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed"
+              >
+                <div className="w-11 h-11 rounded-2xl bg-red-50 text-red-600 dark:bg-red-900/20 dark:text-red-400 flex items-center justify-center shrink-0">
+                  <Trash2 size={20} />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="font-bold text-red-600 dark:text-red-400">
+                    데이터 초기화
+                  </div>
+                  <p className="text-sm text-red-500/90 dark:text-red-400/80 mt-0.5 truncate">
+                    {isClearingData
+                      ? "운영 데이터를 초기화하고 있습니다..."
+                      : "설정·체류자격·체크리스트·서식을 제외한 고객·업무·구직자·첨부파일 기록을 모두 삭제합니다."}
+                  </p>
+                </div>
+                <ChevronRight size={18} className="text-red-400 shrink-0" />
+              </button>
+            </div>
+          </div>
+        )
       )}
 
       {activeTab === "templates" && (
@@ -10505,6 +10595,165 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         type="danger"
         isLoading={isClearingData}
       />
+
+      <ConfirmModal
+        isOpen={isPhotoMigrationConfirmOpen}
+        title="프로필 사진 동기화"
+        message="기존 업무 파일에서 프로필 사진(프로필사진·표준규격사진·증명사진·여권사진)을 찾아 고객과 구직자 문서에 반영합니다. 이미 사진이 있는 경우 더 최신 파일일 때만 업데이트합니다. 진행하시겠습니까?"
+        confirmText="동기화"
+        cancelText="취소"
+        onConfirm={handleConfirmProfilePhotoMigration}
+        onCancel={() => {
+          if (!isMigratingPhotos) setIsPhotoMigrationConfirmOpen(false);
+        }}
+        type="info"
+        isLoading={isMigratingPhotos}
+      />
+
+      <AnimatePresence>
+        {isMigratingPhotos && (
+          <div className="fixed inset-0 z-[210] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-md rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800 p-8"
+            >
+              <div className="flex items-start gap-4">
+                <div className="p-3 bg-amber-50 dark:bg-amber-900/20 text-amber-600 dark:text-amber-400 rounded-2xl shrink-0">
+                  <RotateCw size={24} className="animate-spin" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <h3 className="text-lg font-bold dark:text-white">
+                    프로필 사진 동기화 진행 중
+                  </h3>
+                  <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1.5">
+                    {photoMigrationProgress ||
+                      "업무 파일을 검사하고 프로필 사진을 동기화하고 있습니다..."}
+                  </p>
+                  <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-3">
+                    완료될 때까지 잠시만 기다려 주세요.
+                  </p>
+                </div>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {photoMigrationResult && (
+          <div className="fixed inset-0 z-[210] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
+            <motion.div
+              initial={{ scale: 0.95, opacity: 0 }}
+              animate={{ scale: 1, opacity: 1 }}
+              exit={{ scale: 0.95, opacity: 0 }}
+              className="bg-white dark:bg-neutral-900 w-full max-w-lg rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800"
+            >
+              <div className="px-6 py-5 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
+                <div className="flex items-center gap-3">
+                  <div
+                    className={cn(
+                      "p-2.5 rounded-2xl",
+                      photoMigrationResult.errors.length > 0
+                        ? "bg-amber-50 text-amber-600 dark:bg-amber-900/20 dark:text-amber-400"
+                        : "bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400",
+                    )}
+                  >
+                    {photoMigrationResult.errors.length > 0 ? (
+                      <AlertCircle size={20} />
+                    ) : (
+                      <CheckCircle2 size={20} />
+                    )}
+                  </div>
+                  <h3 className="text-lg font-bold dark:text-white">
+                    프로필 사진 동기화 결과
+                  </h3>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setPhotoMigrationResult(null)}
+                  aria-label="결과창 닫기"
+                  className="p-2 rounded-xl text-neutral-400 hover:text-neutral-600 hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+
+              <div className="p-6 space-y-5">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-100 dark:border-neutral-800">
+                    <div className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                      검사한 파일 수
+                    </div>
+                    <div className="text-xl font-bold text-neutral-900 dark:text-white mt-1">
+                      {photoMigrationResult.totalTaskFilesScanned.toLocaleString()}건
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-neutral-50 dark:bg-neutral-800/60 border border-neutral-100 dark:border-neutral-800">
+                    <div className="text-xs font-medium text-neutral-500 dark:text-neutral-400">
+                      찾은 사진 수
+                    </div>
+                    <div className="text-xl font-bold text-neutral-900 dark:text-white mt-1">
+                      {photoMigrationResult.profileFilesFound.toLocaleString()}건
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-blue-50/70 dark:bg-blue-900/20 border border-blue-100 dark:border-blue-900/40">
+                    <div className="text-xs font-medium text-blue-600 dark:text-blue-400">
+                      고객 업데이트
+                    </div>
+                    <div className="text-lg font-bold text-blue-700 dark:text-blue-300 mt-1">
+                      고객 {photoMigrationResult.customersUpdated.toLocaleString()}명 업데이트
+                    </div>
+                  </div>
+                  <div className="p-4 rounded-2xl bg-indigo-50/70 dark:bg-indigo-900/20 border border-indigo-100 dark:border-indigo-900/40">
+                    <div className="text-xs font-medium text-indigo-600 dark:text-indigo-400">
+                      구직자 업데이트
+                    </div>
+                    <div className="text-lg font-bold text-indigo-700 dark:text-indigo-300 mt-1">
+                      구직자 {photoMigrationResult.jobSeekersUpdated.toLocaleString()}명
+                    </div>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-sm font-bold text-neutral-800 dark:text-neutral-200 mb-2">
+                    실패 내용{" "}
+                    {photoMigrationResult.errors.length > 0 && (
+                      <span className="text-rose-600 dark:text-rose-400">
+                        ({photoMigrationResult.errors.length}건)
+                      </span>
+                    )}
+                  </div>
+                  {photoMigrationResult.errors.length === 0 ? (
+                    <div className="p-3.5 rounded-2xl bg-neutral-50 dark:bg-neutral-800/50 border border-neutral-100 dark:border-neutral-800 text-sm text-neutral-500 dark:text-neutral-400">
+                      실패한 항목이 없습니다.
+                    </div>
+                  ) : (
+                    <ul className="max-h-44 overflow-y-auto space-y-1.5 p-3.5 rounded-2xl bg-rose-50/70 dark:bg-rose-950/30 border border-rose-200/80 dark:border-rose-900/50 text-xs text-rose-700 dark:text-rose-300">
+                      {photoMigrationResult.errors.map((errMsg, idx) => (
+                        <li key={idx} className="leading-relaxed break-words">
+                          • {errMsg}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+
+              <div className="px-6 py-4 bg-neutral-50 dark:bg-neutral-800/40 border-t border-neutral-100 dark:border-neutral-800 flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setPhotoMigrationResult(null)}
+                  className="px-6 py-2.5 rounded-xl font-bold bg-blue-600 hover:bg-blue-700 text-white transition-colors"
+                >
+                  닫기
+                </button>
+              </div>
+            </motion.div>
+          </div>
+        )}
+      </AnimatePresence>
 
       <AnimatePresence>
         {isImportModalOpen && (

@@ -61,7 +61,8 @@ import {
   ArrowDownRight,
   DollarSign,
   ClipboardList,
-  Layers
+  Layers,
+  Database
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType, subscribeQuotaExceeded, getQuotaExceeded, resetQuotaExceeded } from './firebase';
@@ -170,7 +171,7 @@ const ConfirmModal = lazyWithRetry(() => import('./components/ConfirmModal'));
 const NotificationSettings = lazyWithRetry(() => import('./components/NotificationSettings'));
 const FinanceManagement = lazyWithRetry(() => import('./components/FinanceManagement'));
 
-type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'settings' | 'admin-settings' | 'admin-settings-ocr' | 'notification-settings';
+type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'settings' | 'admin-settings' | 'admin-settings-users' | 'admin-settings-visa' | 'admin-settings-templates' | 'admin-settings-dashboard' | 'admin-settings-ocr' | 'admin-settings-data' | 'notification-settings';
 
 const isItemActive = (
   item: any,
@@ -270,6 +271,7 @@ export default function App() {
   const [workFieldTriggerEl, setWorkFieldTriggerEl] = useState<HTMLElement | null>(null);
   const [isCustomersOpen, setIsCustomersOpen] = useState(false);
   const [isSettingsOpen, setIsSettingsOpen] = useState(false);
+  const [isAdminSettingsOpen, setIsAdminSettingsOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const appHeaderRef = useRef<HTMLElement | null>(null);
 
@@ -1184,11 +1186,23 @@ export default function App() {
       label: '설정', 
       icon: Settings,
       subItems: [
-        ...(hasMenu('adminSettings') && profile?.role === 'admin' ? [
-          { id: 'admin-settings', label: '관리자 설정', icon: Shield }
-        ] : []),
         ...(hasMenu('notification-settings') ? [
-          { id: 'notification-settings', label: '알림 설정', icon: Bell }
+          { id: 'notification-settings', label: '알림설정', icon: Bell }
+        ] : []),
+        ...(hasMenu('adminSettings') && profile?.role === 'admin' ? [
+          {
+            id: 'admin-settings',
+            label: '관리자 설정',
+            icon: Shield,
+            subItems: [
+              { id: 'admin-settings-users', label: '직원관리', icon: Users },
+              { id: 'admin-settings-visa', label: '업무설정', icon: Shield },
+              { id: 'admin-settings-templates', label: '서식관리', icon: FileText },
+              { id: 'admin-settings-dashboard', label: '대시보드 관리', icon: LayoutDashboard },
+              { id: 'admin-settings-ocr', label: '문서인식', icon: Sparkles },
+              { id: 'admin-settings-data', label: '데이터 관리', icon: Database }
+            ]
+          }
         ] : [])
       ]
     }] : [])
@@ -1363,13 +1377,23 @@ export default function App() {
                   );
                 }
 
+                const nestedSubItems: any[] | undefined =
+                  'subItems' in sub && Array.isArray(sub.subItems) ? sub.subItems : undefined;
+                const isNestedOpen =
+                  sub.id === 'admin-settings'
+                    ? isAdminSettingsOpen
+                    : sub.id === 'task-guide'
+                      ? isTaskGuideOpen
+                      : false;
+
                 return (
                   <div key={sub.id} className="space-y-1">
                     <button
                       type="button"
                       onClick={() => {
-                        if ('subItems' in sub && sub.subItems) {
-                          if (sub.id === 'task-guide') setIsTaskGuideOpen(!isTaskGuideOpen);
+                        if (nestedSubItems) {
+                          if (sub.id === 'task-guide') setIsTaskGuideOpen((prev) => !prev);
+                          if (sub.id === 'admin-settings') setIsAdminSettingsOpen((prev) => !prev);
                         } else if (sub.id === 'task-list') {
                           setOpenWorkFieldId(null);
                           handleNavigate('task-list', { field: null });
@@ -1390,10 +1414,60 @@ export default function App() {
                         isSelectedOrOpen ? "text-blue-600 dark:text-blue-400" : ""
                       )} />
                       <span className="flex-1 text-left truncate">{sub.label}</span>
-                      {'subItems' in sub && sub.subItems ? (
-                        <ChevronDown size={14} className={cn("shrink-0 transition-transform", isTaskGuideOpen && "rotate-180")} />
+                      {nestedSubItems ? (
+                        <ChevronDown
+                          size={14}
+                          className={cn(
+                            "shrink-0 text-neutral-400 transition-transform duration-200",
+                            isNestedOpen && "rotate-180 text-blue-600 dark:text-blue-400"
+                          )}
+                        />
                       ) : null}
                     </button>
+
+                    {nestedSubItems && (
+                      <AnimatePresence initial={false}>
+                        {isNestedOpen && (
+                          <motion.div
+                            initial={{ height: 0, opacity: 0 }}
+                            animate={{ height: 'auto', opacity: 1, transitionEnd: { overflow: 'visible' } }}
+                            exit={{ height: 0, opacity: 0, overflow: 'hidden' }}
+                            transition={{ duration: 0.15 }}
+                            className="pl-5 space-y-1"
+                          >
+                            {nestedSubItems.map((child: any) => {
+                              const ChildIcon = child.icon;
+                              const isChildActive = isItemActive(child, activeNav, taskListField);
+                              return (
+                                <button
+                                  key={child.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setOpenWorkFieldId(null);
+                                    handleNavigate(child.id);
+                                  }}
+                                  className={cn(
+                                    "w-full flex items-center gap-2.5 p-2 rounded-lg transition-all text-xs group cursor-pointer",
+                                    isChildActive
+                                      ? "text-neutral-900 dark:text-white font-bold bg-blue-50 dark:bg-blue-900/20"
+                                      : "text-neutral-500 dark:text-neutral-400 hover:text-neutral-900 dark:hover:text-neutral-100 hover:bg-neutral-50 dark:hover:bg-neutral-800/60"
+                                  )}
+                                >
+                                  <ChildIcon
+                                    size={15}
+                                    className={cn(
+                                      "shrink-0",
+                                      isChildActive ? "text-blue-600 dark:text-blue-400" : ""
+                                    )}
+                                  />
+                                  <span className="flex-1 text-left truncate">{child.label}</span>
+                                </button>
+                              );
+                            })}
+                          </motion.div>
+                        )}
+                      </AnimatePresence>
+                    )}
                   </div>
                 );
               };
@@ -1417,6 +1491,9 @@ export default function App() {
                               const firstToolNav = getFirstWorkFieldToolNavId(firstField.tools);
                               if (firstToolNav) handleNavigate(firstToolNav);
                             }
+                          } else if (Array.isArray(firstSub.subItems) && firstSub.subItems.length > 0) {
+                            if (firstSub.id === 'admin-settings') setIsAdminSettingsOpen(true);
+                            handleNavigate(firstSub.subItems[0].id);
                           } else {
                             handleNavigate(firstSub.id);
                           }
@@ -1934,16 +2011,42 @@ export default function App() {
                   }}
                 />
               )}
-              {activeNav === 'admin-settings' && profile && (canAccessNavItem(profile, 'admin-settings', rolePermissionsMap) ? <AdminSettings profile={profile} /> : <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>)}
-              {activeNav === 'admin-settings-ocr' && profile && (canAccessNavItem(profile, 'admin-settings-ocr', rolePermissionsMap) ? <AdminSettings profile={profile} initialTab="ocr" /> : <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>)}
+              {(activeNav === 'admin-settings' ||
+                activeNav === 'admin-settings-users' ||
+                activeNav === 'admin-settings-visa' ||
+                activeNav === 'admin-settings-templates' ||
+                activeNav === 'admin-settings-dashboard' ||
+                activeNav === 'admin-settings-ocr' ||
+                activeNav === 'admin-settings-data') && profile && (
+                canAccessNavItem(profile, activeNav, rolePermissionsMap) ? (
+                  <AdminSettings
+                    profile={profile}
+                    initialTab={
+                      activeNav === 'admin-settings-visa'
+                        ? 'visa'
+                        : activeNav === 'admin-settings-templates'
+                          ? 'templates'
+                          : activeNav === 'admin-settings-dashboard'
+                            ? 'dashboard'
+                            : activeNav === 'admin-settings-ocr'
+                              ? 'ocr'
+                              : activeNav === 'admin-settings-data'
+                                ? 'data'
+                                : 'users'
+                    }
+                  />
+                ) : (
+                  <div className="p-12 text-center text-red-500 font-bold">관리자 권한이 필요합니다.</div>
+                )
+              )}
               {activeNav === 'notification-settings' && profile && canAccessNavItem(profile, 'notification-settings', rolePermissionsMap) && (
                 <NotificationSettings profile={profile} />
               )}
               {activeNav === 'settings' && (
-                canAccessNavItem(profile, 'admin-settings', rolePermissionsMap)
-                  ? <AdminSettings profile={profile!} />
-                  : canAccessNavItem(profile, 'notification-settings', rolePermissionsMap)
-                    ? <NotificationSettings profile={profile!} />
+                canAccessNavItem(profile, 'notification-settings', rolePermissionsMap)
+                  ? <NotificationSettings profile={profile!} />
+                  : canAccessNavItem(profile, 'admin-settings-users', rolePermissionsMap)
+                    ? <AdminSettings profile={profile!} initialTab="users" />
                     : null
               )}
                   </>

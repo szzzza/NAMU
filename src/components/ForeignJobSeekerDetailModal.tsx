@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback, useMemo } from 'react';
+import React, { useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import { 
   UserPlus, 
@@ -27,6 +27,12 @@ import {
 import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks } from '../services/jobSeekerTaskSyncService';
 import { syncJobSeekerFeesToIncome } from '../services/incomeSyncService';
 import { syncFromJobSeeker } from '../utils/entitySync';
+import {
+  type SharedPersonFieldKey,
+  type SharedPersonSyncMeta,
+  extractSharedPersonSnapshot,
+  getChangedSharedPersonKeys,
+} from '../utils/sharedPersonFields';
 import { JobSeekerTypeItem, getFullStatusConfig } from '../services/jobSeekerStatusMappingService';
 import {
   saveOrUpdateJobSeeker,
@@ -77,6 +83,9 @@ export default function ForeignJobSeekerDetailModal({
   const [isDeleting, setIsDeleting] = useState(false);
   const [uploadStatusMsg, setUploadStatusMsg] = useState<string>('');
   const [hasChanges, setHasChanges] = useState(false);
+  const initialSharedSnapshotRef = useRef<Partial<Record<SharedPersonFieldKey, any>>>(
+    extractSharedPersonSnapshot('seeker', initialSeeker || {})
+  );
 
   // Status configuration options
   const [seekerTypeItems, setSeekerTypeItems] = useState<JobSeekerTypeItem[]>([]);
@@ -114,6 +123,7 @@ export default function ForeignJobSeekerDetailModal({
   useEffect(() => {
     if (initialSeeker) {
       setFormData(initialSeeker);
+      initialSharedSnapshotRef.current = extractSharedPersonSnapshot('seeker', initialSeeker);
       setIsViewMode(initialViewMode);
     }
   }, [initialSeeker, initialViewMode]);
@@ -125,6 +135,9 @@ export default function ForeignJobSeekerDetailModal({
     const unsub = onSnapshot(doc(db, 'foreign_job_seekers', effectiveId), (snap) => {
       if (snap.exists()) {
         const data = { ...snap.data(), id: snap.id };
+        if (isViewMode || !hasChanges) {
+          initialSharedSnapshotRef.current = extractSharedPersonSnapshot('seeker', data);
+        }
         setFormData((prev: any) => {
           // If user is actively typing in edit mode with unsaved changes, keep dirty fields
           if (!isViewMode && hasChanges) {
@@ -229,6 +242,18 @@ export default function ForeignJobSeekerDetailModal({
         statusUpdatedAt: formData.statusUpdatedAt || nowIso,
       };
 
+      const currentSharedSnapshot = extractSharedPersonSnapshot('seeker', sanitizedFormData);
+      const changedSharedKeys = getChangedSharedPersonKeys(
+        'seeker',
+        initialSharedSnapshotRef.current,
+        sanitizedFormData
+      );
+      const sharedPersonSyncMeta: SharedPersonSyncMeta = {
+        mode: 'existing-source',
+        changedKeys: changedSharedKeys,
+        allowClearing: true,
+      };
+
       if (uploadingAnyFiles) {
         const result = await saveOrUpdateJobSeeker(
           sanitizedFormData,
@@ -252,6 +277,7 @@ export default function ForeignJobSeekerDetailModal({
           {
             previousManagementNo: initialSeeker?.managementNo || formData?.managementNo,
             onByteProgress: (pct) => setSaveUploadProgress(pct),
+            sharedPersonSyncMeta,
           }
         );
 
@@ -289,9 +315,10 @@ export default function ForeignJobSeekerDetailModal({
 
         await updateDoc(doc(db, 'foreign_job_seekers', effectiveId), updates);
 
-        await syncJobSeekerToTasks({
+        await syncJobSeekerToTasks(effectiveId, {
           ...sanitizedFormData,
           id: effectiveId,
+          sharedPersonSyncMeta,
         });
         await syncJobSeekerFeesToIncome({
           ...sanitizedFormData,
@@ -300,9 +327,11 @@ export default function ForeignJobSeekerDetailModal({
         await syncFromJobSeeker({
           ...sanitizedFormData,
           id: effectiveId,
+          sharedPersonSyncMeta,
         });
       }
 
+      initialSharedSnapshotRef.current = currentSharedSnapshot;
       setHasChanges(false);
       setIsViewMode(true);
       onSeekerUpdated?.({ ...formData, id: effectiveId });

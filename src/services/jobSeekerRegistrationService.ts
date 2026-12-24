@@ -17,9 +17,15 @@ import { mergeCustomerPayload } from '../utils/customerMatcher';
 import { lookupExistingCustomerInFirestore } from './customerLookupService';
 import { syncFromJobSeeker } from '../utils/entitySync';
 import { 
+  applyIfValid,
   getSharedJobSeekerTaskFields, 
   syncJobSeekerToTasks 
 } from './jobSeekerTaskSyncService';
+import {
+  SharedPersonSyncMeta,
+  buildSharedPersonSyncPatch,
+  diffDocumentUpdates,
+} from '../utils/sharedPersonFields';
 import { getFullStatusConfig, getMatchedTaskStatus } from './jobSeekerStatusMappingService';
 import { normalizeName, removeUndefinedDeep } from '../lib/utils';
 import { 
@@ -429,6 +435,8 @@ export interface SaveOrUpdateJobSeekerOptions {
   preserveExplicitEmptyNameKor?: boolean;
   /** When true, keeps existing customer name/nameKor untouched on customers doc. */
   skipCustomerNameOverwrite?: boolean;
+  /** Unified 14-field shared person sync metadata (direct edits / mode). */
+  sharedPersonSyncMeta?: SharedPersonSyncMeta;
 }
 
 export interface FailedUploadFile {
@@ -586,42 +594,109 @@ export const saveOrUpdateJobSeeker = async (
   const rawNameKor = (formData.nameKor || '').trim();
   const validName = rawName || rawNameKor;
 
-  const customerPayload = mergeCustomerPayload(existingCustomerData, {
-    name: validName || rawName,
-    nameKor: rawNameKor,
-    type: 'foreigner' as const,
-    registrationNumber: formData.registrationNumber || '',
-    visaType: formData.visaType || '',
-    visaExpiryDate: formData.visaExpiryDate || '',
-    jobSeekExpiryDate: formData.jobSeekExpiryDate || '',
-    contact: formData.contact || '',
-    birthDate: formData.birthDate || '',
-    gender: formData.gender === 'female' ? ('female' as const) : ('male' as const),
-    address: formData.residence || '',
-    detailedAddress: formData.detailedResidence || '',
-    nationality: formData.nationality || '',
-    job: formData.desiredJob1 || '',
-    workplace: formData.currentWorkplace || '',
-    isJobSeeker: true,
-    photoUrl: initialPhotoUrl,
-  });
+  if (finalCustomerId && existingCustomerData) {
+    const effectiveMeta: SharedPersonSyncMeta | undefined = options?.sharedPersonSyncMeta
+      ? {
+          ...options.sharedPersonSyncMeta,
+          skipNameOverwrite:
+            options.sharedPersonSyncMeta.skipNameOverwrite ?? options.skipCustomerNameOverwrite,
+        }
+      : options?.skipCustomerNameOverwrite
+      ? { mode: 'fill-empty-only', changedKeys: [], skipNameOverwrite: true }
+      : undefined;
 
-  if (options?.skipCustomerNameOverwrite && existingCustomerData) {
-    customerPayload.name = existingCustomerData.name ?? customerPayload.name;
-    customerPayload.nameKor = existingCustomerData.nameKor ?? '';
-    customerPayload.normalizedName =
-      existingCustomerData.normalizedName ?? normalizeName(customerPayload.name || '');
-  } else if (options?.preserveExplicitEmptyNameKor) {
-    customerPayload.name = validName || rawName;
-    customerPayload.nameKor = rawNameKor;
-    customerPayload.normalizedName = normalizeName(validName || rawName);
-  }
+    const candidateCustomerUpdates: Record<string, any> = {
+      ...buildSharedPersonSyncPatch({
+        from: 'seeker',
+        to: 'customer',
+        source: formData,
+        targetExisting: existingCustomerData,
+        meta: effectiveMeta,
+      }),
+      type: existingCustomerData.type || 'foreigner',
+      isJobSeeker: true,
+    };
 
-  if (finalCustomerId) {
+    const nextJobSeekExpiry = applyIfValid(formData.jobSeekExpiryDate, existingCustomerData.jobSeekExpiryDate);
+    if (nextJobSeekExpiry !== undefined) candidateCustomerUpdates.jobSeekExpiryDate = nextJobSeekExpiry;
+    const nextJob = applyIfValid(formData.desiredJob1, existingCustomerData.job);
+    if (nextJob !== undefined) candidateCustomerUpdates.job = nextJob;
+    const nextWorkplace = applyIfValid(formData.currentWorkplace, existingCustomerData.workplace);
+    if (nextWorkplace !== undefined) candidateCustomerUpdates.workplace = nextWorkplace;
+    const nextPhotoUrl = applyIfValid(initialPhotoUrl, existingCustomerData.photoUrl);
+    if (nextPhotoUrl !== undefined) candidateCustomerUpdates.photoUrl = nextPhotoUrl;
+
+    if (options?.skipCustomerNameOverwrite) {
+      delete candidateCustomerUpdates.name;
+      delete candidateCustomerUpdates.nameKor;
+      delete candidateCustomerUpdates.normalizedName;
+    } else if (options?.preserveExplicitEmptyNameKor) {
+      if (validName || rawName) {
+        candidateCustomerUpdates.name = validName || rawName;
+        candidateCustomerUpdates.normalizedName = normalizeName(validName || rawName);
+      }
+      candidateCustomerUpdates.nameKor = rawNameKor;
+    }
+
+    const custDiff = diffDocumentUpdates(
+      existingCustomerData,
+      removeUndefinedDeep(candidateCustomerUpdates)
+    );
+    if (Object.keys(custDiff).length > 0) {
+      const customerRef = doc(db, 'customers', finalCustomerId);
+      await updateDoc(customerRef, {
+        ...custDiff,
+        updatedAt: new Date().toISOString(),
+      });
+    }
+  } else if (finalCustomerId) {
+    const customerPayload = mergeCustomerPayload(null, {
+      name: validName || rawName,
+      nameKor: rawNameKor,
+      type: 'foreigner' as const,
+      registrationNumber: formData.registrationNumber || '',
+      passportNumber: formData.passportNumber || '',
+      visaType: formData.visaType || '',
+      visaExpiryDate: formData.visaExpiryDate || '',
+      jobSeekExpiryDate: formData.jobSeekExpiryDate || '',
+      contact: formData.contact || '',
+      email: formData.email || '',
+      birthDate: formData.birthDate || '',
+      gender: formData.gender === 'female' ? ('female' as const) : ('male' as const),
+      zipCode: formData.postalCode || '',
+      address: formData.residence || '',
+      detailedAddress: formData.detailedResidence || '',
+      nationality: formData.nationality || '',
+      job: formData.desiredJob1 || '',
+      workplace: formData.currentWorkplace || '',
+      isJobSeeker: true,
+      photoUrl: initialPhotoUrl,
+    });
     const customerRef = doc(db, 'customers', finalCustomerId);
     await updateDoc(customerRef, removeUndefinedDeep(customerPayload));
   } else if (validName) {
-    // 고객 신규 생성 직전에 이름(성명) 검증 - 성명이 유효할 때만 신규 customers 생성
+    const customerPayload = mergeCustomerPayload(null, {
+      name: validName || rawName,
+      nameKor: rawNameKor,
+      type: 'foreigner' as const,
+      registrationNumber: formData.registrationNumber || '',
+      passportNumber: formData.passportNumber || '',
+      visaType: formData.visaType || '',
+      visaExpiryDate: formData.visaExpiryDate || '',
+      jobSeekExpiryDate: formData.jobSeekExpiryDate || '',
+      contact: formData.contact || '',
+      email: formData.email || '',
+      birthDate: formData.birthDate || '',
+      gender: formData.gender === 'female' ? ('female' as const) : ('male' as const),
+      zipCode: formData.postalCode || '',
+      address: formData.residence || '',
+      detailedAddress: formData.detailedResidence || '',
+      nationality: formData.nationality || '',
+      job: formData.desiredJob1 || '',
+      workplace: formData.currentWorkplace || '',
+      isJobSeeker: true,
+      photoUrl: initialPhotoUrl,
+    });
     const newCustRef = await addDoc(collection(db, 'customers'), removeUndefinedDeep({
       ...customerPayload,
       createdAt: new Date().toISOString()
@@ -649,6 +724,7 @@ export const saveOrUpdateJobSeeker = async (
   delete (dataToSave as any).downPaymentDateChanged;
   delete (dataToSave as any).downPaymentClearAction;
   delete (dataToSave as any).clearedDownPaymentDate;
+  delete (dataToSave as any).sharedPersonSyncMeta;
 
   let savedSeekerId = seekerId || '';
   if (isEditMode) {
@@ -1495,6 +1571,7 @@ export const saveOrUpdateJobSeeker = async (
     isBalancePaid: !!formData.balanceDate,
     itemizedFees: formData.itemizedFees || [],
     schedules: formData.schedules || [],
+    ...(options?.sharedPersonSyncMeta ? { sharedPersonSyncMeta: options.sharedPersonSyncMeta } : {}),
   };
 
   try {

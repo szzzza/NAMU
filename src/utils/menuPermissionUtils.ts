@@ -95,8 +95,8 @@ export const MENU_PERMISSION_TREE: readonly MenuPermissionNode[] = [
     id: 'settings',
     label: '설정',
     subItems: [
+      { id: 'notification-settings', label: '알림설정' },
       { id: 'adminSettings', label: '관리자 설정' },
-      { id: 'notification-settings', label: '알림 설정' },
     ],
   },
 ] as const;
@@ -481,7 +481,15 @@ export function mapNavIdToMenuKey(navId: string): string {
     return 'task-guide';
   }
 
-  if (navId === 'admin-settings' || navId === 'admin-settings-ocr') {
+  if (
+    navId === 'admin-settings' ||
+    navId === 'admin-settings-users' ||
+    navId === 'admin-settings-visa' ||
+    navId === 'admin-settings-templates' ||
+    navId === 'admin-settings-dashboard' ||
+    navId === 'admin-settings-ocr' ||
+    navId === 'admin-settings-data'
+  ) {
     return 'adminSettings';
   }
 
@@ -563,11 +571,15 @@ export function resolveAuthorizedNavTarget(
 
   if (navId === 'settings') {
     if (!canAccessMenu(profile, 'settings', rolePermissionsMap)) return null;
-    if (canAccessMenu(profile, 'adminSettings', rolePermissionsMap)) return 'admin-settings';
     if (canAccessMenu(profile, 'notification-settings', rolePermissionsMap)) {
       return 'notification-settings';
     }
+    if (canAccessMenu(profile, 'adminSettings', rolePermissionsMap)) return 'admin-settings-users';
     return null;
+  }
+
+  if (navId === 'admin-settings') {
+    return canAccessMenu(profile, 'adminSettings', rolePermissionsMap) ? 'admin-settings-users' : null;
   }
 
   return canAccessNavItem(profile, navId, rolePermissionsMap) ? navId : null;
@@ -588,7 +600,7 @@ const FALLBACK_NAV_CANDIDATES: readonly string[] = [
   'finance-receivable',
   'finance-settlement',
   'notification-settings',
-  'admin-settings',
+  'admin-settings-users',
 ] as const;
 
 /**

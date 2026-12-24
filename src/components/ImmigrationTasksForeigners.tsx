@@ -25,6 +25,11 @@ import { parseBilingualName, mapDormitory } from '../utils/checklistOcrMapper';
 import { mergeCustomerPayload } from '../utils/customerMatcher';
 import { lookupExistingCustomerInFirestore } from '../services/customerLookupService';
 import { syncFromJobSeeker } from '../utils/entitySync';
+import {
+  type SharedPersonSyncMeta,
+  extractSharedPersonSnapshot,
+  getChangedSharedPersonKeys,
+} from '../utils/sharedPersonFields';
 import { prepareImageForOcr } from '../utils/ocrImageResizer';
 import {
   saveOrUpdateJobSeeker,
@@ -918,6 +923,12 @@ export default function ImmigrationTasksForeigners({
         managementNo: formData.managementNo,
         taskId: currentTaskId,
         name: formData.name,
+        sharedPersonSyncMeta: {
+          mode: 'existing-source' as const,
+          changedKeys: [],
+          allowClearing: false,
+          skipNameOverwrite: true,
+        },
       });
 
       if (!clearAction && statusChanged && effectiveSeekerStatus) {
@@ -2105,6 +2116,38 @@ export default function ImmigrationTasksForeigners({
         ? seekers.find((s) => s.id === (formData as any).id)
         : undefined;
 
+      const baselineSeekerForShared = (() => {
+        if (isEdit) {
+          if (initialSnapshot) {
+            try {
+              return JSON.parse(initialSnapshot);
+            } catch {
+              return existingSavedSeeker || {};
+            }
+          }
+          return existingSavedSeeker || {};
+        }
+        return { gender: 'male' };
+      })();
+
+      const changedSharedKeys = getChangedSharedPersonKeys(
+        'seeker',
+        extractSharedPersonSnapshot('seeker', baselineSeekerForShared),
+        fullFormData,
+      );
+
+      const seekerSharedSyncMeta: SharedPersonSyncMeta = isEdit
+        ? {
+            mode: 'existing-source',
+            changedKeys: changedSharedKeys,
+            allowClearing: true,
+          }
+        : {
+            mode: 'new-source-existing-customer',
+            changedKeys: changedSharedKeys,
+            allowClearing: false,
+          };
+
       const result = await saveOrUpdateJobSeeker(
         fullFormData,
         filesPayload,
@@ -2120,6 +2163,7 @@ export default function ImmigrationTasksForeigners({
         {
           previousManagementNo: existingSavedSeeker?.managementNo,
           onByteProgress: (pct) => setSaveUploadProgress(pct),
+          sharedPersonSyncMeta: seekerSharedSyncMeta,
         }
       );
 

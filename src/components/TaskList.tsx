@@ -186,7 +186,7 @@ import {
   getTaskContentLabel,
   getTaskDriveFolderContent,
 } from "../utils/taskContentUtils";
-import { syncFromTask } from "../utils/entitySync";
+import { syncFromTask, propagateChangedSharedFieldsToActiveTasks } from "../utils/entitySync";
 import { 
   syncTaskToJobSeeker, 
   syncJobSeekerToTasks,
@@ -210,7 +210,17 @@ import {
   getFinanceCategoriesSync,
   type FinanceCategoriesConfig,
 } from "../services/financeCategoryService";
-import { SHARED_PERSON_FIELDS, pickShared } from "../utils/sharedPersonFields";
+import {
+  SHARED_PERSON_FIELDS,
+  pickShared,
+  type SharedPersonFieldKey,
+  type SharedPersonSyncMeta,
+  extractSharedPersonSnapshot,
+  getChangedSharedPersonKeys,
+  buildSharedPersonSyncPatch,
+  diffDocumentUpdates,
+  getSharedFieldKeyForEntityProp,
+} from "../utils/sharedPersonFields";
 import { canAccessNavItem, RolePermissionsMap } from "../utils/menuPermissionUtils";
 import { usePointsCalculators } from "../hooks/usePointsCalculators";
 import {
@@ -2607,39 +2617,44 @@ export default function TaskList({
               currentVisaType: formData.visaType,
               incomingVisaType: matchedCust.visaType,
             });
-            setFormData(prev => ({
-              ...prev,
-              customerId: matchedCust.id,
-              customerName: matchedCust.name || prev.customerName,
-              customerNameKor: matchedCust.nameKor || prev.customerNameKor,
-              customerContact: matchedCust.contact ? formatPhoneNumber(matchedCust.contact) : prev.customerContact,
-              customerEmail: matchedCust.email || prev.customerEmail,
-              customerType: matchedCust.type || prev.customerType,
-              customerBirthDate: matchedCust.birthDate || prev.customerBirthDate,
-              customerGender: matchedCust.gender || prev.customerGender,
-              customerAddress: matchedCust.address || prev.customerAddress,
-              customerPostalCode: matchedCust.zipCode || prev.customerPostalCode,
-              customerAddressDetail: matchedCust.detailedAddress || prev.customerAddressDetail,
-              registrationNumber: matchedCust.registrationNumber || prev.registrationNumber,
-              passportNumber: matchedCust.passportNumber || prev.passportNumber,
-              passportIssueDate: matchedCust.passportIssueDate || prev.passportIssueDate,
-              passportExpiryDate: matchedCust.passportExpiryDate || prev.passportExpiryDate,
-              visaType: hasVisaMismatch ? prev.visaType : (matchedCust.visaType || prev.visaType),
-              stayStartDate: matchedCust.stayStartDate || prev.stayStartDate,
-              stayEndDate: matchedCust.visaExpiryDate || prev.stayEndDate,
-              bankName: matchedCust.bankName || prev.bankName,
-              accountNumber: matchedCust.accountNumber || prev.accountNumber,
-              nationality: matchedCust.nationality || prev.nationality,
-              job: matchedCust.job || prev.job,
-              annualIncome: matchedCust.annualIncome || prev.annualIncome,
-              isJobSeeker: matchedCust.isJobSeeker !== undefined ? matchedCust.isJobSeeker : prev.isJobSeeker,
-              schoolStatus: matchedCust.schoolStatus || prev.schoolStatus,
-              schoolType: matchedCust.schoolType || prev.schoolType,
-              workplace: matchedCust.workplace || prev.workplace,
-              schoolName: matchedCust.schoolName || prev.schoolName,
-              residenceProvider: matchedCust.residenceProvider || prev.residenceProvider,
-              identityGuarantor: matchedCust.identityGuarantor || prev.identityGuarantor,
-            }));
+            const currentScopeId = selectedTask?.id || "new";
+            setFormData(prev => {
+              const nextForm = {
+                ...prev,
+                customerId: matchedCust.id,
+                customerName: matchedCust.name || prev.customerName,
+                customerNameKor: matchedCust.nameKor || prev.customerNameKor,
+                customerContact: matchedCust.contact ? formatPhoneNumber(matchedCust.contact) : prev.customerContact,
+                customerEmail: matchedCust.email || prev.customerEmail,
+                customerType: matchedCust.type || prev.customerType,
+                customerBirthDate: matchedCust.birthDate || prev.customerBirthDate,
+                customerGender: matchedCust.gender || prev.customerGender,
+                customerAddress: matchedCust.address || prev.customerAddress,
+                customerPostalCode: matchedCust.zipCode || prev.customerPostalCode,
+                customerAddressDetail: matchedCust.detailedAddress || prev.customerAddressDetail,
+                registrationNumber: matchedCust.registrationNumber || prev.registrationNumber,
+                passportNumber: matchedCust.passportNumber || prev.passportNumber,
+                passportIssueDate: matchedCust.passportIssueDate || prev.passportIssueDate,
+                passportExpiryDate: matchedCust.passportExpiryDate || prev.passportExpiryDate,
+                visaType: hasVisaMismatch ? prev.visaType : (matchedCust.visaType || prev.visaType),
+                stayStartDate: matchedCust.stayStartDate || prev.stayStartDate,
+                stayEndDate: matchedCust.visaExpiryDate || prev.stayEndDate,
+                bankName: matchedCust.bankName || prev.bankName,
+                accountNumber: matchedCust.accountNumber || prev.accountNumber,
+                nationality: matchedCust.nationality || prev.nationality,
+                job: matchedCust.job || prev.job,
+                annualIncome: matchedCust.annualIncome || prev.annualIncome,
+                isJobSeeker: matchedCust.isJobSeeker !== undefined ? matchedCust.isJobSeeker : prev.isJobSeeker,
+                schoolStatus: matchedCust.schoolStatus || prev.schoolStatus,
+                schoolType: matchedCust.schoolType || prev.schoolType,
+                workplace: matchedCust.workplace || prev.workplace,
+                schoolName: matchedCust.schoolName || prev.schoolName,
+                residenceProvider: matchedCust.residenceProvider || prev.residenceProvider,
+                identityGuarantor: matchedCust.identityGuarantor || prev.identityGuarantor,
+              };
+              mergeAutoLoadedIntoSharedBaseline(prev, nextForm, currentScopeId);
+              return nextForm;
+            });
             if (hasVisaMismatch && matchedCust.visaType) {
               openCustomerVisaMismatchDialog({
                 sourceLabel: "기존 고객정보",
@@ -2673,39 +2688,44 @@ export default function TaskList({
                 currentVisaType: formData.visaType,
                 incomingVisaType: matchedCust.visaType,
               });
-              setFormData(prev => ({
-                ...prev,
-                customerId: matchedCust.id,
-                customerName: matchedCust.name || prev.customerName,
-                customerNameKor: matchedCust.nameKor || prev.customerNameKor,
-                customerContact: matchedCust.contact ? formatPhoneNumber(matchedCust.contact) : prev.customerContact,
-                customerEmail: matchedCust.email || prev.customerEmail,
-                customerType: matchedCust.type || prev.customerType,
-                customerBirthDate: matchedCust.birthDate || prev.customerBirthDate,
-                customerGender: matchedCust.gender || prev.customerGender,
-                customerAddress: matchedCust.address || prev.customerAddress,
-                customerPostalCode: matchedCust.zipCode || prev.customerPostalCode,
-                customerAddressDetail: matchedCust.detailedAddress || prev.customerAddressDetail,
-                registrationNumber: matchedCust.registrationNumber || prev.registrationNumber,
-                passportNumber: matchedCust.passportNumber || prev.passportNumber,
-                passportIssueDate: matchedCust.passportIssueDate || prev.passportIssueDate,
-                passportExpiryDate: matchedCust.passportExpiryDate || prev.passportExpiryDate,
-                visaType: hasVisaMismatch ? prev.visaType : (matchedCust.visaType || prev.visaType),
-                stayStartDate: matchedCust.stayStartDate || prev.stayStartDate,
-                stayEndDate: matchedCust.visaExpiryDate || prev.stayEndDate,
-                bankName: matchedCust.bankName || prev.bankName,
-                accountNumber: matchedCust.accountNumber || prev.accountNumber,
-                nationality: matchedCust.nationality || prev.nationality,
-                job: matchedCust.job || prev.job,
-                annualIncome: matchedCust.annualIncome || prev.annualIncome,
-                isJobSeeker: matchedCust.isJobSeeker !== undefined ? matchedCust.isJobSeeker : prev.isJobSeeker,
-                schoolStatus: matchedCust.schoolStatus || prev.schoolStatus,
-                schoolType: matchedCust.schoolType || prev.schoolType,
-                workplace: matchedCust.workplace || prev.workplace,
-                schoolName: matchedCust.schoolName || prev.schoolName,
-                residenceProvider: matchedCust.residenceProvider || prev.residenceProvider,
-                identityGuarantor: matchedCust.identityGuarantor || prev.identityGuarantor,
-              }));
+              const currentScopeId = selectedTask?.id || "new";
+              setFormData(prev => {
+                const nextForm = {
+                  ...prev,
+                  customerId: matchedCust.id,
+                  customerName: matchedCust.name || prev.customerName,
+                  customerNameKor: matchedCust.nameKor || prev.customerNameKor,
+                  customerContact: matchedCust.contact ? formatPhoneNumber(matchedCust.contact) : prev.customerContact,
+                  customerEmail: matchedCust.email || prev.customerEmail,
+                  customerType: matchedCust.type || prev.customerType,
+                  customerBirthDate: matchedCust.birthDate || prev.customerBirthDate,
+                  customerGender: matchedCust.gender || prev.customerGender,
+                  customerAddress: matchedCust.address || prev.customerAddress,
+                  customerPostalCode: matchedCust.zipCode || prev.customerPostalCode,
+                  customerAddressDetail: matchedCust.detailedAddress || prev.customerAddressDetail,
+                  registrationNumber: matchedCust.registrationNumber || prev.registrationNumber,
+                  passportNumber: matchedCust.passportNumber || prev.passportNumber,
+                  passportIssueDate: matchedCust.passportIssueDate || prev.passportIssueDate,
+                  passportExpiryDate: matchedCust.passportExpiryDate || prev.passportExpiryDate,
+                  visaType: hasVisaMismatch ? prev.visaType : (matchedCust.visaType || prev.visaType),
+                  stayStartDate: matchedCust.stayStartDate || prev.stayStartDate,
+                  stayEndDate: matchedCust.visaExpiryDate || prev.stayEndDate,
+                  bankName: matchedCust.bankName || prev.bankName,
+                  accountNumber: matchedCust.accountNumber || prev.accountNumber,
+                  nationality: matchedCust.nationality || prev.nationality,
+                  job: matchedCust.job || prev.job,
+                  annualIncome: matchedCust.annualIncome || prev.annualIncome,
+                  isJobSeeker: matchedCust.isJobSeeker !== undefined ? matchedCust.isJobSeeker : prev.isJobSeeker,
+                  schoolStatus: matchedCust.schoolStatus || prev.schoolStatus,
+                  schoolType: matchedCust.schoolType || prev.schoolType,
+                  workplace: matchedCust.workplace || prev.workplace,
+                  schoolName: matchedCust.schoolName || prev.schoolName,
+                  residenceProvider: matchedCust.residenceProvider || prev.residenceProvider,
+                  identityGuarantor: matchedCust.identityGuarantor || prev.identityGuarantor,
+                };
+                mergeAutoLoadedIntoSharedBaseline(prev, nextForm, currentScopeId);
+                return nextForm;
+              });
               if (hasVisaMismatch && matchedCust.visaType) {
                 openCustomerVisaMismatchDialog({
                   sourceLabel: "기존 고객정보",
@@ -3142,6 +3162,7 @@ export default function TaskList({
             } : {})
           };
           prevTopSharedRef.current = extractTopSharedSnapshot(nextForm);
+          mergeAutoLoadedIntoSharedBaseline(prev, nextForm, selectedTask?.id || "new");
           return nextForm;
         });
 
@@ -3168,54 +3189,59 @@ export default function TaskList({
       incomingVisaType: candidate.visaType,
     });
 
-    setFormData(prev => ({
-      ...prev,
-      customerId: candidate.id,
-      customerName: candidate.name,
-      customerNameKor: candidate.nameKor || prev.customerNameKor,
-      customerContact: candidate.contact || prev.customerContact,
-      customerEmail: candidate.email || prev.customerEmail,
-      customerType: candidate.type || prev.customerType,
-      customerBirthDate: candidate.birthDate || prev.customerBirthDate,
-      customerGender: candidate.gender || prev.customerGender,
-      customerAddress: candidate.address || prev.customerAddress,
-      customerPostalCode: candidate.zipCode || prev.customerPostalCode,
-      customerAddressDetail: candidate.detailedAddress || prev.customerAddressDetail,
-      registrationNumber: candidate.registrationNumber || prev.registrationNumber,
-      passportNumber: candidate.passportNumber || prev.passportNumber,
-      passportIssueDate: candidate.passportIssueDate || prev.passportIssueDate,
-      passportExpiryDate: candidate.passportExpiryDate || prev.passportExpiryDate,
-      visaType: hasVisaMismatch ? prev.visaType : (candidate.visaType || prev.visaType),
-      stayStartDate: candidate.stayStartDate || prev.stayStartDate,
-      stayEndDate: candidate.visaExpiryDate || prev.stayEndDate,
-      bankName: candidate.bankName || prev.bankName,
-      accountNumber: candidate.accountNumber || prev.accountNumber,
-      nationality: candidate.nationality || prev.nationality,
-      job: candidate.job || prev.job,
-      annualIncome: candidate.annualIncome || prev.annualIncome,
-      isJobSeeker: candidate.isJobSeeker !== undefined ? candidate.isJobSeeker : prev.isJobSeeker,
-      schoolStatus: candidate.schoolStatus || prev.schoolStatus,
-      schoolType: candidate.schoolType || prev.schoolType,
-      workplace: candidate.workplace || prev.workplace,
-      schoolName: candidate.schoolName || prev.schoolName,
-      residenceProvider: candidate.residenceProvider || prev.residenceProvider,
-      identityGuarantor: candidate.identityGuarantor || prev.identityGuarantor,
-      // For a new task registration, preserve any pre-populated auto-fee and task fields
-      ...(!selectedTask ? {
-        totalFee: prev.totalFee || 0,
-        downPayment: prev.downPayment || 0,
-        downPaymentDate: prev.downPaymentDate || "",
-        isDownPaymentPaid: prev.isDownPaymentPaid || false,
-        balance: (prev.totalFee || 0) - (prev.downPayment || 0),
-        balanceDate: prev.balanceDate || "",
-        isBalancePaid: prev.isBalancePaid || false,
-        itemizedFees: prev.itemizedFees || [],
-        taskContent: prev.taskContent || "",
-        customTaskContent: prev.customTaskContent || "",
-        schedules: prev.schedules || [],
-        status: prev.status || "consultation"
-      } : {})
-    }));
+    const currentScopeId = selectedTask?.id || "new";
+    setFormData(prev => {
+      const nextForm = {
+        ...prev,
+        customerId: candidate.id,
+        customerName: candidate.name,
+        customerNameKor: candidate.nameKor || prev.customerNameKor,
+        customerContact: candidate.contact || prev.customerContact,
+        customerEmail: candidate.email || prev.customerEmail,
+        customerType: candidate.type || prev.customerType,
+        customerBirthDate: candidate.birthDate || prev.customerBirthDate,
+        customerGender: candidate.gender || prev.customerGender,
+        customerAddress: candidate.address || prev.customerAddress,
+        customerPostalCode: candidate.zipCode || prev.customerPostalCode,
+        customerAddressDetail: candidate.detailedAddress || prev.customerAddressDetail,
+        registrationNumber: candidate.registrationNumber || prev.registrationNumber,
+        passportNumber: candidate.passportNumber || prev.passportNumber,
+        passportIssueDate: candidate.passportIssueDate || prev.passportIssueDate,
+        passportExpiryDate: candidate.passportExpiryDate || prev.passportExpiryDate,
+        visaType: hasVisaMismatch ? prev.visaType : (candidate.visaType || prev.visaType),
+        stayStartDate: candidate.stayStartDate || prev.stayStartDate,
+        stayEndDate: candidate.visaExpiryDate || prev.stayEndDate,
+        bankName: candidate.bankName || prev.bankName,
+        accountNumber: candidate.accountNumber || prev.accountNumber,
+        nationality: candidate.nationality || prev.nationality,
+        job: candidate.job || prev.job,
+        annualIncome: candidate.annualIncome || prev.annualIncome,
+        isJobSeeker: candidate.isJobSeeker !== undefined ? candidate.isJobSeeker : prev.isJobSeeker,
+        schoolStatus: candidate.schoolStatus || prev.schoolStatus,
+        schoolType: candidate.schoolType || prev.schoolType,
+        workplace: candidate.workplace || prev.workplace,
+        schoolName: candidate.schoolName || prev.schoolName,
+        residenceProvider: candidate.residenceProvider || prev.residenceProvider,
+        identityGuarantor: candidate.identityGuarantor || prev.identityGuarantor,
+        // For a new task registration, preserve any pre-populated auto-fee and task fields
+        ...(!selectedTask ? {
+          totalFee: prev.totalFee || 0,
+          downPayment: prev.downPayment || 0,
+          downPaymentDate: prev.downPaymentDate || "",
+          isDownPaymentPaid: prev.isDownPaymentPaid || false,
+          balance: (prev.totalFee || 0) - (prev.downPayment || 0),
+          balanceDate: prev.balanceDate || "",
+          isBalancePaid: prev.isBalancePaid || false,
+          itemizedFees: prev.itemizedFees || [],
+          taskContent: prev.taskContent || "",
+          customTaskContent: prev.customTaskContent || "",
+          schedules: prev.schedules || [],
+          status: prev.status || "consultation"
+        } : {})
+      };
+      mergeAutoLoadedIntoSharedBaseline(prev, nextForm, currentScopeId);
+      return nextForm;
+    });
     if (hasVisaMismatch && candidate.visaType) {
       openCustomerVisaMismatchDialog({
         sourceLabel: "기존 고객정보",
@@ -3370,6 +3396,61 @@ export default function TaskList({
     birthDate: string;
     email: string;
   } | null>(null);
+  const initialTaskSharedSnapshotRef = useRef<{
+    scopeId: string;
+    values: Record<SharedPersonFieldKey, string>;
+  } | null>(null);
+  const touchedSharedKeysRef = useRef<Set<SharedPersonFieldKey>>(new Set());
+
+  const resetSharedPersonTracking = (
+    scopeId: string,
+    source: Record<string, any> | null | undefined,
+  ) => {
+    initialTaskSharedSnapshotRef.current = {
+      scopeId,
+      values: extractSharedPersonSnapshot("task", source || {}),
+    };
+    touchedSharedKeysRef.current = new Set();
+  };
+
+  const markSharedKeysTouched = (keys: Iterable<SharedPersonFieldKey>) => {
+    for (const key of keys) {
+      touchedSharedKeysRef.current.add(key);
+    }
+  };
+
+  const markTaskPropRecordTouched = (record: Record<string, any> | null | undefined) => {
+    if (!record) return;
+    for (const [prop, val] of Object.entries(record)) {
+      if (val === undefined) continue;
+      const sharedKey = getSharedFieldKeyForEntityProp("task", prop);
+      if (sharedKey) {
+        touchedSharedKeysRef.current.add(sharedKey);
+      }
+    }
+  };
+
+  const mergeAutoLoadedIntoSharedBaseline = (
+    prevForm: Record<string, any> | null | undefined,
+    nextForm: Record<string, any> | null | undefined,
+    expectedScopeId?: string,
+  ) => {
+    const current = initialTaskSharedSnapshotRef.current;
+    if (!current) return;
+    if (expectedScopeId && current.scopeId !== expectedScopeId) return;
+    const prevSnap = extractSharedPersonSnapshot("task", prevForm || {});
+    const nextSnap = extractSharedPersonSnapshot("task", nextForm || {});
+    const updatedValues = { ...current.values };
+    for (const field of SHARED_PERSON_FIELDS) {
+      if (nextSnap[field.key] !== prevSnap[field.key] && !touchedSharedKeysRef.current.has(field.key)) {
+        updatedValues[field.key] = nextSnap[field.key];
+      }
+    }
+    initialTaskSharedSnapshotRef.current = {
+      ...current,
+      values: updatedValues,
+    };
+  };
 
   useEffect(() => {
     if (!isModalOpen) return;
@@ -3460,6 +3541,10 @@ export default function TaskList({
       const nextVal = nextSeeker?.[seekerKey] ?? "";
       if (nextVal !== prevVal) {
         taskUpdates[taskKey] = nextVal;
+        const sharedKey = getSharedFieldKeyForEntityProp("task", taskKey);
+        if (sharedKey) {
+          touchedSharedKeysRef.current.add(sharedKey);
+        }
         prevTopSharedRef.current = {
           ...prevTopSharedRef.current,
           [taskKey]: nextVal,
@@ -4000,6 +4085,7 @@ export default function TaskList({
       };
       setSelectedTask(normalizedTask);
       prevTopSharedRef.current = extractTopSharedSnapshot(normalizedTask);
+      resetSharedPersonTracking(normalizedTask.id, normalizedTask);
       setFormData(normalizedTask);
 
       const initialHasMore = hasMoreCustomerFields(normalizedTask);
@@ -4099,6 +4185,7 @@ export default function TaskList({
                   isJobSeeker: true,
                 };
                 prevTopSharedRef.current = extractTopSharedSnapshot(nextForm);
+                mergeAutoLoadedIntoSharedBaseline(prev, nextForm, normalizedTask.id);
                 if (
                   initialTaskCustomerSnapshotRef.current &&
                   initialTaskCustomerSnapshotRef.current.taskId === normalizedTask.id &&
@@ -4235,6 +4322,7 @@ export default function TaskList({
           description: "",
         };
         prevTopSharedRef.current = extractTopSharedSnapshot(initialDraftForm);
+        resetSharedPersonTracking("new", initialDraftForm);
         setFormData(initialDraftForm);
 
         if (isJobSeekerDraft) {
@@ -4317,6 +4405,7 @@ export default function TaskList({
           description: "",
         };
         prevTopSharedRef.current = extractTopSharedSnapshot(initialNewForm);
+        resetSharedPersonTracking("new", initialNewForm);
         setFormData(initialNewForm);
       }
     }
@@ -4352,7 +4441,11 @@ export default function TaskList({
             prevTopSharedRef.current = extractTopSharedSnapshot(mergedTop);
             seekerFormDataRef.current = mergedSeeker;
             setSeekerFormData(mergedSeeker);
-            setFormData((prev) => ({ ...prev, ...shared, isJobSeeker: true }));
+            setFormData((prev) => {
+              const nextForm = { ...prev, ...shared, isJobSeeker: true };
+              mergeAutoLoadedIntoSharedBaseline(prev, nextForm, selectedTask?.id || "new");
+              return nextForm;
+            });
             return;
           }
         } catch (err) {
@@ -5005,13 +5098,21 @@ export default function TaskList({
           return;
         }
 
-        // 1. Update local formData state
+        // 1. Update local formData state & mark OCR-applied shared fields as directly changed
+        markTaskPropRecordTouched(mappedFields);
+        const ocrChangedSharedKeys: SharedPersonFieldKey[] = [];
+        for (const prop of Object.keys(mappedFields)) {
+          const sk = getSharedFieldKeyForEntityProp("task", prop);
+          if (sk && !ocrChangedSharedKeys.includes(sk)) {
+            ocrChangedSharedKeys.push(sk);
+          }
+        }
         setFormData(prev => ({
           ...prev,
           ...mappedFields
         }));
 
-        // 2. Update Firestore customers collection
+        // 2. Update Firestore customers collection (only changed fields)
         if (formData.customerId) {
           const customerUpdate: Record<string, any> = {};
           if (mappedFields.customerName !== undefined) {
@@ -5057,14 +5158,41 @@ export default function TaskList({
 
           if (Object.keys(customerUpdate).length > 0) {
             const customerRef = doc(db, "customers", formData.customerId);
-            await updateDoc(customerRef, customerUpdate);
+            const existingCustSnap = await getDoc(customerRef);
+            const existingCustDoc = existingCustSnap.exists() ? existingCustSnap.data() : null;
+            const customerDiff = diffDocumentUpdates(existingCustDoc, customerUpdate);
+            if (Object.keys(customerDiff).length > 0) {
+              await updateDoc(customerRef, customerDiff);
+            }
           }
         }
 
-        // 3. Update active task in Firestore if exists
+        // 3. Update active task in Firestore if exists (only changed fields)
         if (selectedTask?.id) {
           const taskRef = doc(db, "tasks", selectedTask.id);
-          await updateDoc(taskRef, mappedFields);
+          const taskDiff = diffDocumentUpdates(selectedTask as any, mappedFields);
+          if (Object.keys(taskDiff).length > 0) {
+            await updateDoc(taskRef, taskDiff);
+          }
+        }
+
+        // 4. Propagate OCR-changed shared fields to other non-completed tasks of this customer
+        if (formData.customerId && ocrChangedSharedKeys.length > 0) {
+          try {
+            await propagateChangedSharedFieldsToActiveTasks({
+              customerId: formData.customerId,
+              from: "task",
+              source: mappedFields,
+              meta: {
+                mode: "propagate-changed-only",
+                changedKeys: ocrChangedSharedKeys,
+                allowClearing: false,
+              },
+              excludeTaskId: selectedTask?.id,
+            });
+          } catch (propErr) {
+            console.warn("Failed to propagate OCR shared fields to active tasks:", propErr);
+          }
         }
 
         setToast({ message: "고객 프로필 및 업무 정보에 반영되었습니다.", type: "success" });
@@ -6554,6 +6682,21 @@ export default function TaskList({
           additionalFiles,
         };
 
+        const caseABaseline =
+          initialTaskSharedSnapshotRef.current?.values ||
+          extractSharedPersonSnapshot("task", { customerGender: "male" });
+        const caseAChangedSharedKeys = getChangedSharedPersonKeys(
+          "task",
+          caseABaseline,
+          formData,
+          touchedSharedKeysRef.current,
+        );
+        const caseASharedSyncMeta: SharedPersonSyncMeta = {
+          mode: "new-source-existing-customer",
+          changedKeys: caseAChangedSharedKeys,
+          allowClearing: false,
+        };
+
         const result = await saveOrUpdateJobSeeker(
           compiledSeekerFormData,
           seekerFilesPayload,
@@ -6567,6 +6710,7 @@ export default function TaskList({
           {
             folderCache: saveFolderCache,
             onFileByteProgress: (slotKey, pct) => reportTrackerProgress(slotKey, pct),
+            sharedPersonSyncMeta: caseASharedSyncMeta,
           },
         );
 
@@ -6690,43 +6834,47 @@ export default function TaskList({
           }
         }
 
-        // Merge extra top Person Info fields into customers doc if created/matched
+        // Merge extra top Person Info fields into customers doc if created/matched (Rules 3 & 5)
         if (result.customerId) {
           try {
             const custSnap = await getDoc(doc(db, "customers", result.customerId));
-            const existingCust = custSnap.exists() ? { id: custSnap.id, ...custSnap.data() } : null;
-            const mergedExtraCust = mergeCustomerPayload(existingCust, {
-              name: (formData.customerName || "").trim(),
-              nameKor: formData.customerNameKor,
-              contact: formData.customerContact,
-              email: formData.customerEmail,
-              birthDate: formData.customerBirthDate,
-              gender: formData.customerGender,
-              type: "foreigner",
-              registrationNumber: formData.registrationNumber,
-              visaType: formData.visaType,
-              visaExpiryDate: formData.stayEndDate,
-              jobSeekExpiryDate: seekerFormData.jobSeekExpiryDate || "",
-              stayStartDate: formData.stayStartDate,
-              address: formData.customerAddress,
-              zipCode: formData.customerPostalCode,
-              detailedAddress: formData.customerAddressDetail,
-              passportNumber: formData.passportNumber,
-              passportIssueDate: formData.passportIssueDate,
-              passportExpiryDate: formData.passportExpiryDate,
-              bankName: formData.bankName,
-              accountNumber: formData.accountNumber,
-              nationality: formData.nationality,
-              job: formData.job,
-              annualIncome: formData.annualIncome,
-              isJobSeeker: true,
-              schoolStatus: formData.schoolStatus || "none",
-              schoolType: formData.schoolType || "accredited",
-              workplace: formData.workplace,
-              residenceProvider: formData.residenceProvider || null,
-              identityGuarantor: formData.identityGuarantor || null,
+            const existingCust: Record<string, any> | null = custSnap.exists()
+              ? { id: custSnap.id, ...custSnap.data() }
+              : null;
+            const sharedCustomerPatch = buildSharedPersonSyncPatch({
+              from: "task",
+              to: "customer",
+              source: {
+                ...formData,
+                customerName: (formData.customerName || "").trim(),
+              },
+              targetExisting: existingCust,
+              meta: caseASharedSyncMeta,
             });
-            await updateDoc(doc(db, "customers", result.customerId), mergedExtraCust);
+            const nonSharedExtraCust = {
+              type: existingCust?.type || "foreigner",
+              jobSeekExpiryDate: seekerFormData.jobSeekExpiryDate || existingCust?.jobSeekExpiryDate || "",
+              stayStartDate: formData.stayStartDate || existingCust?.stayStartDate || "",
+              passportIssueDate: formData.passportIssueDate || existingCust?.passportIssueDate || "",
+              passportExpiryDate: formData.passportExpiryDate || existingCust?.passportExpiryDate || "",
+              bankName: formData.bankName || existingCust?.bankName || "",
+              accountNumber: formData.accountNumber || existingCust?.accountNumber || "",
+              job: formData.job || existingCust?.job || "",
+              annualIncome: formData.annualIncome || existingCust?.annualIncome || "",
+              isJobSeeker: true,
+              schoolStatus: formData.schoolStatus || existingCust?.schoolStatus || "none",
+              schoolType: formData.schoolType || existingCust?.schoolType || "accredited",
+              workplace: formData.workplace || existingCust?.workplace || "",
+              residenceProvider: formData.residenceProvider || existingCust?.residenceProvider || null,
+              identityGuarantor: formData.identityGuarantor || existingCust?.identityGuarantor || null,
+            };
+            const customerDiff = diffDocumentUpdates(existingCust, {
+              ...sharedCustomerPatch,
+              ...nonSharedExtraCust,
+            });
+            if (Object.keys(customerDiff).length > 0) {
+              await updateDoc(doc(db, "customers", result.customerId), customerDiff);
+            }
           } catch (custMergeErr) {
             console.warn("Failed to merge extra person info into customer:", custMergeErr);
           }
@@ -6793,6 +6941,7 @@ export default function TaskList({
             foreignJobSeekerId: result.savedSeekerId,
             managementNo: result.managementNo,
             customerId: result.customerId || formData.customerId,
+            sharedPersonSyncMeta: caseASharedSyncMeta,
           };
           await syncTaskToJobSeeker(syncPayload);
           await syncFromTask(syncPayload);
@@ -7361,69 +7510,148 @@ export default function TaskList({
             }
           }
 
-          const customerData = mergeCustomerPayload(existingData, {
-            name: customerName,
-            nameKor: savedData.customerNameKor,
-            contact: savedData.customerContact,
-            email: savedData.customerEmail,
-            birthDate: customerBirthDate,
-            gender: savedData.customerGender,
-            type: savedData.customerType || (savedData.visaType ? 'foreigner' : 'domestic'),
-            registrationNumber: savedData.registrationNumber,
-            visaType: savedData.visaType,
-            visaExpiryDate: savedData.stayEndDate,
-            jobSeekExpiryDate: savedData.jobSeekExpiryDate || savedData.jobSearchInfo?.jobSeekExpiryDate || "",
-            stayStartDate: savedData.stayStartDate,
-            address: savedData.customerAddress,
-            zipCode: savedData.customerPostalCode,
-            detailedAddress: savedData.customerAddressDetail,
-            passportNumber: savedData.passportNumber,
-            passportIssueDate: savedData.passportIssueDate,
-            passportExpiryDate: savedData.passportExpiryDate,
-            bankName: savedData.bankName,
-            accountNumber: savedData.accountNumber,
-            nationality: savedData.nationality,
-            job: savedData.job,
-            annualIncome: savedData.annualIncome,
-            // Preserve existing isJobSeeker=true on customer when only unlinking from this task
-            isJobSeeker: isUnlinkingSeeker
-              ? Boolean(existingData?.isJobSeeker)
-              : savedData.isJobSeeker || false,
-            schoolStatus: savedData.schoolStatus || "none",
-            schoolType: savedData.schoolType || "accredited",
-            workplace: savedData.workplace,
-            residenceProvider: savedData.residenceProvider || null,
-            identityGuarantor: savedData.identityGuarantor || null,
-          });
+          const baselineSharedValues =
+            isExistingTask && initialTaskSharedSnapshotRef.current?.scopeId === selectedTask?.id
+              ? initialTaskSharedSnapshotRef.current.values
+              : isExistingTask
+                ? extractSharedPersonSnapshot("task", selectedTask || {})
+                : initialTaskSharedSnapshotRef.current?.values ||
+                  extractSharedPersonSnapshot("task", { customerGender: "male" });
 
-          if (shouldSkipCustomerNameOverwrite && existingData) {
-            customerData.name = existingData.name ?? customerData.name;
-            customerData.nameKor = existingData.nameKor ?? "";
-            customerData.normalizedName =
-              existingData.normalizedName ?? normalizeName(customerData.name || "");
-          } else if (isExistingTask && didDirectlyChangeCustomerName) {
-            customerData.name = effectiveCustomerName;
-            customerData.nameKor = effectiveCustomerNameKor;
-            customerData.normalizedName = normalizeName(effectiveCustomerName);
-          }
+          const sharedSourceRecord = {
+            ...savedData,
+            customerName: isExistingTask ? effectiveCustomerName : customerName,
+            customerNameKor: isExistingTask ? effectiveCustomerNameKor : savedData.customerNameKor,
+            customerBirthDate,
+          };
 
-          if (currentPhotoUrl) {
-            customerData.photoUrl = currentPhotoUrl;
-          } else if (existingData?.photoUrl) {
-            customerData.photoUrl = existingData.photoUrl;
-          }
+          const changedSharedKeys = getChangedSharedPersonKeys(
+            "task",
+            baselineSharedValues,
+            sharedSourceRecord,
+            touchedSharedKeysRef.current,
+          );
+
+          const taskSharedSyncMeta: SharedPersonSyncMeta = isExistingTask
+            ? {
+                mode: "existing-source",
+                changedKeys: changedSharedKeys,
+                allowClearing: true,
+                skipNameOverwrite: shouldSkipCustomerNameOverwrite,
+              }
+            : {
+                mode: "new-source-existing-customer",
+                changedKeys: changedSharedKeys,
+                allowClearing: false,
+              };
+
+          let customerDisplayNameForFolder =
+            existingData?.nameKor || existingData?.name || savedData.customerNameKor || customerName || "고객";
 
           if (matchedCustomerId) {
-            if (existingData && !existingData.createdAt) {
-              customerData.createdAt = now;
+            const sharedCustomerPatch = buildSharedPersonSyncPatch({
+              from: "task",
+              to: "customer",
+              source: sharedSourceRecord,
+              targetExisting: existingData,
+              meta: taskSharedSyncMeta,
+            });
+
+            if (isExistingTask && didDirectlyChangeCustomerName) {
+              sharedCustomerPatch.name = effectiveCustomerName;
+              sharedCustomerPatch.nameKor = effectiveCustomerNameKor;
+              sharedCustomerPatch.normalizedName = normalizeName(effectiveCustomerName);
             }
-            await updateDoc(doc(db, "customers", matchedCustomerId), customerData);
+
+            const nonSharedCustomerCandidate: Record<string, any> = {
+              type: existingData?.type || savedData.customerType || (savedData.visaType ? "foreigner" : "domestic"),
+              jobSeekExpiryDate:
+                savedData.jobSeekExpiryDate ||
+                savedData.jobSearchInfo?.jobSeekExpiryDate ||
+                existingData?.jobSeekExpiryDate ||
+                "",
+              stayStartDate: savedData.stayStartDate || existingData?.stayStartDate || "",
+              passportIssueDate: savedData.passportIssueDate || existingData?.passportIssueDate || "",
+              passportExpiryDate: savedData.passportExpiryDate || existingData?.passportExpiryDate || "",
+              bankName: savedData.bankName || existingData?.bankName || "",
+              accountNumber: savedData.accountNumber || existingData?.accountNumber || "",
+              job: savedData.job || existingData?.job || "",
+              annualIncome: savedData.annualIncome || existingData?.annualIncome || "",
+              // Preserve existing isJobSeeker=true on customer when only unlinking from this task
+              isJobSeeker: isUnlinkingSeeker
+                ? Boolean(existingData?.isJobSeeker)
+                : Boolean(savedData.isJobSeeker || existingData?.isJobSeeker),
+              schoolStatus: savedData.schoolStatus || existingData?.schoolStatus || "none",
+              schoolType: savedData.schoolType || existingData?.schoolType || "accredited",
+              workplace: savedData.workplace || existingData?.workplace || "",
+              residenceProvider: savedData.residenceProvider || existingData?.residenceProvider || null,
+              identityGuarantor: savedData.identityGuarantor || existingData?.identityGuarantor || null,
+            };
+
+            if (currentPhotoUrl) {
+              nonSharedCustomerCandidate.photoUrl = currentPhotoUrl;
+            }
+            if (existingData && !existingData.createdAt) {
+              nonSharedCustomerCandidate.createdAt = now;
+            }
+
+            const customerDiff = diffDocumentUpdates(existingData, {
+              ...sharedCustomerPatch,
+              ...nonSharedCustomerCandidate,
+            });
+
+            if (Object.keys(customerDiff).length > 0) {
+              await updateDoc(doc(db, "customers", matchedCustomerId), customerDiff);
+            }
+
+            customerDisplayNameForFolder =
+              sharedCustomerPatch.nameKor ||
+              sharedCustomerPatch.name ||
+              existingData?.nameKor ||
+              existingData?.name ||
+              customerName ||
+              "고객";
           } else {
+            const customerData = mergeCustomerPayload(null, {
+              name: customerName,
+              nameKor: savedData.customerNameKor,
+              contact: savedData.customerContact,
+              email: savedData.customerEmail,
+              birthDate: customerBirthDate,
+              gender: savedData.customerGender,
+              type: savedData.customerType || (savedData.visaType ? 'foreigner' : 'domestic'),
+              registrationNumber: savedData.registrationNumber,
+              visaType: savedData.visaType,
+              visaExpiryDate: savedData.stayEndDate,
+              jobSeekExpiryDate: savedData.jobSeekExpiryDate || savedData.jobSearchInfo?.jobSeekExpiryDate || "",
+              stayStartDate: savedData.stayStartDate,
+              address: savedData.customerAddress,
+              zipCode: savedData.customerPostalCode,
+              detailedAddress: savedData.customerAddressDetail,
+              passportNumber: savedData.passportNumber,
+              passportIssueDate: savedData.passportIssueDate,
+              passportExpiryDate: savedData.passportExpiryDate,
+              bankName: savedData.bankName,
+              accountNumber: savedData.accountNumber,
+              nationality: savedData.nationality,
+              job: savedData.job,
+              annualIncome: savedData.annualIncome,
+              isJobSeeker: savedData.isJobSeeker || false,
+              schoolStatus: savedData.schoolStatus || "none",
+              schoolType: savedData.schoolType || "accredited",
+              workplace: savedData.workplace,
+              residenceProvider: savedData.residenceProvider || null,
+              identityGuarantor: savedData.identityGuarantor || null,
+            });
+            if (currentPhotoUrl) {
+              customerData.photoUrl = currentPhotoUrl;
+            }
             const newCustDoc = await addDoc(collection(db, "customers"), {
               ...customerData,
               createdAt: now,
             });
             matchedCustomerId = newCustDoc.id;
+            customerDisplayNameForFolder = customerData.nameKor || customerData.name || "고객";
           }
 
           if (matchedCustomerId) {
@@ -7447,7 +7675,7 @@ export default function TaskList({
             }
           }
 
-          if (taskId && matchedCustomerId) {
+          if (taskId && matchedCustomerId && savedData.customerId !== matchedCustomerId) {
             await updateDoc(doc(db, "tasks", taskId), {
               customerId: matchedCustomerId,
             });
@@ -7456,7 +7684,7 @@ export default function TaskList({
 
           if (matchedCustomerId && taskHasFileChanges) {
             try {
-              const custName = customerData.nameKor || customerData.name || "고객";
+              const custName = customerDisplayNameForFolder || "고객";
               const folderResult = await ensureCustomerFolderCached(saveFolderCache, matchedCustomerId, custName);
               if (folderResult && folderResult.folderId) {
                 await updateDoc(doc(db, "customers", matchedCustomerId), {
@@ -7579,6 +7807,7 @@ export default function TaskList({
                 onFileByteProgress: (slotKey, pct) => reportTrackerProgress(slotKey, pct),
                 preserveExplicitEmptyNameKor: isExistingTask && didDirectlyChangeCustomerName,
                 skipCustomerNameOverwrite: shouldSkipCustomerNameOverwrite,
+                sharedPersonSyncMeta: taskSharedSyncMeta,
               },
             );
 
@@ -7676,11 +7905,33 @@ export default function TaskList({
                   : effectiveClearAction === "keep"
                     ? { skipSeekerStatusSync: true }
                     : {}),
+                sharedPersonSyncMeta: taskSharedSyncMeta,
               };
               await syncTaskToJobSeeker(syncPayload);
               await syncFromTask(syncPayload);
             } catch (syncErr) {
               console.error("Failed to sync task data to customer and job seekers:", syncErr);
+            }
+          } else if (
+            isExistingTask &&
+            matchedCustomerId &&
+            taskSharedSyncMeta.changedKeys.length > 0
+          ) {
+            try {
+              await propagateChangedSharedFieldsToActiveTasks({
+                customerId: matchedCustomerId,
+                from: "task",
+                source: sharedSourceRecord,
+                meta: {
+                  mode: "propagate-changed-only",
+                  changedKeys: taskSharedSyncMeta.changedKeys,
+                  allowClearing: true,
+                  skipNameOverwrite: shouldSkipCustomerNameOverwrite,
+                },
+                excludeTaskId: selectedTask?.id,
+              });
+            } catch (propErr) {
+              console.error("Failed to propagate shared fields to active tasks on unlink:", propErr);
             }
           }
 
@@ -7933,6 +8184,11 @@ export default function TaskList({
             birthDate: (refreshedTask.customerBirthDate || "").trim(),
             email: (refreshedTask.customerEmail || "").trim(),
           };
+          resetSharedPersonTracking(selectedTask.id, {
+            ...refreshedTask,
+            customerName: effectiveCustomerName,
+            customerNameKor: effectiveCustomerNameKor,
+          });
         } else if (finalTaskIdForDocs) {
           setSelectedTask({
             id: finalTaskIdForDocs,
@@ -7986,6 +8242,11 @@ export default function TaskList({
           birthDate: (refreshedTask.customerBirthDate || "").trim(),
           email: (refreshedTask.customerEmail || "").trim(),
         };
+        resetSharedPersonTracking(selectedTask.id, {
+          ...refreshedTask,
+          customerName: effectiveCustomerName,
+          customerNameKor: effectiveCustomerNameKor,
+        });
       } else {
         setIsModalOpen(false);
       }
@@ -8323,23 +8584,32 @@ export default function TaskList({
     const ocrKorName = customerUpdates.nameKor || parsedOcrName.nameKor || '';
     const ocrVisa = normalizeVisaType(customerUpdates.visaType || rawOcrData.currentVisa || '');
     const ocrDesiredVisa = normalizeVisaType(jobSearchInfoUpdates.desiredVisaType || rawOcrData.desiredVisa || rawOcrData.targetVisa || '');
+    const checklistTaskPatch: Record<string, any> = {};
+    if (ocrEngName) checklistTaskPatch.customerName = ocrEngName;
+    if (ocrKorName) checklistTaskPatch.customerNameKor = ocrKorName;
+    if (regNum) checklistTaskPatch.registrationNumber = formatRegistrationNumber(regNum);
+    if (extractedBirthDate) checklistTaskPatch.customerBirthDate = extractedBirthDate;
+    const resolvedChecklistGender =
+      customerUpdates.gender ||
+      (customerUpdates.customerGender === 'female' ? 'female' : customerUpdates.customerGender === 'male' ? 'male' : undefined);
+    if (resolvedChecklistGender) checklistTaskPatch.customerGender = resolvedChecklistGender;
+    if (customerUpdates.contact || rawOcrData.customerContact) {
+      checklistTaskPatch.customerContact = formatPhoneNumber(customerUpdates.contact || rawOcrData.customerContact);
+    }
+    if (customerUpdates.nationality || rawOcrData.nationality) {
+      checklistTaskPatch.nationality = customerUpdates.nationality || rawOcrData.nationality;
+    }
+    if (customerUpdates.address || rawOcrData.customerAddress) {
+      checklistTaskPatch.customerAddress = customerUpdates.address || rawOcrData.customerAddress;
+    }
+    if (ocrVisa) checklistTaskPatch.visaType = ocrVisa;
+    if (extractedVisaExpiryDate) checklistTaskPatch.stayEndDate = extractedVisaExpiryDate;
+    markTaskPropRecordTouched(checklistTaskPatch);
+
     setFormData((prev) => ({
       ...prev,
-      customerName: ocrEngName || prev.customerName,
-      customerNameKor: ocrKorName || prev.customerNameKor,
-      registrationNumber: regNum ? formatRegistrationNumber(regNum) : prev.registrationNumber,
-      customerBirthDate: extractedBirthDate || prev.customerBirthDate,
-      customerGender:
-        customerUpdates.gender ||
-        (customerUpdates.customerGender === 'female' ? 'female' : customerUpdates.customerGender === 'male' ? 'male' : prev.customerGender),
-      customerContact: (customerUpdates.contact || rawOcrData.customerContact)
-        ? formatPhoneNumber(customerUpdates.contact || rawOcrData.customerContact)
-        : prev.customerContact,
-      nationality: customerUpdates.nationality || rawOcrData.nationality || prev.nationality,
-      customerAddress: customerUpdates.address || rawOcrData.customerAddress || prev.customerAddress,
-      visaType: ocrVisa || prev.visaType,
+      ...checklistTaskPatch,
       targetVisaType: prev.targetVisaType || ocrDesiredVisa,
-      stayEndDate: extractedVisaExpiryDate || prev.stayEndDate,
     }));
   };
 
@@ -8764,6 +9034,12 @@ export default function TaskList({
           managementNo: (selectedTask as any)?.managementNo || formData.managementNo,
           customerId: (selectedTask as any)?.customerId || formData.customerId,
           skipCustomerNameOverwrite: true,
+          sharedPersonSyncMeta: {
+            mode: "existing-source" as const,
+            changedKeys: [],
+            allowClearing: false,
+            skipNameOverwrite: true,
+          },
           ...(effectiveClearAction === "revert"
             ? { explicitSeekerStatus: "등록" }
             : effectiveClearAction === "keep"
@@ -12175,12 +12451,13 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     <button
                                       type="button"
                                       disabled={formData.isDeleted || isReadOnly}
-                                      onClick={() =>
+                                      onClick={() => {
+                                        markSharedKeysTouched(["gender"]);
                                         setFormData({
                                           ...formData,
                                           customerGender: "male",
-                                        })
-                                      }
+                                        });
+                                      }}
                                       className={cn(
                                         "flex-1 text-sm font-bold rounded-xl transition-all",
                                         formData.customerGender === "male"
@@ -12193,12 +12470,13 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     <button
                                       type="button"
                                       disabled={formData.isDeleted || isReadOnly}
-                                      onClick={() =>
+                                      onClick={() => {
+                                        markSharedKeysTouched(["gender"]);
                                         setFormData({
                                           ...formData,
                                           customerGender: "female",
-                                        })
-                                      }
+                                        });
+                                      }}
                                       className={cn(
                                         "flex-1 text-sm font-bold rounded-xl transition-all",
                                         formData.customerGender === "female"
@@ -17201,6 +17479,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
             });
 
             if (Object.keys(updates).length > 0) {
+              markTaskPropRecordTouched(updates);
               setFormData(prev => ({
                 ...prev,
                 ...updates

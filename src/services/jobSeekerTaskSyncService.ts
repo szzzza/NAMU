@@ -22,7 +22,15 @@ import {
   DEFAULT_TASK_STATUSES,
   DEFAULT_STATUS_MAPPINGS,
 } from './jobSeekerStatusMappingService';
-import { pickShared } from '../utils/sharedPersonFields';
+import {
+  SHARED_PERSON_FIELDS,
+  SharedPersonEntity,
+  SharedPersonFieldKey,
+  SharedPersonSyncMeta,
+  buildSharedPersonSyncPatch,
+  diffDocumentUpdates,
+  pickShared,
+} from '../utils/sharedPersonFields';
 
 export { removeUndefinedDeep } from '../lib/utils';
 
@@ -400,14 +408,26 @@ export function getSharedJobSeekerTaskFields(
  */
 export function extractCommonFieldsFromTask(
   taskData: Partial<Task> & Record<string, any>,
-  existingSeekerData?: Record<string, any> | null
+  existingSeekerData?: Record<string, any> | null,
+  options?: { sharedPersonSyncMeta?: SharedPersonSyncMeta }
 ): Record<string, any> {
   const existingJobSearchInfo = existingSeekerData?.jobSearchInfo || {};
   const taskJobSearchInfo = taskData.jobSearchInfo || {};
+  const sharedMeta = options?.sharedPersonSyncMeta ?? (taskData as any)?.sharedPersonSyncMeta;
+
+  const sharedFields = existingSeekerData
+    ? buildSharedPersonSyncPatch({
+        from: 'task',
+        to: 'seeker',
+        source: taskData,
+        targetExisting: existingSeekerData,
+        meta: sharedMeta,
+      })
+    : pickShared('task', 'seeker', taskData, existingSeekerData);
 
   const commonUpdates: Record<string, any> = {
     updatedAt: serverTimestamp(),
-    ...pickShared('task', 'seeker', taskData, existingSeekerData),
+    ...sharedFields,
   };
 
   if (taskData.targetVisaType !== undefined) {
@@ -1005,7 +1025,12 @@ export async function updateLinkedActiveTasks(
   jobSeekerId: string,
   updates: Partial<Task>,
   excludeTaskId?: string,
-  seekerData?: Record<string, any>
+  seekerData?: Record<string, any>,
+  options?: {
+    sharedPersonSyncMeta?: SharedPersonSyncMeta;
+    excludeSharedKeys?: SharedPersonFieldKey[];
+    sharedSource?: { from: SharedPersonEntity; source: any };
+  }
 ): Promise<number> {
   if (!jobSeekerId) return 0;
 
@@ -1108,43 +1133,70 @@ export async function updateLinkedActiveTasks(
 
     if (tasksToUpdate.size === 0) return 0;
 
+    const sharedTaskKeySet = new Set<string>(SHARED_PERSON_FIELDS.map((f) => f.task));
+    const nonSharedUpdates: Record<string, any> = {};
+    for (const [k, v] of Object.entries(updates || {})) {
+      if (!sharedTaskKeySet.has(k) && k !== 'sharedPersonSyncMeta') {
+        nonSharedUpdates[k] = v;
+      }
+    }
+
+    const effectiveSharedMeta: SharedPersonSyncMeta = options?.sharedPersonSyncMeta
+      ? { ...options.sharedPersonSyncMeta, mode: 'propagate-changed-only' }
+      : { mode: 'fill-empty-only', changedKeys: [] };
+    const sharedFrom: SharedPersonEntity = options?.sharedSource?.from ?? (seekerData ? 'seeker' : 'task');
+    const sharedSourceObj = options?.sharedSource?.source ?? (seekerData || updates);
+
     let updatedCount = 0;
     const batch = writeBatch(db);
+    const nowIso = new Date().toISOString();
 
     for (const [taskId, taskData] of tasksToUpdate.entries()) {
-      // Safety rule 2: Skip completed tasks to preserve history!
-      if (isTaskCompleted(taskData.status)) {
+      // Safety rule 2: Skip deleted or completed tasks to preserve history!
+      if (taskData?.isDeleted || isTaskCompleted(taskData?.status)) {
         continue;
       }
 
       const taskRef = doc(db, 'tasks', taskId);
-      const sanitizedUpdates: Record<string, any> = {
-        ...updates,
-        updatedAt: new Date().toISOString(),
+      const sharedPatch = buildSharedPersonSyncPatch({
+        from: sharedFrom,
+        to: 'task',
+        source: sharedSourceObj,
+        targetExisting: taskData,
+        meta: effectiveSharedMeta,
+        excludeKeys: options?.excludeSharedKeys,
+      });
+
+      const candidateUpdates: Record<string, any> = {
+        ...nonSharedUpdates,
+        ...sharedPatch,
       };
 
       // Ensure connection keys are intact
-      sanitizedUpdates.jobSeekerId = jobSeekerId;
-      sanitizedUpdates.foreignJobSeekerId = jobSeekerId;
+      candidateUpdates.jobSeekerId = jobSeekerId;
+      candidateUpdates.foreignJobSeekerId = jobSeekerId;
       if (updates.managementNo || taskData.managementNo || managementNo) {
-        sanitizedUpdates.managementNo = updates.managementNo || taskData.managementNo || managementNo;
+        candidateUpdates.managementNo = updates.managementNo || taskData.managementNo || managementNo;
       }
       if (updates.customerId || taskData.customerId || customerId) {
-        sanitizedUpdates.customerId = updates.customerId || taskData.customerId || customerId;
+        candidateUpdates.customerId = updates.customerId || taskData.customerId || customerId;
       }
 
       // Merge nested jobSearchInfo safely
       if (updates.jobSearchInfo || taskData.jobSearchInfo) {
-        sanitizedUpdates.jobSearchInfo = {
+        candidateUpdates.jobSearchInfo = {
           ...(taskData.jobSearchInfo || {}),
           ...(updates.jobSearchInfo || {}),
         };
       }
 
-      // Note: Do NOT sync totalFee, downPayment, balance, itemizedFees, contractDate, status, or schedules across tasks.
-      // Each task has its own independent contract, status, and fee accounting.
+      const cleanCandidate = removeUndefinedDeep(candidateUpdates);
+      const diff = diffDocumentUpdates(taskData, cleanCandidate);
+      if (Object.keys(diff).length === 0) {
+        continue;
+      }
 
-      batch.update(taskRef, removeUndefinedDeep(sanitizedUpdates));
+      batch.update(taskRef, { ...diff, updatedAt: nowIso });
       updatedCount++;
     }
 
@@ -1182,8 +1234,18 @@ export async function syncJobSeekerToTasks(
       fullSeekerData = { id: sDoc.id, ...sDoc.data() };
     }
 
+    const sharedMeta = fullSeekerData.sharedPersonSyncMeta as SharedPersonSyncMeta | undefined;
     const taskUpdates = getSharedJobSeekerTaskFields(fullSeekerData);
-    const updatedCount = await updateLinkedActiveTasks(jobSeekerId, taskUpdates, undefined, fullSeekerData);
+    const updatedCount = await updateLinkedActiveTasks(
+      jobSeekerId,
+      taskUpdates,
+      undefined,
+      fullSeekerData,
+      {
+        sharedPersonSyncMeta: sharedMeta,
+        sharedSource: { from: 'seeker', source: fullSeekerData },
+      }
+    );
 
     // Synchronize status to linked tasks according to mapping rules
     if (fullSeekerData.status) {
@@ -1203,16 +1265,27 @@ export async function syncJobSeekerToTasks(
         if (custSnap.exists()) {
           const custData = custSnap.data();
           const custUpdates: Record<string, any> = {
-            ...pickShared('seeker', 'customer', fullSeekerData, custData),
+            ...buildSharedPersonSyncPatch({
+              from: 'seeker',
+              to: 'customer',
+              source: fullSeekerData,
+              targetExisting: custData,
+              meta: sharedMeta,
+            }),
             isJobSeeker: true,
-            updatedAt: new Date().toISOString(),
           };
           if (fullSeekerData.currentWorkplace) custUpdates.workplace = applyIfValid(fullSeekerData.currentWorkplace, custData.workplace);
           if (fullSeekerData.desiredJob1) custUpdates.job = applyIfValid(fullSeekerData.desiredJob1, custData.job);
           if (fullSeekerData.jobSeekExpiryDate) custUpdates.jobSeekExpiryDate = applyIfValid(fullSeekerData.jobSeekExpiryDate, custData.jobSeekExpiryDate);
           if (fullSeekerData.photoUrl) custUpdates.photoUrl = applyIfValid(fullSeekerData.photoUrl, custData.photoUrl);
 
-          await updateDoc(custRef, removeUndefinedDeep(custUpdates));
+          const custDiff = diffDocumentUpdates(custData, removeUndefinedDeep(custUpdates));
+          if (Object.keys(custDiff).length > 0) {
+            await updateDoc(custRef, {
+              ...custDiff,
+              updatedAt: new Date().toISOString(),
+            });
+          }
         }
       } catch (custErr) {
         console.warn('Failed to update customer document from job seeker sync:', custErr);
@@ -1310,8 +1383,12 @@ export async function syncTaskToJobSeeker(taskData: {
         existingSeekerData = seekerDocSnap.data();
       }
 
+      const sharedMeta = taskData.sharedPersonSyncMeta as SharedPersonSyncMeta | undefined;
+
       // 2. Extract shared fields from taskData
-      const seekerUpdates = extractCommonFieldsFromTask(taskData, existingSeekerData);
+      const seekerUpdates = extractCommonFieldsFromTask(taskData, existingSeekerData, {
+        sharedPersonSyncMeta: sharedMeta,
+      });
       if (taskData.explicitNameSync) {
         const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
         const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
@@ -1362,9 +1439,16 @@ export async function syncTaskToJobSeeker(taskData: {
         if (existingSeekerData?.taskSerialNumber) seekerUpdates.taskSerialNumber = existingSeekerData.taskSerialNumber;
       }
 
-      // 3. Update foreign_job_seekers
-      if (seekerDocSnap.exists()) {
-        await updateDoc(seekerDocRef, seekerUpdates);
+      // 3. Update foreign_job_seekers (only when fields actually changed)
+      let seekerUpdated = false;
+      const cleanSeekerUpdates = removeUndefinedDeep(seekerUpdates);
+      const seekerDiff = diffDocumentUpdates(existingSeekerData, cleanSeekerUpdates);
+      if (seekerDocSnap.exists() && Object.keys(seekerDiff).length > 0) {
+        await updateDoc(seekerDocRef, {
+          ...seekerDiff,
+          updatedAt: serverTimestamp(),
+        });
+        seekerUpdated = true;
       }
 
       // Also ensure the current task stores jobSeekerId & foreignJobSeekerId & managementNo
@@ -1382,12 +1466,22 @@ export async function syncTaskToJobSeeker(taskData: {
         }
       }
 
-      // 4. Propagate common fields to OTHER linked active tasks with the same jobSeekerId
-      const mergedSeeker = { ...existingSeekerData, ...seekerUpdates, id: seekerId };
+      // 4. Propagate changed common fields to OTHER linked active tasks with the same jobSeekerId
+      const mergedSeeker = { ...existingSeekerData, ...seekerDiff, id: seekerId };
       const sharedTaskUpdates = getSharedJobSeekerTaskFields(mergedSeeker);
-      const otherTasksUpdatedCount = await updateLinkedActiveTasks(seekerId, sharedTaskUpdates, taskId);
+      const otherTasksUpdatedCount = await updateLinkedActiveTasks(
+        seekerId,
+        sharedTaskUpdates,
+        taskId,
+        mergedSeeker,
+        {
+          sharedPersonSyncMeta: sharedMeta,
+          excludeSharedKeys: taskData.explicitNameSync ? ['name', 'nameKor'] : undefined,
+          sharedSource: { from: 'task', source: taskData },
+        }
+      );
 
-      // 5. Update linked customer document if customerId is present
+      // 5. Update linked customer document if customerId is present (only changed fields)
       const customerId = taskData.customerId || existingSeekerData.customerId;
       if (customerId) {
         try {
@@ -1396,8 +1490,13 @@ export async function syncTaskToJobSeeker(taskData: {
           if (custSnap.exists()) {
             const custData = custSnap.data();
             const custUpdates: Record<string, any> = {
-              ...pickShared('task', 'customer', taskData, custData),
-              updatedAt: new Date().toISOString(),
+              ...buildSharedPersonSyncPatch({
+                from: 'task',
+                to: 'customer',
+                source: taskData,
+                targetExisting: custData,
+                meta: sharedMeta,
+              }),
             };
             if (taskData.skipCustomerNameOverwrite) {
               delete custUpdates.name;
@@ -1418,14 +1517,20 @@ export async function syncTaskToJobSeeker(taskData: {
             if (jExp) custUpdates.jobSeekExpiryDate = applyIfValid(jExp, custData.jobSeekExpiryDate);
             if (taskData.photoUrl || taskData.customerPhotoUrl) custUpdates.photoUrl = applyIfValid(taskData.photoUrl || taskData.customerPhotoUrl, custData.photoUrl);
 
-            await updateDoc(custRef, removeUndefinedDeep(custUpdates));
+            const custDiff = diffDocumentUpdates(custData, removeUndefinedDeep(custUpdates));
+            if (Object.keys(custDiff).length > 0) {
+              await updateDoc(custRef, {
+                ...custDiff,
+                updatedAt: new Date().toISOString(),
+              });
+            }
           }
         } catch (cErr) {
           console.warn('Failed to update customer from task sync:', cErr);
         }
       }
 
-      return { seekerUpdated: true, otherTasksUpdatedCount };
+      return { seekerUpdated, otherTasksUpdatedCount };
     } finally {
       activeSyncLocks.delete(seekerLockKey);
     }

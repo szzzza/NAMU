@@ -1399,7 +1399,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             layout
             key={customer.id ? `${customer.id}-${cIdx}` : `customer-${cIdx}`}
             onClick={() => handleOpenModal(customer, true)}
-            className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-all group relative cursor-pointer"
+            className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-all group relative cursor-pointer flex flex-col h-full"
           >
             <div className="flex items-start justify-between mb-4">
               <CustomerCardAvatar
@@ -1433,7 +1433,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
               </div>
             </div>
             
-            <div className="space-y-1">
+            <div className="space-y-1 flex-1">
               <h3 className="text-lg font-bold flex items-center gap-2 dark:text-white flex-wrap">
                 <span
                   role={hasValidPhoto ? "button" : undefined}

@@ -6,7 +6,76 @@ import { syncJobSeekerFeesToIncome, syncTaskFeesToIncome } from '../services/inc
 import { normalizeName, removeUndefinedDeep } from '../lib/utils';
 import { normalizeVisaType } from './visaNormalizer';
 import { getTaskContentLabel } from './taskContentUtils';
-import { pickShared } from './sharedPersonFields';
+import {
+  SharedPersonEntity,
+  SharedPersonFieldKey,
+  SharedPersonSyncMeta,
+  buildSharedPersonSyncPatch,
+  diffDocumentUpdates,
+  pickShared,
+} from './sharedPersonFields';
+
+/**
+ * Propagates ONLY directly changed shared person fields (Rule 4) to other non-completed tasks
+ * belonging to the same `customerId`. Skips completed/deleted tasks and skips documents with no diff (Rule 5).
+ */
+export async function propagateChangedSharedFieldsToActiveTasks(params: {
+  customerId?: string;
+  from: SharedPersonEntity;
+  source: any;
+  meta?: SharedPersonSyncMeta;
+  excludeTaskId?: string;
+  excludeKeys?: SharedPersonFieldKey[];
+}): Promise<number> {
+  const { customerId, from, source, meta, excludeTaskId, excludeKeys } = params;
+  if (!customerId || !meta?.changedKeys?.length) return 0;
+
+  const excludeSet = new Set<SharedPersonFieldKey>(excludeKeys ?? []);
+  const effectiveChangedKeys = meta.changedKeys.filter((k) => {
+    if (excludeSet.has(k)) return false;
+    if (meta.skipNameOverwrite && (k === 'name' || k === 'nameKor')) return false;
+    return true;
+  });
+  if (effectiveChangedKeys.length === 0) return 0;
+
+  try {
+    const q = query(collection(db, 'tasks'), where('customerId', '==', customerId));
+    const snap = await getDocs(q);
+    if (snap.empty) return 0;
+
+    const batch = writeBatch(db);
+    const nowIso = new Date().toISOString();
+    let updatedCount = 0;
+
+    for (const d of snap.docs) {
+      if (excludeTaskId && d.id === excludeTaskId) continue;
+      const tData = d.data();
+      if (!tData || tData.isDeleted || isTaskCompleted(tData.status)) continue;
+
+      const patch = buildSharedPersonSyncPatch({
+        from,
+        to: 'task',
+        source,
+        targetExisting: tData,
+        meta: { ...meta, mode: 'propagate-changed-only', changedKeys: effectiveChangedKeys },
+        excludeKeys,
+      });
+      const diff = diffDocumentUpdates(tData, removeUndefinedDeep(patch));
+      if (Object.keys(diff).length === 0) continue;
+
+      batch.update(doc(db, 'tasks', d.id), { ...diff, updatedAt: nowIso });
+      updatedCount++;
+    }
+
+    if (updatedCount > 0) {
+      await batch.commit();
+    }
+    return updatedCount;
+  } catch (err) {
+    console.warn('Failed to propagate changed shared fields to active tasks:', err);
+    return 0;
+  }
+}
 
 /**
  * Sync data when a Foreign Job Seeker is registered or updated
@@ -118,9 +187,18 @@ export async function syncFromJobSeeker(seekerData: {
     let firstMatchedTaskId = '';
     let firstMatchedTaskSerial = '';
 
+    const sharedMeta = seekerData.sharedPersonSyncMeta as SharedPersonSyncMeta | undefined;
+    const activeTaskSharedMeta: SharedPersonSyncMeta = sharedMeta
+      ? { ...sharedMeta, mode: 'propagate-changed-only' }
+      : { mode: 'fill-empty-only', changedKeys: [] };
+
     if (tasksToUpdate.size > 0) {
       const batch = writeBatch(db);
+      let batchWriteCount = 0;
+      const nowIso = new Date().toISOString();
+
       for (const [tId, existingTaskData] of tasksToUpdate.entries()) {
+        if (existingTaskData?.isDeleted) continue;
         if (!firstMatchedTaskId) firstMatchedTaskId = tId;
         if (!firstMatchedTaskSerial && existingTaskData?.serialNumber) firstMatchedTaskSerial = existingTaskData.serialNumber;
 
@@ -149,7 +227,6 @@ export async function syncFromJobSeeker(seekerData: {
             const completedClearUpdates: any = {
               downPaymentDate: '',
               isDownPaymentPaid: false,
-              updatedAt: new Date().toISOString(),
             };
             if (clearAction === 'revert') {
               completedClearUpdates.status = 'consultation';
@@ -157,19 +234,28 @@ export async function syncFromJobSeeker(seekerData: {
                 completedClearUpdates.contractDate = '';
               }
             }
-            batch.update(doc(db, 'tasks', tId), removeUndefinedDeep(completedClearUpdates));
+            const clearDiff = diffDocumentUpdates(existingTaskData, removeUndefinedDeep(completedClearUpdates));
+            if (Object.keys(clearDiff).length > 0) {
+              batch.update(doc(db, 'tasks', tId), { ...clearDiff, updatedAt: nowIso });
+              batchWriteCount++;
+            }
           }
           continue;
         }
 
         const taskRef = doc(db, 'tasks', tId);
         const updates: any = {
-          ...pickShared('seeker', 'task', seekerData, existingTaskData),
+          ...buildSharedPersonSyncPatch({
+            from: 'seeker',
+            to: 'task',
+            source: seekerData,
+            targetExisting: existingTaskData,
+            meta: activeTaskSharedMeta,
+          }),
           workplace: applyIfValid(seekerData.currentWorkplace, existingTaskData?.workplace) || '',
           job: applyIfValid(seekerData.desiredJob1, existingTaskData?.job) || '',
           isJobSeeker: true,
           jobSeekExpiryDate: applyIfValid(jobSeekExpDate, existingTaskData?.jobSeekExpiryDate) || '',
-          updatedAt: new Date().toISOString(),
         };
 
         if (jobSeekExpDate || seekerData.jobSearchInfo) {
@@ -256,9 +342,16 @@ export async function syncFromJobSeeker(seekerData: {
           updates.schedules = seekerData.schedules;
         }
 
-        batch.update(taskRef, removeUndefinedDeep(updates));
+        const taskDiff = diffDocumentUpdates(existingTaskData, removeUndefinedDeep(updates));
+        if (Object.keys(taskDiff).length > 0) {
+          batch.update(taskRef, { ...taskDiff, updatedAt: nowIso });
+          batchWriteCount++;
+        }
       }
-      await batch.commit();
+
+      if (batchWriteCount > 0) {
+        await batch.commit();
+      }
 
       if (seekerId && firstMatchedTaskId && !taskId) {
         try {
@@ -271,24 +364,37 @@ export async function syncFromJobSeeker(seekerData: {
       }
     }
 
-    // 2. Sync to Customer Document
+    // 2. Sync to Customer Document (only changed fields)
     if (customerId) {
       try {
         const custRef = doc(db, 'customers', customerId);
         const custSnap = await getDoc(custRef);
-        const existingCustData = custSnap.exists() ? custSnap.data() : undefined;
-        const custUpdates: any = {
-          ...pickShared('seeker', 'customer', seekerData, existingCustData),
-          isJobSeeker: true,
-          updatedAt: new Date().toISOString(),
-        };
-        if (seekerData.currentWorkplace) custUpdates.workplace = applyIfValid(seekerData.currentWorkplace, existingCustData?.workplace);
-        if (seekerData.desiredJob1) custUpdates.job = applyIfValid(seekerData.desiredJob1, existingCustData?.job);
-        if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
-        if (seekerData.annualIncome) custUpdates.annualIncome = applyIfValid(seekerData.annualIncome, existingCustData?.annualIncome);
-        if (seekerData.photoUrl) custUpdates.photoUrl = applyIfValid(seekerData.photoUrl, existingCustData?.photoUrl);
+        if (custSnap.exists()) {
+          const existingCustData = custSnap.data();
+          const custUpdates: any = {
+            ...buildSharedPersonSyncPatch({
+              from: 'seeker',
+              to: 'customer',
+              source: seekerData,
+              targetExisting: existingCustData,
+              meta: sharedMeta,
+            }),
+            isJobSeeker: true,
+          };
+          if (seekerData.currentWorkplace) custUpdates.workplace = applyIfValid(seekerData.currentWorkplace, existingCustData?.workplace);
+          if (seekerData.desiredJob1) custUpdates.job = applyIfValid(seekerData.desiredJob1, existingCustData?.job);
+          if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
+          if (seekerData.annualIncome) custUpdates.annualIncome = applyIfValid(seekerData.annualIncome, existingCustData?.annualIncome);
+          if (seekerData.photoUrl) custUpdates.photoUrl = applyIfValid(seekerData.photoUrl, existingCustData?.photoUrl);
 
-        await updateDoc(custRef, removeUndefinedDeep(custUpdates));
+          const custDiff = diffDocumentUpdates(existingCustData, removeUndefinedDeep(custUpdates));
+          if (Object.keys(custDiff).length > 0) {
+            await updateDoc(custRef, {
+              ...custDiff,
+              updatedAt: new Date().toISOString(),
+            });
+          }
+        }
       } catch (custErr) {
         console.warn('Failed to update customer from job seeker:', custErr);
       }
@@ -414,6 +520,7 @@ export async function syncFromTask(taskData: {
       snap5.forEach(d => seekersToUpdate.set(d.id, d.data()));
     }
 
+    const sharedMeta = taskData.sharedPersonSyncMeta as SharedPersonSyncMeta | undefined;
     let firstMatchedSeekerId = '';
     let firstMatchedManagementNo = '';
 
@@ -428,14 +535,14 @@ export async function syncFromTask(taskData: {
       }
 
       const batch = writeBatch(db);
+      let batchWriteCount = 0;
+
       for (const [sId, existingSeekerData] of seekersToUpdate.entries()) {
         if (!firstMatchedSeekerId) firstMatchedSeekerId = sId;
         if (!firstMatchedManagementNo && existingSeekerData?.managementNo) firstMatchedManagementNo = existingSeekerData.managementNo;
 
         const seekerRef = doc(db, 'foreign_job_seekers', sId);
-        const updates: any = {
-          updatedAt: serverTimestamp(),
-        };
+        const updates: any = {};
 
         const isCurrentLinkedTask =
           (existingSeekerData?.taskId && existingSeekerData.taskId === taskId) ||
@@ -457,14 +564,22 @@ export async function syncFromTask(taskData: {
           );
           if (matchedRule && Array.isArray(matchedRule.seekerStatuses) && matchedRule.seekerStatuses.length > 0) {
             const currentSeekerStatus = existingSeekerData?.status || '등록';
-            // 이미 매칭된 상태군에 속해 있지 않으면 매칭 규칙의 첫 번째 상태로 갱신
             if (!matchedRule.seekerStatuses.includes(currentSeekerStatus)) {
               updates.status = matchedRule.seekerStatuses[0];
             }
           }
         }
 
-        Object.assign(updates, pickShared('task', 'seeker', taskData, existingSeekerData));
+        Object.assign(
+          updates,
+          buildSharedPersonSyncPatch({
+            from: 'task',
+            to: 'seeker',
+            source: taskData,
+            targetExisting: existingSeekerData,
+            meta: sharedMeta,
+          })
+        );
         if (taskData.explicitNameSync) {
           const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
           const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
@@ -508,7 +623,6 @@ export async function syncFromTask(taskData: {
 
         const hasNoLinkedTask = !existingSeekerData?.taskId && !existingSeekerData?.taskSerialNumber;
 
-        // Only assign taskId/taskSerialNumber and fee info if this task IS the linked task or the seeker has no linked task yet!
         if (isCurrentLinkedTask || hasNoLinkedTask) {
           if (taskId) updates.taskId = taskId;
           if (taskData.serialNumber) updates.taskSerialNumber = taskData.serialNumber;
@@ -531,9 +645,16 @@ export async function syncFromTask(taskData: {
 
         if (customerId) updates.customerId = customerId;
 
-        batch.update(seekerRef, updates);
+        const seekerDiff = diffDocumentUpdates(existingSeekerData, removeUndefinedDeep(updates));
+        if (Object.keys(seekerDiff).length > 0) {
+          batch.update(seekerRef, { ...seekerDiff, updatedAt: serverTimestamp() });
+          batchWriteCount++;
+        }
       }
-      await batch.commit();
+
+      if (batchWriteCount > 0) {
+        await batch.commit();
+      }
 
       if (firstMatchedSeekerId) {
         try {
@@ -541,7 +662,17 @@ export async function syncFromTask(taskData: {
             ...taskData,
             ...pickShared('task', 'seeker', taskData),
           });
-          await updateLinkedActiveTasks(firstMatchedSeekerId, sharedTaskUpdates, taskId);
+          await updateLinkedActiveTasks(
+            firstMatchedSeekerId,
+            sharedTaskUpdates,
+            taskId,
+            undefined,
+            {
+              sharedPersonSyncMeta: sharedMeta,
+              excludeSharedKeys: taskData.explicitNameSync ? ['name', 'nameKor'] : undefined,
+              sharedSource: { from: 'task', source: taskData },
+            }
+          );
         } catch (otherTasksErr) {
           console.warn('Failed to propagate task updates to other linked tasks:', otherTasksErr);
         }
@@ -565,7 +696,6 @@ export async function syncFromTask(taskData: {
         }
       }
     } else if (taskData.isJobSeeker && (customerName || registrationNumber)) {
-      // Auto-create foreign_job_seekers record if task was registered as job seeker and no record exists
       try {
         const newSeekerData = {
           name: customerName || '',
@@ -616,35 +746,61 @@ export async function syncFromTask(taskData: {
       }
     }
 
-    // Sync shared person & job seeker info to Customer document
+    // Sync shared person & job seeker info to Customer document (only changed fields)
     if (customerId) {
       try {
         const custRef = doc(db, 'customers', customerId);
         const custSnap = await getDoc(custRef);
-        const existingCustData = custSnap.exists() ? custSnap.data() : undefined;
-        const custUpdates: any = {
-          ...pickShared('task', 'customer', taskData, existingCustData),
-          updatedAt: new Date().toISOString(),
-        };
-        if (taskData.skipCustomerNameOverwrite) {
-          delete custUpdates.name;
-          delete custUpdates.nameKor;
-          delete custUpdates.normalizedName;
-        } else if (taskData.explicitNameSync) {
-          const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
-          const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
-          if (explicitName) {
-            custUpdates.name = explicitName;
-            custUpdates.normalizedName = normalizeName(explicitName);
+        if (custSnap.exists()) {
+          const existingCustData = custSnap.data();
+          const custUpdates: any = {
+            ...buildSharedPersonSyncPatch({
+              from: 'task',
+              to: 'customer',
+              source: taskData,
+              targetExisting: existingCustData,
+              meta: sharedMeta,
+            }),
+          };
+          if (taskData.skipCustomerNameOverwrite) {
+            delete custUpdates.name;
+            delete custUpdates.nameKor;
+            delete custUpdates.normalizedName;
+          } else if (taskData.explicitNameSync) {
+            const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
+            const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+            if (explicitName) {
+              custUpdates.name = explicitName;
+              custUpdates.normalizedName = normalizeName(explicitName);
+            }
+            custUpdates.nameKor = explicitNameKor;
           }
-          custUpdates.nameKor = explicitNameKor;
+          if (taskData.isJobSeeker !== undefined) custUpdates.isJobSeeker = taskData.isJobSeeker;
+          if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
+
+          const custDiff = diffDocumentUpdates(existingCustData, removeUndefinedDeep(custUpdates));
+          if (Object.keys(custDiff).length > 0) {
+            await updateDoc(custRef, {
+              ...custDiff,
+              updatedAt: new Date().toISOString(),
+            });
+          }
         }
-        if (taskData.isJobSeeker !== undefined) custUpdates.isJobSeeker = taskData.isJobSeeker;
-        if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
-        await updateDoc(custRef, removeUndefinedDeep(custUpdates));
       } catch (cErr) {
         console.warn('Failed to update customer from task:', cErr);
       }
+    }
+
+    // Rule 4: Propagate directly changed shared person fields (Rule 1) to ALL non-completed tasks of the same customer
+    if (customerId && sharedMeta?.mode === 'existing-source' && sharedMeta?.changedKeys?.length) {
+      await propagateChangedSharedFieldsToActiveTasks({
+        customerId,
+        from: 'task',
+        source: taskData,
+        meta: sharedMeta,
+        excludeTaskId: taskId,
+        excludeKeys: taskData.explicitNameSync ? ['name', 'nameKor'] : undefined,
+      });
     }
 
     // Auto-sync fee information to Finance Income module
@@ -729,14 +885,25 @@ export async function syncFromCustomer(customerData: {
       });
     }
 
+    const customerSharedMeta = customerData.sharedPersonSyncMeta as SharedPersonSyncMeta | undefined;
+
     if (seekersToUpdate.size > 0) {
       const batch = writeBatch(db);
+      let seekerWriteCount = 0;
       for (const [sId, sData] of seekersToUpdate.entries()) {
         const sRef = doc(db, 'foreign_job_seekers', sId);
+        const sharedPatch = customerSharedMeta
+          ? buildSharedPersonSyncPatch({
+              from: 'customer',
+              to: 'seeker',
+              source: customerData,
+              targetExisting: sData,
+              meta: customerSharedMeta,
+            })
+          : pickShared('customer', 'seeker', customerData, sData);
         const updates: any = {
-          ...pickShared('customer', 'seeker', customerData, sData),
+          ...sharedPatch,
           customerId: customerId,
-          updatedAt: serverTimestamp(),
         };
         const nextWorkplace = applyIfValid(customerData.workplace, sData?.currentWorkplace);
         if (nextWorkplace !== undefined) updates.currentWorkplace = nextWorkplace;
@@ -749,12 +916,18 @@ export async function syncFromCustomer(customerData: {
             jobSeekExpiryDate: jobSeekExpDate,
           };
         }
-        batch.update(sRef, removeUndefinedDeep(updates));
+        const seekerDiff = diffDocumentUpdates(sData, removeUndefinedDeep(updates));
+        if (Object.keys(seekerDiff).length > 0) {
+          batch.update(sRef, { ...seekerDiff, updatedAt: serverTimestamp() });
+          seekerWriteCount++;
+        }
       }
-      await batch.commit();
+      if (seekerWriteCount > 0) {
+        await batch.commit();
+      }
     }
 
-    // 2. Sync to tasks (all 14 shared fields, skip completed tasks)
+    // 2. Sync to tasks (all 14 shared fields, skip completed tasks, write only when diff exists)
     const tasksToUpdate = new Map<string, any>();
     if (customerId) {
       const qT1 = query(collection(db, 'tasks'), where('customerId', '==', customerId));
@@ -774,25 +947,36 @@ export async function syncFromCustomer(customerData: {
 
     if (tasksToUpdate.size > 0) {
       const batchT = writeBatch(db);
-      let hasActiveTaskUpdate = false;
+      const nowIso = new Date().toISOString();
+      let activeTaskWriteCount = 0;
       for (const [tId, tData] of tasksToUpdate.entries()) {
-        // Skip completed tasks to preserve history
-        if (tData && isTaskCompleted(tData.status)) {
+        if (tData?.isDeleted || (tData && isTaskCompleted(tData.status))) {
           continue;
         }
         const tRef = doc(db, 'tasks', tId);
+        const sharedTaskPatch = customerSharedMeta
+          ? buildSharedPersonSyncPatch({
+              from: 'customer',
+              to: 'task',
+              source: customerData,
+              targetExisting: tData,
+              meta: customerSharedMeta,
+            })
+          : pickShared('customer', 'task', customerData, tData);
         const tUpdates: any = {
-          ...pickShared('customer', 'task', customerData, tData),
-          updatedAt: new Date().toISOString(),
+          ...sharedTaskPatch,
         };
         if (customerData.isJobSeeker !== undefined) tUpdates.isJobSeeker = customerData.isJobSeeker;
         if (jobSeekExpDate) {
           tUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, tData?.jobSeekExpiryDate);
         }
-        batchT.update(tRef, removeUndefinedDeep(tUpdates));
-        hasActiveTaskUpdate = true;
+        const taskDiff = diffDocumentUpdates(tData, removeUndefinedDeep(tUpdates));
+        if (Object.keys(taskDiff).length > 0) {
+          batchT.update(tRef, { ...taskDiff, updatedAt: nowIso });
+          activeTaskWriteCount++;
+        }
       }
-      if (hasActiveTaskUpdate) {
+      if (activeTaskWriteCount > 0) {
         await batchT.commit();
       }
     }
