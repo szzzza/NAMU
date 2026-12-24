@@ -9,6 +9,12 @@ import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormaliz
 import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
 import { findAllMatchingCustomers, mergeCustomerPayload, cleanDigits, cleanAlphaNum, compactName, CustomerMatchCandidate } from "../utils/customerMatcher";
 import { lookupExistingCustomerInFirestore } from "../services/customerLookupService";
+import {
+  hasCustomerNameChanged,
+  lookupExistingCustomerForExistingTaskSave,
+  normalizeNameValue,
+  propagateCustomerNameToEntities,
+} from "../services/customerNameSyncService";
 import { parseBilingualName, mapDormitory } from "../utils/checklistOcrMapper";
 import {
   saveOrUpdateJobSeeker,
@@ -3354,6 +3360,16 @@ export default function TaskList({
   const seekerFormDataRef = useRef<any>(seekerFormData);
   seekerFormDataRef.current = seekerFormData;
   const prevTopSharedRef = useRef<Record<string, any>>(extractTopSharedSnapshot(formData));
+  const initialTaskCustomerSnapshotRef = useRef<{
+    taskId: string;
+    name: string;
+    nameKor: string;
+    contact: string;
+    registrationNumber: string;
+    passportNumber: string;
+    birthDate: string;
+    email: string;
+  } | null>(null);
 
   useEffect(() => {
     if (!isModalOpen) return;
@@ -3963,6 +3979,7 @@ export default function TaskList({
     setSeekerFormData(createDefaultSeekerFormData());
     downPaymentDateChangedRef.current = false;
     resolvedVisaMismatchKeyRef.current = null;
+    initialTaskCustomerSnapshotRef.current = null;
     clearOcrTemporaryState();
 
     if (task) {
@@ -3970,6 +3987,16 @@ export default function TaskList({
       const normalizedTask = {
         ...task,
         status: normalizeTaskStatus(task.status, "consultation"),
+      };
+      initialTaskCustomerSnapshotRef.current = {
+        taskId: normalizedTask.id,
+        name: normalizeNameValue(normalizedTask.customerName),
+        nameKor: normalizeNameValue(normalizedTask.customerNameKor),
+        contact: (normalizedTask.customerContact || "").trim(),
+        registrationNumber: (normalizedTask.registrationNumber || "").trim(),
+        passportNumber: (normalizedTask.passportNumber || "").trim(),
+        birthDate: (normalizedTask.customerBirthDate || "").trim(),
+        email: (normalizedTask.customerEmail || "").trim(),
       };
       setSelectedTask(normalizedTask);
       prevTopSharedRef.current = extractTopSharedSnapshot(normalizedTask);
@@ -4072,6 +4099,20 @@ export default function TaskList({
                   isJobSeeker: true,
                 };
                 prevTopSharedRef.current = extractTopSharedSnapshot(nextForm);
+                if (
+                  initialTaskCustomerSnapshotRef.current &&
+                  initialTaskCustomerSnapshotRef.current.taskId === normalizedTask.id &&
+                  !hasCustomerNameChanged(initialTaskCustomerSnapshotRef.current, {
+                    name: prev.customerName,
+                    nameKor: prev.customerNameKor,
+                  })
+                ) {
+                  initialTaskCustomerSnapshotRef.current = {
+                    ...initialTaskCustomerSnapshotRef.current,
+                    name: normalizeNameValue(nextForm.customerName),
+                    nameKor: normalizeNameValue(nextForm.customerNameKor),
+                  };
+                }
                 return nextForm;
               });
               if (initialTab === "jobSeeker") {
@@ -6113,6 +6154,8 @@ export default function TaskList({
       taskSerialNumber?: string;
       taskContent?: string;
       forceBlankVisas?: boolean;
+      name?: string;
+      nameKor?: string;
     }) => {
       const cleanedSeekerFees = Array.isArray((seekerFormData as any).itemizedFees)
         ? (seekerFormData as any).itemizedFees.map((item: any) => {
@@ -6133,8 +6176,8 @@ export default function TaskList({
         ...seekerFormData,
         ...(overrides?.id !== undefined ? { id: overrides.id } : {}),
         customerId: overrides?.customerId ?? formData.customerId ?? seekerFormData.customerId ?? "",
-        name: (formData.customerName || "").trim(),
-        nameKor: (formData.customerNameKor || "").trim(),
+        name: overrides?.name !== undefined ? overrides.name.trim() : (formData.customerName || "").trim(),
+        nameKor: overrides?.nameKor !== undefined ? overrides.nameKor.trim() : (formData.customerNameKor || "").trim(),
         gender: formData.customerGender || seekerFormData.gender || "male",
         birthDate: formData.customerBirthDate || "",
         registrationNumber: formData.registrationNumber || "",
@@ -6983,12 +7026,59 @@ export default function TaskList({
       // 0. Direct Firestore duplicate customer check BEFORE creating/updating task or customer.
       // Fail-closed: if this lookup fails (network/permission), throw immediately so saving stops
       // without creating an orphan task or duplicate customer. Executed at most ONCE per save.
+      const isExistingTask = Boolean(selectedTask);
+      const initialCustomerSnapshot =
+        isExistingTask && initialTaskCustomerSnapshotRef.current?.taskId === selectedTask?.id
+          ? initialTaskCustomerSnapshotRef.current
+          : isExistingTask
+            ? {
+                taskId: selectedTask!.id,
+                name: normalizeNameValue(selectedTask!.customerName),
+                nameKor: normalizeNameValue(selectedTask!.customerNameKor),
+                contact: (selectedTask!.customerContact || "").trim(),
+                registrationNumber: (selectedTask!.registrationNumber || "").trim(),
+                passportNumber: (selectedTask!.passportNumber || "").trim(),
+                birthDate: (selectedTask!.customerBirthDate || "").trim(),
+                email: (selectedTask!.customerEmail || "").trim(),
+              }
+            : null;
+
+      const submittedCustomerName = normalizeNameValue(formData.customerName);
+      const submittedCustomerNameKor = normalizeNameValue(formData.customerNameKor);
+      const didDirectlyChangeCustomerName = isExistingTask
+        ? hasCustomerNameChanged(initialCustomerSnapshot, {
+            name: submittedCustomerName,
+            nameKor: submittedCustomerNameKor,
+          })
+        : false;
+
       let preLookedUpCustomer: Customer | null = null;
-      const preCustomerName = formData.customerName?.trim();
-      if (preCustomerName) {
+      if (isExistingTask) {
+        if (
+          formData.customerId ||
+          selectedTask?.customerId ||
+          submittedCustomerName ||
+          initialCustomerSnapshot?.name ||
+          initialCustomerSnapshot?.nameKor
+        ) {
+          preLookedUpCustomer = await lookupExistingCustomerForExistingTaskSave({
+            customerId: formData.customerId || selectedTask?.customerId || null,
+            initialName: initialCustomerSnapshot?.name,
+            initialNameKor: initialCustomerSnapshot?.nameKor,
+            initialContact: initialCustomerSnapshot?.contact,
+            currentName: submittedCustomerName,
+            currentNameKor: submittedCustomerNameKor,
+            currentContact: formData.customerContact,
+            registrationNumber: formData.registrationNumber || initialCustomerSnapshot?.registrationNumber,
+            passportNumber: formData.passportNumber || initialCustomerSnapshot?.passportNumber,
+            birthDate: formData.customerBirthDate || initialCustomerSnapshot?.birthDate,
+            email: formData.customerEmail || initialCustomerSnapshot?.email,
+          });
+        }
+      } else if (submittedCustomerName) {
         const preCandidate: CustomerMatchCandidate = {
-          customerId: formData.customerId || (selectedTask ? selectedTask.customerId : null),
-          name: preCustomerName,
+          customerId: formData.customerId || null,
+          name: submittedCustomerName,
           nameKor: formData.customerNameKor,
           registrationNumber: formData.registrationNumber,
           passportNumber: formData.passportNumber,
@@ -6998,6 +7088,19 @@ export default function TaskList({
         };
         preLookedUpCustomer = await lookupExistingCustomerInFirestore(preCandidate);
       }
+
+      const latestMatchedCustName = normalizeNameValue(preLookedUpCustomer?.name);
+      const latestMatchedCustNameKor = normalizeNameValue(preLookedUpCustomer?.nameKor);
+      const shouldSkipCustomerNameOverwrite =
+        isExistingTask && !didDirectlyChangeCustomerName && Boolean(preLookedUpCustomer);
+
+      const effectiveCustomerName =
+        shouldSkipCustomerNameOverwrite && latestMatchedCustName
+          ? latestMatchedCustName
+          : submittedCustomerName;
+      const effectiveCustomerNameKor = shouldSkipCustomerNameOverwrite
+        ? latestMatchedCustNameKor
+        : submittedCustomerNameKor;
 
       // 1. Save or Update Task
       let taskId = selectedTask?.id;
@@ -7027,6 +7130,8 @@ export default function TaskList({
         savedData = JSON.parse(
           JSON.stringify({
             ...formData,
+            customerName: effectiveCustomerName,
+            customerNameKor: effectiveCustomerNameKor,
             customTaskContent: normalizedCustomTaskContent,
             ...(normalizedAdditionalTasks !== undefined
               ? { additionalTasks: normalizedAdditionalTasks }
@@ -7038,6 +7143,7 @@ export default function TaskList({
             isDownPaymentPaid: effectiveSubmitIsDownPaymentPaid,
             checklistProgress: updatedChecklistProgress,
             linkedDocuments: Object.keys(existingTaskLinkedDocsObj).length > 0 ? existingTaskLinkedDocsObj : undefined,
+            updatedAt: new Date().toISOString(),
           }),
         );
         try {
@@ -7214,7 +7320,12 @@ export default function TaskList({
       let seekerFailedFiles: FailedUploadFile[] = [];
       const standaloneFailedFiles: FailedUploadFile[] = [];
       let seekerSavedInThisSubmit = false;
-      let updatedTaskExtraFields: Partial<Task> = {};
+      let updatedTaskExtraFields: Partial<Task> = isExistingTask
+        ? {
+            customerName: effectiveCustomerName,
+            customerNameKor: effectiveCustomerNameKor,
+          }
+        : {};
 
       if (customerName) {
         try {
@@ -7285,6 +7396,17 @@ export default function TaskList({
             identityGuarantor: savedData.identityGuarantor || null,
           });
 
+          if (shouldSkipCustomerNameOverwrite && existingData) {
+            customerData.name = existingData.name ?? customerData.name;
+            customerData.nameKor = existingData.nameKor ?? "";
+            customerData.normalizedName =
+              existingData.normalizedName ?? normalizeName(customerData.name || "");
+          } else if (isExistingTask && didDirectlyChangeCustomerName) {
+            customerData.name = effectiveCustomerName;
+            customerData.nameKor = effectiveCustomerNameKor;
+            customerData.normalizedName = normalizeName(effectiveCustomerName);
+          }
+
           if (currentPhotoUrl) {
             customerData.photoUrl = currentPhotoUrl;
           } else if (existingData?.photoUrl) {
@@ -7305,9 +7427,23 @@ export default function TaskList({
           }
 
           if (matchedCustomerId) {
-            setFormData(prev => ({ ...prev, customerId: matchedCustomerId! }));
+            setFormData(prev => ({
+              ...prev,
+              customerId: matchedCustomerId!,
+              ...(isExistingTask
+                ? {
+                    customerName: effectiveCustomerName,
+                    customerNameKor: effectiveCustomerNameKor,
+                  }
+                : {}),
+            }));
             if (selectedTask) {
-              setSelectedTask(prev => prev ? { ...prev, customerId: matchedCustomerId! } : null);
+              setSelectedTask(prev => prev ? {
+                ...prev,
+                customerId: matchedCustomerId!,
+                customerName: effectiveCustomerName,
+                customerNameKor: effectiveCustomerNameKor,
+              } : null);
             }
           }
 
@@ -7408,6 +7544,8 @@ export default function TaskList({
               taskContent: getTaskContentLabel(formData.taskContent, normalizedCustomTaskContent),
               // Prevent saveOrUpdateJobSeeker from auto-creating a duplicate second task
               forceBlankVisas: true,
+              name: effectiveCustomerName,
+              nameKor: effectiveCustomerNameKor,
             });
 
             const seekerFilesPayload = {
@@ -7439,6 +7577,8 @@ export default function TaskList({
                 previousManagementNo: existingSavedSeeker?.managementNo,
                 folderCache: saveFolderCache,
                 onFileByteProgress: (slotKey, pct) => reportTrackerProgress(slotKey, pct),
+                preserveExplicitEmptyNameKor: isExistingTask && didDirectlyChangeCustomerName,
+                skipCustomerNameOverwrite: shouldSkipCustomerNameOverwrite,
               },
             );
 
@@ -7519,6 +7659,14 @@ export default function TaskList({
                 id: finalTaskId,
                 ...savedData,
                 ...updatedTaskExtraFields,
+                ...(isExistingTask
+                  ? {
+                      customerName: effectiveCustomerName,
+                      customerNameKor: effectiveCustomerNameKor,
+                      explicitNameSync: didDirectlyChangeCustomerName,
+                      skipCustomerNameOverwrite: shouldSkipCustomerNameOverwrite,
+                    }
+                  : {}),
                 jobSeekerId: resolvedSeekerId || undefined,
                 foreignJobSeekerId: resolvedSeekerId || undefined,
                 managementNo: resolvedManagementNo || undefined,
@@ -7533,6 +7681,29 @@ export default function TaskList({
               await syncFromTask(syncPayload);
             } catch (syncErr) {
               console.error("Failed to sync task data to customer and job seekers:", syncErr);
+            }
+          }
+
+          // Requirement 1: When an existing task's customer name was directly changed,
+          // propagate the new name/nameKor (including cleared "") to the customer doc,
+          // ALL other non-deleted tasks (including completed tasks), and linked job seekers.
+          if (
+            isExistingTask &&
+            didDirectlyChangeCustomerName &&
+            matchedCustomerId &&
+            effectiveCustomerName
+          ) {
+            try {
+              await propagateCustomerNameToEntities({
+                customerId: matchedCustomerId,
+                name: effectiveCustomerName,
+                nameKor: effectiveCustomerNameKor,
+                excludeTaskId: selectedTask?.id,
+                extraSeekerIds: resolvedSeekerId ? [resolvedSeekerId] : undefined,
+                updateCustomerDoc: true,
+              });
+            } catch (nameSyncErr) {
+              console.error("Failed to propagate renamed customer name across entities:", nameSyncErr);
             }
           }
 
@@ -7745,7 +7916,23 @@ export default function TaskList({
         setSaveFailedFiles(allFailedFiles);
 
         if (selectedTask) {
-          setSelectedTask({ ...selectedTask, ...formData, ...updatedTaskExtraFields } as Task);
+          const refreshedTask = { ...selectedTask, ...formData, ...updatedTaskExtraFields } as Task;
+          setSelectedTask(refreshedTask);
+          setFormData((prev) => ({
+            ...prev,
+            customerName: effectiveCustomerName,
+            customerNameKor: effectiveCustomerNameKor,
+          }));
+          initialTaskCustomerSnapshotRef.current = {
+            taskId: selectedTask.id,
+            name: effectiveCustomerName,
+            nameKor: effectiveCustomerNameKor,
+            contact: (refreshedTask.customerContact || "").trim(),
+            registrationNumber: (refreshedTask.registrationNumber || "").trim(),
+            passportNumber: (refreshedTask.passportNumber || "").trim(),
+            birthDate: (refreshedTask.customerBirthDate || "").trim(),
+            email: (refreshedTask.customerEmail || "").trim(),
+          };
         } else if (finalTaskIdForDocs) {
           setSelectedTask({
             id: finalTaskIdForDocs,
@@ -7782,7 +7969,23 @@ export default function TaskList({
 
       if (selectedTask) {
         setIsReadOnly(true);
-        setSelectedTask({ ...selectedTask, ...formData, ...updatedTaskExtraFields } as Task);
+        const refreshedTask = { ...selectedTask, ...formData, ...updatedTaskExtraFields } as Task;
+        setSelectedTask(refreshedTask);
+        setFormData((prev) => ({
+          ...prev,
+          customerName: effectiveCustomerName,
+          customerNameKor: effectiveCustomerNameKor,
+        }));
+        initialTaskCustomerSnapshotRef.current = {
+          taskId: selectedTask.id,
+          name: effectiveCustomerName,
+          nameKor: effectiveCustomerNameKor,
+          contact: (refreshedTask.customerContact || "").trim(),
+          registrationNumber: (refreshedTask.registrationNumber || "").trim(),
+          passportNumber: (refreshedTask.passportNumber || "").trim(),
+          birthDate: (refreshedTask.customerBirthDate || "").trim(),
+          email: (refreshedTask.customerEmail || "").trim(),
+        };
       } else {
         setIsModalOpen(false);
       }
@@ -8560,6 +8763,7 @@ export default function TaskList({
           foreignJobSeekerId: (selectedTask as any)?.jobSeekerId || (selectedTask as any)?.foreignJobSeekerId || formData.jobSeekerId,
           managementNo: (selectedTask as any)?.managementNo || formData.managementNo,
           customerId: (selectedTask as any)?.customerId || formData.customerId,
+          skipCustomerNameOverwrite: true,
           ...(effectiveClearAction === "revert"
             ? { explicitSeekerStatus: "등록" }
             : effectiveClearAction === "keep"

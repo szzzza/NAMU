@@ -3,7 +3,7 @@ import { collection, query, where, getDocs, doc, updateDoc, writeBatch, serverTi
 import { getJobSeekerStatusMappings } from '../services/jobSeekerStatusMappingService';
 import { isTaskCompleted, applyIfValid, updateLinkedActiveTasks, getSharedJobSeekerTaskFields, isDirectSeekerTaskLink } from '../services/jobSeekerTaskSyncService';
 import { syncJobSeekerFeesToIncome, syncTaskFeesToIncome } from '../services/incomeSyncService';
-import { removeUndefinedDeep } from '../lib/utils';
+import { normalizeName, removeUndefinedDeep } from '../lib/utils';
 import { normalizeVisaType } from './visaNormalizer';
 import { getTaskContentLabel } from './taskContentUtils';
 import { pickShared } from './sharedPersonFields';
@@ -465,6 +465,12 @@ export async function syncFromTask(taskData: {
         }
 
         Object.assign(updates, pickShared('task', 'seeker', taskData, existingSeekerData));
+        if (taskData.explicitNameSync) {
+          const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
+          const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+          if (explicitName) updates.name = explicitName;
+          updates.nameKor = explicitNameKor;
+        }
         if (taskData.targetVisaType) {
           updates.desiredVisaType = normalizeVisaType(taskData.targetVisaType);
         }
@@ -620,6 +626,19 @@ export async function syncFromTask(taskData: {
           ...pickShared('task', 'customer', taskData, existingCustData),
           updatedAt: new Date().toISOString(),
         };
+        if (taskData.skipCustomerNameOverwrite) {
+          delete custUpdates.name;
+          delete custUpdates.nameKor;
+          delete custUpdates.normalizedName;
+        } else if (taskData.explicitNameSync) {
+          const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
+          const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+          if (explicitName) {
+            custUpdates.name = explicitName;
+            custUpdates.normalizedName = normalizeName(explicitName);
+          }
+          custUpdates.nameKor = explicitNameKor;
+        }
         if (taskData.isJobSeeker !== undefined) custUpdates.isJobSeeker = taskData.isJobSeeker;
         if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
         await updateDoc(custRef, removeUndefinedDeep(custUpdates));

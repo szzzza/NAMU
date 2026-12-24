@@ -21,7 +21,7 @@ import {
   syncJobSeekerToTasks 
 } from './jobSeekerTaskSyncService';
 import { getFullStatusConfig, getMatchedTaskStatus } from './jobSeekerStatusMappingService';
-import { removeUndefinedDeep } from '../lib/utils';
+import { normalizeName, removeUndefinedDeep } from '../lib/utils';
 import { 
   ensureJobSeekerFolder, 
   ensureCustomerFolder, 
@@ -425,6 +425,10 @@ export interface SaveOrUpdateJobSeekerOptions {
   onByteProgress?: (percent: number) => void;
   /** Optional external per-file progress reporter for unified multi-step saves (e.g. TaskList). */
   onFileByteProgress?: (slotKey: string, filePct0to100: number) => void;
+  /** When true, explicitly writes nameKor (including empty string) to customer doc. */
+  preserveExplicitEmptyNameKor?: boolean;
+  /** When true, keeps existing customer name/nameKor untouched on customers doc. */
+  skipCustomerNameOverwrite?: boolean;
 }
 
 export interface FailedUploadFile {
@@ -601,6 +605,17 @@ export const saveOrUpdateJobSeeker = async (
     isJobSeeker: true,
     photoUrl: initialPhotoUrl,
   });
+
+  if (options?.skipCustomerNameOverwrite && existingCustomerData) {
+    customerPayload.name = existingCustomerData.name ?? customerPayload.name;
+    customerPayload.nameKor = existingCustomerData.nameKor ?? '';
+    customerPayload.normalizedName =
+      existingCustomerData.normalizedName ?? normalizeName(customerPayload.name || '');
+  } else if (options?.preserveExplicitEmptyNameKor) {
+    customerPayload.name = validName || rawName;
+    customerPayload.nameKor = rawNameKor;
+    customerPayload.normalizedName = normalizeName(validName || rawName);
+  }
 
   if (finalCustomerId) {
     const customerRef = doc(db, 'customers', finalCustomerId);

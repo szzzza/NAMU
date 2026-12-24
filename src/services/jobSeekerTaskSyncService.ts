@@ -12,7 +12,7 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { Task, JobSearchInfo, TaskStatus, TaskSchedule } from '../types';
-import { removeUndefinedDeep } from '../lib/utils';
+import { normalizeName, removeUndefinedDeep } from '../lib/utils';
 import { generateSerialNumber } from './jobSeekerRegistrationService';
 import {
   getFullStatusConfig,
@@ -1312,6 +1312,12 @@ export async function syncTaskToJobSeeker(taskData: {
 
       // 2. Extract shared fields from taskData
       const seekerUpdates = extractCommonFieldsFromTask(taskData, existingSeekerData);
+      if (taskData.explicitNameSync) {
+        const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
+        const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+        if (explicitName) seekerUpdates.name = explicitName;
+        seekerUpdates.nameKor = explicitNameKor;
+      }
 
       // Map task status to job seeker status if task status or explicitSeekerStatus is provided
       if (taskData.skipSeekerStatusSync) {
@@ -1393,6 +1399,19 @@ export async function syncTaskToJobSeeker(taskData: {
               ...pickShared('task', 'customer', taskData, custData),
               updatedAt: new Date().toISOString(),
             };
+            if (taskData.skipCustomerNameOverwrite) {
+              delete custUpdates.name;
+              delete custUpdates.nameKor;
+              delete custUpdates.normalizedName;
+            } else if (taskData.explicitNameSync) {
+              const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
+              const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+              if (explicitName) {
+                custUpdates.name = explicitName;
+                custUpdates.normalizedName = normalizeName(explicitName);
+              }
+              custUpdates.nameKor = explicitNameKor;
+            }
             if (taskData.workplace) custUpdates.workplace = applyIfValid(taskData.workplace, custData.workplace);
             if (taskData.job) custUpdates.job = applyIfValid(taskData.job, custData.job);
             const jExp = taskData.jobSeekExpiryDate || taskData.jobSearchInfo?.jobSeekExpiryDate;

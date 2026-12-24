@@ -6,6 +6,7 @@ import { DocumentRecognitionSettings } from "./document-ocr/DocumentRecognitionS
 import { PassportOcrRegionSettings } from "./document-ocr/PassportOcrRegionSettings";
 import { ResidenceCardOcrRegionSettings } from "./document-ocr/ResidenceCardOcrRegionSettings";
 import { AdminCustomerMergePanel } from "./AdminCustomerMergePanel";
+import { AdminCustomerNameSyncModal } from "./AdminCustomerNameSyncModal";
 import {
   extractExcelDocId,
   lookupExistingCustomerInFirestore,
@@ -1457,6 +1458,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [activeTab, setActiveTab] = useState<
     "users" | "visa" | "templates" | "dashboard" | "backup" | "ocr" | "merge"
   >(initialTab || "users");
+  const [isCustomerNameSyncOpen, setIsCustomerNameSyncOpen] = useState(false);
 
   type ExcelRestoreAction = "create" | "update" | "duplicate_suspect";
   interface ExcelRestoreItem {
@@ -6408,8 +6410,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
   return (
     <div className="space-y-8">
-      <div className="flex gap-4 items-center justify-between">
-        <div className="flex gap-4">
+      <div className="flex flex-wrap gap-4 items-center justify-between">
+        <div className="flex flex-wrap gap-4">
           <button
             onClick={() => setActiveTab("users")}
             className={cn(
@@ -6482,6 +6484,16 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             >
               <Users size={18} />
               중복 고객 합치기
+            </button>
+          )}
+          {profile.role === "admin" && (
+            <button
+              type="button"
+              onClick={() => setIsCustomerNameSyncOpen(true)}
+              className="px-6 py-3 rounded-2xl font-bold transition-all flex items-center gap-2 bg-white dark:bg-neutral-900 text-neutral-500 dark:text-neutral-400 border border-neutral-200 dark:border-neutral-800 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+            >
+              <UserCheck size={18} />
+              고객 이름 맞추기
             </button>
           )}
         </div>
@@ -13909,6 +13921,15 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           </div>
         );
       })()}
+
+      {profile.role === "admin" && (
+        <AdminCustomerNameSyncModal
+          isOpen={isCustomerNameSyncOpen}
+          onClose={() => setIsCustomerNameSyncOpen(false)}
+          profile={profile}
+          setToast={setToast}
+        />
+      )}
     </div>
   );
 }
