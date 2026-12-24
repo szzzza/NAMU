@@ -107,6 +107,7 @@ import {
   ClipboardList,
   Maximize2,
   Minimize2,
+  Files,
 } from "lucide-react";
 import { motion, AnimatePresence } from "motion/react";
 import DaumPostcodeEmbed from "react-daum-postcode";
@@ -127,6 +128,7 @@ import IntegratedApplicationModal from "./IntegratedApplicationModal";
 import WarrantModal from "./WarrantModal";
 import AgencyConfirmationModal from "./AgencyConfirmationModal";
 import AgencyReceiptLedgerModal from "./AgencyReceiptLedgerModal";
+import BatchDocumentModal from "./BatchDocumentModal";
 import DocumentViewerModal from "./DocumentViewerModal";
 import { openDocumentPreview } from "../utils/documentPreviewStore";
 import {
@@ -1374,6 +1376,8 @@ export default function TaskList({
   const [isAgencyConfirmationModalOpen, setIsAgencyConfirmationModalOpen] =
     useState(false);
   const [isAgencyReceiptLedgerModalOpen, setIsAgencyReceiptLedgerModalOpen] =
+    useState(false);
+  const [isBatchDocumentModalOpen, setIsBatchDocumentModalOpen] =
     useState(false);
   const [warrantType, setWarrantType] = useState<"normal" | "immigration">(
     "normal",
@@ -11794,6 +11798,15 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     <>
                       <button
                         type="button"
+                        onClick={() => setIsBatchDocumentModalOpen(true)}
+                        title="서류 작성"
+                        aria-label="서류 작성"
+                        className="w-10 h-10 flex items-center justify-center bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400 rounded-xl hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors shrink-0 cursor-pointer"
+                      >
+                        <Files size={18} />
+                      </button>
+                      <button
+                        type="button"
                         onClick={() => setIsContractModalOpen(true)}
                         title="위임계약서 작성"
                         aria-label="위임계약서 작성"
@@ -16730,6 +16743,30 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
           onClose={() => setIsContractModalOpen(false)}
           task={currentContractTask}
           profile={profile}
+        />
+      )}
+
+      {isBatchDocumentModalOpen && selectedTask && profile && (
+        <BatchDocumentModal
+          isOpen={isBatchDocumentModalOpen}
+          onClose={() => setIsBatchDocumentModalOpen(false)}
+          task={selectedTask}
+          profile={profile}
+          templates={templates}
+          taskChecklists={taskChecklists}
+          visaTypes={visaTypes}
+          users={staff}
+          customers={customers}
+          nationalities={nationalities}
+          visaTaskContents={visaTaskContents}
+          onTaskUpdated={(updatedTask) => {
+            setSelectedTask(updatedTask);
+            setFormData((prev: any) =>
+              prev && prev.id === updatedTask.id
+                ? { ...prev, ...updatedTask }
+                : prev,
+            );
+          }}
         />
       )}
 
