@@ -278,31 +278,34 @@ export function resolveRequiredDocToTemplateKey(item: any, matchedTemplate?: any
     if (fn === "application.pdf" || fn === "통합신청서.pdf" || fn === "통합신청서(신고서).pdf" || fn === "통합신청서(신고서).hwp") return "integrated_application";
   }
 
-  // 4. Exact unambiguous legacy alias
-  const namesToCheck = [item.text, item.name, matchedTemplate?.name].filter(Boolean) as string[];
+  // 4. Exact unambiguous legacy alias & pdfTemplateRegistry displayName/titleKo match
+  const namesToCheck = [item.text, item.name, matchedTemplate?.name, matchedTemplate?.displayName, matchedTemplate?.titleKo].filter(Boolean) as string[];
   for (const rawName of namesToCheck) {
     const cleanName = rawName.replace(/\s+/g, "").toLowerCase();
-    if (cleanName === "일반위임장" || cleanName === "위임장(일반)") return "warrant_general";
+    if (cleanName === "일반위임장" || cleanName === "위임장(일반)" || cleanName === "위임장(일반행정용)") return "warrant_general";
     if (
-      cleanName === "출입국민원대행위임장" || 
-      cleanName === "출입국위임장" || 
+      cleanName === "출입국민원대행위임장" ||
+      cleanName === "출입국위임장" ||
       cleanName === "위임장(출입국)" ||
+      cleanName === "위임장(출입국민원대행용)" ||
       cleanName === "출입국민원대행위임장(출입국)"
     ) return "warrant_immigration";
     if (
-      cleanName === "대행업무확인서" || 
-      cleanName === "대행업무수행확인서" || 
+      cleanName === "대행업무확인서" ||
+      cleanName === "대행업무수행확인서" ||
       cleanName === "대행업무수행확인"
     ) return "agency_confirmation";
-    if (cleanName === "위임계약서") return "delegation_contract";
+    if (cleanName === "위임계약서" || cleanName === "행정업무위임계약서") return "delegation_contract";
     if (
-      cleanName === "거주숙소제공확인서" || 
-      cleanName === "거주·숙소제공확인서" || 
-      cleanName === "거주숙소제공확인" || 
-      cleanName === "거주·숙소제공확인"
+      cleanName === "거주숙소제공확인서" ||
+      cleanName === "거주·숙소제공확인서" ||
+      cleanName === "거주/숙소제공확인서" ||
+      cleanName === "거주숙소제공확인" ||
+      cleanName === "거주·숙소제공확인" ||
+      cleanName === "거주/숙소제공확인"
     ) return "residence_provider";
     if (
-      cleanName === "통합신청서" || 
+      cleanName === "통합신청서" ||
       cleanName === "통합신청서(신고서)"
     ) return "integrated_application";
   }

@@ -45,7 +45,16 @@ import {
   SharedPersonFieldKey,
   SharedPersonSyncMeta,
 } from '../utils/sharedPersonFields';
-import { syncFromTask } from '../utils/entitySync';
+import { syncFromTask, propagateChangedSharedFieldsToActiveTasks } from '../utils/entitySync';
+import {
+  ensureCustomerFolder,
+  ensureTaskFolderInDrive,
+  uploadFileToDrive,
+} from './googleApiService';
+import { addUnifiedFile } from './unifiedFileService';
+import { getTaskDriveFolderContent } from '../utils/taskContentUtils';
+import { wrapText } from '../utils/pdfTextLayout';
+import { calculateAutoTextLayout } from '../utils/pdfTextAutoLayout';
 
 export type CanonicalTemplateKey =
   | 'integrated_application'
@@ -133,6 +142,22 @@ export interface BatchMissingFieldItem {
   neededBy: Array<{ templateKey: CanonicalTemplateKey; displayName: string }>;
 }
 
+export interface PreviewFieldHighlight {
+  id: string;
+  pageIndex: number;
+  logicalKey: string;
+  label: string;
+  leftPct: number;
+  topPct: number;
+  widthPct: number;
+  heightPct: number;
+}
+
+export interface PageDimension {
+  width: number;
+  height: number;
+}
+
 export interface GeneratedBatchDocument {
   templateKey: CanonicalTemplateKey;
   displayName: string;
@@ -145,6 +170,10 @@ export interface GeneratedBatchDocument {
   coordVersion?: number;
   hasSignatureField: boolean;
   activeSignature: CustomerActiveSignature | null;
+  pageDimensions?: PageDimension[];
+  highlights?: PreviewFieldHighlight[];
+  editableFields?: BatchLogicalFieldDef[];
+  currentValues?: BatchEnteredValues;
   error?: string;
 }
 
@@ -663,8 +692,24 @@ export async function loadAllCanonicalMappings(): Promise<
 > {
   const results = await Promise.all(
     CANONICAL_TEMPLATE_KEYS.map(async (key) => {
-      const resolved = await resolveProductionPdfMapping(key);
-      return [key, resolved] as const;
+      try {
+        const resolved = await resolveProductionPdfMapping(key);
+        return [key, resolved] as const;
+      } catch (err: any) {
+        const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === key);
+        if (registryEntry) {
+          return [
+            key,
+            {
+              templateKey: key,
+              mapping: registryEntry.mapping,
+              sourceType: 'built_in' as const,
+              fallbackReason: err?.message || 'Fallback to built-in mapping',
+            } as ResolvedPdfMapping,
+          ] as const;
+        }
+        throw err;
+      }
     })
   );
   return Object.fromEntries(results) as Record<CanonicalTemplateKey, ResolvedPdfMapping>;
@@ -2608,6 +2653,16 @@ export async function saveBatchEnteredValuesToTaskAndCustomer(params: {
       explicitNameSync: changedName || changedNameKor,
       explicitClearNameKor: false,
     });
+
+    // Explicitly propagate all changed shared person fields (including name/nameKor when changed)
+    // to active (non-completed) tasks belonging to the same customer.
+    await propagateChangedSharedFieldsToActiveTasks({
+      customerId: savedTask.customerId,
+      from: 'task',
+      source: savedTask,
+      meta: sharedPersonSyncMeta,
+      excludeTaskId: savedTask.id,
+    });
   }
 
   return { updatedTask: savedTask, didSave: true };
@@ -2641,6 +2696,528 @@ export async function checkBatchSignatureStatus(params: {
 }
 
 /**
+ * Extracts all editable logical fields mapped to a canonical template and their current values.
+ */
+export function extractLogicalFieldsAndValuesForTemplate(params: {
+  templateKey: CanonicalTemplateKey;
+  mapping: PdfTemplateMapping;
+  task: Task;
+  customer?: Customer | null;
+  users: UserProfile[];
+  profile?: UserProfile;
+  overrides?: BatchEnteredValues;
+}): {
+  editableFields: BatchLogicalFieldDef[];
+  currentValues: BatchEnteredValues;
+} {
+  const { templateKey, mapping, task, customer, users, profile, overrides } = params;
+  const eff = resolveEffectiveTaskState(task, customer, overrides);
+  const activeFields = getEffectiveMappingFields(templateKey, mapping.fields);
+  const fieldMap = new Map<string, BatchLogicalFieldDef>();
+
+  for (const field of activeFields) {
+    const def = resolveLogicalFieldForMapping(templateKey, field, eff);
+    if (!def) continue;
+    if (
+      templateKey === 'integrated_application' &&
+      (field.bindingKey || field.fieldKey || field.id) === 'bankAccountStr'
+    ) {
+      if (!fieldMap.has('bankName')) fieldMap.set('bankName', LOGICAL_FIELD_DEFS.bankName);
+      if (!fieldMap.has('accountNumber')) {
+        fieldMap.set('accountNumber', LOGICAL_FIELD_DEFS.accountNumber);
+      }
+      continue;
+    }
+    if (!fieldMap.has(def.key)) {
+      fieldMap.set(def.key, def);
+    }
+  }
+
+  const editableFields = Array.from(fieldMap.values()).sort(
+    (a, b) => SECTION_ORDER[a.section] - SECTION_ORDER[b.section]
+  );
+
+  const fd = eff.applicationFormData || {};
+  const wf = eff.warrantFormData || {};
+  const cf: Record<string, any> = eff.contractFormData || {};
+  const af: Record<string, any> = (eff as any).agencyConfirmationFormData || {};
+  const rp: Record<string, any> = eff.residenceProvider || {};
+  const customExtra: Record<string, any> = eff.batchCustomFieldValues || {};
+  const firstGeneralMatter =
+    Array.isArray(wf.delegatedMatters) && wf.delegatedMatters.length > 0
+      ? wf.delegatedMatters[0]
+      : null;
+
+  const agencyInferred = inferAgencyDelegatedTasksFromTask(eff);
+
+  const readLogicalValue = (key: string): any => {
+    if (overrides && overrides[key] !== undefined) return overrides[key];
+    if (key.startsWith('custom_field:')) {
+      return customExtra[key.slice('custom_field:'.length)] ?? '';
+    }
+    switch (key) {
+      case 'customerName':
+        return eff.customerName || '';
+      case 'customerNameKor':
+        return eff.customerNameKor || '';
+      case 'customerBirthDate':
+        return eff.customerBirthDate || '';
+      case 'customerGender':
+        return eff.customerGender || '';
+      case 'nationality':
+        return eff.nationality || '';
+      case 'registrationNumber':
+        return eff.registrationNumber || '';
+      case 'passportNumber':
+        return eff.passportNumber || eff.personalDetails?.passportNumber || '';
+      case 'passportIssueDate':
+        return eff.passportIssueDate || eff.personalDetails?.passportIssueDate || '';
+      case 'passportExpiryDate':
+        return eff.passportExpiryDate || eff.personalDetails?.passportExpiryDate || '';
+      case 'visaType':
+        return eff.visaType || '';
+      case 'stayEndDate':
+        return eff.stayEndDate || '';
+      case 'customerContact':
+        return eff.customerContact || '';
+      case 'phoneNumber':
+        return fd.phoneNumber || '';
+      case 'customerEmail':
+        return eff.customerEmail || '';
+      case 'customerPostalCode':
+        return eff.customerPostalCode || '';
+      case 'customerAddress':
+        return getFullAddress(eff);
+      case 'homeCountryAddress':
+        return fd.homeCountryAddress || eff.homeCountryAddress || '';
+      case 'homeCountryPhoneNumber':
+        return fd.homeCountryPhoneNumber || eff.homeCountryPhoneNumber || '';
+      case 'job':
+        return eff.job || '';
+      case 'annualIncome':
+        return eff.annualIncome !== undefined && eff.annualIncome !== null
+          ? String(eff.annualIncome).replace(/[^\d]/g, '')
+          : '';
+      case 'bankName':
+        return eff.bankName || '';
+      case 'accountNumber':
+        return eff.accountNumber || '';
+      case 'workplace':
+        return eff.workplace || '';
+      case 'currentWorkplaceRegNum':
+        return fd.currentWorkplaceRegNum || eff.currentWorkplaceRegNum || '';
+      case 'currentWorkplacePhone':
+        return fd.currentWorkplacePhone || eff.currentWorkplacePhone || '';
+      case 'plannedWorkplaceName':
+        return fd.plannedWorkplaceName || eff.plannedWorkplaceName || '';
+      case 'plannedWorkplaceRegNum':
+        return fd.plannedWorkplaceRegNum || eff.plannedWorkplaceRegNum || '';
+      case 'plannedWorkplacePhone':
+        return fd.plannedWorkplacePhone || eff.plannedWorkplacePhone || '';
+      case 'schoolName':
+        return eff.schoolName || fd.schoolName || '';
+      case 'schoolPhoneNumber':
+        return eff.schoolPhoneNumber || fd.schoolPhoneNumber || '';
+      case 'applicationType':
+        return isOtherTaskContent(eff.taskContent) ? '' : eff.taskContent || fd.applicationType || '';
+      case 'targetVisaType':
+        return eff.targetVisaType || fd.targetVisaType || '';
+      case 'reentryDate':
+        return fd.reentryDate || '';
+      case 'delegateeName':
+        return resolveDefaultDelegateeName(eff, users, profile);
+      case 'immigrationMatters':
+        return inferImmigrationMattersFromTask(eff);
+      case 'generalDelegatedMatterTitle':
+        return firstGeneralMatter?.title || '';
+      case 'generalDelegatedMatterQuantity':
+        return firstGeneralMatter?.quantity || '1';
+      case 'generalDelegatedMatterUsage':
+        return firstGeneralMatter?.usage || '';
+      case 'agencyDelegatedTasks':
+        return Array.isArray(af.delegatedTasks) ? af.delegatedTasks : agencyInferred.tasks;
+      case 'agencyOtherTaskDetail':
+        return af.otherTaskDetail || agencyInferred.otherDetail || '';
+      case 'contractArticle1':
+        return isOtherTaskContent(eff.taskContent)
+          ? (eff.customTaskContent || cf.article1 || '').trim()
+          : (eff.taskContent || eff.type || cf.article1 || '').trim();
+      case 'totalFee': {
+        const raw = eff.totalFee ? String(eff.totalFee) : cf.amount ? String(cf.amount) : '';
+        return raw.replace(/[^\d]/g, '');
+      }
+      case 'providerName':
+        return rp.name || '';
+      case 'providerNationality':
+        return rp.nationality || '';
+      case 'providerRegistrationNumber':
+        return rp.registrationNumber || '';
+      case 'providerContact':
+        return rp.contact || '';
+      case 'providerDate':
+        return rp.providerDate || '';
+      case 'providerRelationshipOther':
+        return rp.relationshipOther || '';
+      case 'providerOwnershipOther':
+        return rp.ownershipTypeOther || '';
+      case 'providerHousingOther':
+        return rp.housingTypeOther || '';
+      default:
+        return '';
+    }
+  };
+
+  const currentValues: BatchEnteredValues = {};
+  for (const def of editableFields) {
+    currentValues[def.key] = readLogicalValue(def.key);
+  }
+  // Companion values used by compound inputs
+  if (fieldMap.has('agencyDelegatedTasks')) {
+    currentValues.agencyOtherTaskDetail = readLogicalValue('agencyOtherTaskDetail');
+  }
+  if (fieldMap.has('generalDelegatedMatterTitle')) {
+    currentValues.generalDelegatedMatterQuantity = readLogicalValue(
+      'generalDelegatedMatterQuantity'
+    );
+    currentValues.generalDelegatedMatterUsage = readLogicalValue('generalDelegatedMatterUsage');
+  }
+
+  return { editableFields, currentValues };
+}
+
+/**
+ * Computes screen-preview-only highlight boxes for rendered auto-filled PDF fields.
+ * These highlights are NEVER drawn into the PDF bytes (clean for print/download/Drive save).
+ */
+export function computePreviewFieldHighlights(params: {
+  templateKey: CanonicalTemplateKey;
+  effectiveFields: PdfFieldMapping[];
+  fieldValues: Record<string, any>;
+  pageDimensions: PageDimension[];
+  customFont: PDFFont;
+  effTask: Task & { [key: string]: any };
+}): PreviewFieldHighlight[] {
+  const { templateKey, effectiveFields, fieldValues, pageDimensions, customFont, effTask } = params;
+  const highlights: PreviewFieldHighlight[] = [];
+
+  for (const mapping of effectiveFields) {
+    if (!mapping.enabled) continue;
+    if (
+      mapping.type === 'erase' ||
+      mapping.type === 'image' ||
+      mapping.type === 'IMAGE' ||
+      mapping.bindingKey === 'customerSignature' ||
+      mapping.fieldKey === 'customerSignature'
+    ) {
+      continue;
+    }
+
+    const value = resolvePdfMappingValue(mapping, fieldValues);
+    if (value === undefined || value === null || value === '' || value === false) continue;
+
+    const dim = pageDimensions[mapping.pageIndex];
+    if (!dim || dim.width <= 0 || dim.height <= 0) continue;
+
+    const def = resolveLogicalFieldForMapping(templateKey, mapping, effTask);
+    const logicalKey = def?.key || (mapping.bindingKey || mapping.fieldKey || mapping.id || '').trim();
+    const label = def?.label || mapping.fieldKey || logicalKey;
+
+    const size = mapping.fontSize || 10;
+    const padX = 2;
+    const padY = 1.5;
+
+    let rectX = mapping.x;
+    let rectY = mapping.y;
+    let rectW = 24;
+    let rectH = size + 4;
+
+    if (mapping.type === 'check') {
+      const checkSize = mapping.fontSize || 10;
+      rectX = mapping.x - 2;
+      rectY = mapping.y - 2;
+      rectW = checkSize + 4;
+      rectH = checkSize + 4;
+    } else if (mapping.type === 'text-array' || mapping.type === 'numbered-list') {
+      const arr = Array.isArray(value)
+        ? value.filter((v) => v !== undefined && v !== null && String(v) !== '')
+        : String(value).split(/\r?\n/).filter(Boolean);
+      if (arr.length === 0) continue;
+      const lineHeight = mapping.lineHeight || 14;
+      const totalH = arr.length > 1 ? (arr.length - 1) * lineHeight + size : size;
+      let width = mapping.maxWidth || 0;
+      if (!width) {
+        try {
+          width = Math.max(
+            ...arr.map((line) => customFont.widthOfTextAtSize(String(line), size))
+          );
+        } catch {
+          width = 80;
+        }
+      }
+      let startY = mapping.y;
+      if (mapping.verticalAlign === 'middle') {
+        startY = mapping.y + ((arr.length - 1) * lineHeight) / 2;
+      }
+      rectX = mapping.align === 'center' ? mapping.x - width / 2 - padX : mapping.x - padX;
+      rectY = startY - (arr.length - 1) * lineHeight - 0.25 * size - padY;
+      rectW = width + padX * 2;
+      rectH = totalH + padY * 2;
+    } else if (mapping.type === 'table') {
+      const rows = Array.isArray(value) ? value : [value];
+      if (rows.length === 0) continue;
+      const rowSpacing = mapping.rowSpacing || 24;
+      const cols = mapping.tableColumns || [];
+      const minX = cols.length > 0 ? Math.min(...cols.map((c) => c.x - 20)) : mapping.x;
+      const maxX = cols.length > 0 ? Math.max(...cols.map((c) => c.x + 80)) : mapping.x + 200;
+      rectX = minX;
+      rectW = Math.max(60, maxX - minX);
+      rectH = rows.length * rowSpacing;
+      rectY = mapping.y - rectH + size + 2;
+    } else {
+      const textVal = Array.isArray(value)
+        ? value.filter((v) => v !== undefined && v !== null).map(String).join('\n')
+        : String(value);
+      if (!textVal.trim()) continue;
+
+      const isAutoWrap =
+        mapping.autoWrap === true && mapping.maxWidth !== undefined && mapping.maxWidth > 0;
+      if (isAutoWrap && mapping.maxHeight !== undefined && mapping.maxHeight > 0) {
+        const layout = calculateAutoTextLayout(textVal, mapping, customFont);
+        const visible = layout.linePlacements.filter((p) => p.isWithinBox || p.lineIndex === 0);
+        if (visible.length === 0) continue;
+        const lineW = Math.max(
+          ...visible.map((p) => {
+            try {
+              return customFont.widthOfTextAtSize(p.text, layout.fontSize);
+            } catch {
+              return 40;
+            }
+          })
+        );
+        const minX = Math.min(...visible.map((p) => p.x));
+        const minY = Math.min(...visible.map((p) => p.y));
+        const maxY = Math.max(...visible.map((p) => p.y));
+        rectX = minX - padX;
+        rectY = minY - 0.25 * layout.fontSize - padY;
+        rectW = Math.max(12, lineW + padX * 2);
+        rectH = maxY - minY + layout.fontSize + padY * 2;
+      } else if (isAutoWrap) {
+        const lines = wrapText(textVal, mapping.maxWidth, size, customFont);
+        const lineHeight = mapping.lineHeight || 14;
+        const lineW = Math.max(
+          ...lines.map((l) => {
+            try {
+              return customFont.widthOfTextAtSize(l, size);
+            } catch {
+              return 40;
+            }
+          })
+        );
+        const effW = Math.min(mapping.maxWidth || lineW, lineW);
+        rectX =
+          mapping.align === 'center'
+            ? mapping.x - effW / 2 - padX
+            : mapping.align === 'right'
+              ? mapping.x - effW - padX
+              : mapping.x - padX;
+        rectY = mapping.y - (lines.length - 1) * lineHeight - 0.25 * size - padY;
+        rectW = Math.max(12, effW + padX * 2);
+        rectH = (lines.length - 1) * lineHeight + size + padY * 2;
+      } else {
+        let textW = 0;
+        try {
+          textW = customFont.widthOfTextAtSize(textVal, size);
+        } catch {
+          textW = textVal.length * size * 0.6;
+        }
+        const effectiveW = mapping.maxWidth ? Math.min(mapping.maxWidth, textW) : textW;
+        let actualY = mapping.y;
+        let extraLines = 0;
+        if (mapping.maxWidth && textW > mapping.maxWidth) {
+          extraLines = Math.max(0, Math.ceil(textW / mapping.maxWidth) - 1);
+          if (mapping.wrapOffsetY) actualY += mapping.wrapOffsetY;
+        }
+        const lh = mapping.lineHeight || size * 1.25;
+        rectX = mapping.align === 'center' ? mapping.x - effectiveW / 2 - padX : mapping.x - padX;
+        rectY = actualY - extraLines * lh - 0.25 * size - padY;
+        rectW = Math.max(12, effectiveW + padX * 2);
+        rectH = extraLines * lh + size + padY * 2;
+      }
+    }
+
+    const leftPct = Math.max(0, Math.min(100, (rectX / dim.width) * 100));
+    const topPct = Math.max(0, Math.min(100, ((dim.height - (rectY + rectH)) / dim.height) * 100));
+    const widthPct = Math.max(0.5, Math.min(100 - leftPct, (rectW / dim.width) * 100));
+    const heightPct = Math.max(0.5, Math.min(100 - topPct, (rectH / dim.height) * 100));
+
+    highlights.push({
+      id: `${mapping.id || mapping.fieldKey}_${mapping.pageIndex}`,
+      pageIndex: mapping.pageIndex,
+      logicalKey,
+      label,
+      leftPct,
+      topPct,
+      widthPct,
+      heightPct,
+    });
+  }
+
+  return highlights;
+}
+
+/**
+ * Generates a single preview PDF (and highlight overlay metadata) in memory.
+ */
+export async function regenerateSingleBatchPreviewPdf(params: {
+  templateKey: CanonicalTemplateKey;
+  mappingsByKey: Partial<Record<CanonicalTemplateKey, ResolvedPdfMapping>>;
+  task: Task;
+  customer?: Customer | null;
+  customers?: Customer[];
+  users: UserProfile[];
+  profile?: UserProfile;
+  overrides?: BatchEnteredValues;
+  useSignature: boolean;
+}): Promise<GeneratedBatchDocument> {
+  const {
+    templateKey,
+    mappingsByKey,
+    task,
+    customer,
+    customers,
+    users,
+    profile,
+    overrides,
+    useSignature,
+  } = params;
+
+  const displayName = getCanonicalTemplateDisplayName(templateKey);
+  const customerLabel = (
+    overrides?.customerName ||
+    task.customerName ||
+    customer?.name ||
+    '고객'
+  ).trim();
+  const safeFileName = `${customerLabel}_${displayName.replace(/[/\\:*?"<>|]/g, '_')}.pdf`;
+
+  try {
+    const [sourceResult, mappingResult] = await Promise.all([
+      resolveProductionPdfSource(templateKey),
+      mappingsByKey[templateKey]
+        ? Promise.resolve(mappingsByKey[templateKey]!)
+        : resolveProductionPdfMapping(templateKey),
+    ]);
+
+    const pdfDoc = await PDFDocument.load(sourceResult.bytes);
+    const customFont = await embedKoreanFont(pdfDoc);
+    const pages = pdfDoc.getPages();
+    if (pages.length === 0) {
+      throw new Error('PDF 템플릿 페이지가 존재하지 않습니다.');
+    }
+
+    const pageDimensions: PageDimension[] = pages.map((p) => {
+      const sz = p.getSize();
+      return { width: sz.width, height: sz.height };
+    });
+
+    const effTask = resolveEffectiveTaskState(task, customer, overrides);
+    const fieldValues = buildTemplateFieldValues({
+      templateKey,
+      task,
+      customer,
+      users,
+      profile,
+      overrides,
+      customFont,
+    });
+
+    const effectiveFields = getEffectiveMappingFields(templateKey, mappingResult.mapping.fields);
+
+    const { editableFields, currentValues } = extractLogicalFieldsAndValuesForTemplate({
+      templateKey,
+      mapping: mappingResult.mapping,
+      task,
+      customer,
+      users,
+      profile,
+      overrides,
+    });
+
+    const highlights = computePreviewFieldHighlights({
+      templateKey,
+      effectiveFields,
+      fieldValues,
+      pageDimensions,
+      customFont,
+      effTask,
+    });
+
+    let hasSignatureField = false;
+    let activeSignature: CustomerActiveSignature | null = null;
+
+    if (effectiveFields.length > 0) {
+      const sigRes = await injectCustomerSignatureIfAvailable({
+        pdfDoc,
+        mappingFields: effectiveFields,
+        fieldValues,
+        customerId: task.customerId,
+        useSignature,
+        preloadedCustomers: customers,
+        templateId: templateKey,
+        templateVersionId: mappingResult.activeVersionId,
+      });
+      hasSignatureField = sigRes.hasSignatureField;
+      activeSignature = sigRes.activeSignature;
+    }
+
+    // Draw clean PDF content ONLY (NO yellow highlight rectangles inside PDF bytes)
+    renderPdfMappings(pages, effectiveFields, fieldValues, customFont);
+
+    const pdfBytes = await pdfDoc.save();
+    const blob = new Blob(
+      [
+        pdfBytes.buffer.slice(
+          pdfBytes.byteOffset,
+          pdfBytes.byteOffset + pdfBytes.byteLength
+        ) as ArrayBuffer,
+      ],
+      { type: 'application/pdf' }
+    );
+    const url = URL.createObjectURL(blob);
+
+    return {
+      templateKey,
+      displayName,
+      fileName: safeFileName,
+      blob,
+      url,
+      sourceType: sourceResult.sourceType,
+      fallbackReason: sourceResult.fallbackReason,
+      coordSourceType: mappingResult.sourceType,
+      coordVersion: mappingResult.publishedVersion,
+      hasSignatureField,
+      activeSignature,
+      pageDimensions,
+      highlights,
+      editableFields,
+      currentValues,
+    };
+  } catch (err: any) {
+    console.error(`[BatchDocument] Failed to generate ${templateKey}:`, err);
+    return {
+      templateKey,
+      displayName,
+      fileName: safeFileName,
+      blob: null,
+      url: null,
+      hasSignatureField: false,
+      activeSignature: null,
+      error: err?.message || 'PDF 생성 중 오류가 발생했습니다.',
+    };
+  }
+}
+
+/**
  * Generates preview PDFs for all selected templates in memory (NO Google Drive upload).
  * Reuses resolveProductionPdfSource, resolveProductionPdfMapping, embedKoreanFont,
  * injectCustomerSignatureIfAvailable, and renderPdfMappings.
@@ -2654,6 +3231,7 @@ export async function generateBatchPreviewPdfs(params: {
   users: UserProfile[];
   profile?: UserProfile;
   overrides?: BatchEnteredValues;
+  docOverridesByKey?: Partial<Record<CanonicalTemplateKey, BatchEnteredValues>>;
   useSignature: boolean;
 }): Promise<GeneratedBatchDocument[]> {
   const {
@@ -2665,101 +3243,201 @@ export async function generateBatchPreviewPdfs(params: {
     users,
     profile,
     overrides,
+    docOverridesByKey,
     useSignature,
   } = params;
 
-  const customerLabel = (overrides?.customerName || task.customerName || customer?.name || '고객').trim();
-
   const results: GeneratedBatchDocument[] = [];
-
   for (const templateKey of templateKeys) {
-    const displayName = getCanonicalTemplateDisplayName(templateKey);
-    const safeFileName = `${customerLabel}_${displayName.replace(/[/\\:*?"<>|]/g, '_')}.pdf`;
+    const mergedOverrides = {
+      ...(overrides || {}),
+      ...(docOverridesByKey?.[templateKey] || {}),
+    };
+    const docItem = await regenerateSingleBatchPreviewPdf({
+      templateKey,
+      mappingsByKey,
+      task,
+      customer,
+      customers,
+      users,
+      profile,
+      overrides: mergedOverrides,
+      useSignature,
+    });
+    results.push(docItem);
+  }
+  return results;
+}
 
+/**
+ * Merges multiple generated clean PDF blobs into a single PDF blob for unified printing.
+ */
+export async function mergeBatchPdfsForPrint(
+  docs: GeneratedBatchDocument[]
+): Promise<{ blob: Blob; url: string }> {
+  const validDocs = docs.filter((d) => d.blob);
+  if (validDocs.length === 0) {
+    throw new Error('인쇄할 서류가 없습니다.');
+  }
+  if (validDocs.length === 1 && validDocs[0].blob) {
+    const url = URL.createObjectURL(validDocs[0].blob);
+    return { blob: validDocs[0].blob, url };
+  }
+
+  const mergedPdf = await PDFDocument.create();
+  for (const d of validDocs) {
+    if (!d.blob) continue;
+    const buf = await d.blob.arrayBuffer();
+    const srcPdf = await PDFDocument.load(buf);
+    const copiedPages = await mergedPdf.copyPages(srcPdf, srcPdf.getPageIndices());
+    for (const page of copiedPages) {
+      mergedPdf.addPage(page);
+    }
+  }
+  const bytes = await mergedPdf.save();
+  const blob = new Blob(
+    [bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer],
+    { type: 'application/pdf' }
+  );
+  return { blob, url: URL.createObjectURL(blob) };
+}
+
+export interface BatchDriveSaveResult {
+  succeededKeys: CanonicalTemplateKey[];
+  failed: Array<{ templateKey: CanonicalTemplateKey; displayName: string; error: string }>;
+  folderId?: string;
+  folderWebViewLink?: string;
+}
+
+/**
+ * Saves clean generated PDFs to the customer's existing Google Drive folder and links them
+ * as attachments on the task via addUnifiedFile.
+ * Handles per-document errors so failed documents can be reported by name and retried.
+ */
+export async function saveBatchDocumentsToCustomerDrive(params: {
+  docs: GeneratedBatchDocument[];
+  task: Task;
+  profile: UserProfile;
+}): Promise<BatchDriveSaveResult> {
+  const { docs, task, profile } = params;
+  const succeededKeys: CanonicalTemplateKey[] = [];
+  const failed: Array<{ templateKey: CanonicalTemplateKey; displayName: string; error: string }> =
+    [];
+
+  const validDocs = docs.filter((d) => d.blob);
+  if (validDocs.length === 0) {
+    return { succeededKeys, failed };
+  }
+
+  const customerId = (task.customerId || '').trim();
+  const customerName = (task.customerName || '알수없음').trim();
+
+  let targetFolderId = task.driveFolderId || '';
+  let folderWebViewLink = task.driveFolderWebViewLink || '';
+
+  if (!targetFolderId && customerId) {
     try {
-      const [sourceResult, mappingResult] = await Promise.all([
-        resolveProductionPdfSource(templateKey),
-        mappingsByKey[templateKey]
-          ? Promise.resolve(mappingsByKey[templateKey]!)
-          : resolveProductionPdfMapping(templateKey),
-      ]);
-
-      const pdfDoc = await PDFDocument.load(sourceResult.bytes);
-      const customFont = await embedKoreanFont(pdfDoc);
-      const pages = pdfDoc.getPages();
-      if (pages.length === 0) {
-        throw new Error('PDF 템플릿 페이지가 존재하지 않습니다.');
-      }
-
-      const fieldValues = buildTemplateFieldValues({
-        templateKey,
-        task,
-        customer,
-        users,
-        profile,
-        overrides,
-        customFont,
-      });
-
-      const effectiveFields = getEffectiveMappingFields(
-        templateKey,
-        mappingResult.mapping.fields
-      );
-
-      let hasSignatureField = false;
-      let activeSignature: CustomerActiveSignature | null = null;
-
-      if (effectiveFields.length > 0) {
-        const sigRes = await injectCustomerSignatureIfAvailable({
-          pdfDoc,
-          mappingFields: effectiveFields,
-          fieldValues,
-          customerId: task.customerId,
-          useSignature,
-          preloadedCustomers: customers,
-          templateId: templateKey,
-          templateVersionId: mappingResult.activeVersionId,
+      if (task.serialNumber) {
+        const taskFolderRes = await ensureTaskFolderInDrive({
+          customerId,
+          taskId: task.id,
+          serialNumber: task.serialNumber,
+          taskContent: getTaskDriveFolderContent(task.taskContent, task.customTaskContent),
+          customerName,
         });
-        hasSignatureField = sigRes.hasSignatureField;
-        activeSignature = sigRes.activeSignature;
+        targetFolderId = taskFolderRes.driveFolderId;
+        folderWebViewLink = taskFolderRes.driveFolderWebViewLink || '';
+        await updateDoc(doc(db, 'tasks', task.id), {
+          driveFolderId: taskFolderRes.driveFolderId,
+          driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
+          driveFolderName: taskFolderRes.driveFolderName,
+        });
+      } else {
+        const custFolder = await ensureCustomerFolder(customerId, customerName);
+        targetFolderId = custFolder.folderId || '';
+      }
+    } catch (folderErr: any) {
+      const msg = folderErr?.message || '고객 드라이브 폴더를 준비하지 못했습니다.';
+      return {
+        succeededKeys: [],
+        failed: validDocs.map((d) => ({
+          templateKey: d.templateKey,
+          displayName: d.displayName,
+          error: msg,
+        })),
+      };
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+
+  for (const docItem of validDocs) {
+    try {
+      if (!docItem.blob) throw new Error('생성된 PDF 파일이 없습니다.');
+      const fileObj = new File([docItem.blob], docItem.fileName, {
+        type: 'application/pdf',
+      });
+
+      const driveFile = await uploadFileToDrive(
+        fileObj,
+        '업무 제출서류',
+        customerName,
+        undefined,
+        undefined,
+        undefined,
+        targetFolderId || undefined
+      );
+
+      if (!driveFile?.id) {
+        throw new Error('Google Drive 업로드 결과를 받지 못했습니다.');
       }
 
-      renderPdfMappings(pages, effectiveFields, fieldValues, customFont);
+      if (!targetFolderId && driveFile.folderId) {
+        targetFolderId = driveFile.folderId;
+        await updateDoc(doc(db, 'tasks', task.id), {
+          driveFolderId: driveFile.folderId,
+        });
+      }
 
-      const pdfBytes = await pdfDoc.save();
-      const blob = new Blob(
-        [pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer],
-        { type: 'application/pdf' }
+      await addUnifiedFile(
+        {
+          taskId: task.id,
+          customerId,
+          jobSeekerId: (task as any).foreignJobSeekerId || (task as any).jobSeekerId || '',
+          managementNo: (task as any).managementNo || '',
+          name: docItem.fileName,
+          size: fileObj.size,
+          type: 'application/pdf',
+          data: driveFile.webViewLink || '',
+          driveFileId: driveFile.id,
+          driveFolderId: targetFolderId || driveFile.folderId || '',
+          webViewLink: driveFile.webViewLink || '',
+          category: docItem.displayName,
+          uploadedById: profile.uid,
+          uploadedByName: profile.displayName,
+          uploadedAt: nowIso,
+        },
+        {
+          uid: profile.uid,
+          displayName: profile.displayName,
+        }
       );
-      const url = URL.createObjectURL(blob);
 
-      results.push({
-        templateKey,
-        displayName,
-        fileName: safeFileName,
-        blob,
-        url,
-        sourceType: sourceResult.sourceType,
-        fallbackReason: sourceResult.fallbackReason,
-        coordSourceType: mappingResult.sourceType,
-        coordVersion: mappingResult.publishedVersion,
-        hasSignatureField,
-        activeSignature,
-      });
+      succeededKeys.push(docItem.templateKey);
     } catch (err: any) {
-      console.error(`[BatchDocument] Failed to generate ${templateKey}:`, err);
-      results.push({
-        templateKey,
-        displayName,
-        fileName: safeFileName,
-        blob: null,
-        url: null,
-        hasSignatureField: false,
-        activeSignature: null,
-        error: err?.message || 'PDF 생성 중 오류가 발생했습니다.',
+      console.error(`[BatchDocument] Drive save failed for ${docItem.displayName}:`, err);
+      failed.push({
+        templateKey: docItem.templateKey,
+        displayName: docItem.displayName,
+        error: err?.message || '드라이브 저장 중 오류가 발생했습니다.',
       });
     }
   }
 
-  return results;
+  return {
+    succeededKeys,
+    failed,
+    folderId: targetFolderId || undefined,
+    folderWebViewLink: folderWebViewLink || undefined,
+  };
 }
