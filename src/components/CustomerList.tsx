@@ -952,7 +952,23 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
 
       {/* Customer Grid */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
-        {filteredCustomers.map((customer, cIdx) => (
+        {filteredCustomers.map((customer, cIdx) => {
+          const matchedTaskWithPhoto = (tasks || []).find(
+            (t: any) =>
+              (t.customerId === customer.id || t.customerName === customer.name) &&
+              (t.customerPhotoUrl || t.photoUrl)
+          ) as any;
+          const seekerPhoto = seekerPhotos[customer.id] || (customer.name ? seekerPhotos[customer.name.trim()] : '') || (customer.nameKor ? seekerPhotos[customer.nameKor.trim()] : '');
+          const taskPhoto = matchedTaskWithPhoto?.customerPhotoUrl || matchedTaskWithPhoto?.photoUrl;
+          const displayPhoto =
+            customer.profilePhotoUrl ||
+            customer.photoUrl ||
+            (customer as any).profilePhotoFileId ||
+            seekerPhoto ||
+            taskPhoto;
+          const hasValidPhoto = !!(displayPhoto && !imageErrorIds.has(customer.id));
+
+          return (
           <motion.div 
             layout
             key={customer.id ? `${customer.id}-${cIdx}` : `customer-${cIdx}`}
@@ -960,61 +976,39 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm hover:shadow-md transition-all group relative cursor-pointer"
           >
             <div className="flex items-start justify-between mb-4">
-              {(() => {
-                const matchedTaskWithPhoto = (tasks || []).find(
-                  (t: any) =>
-                    (t.customerId === customer.id || t.customerName === customer.name) &&
-                    (t.customerPhotoUrl || t.photoUrl)
-                ) as any;
-                const seekerPhoto = seekerPhotos[customer.id] || (customer.name ? seekerPhotos[customer.name.trim()] : '') || (customer.nameKor ? seekerPhotos[customer.nameKor.trim()] : '');
-                const taskPhoto = matchedTaskWithPhoto?.customerPhotoUrl || matchedTaskWithPhoto?.photoUrl;
-                const displayPhoto =
-                  customer.profilePhotoUrl ||
-                  customer.photoUrl ||
-                  (customer as any).profilePhotoFileId ||
-                  seekerPhoto ||
-                  taskPhoto;
-
-                return (
-                  <div
-                    className={cn(
-                      "w-16 h-16 rounded-xl flex items-center justify-center overflow-hidden shrink-0 shadow-sm",
-                      !displayPhoto || imageErrorIds.has(customer.id)
-                        ? customer.type === "domestic"
-                          ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
-                          : "bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400"
-                        : ""
-                    )}
-                  >
-                    {displayPhoto && !imageErrorIds.has(customer.id) ? (
-                      <AuthDriveImage
-                        src={getSafeImageUrl(displayPhoto)}
-                        alt={customer.name}
-                        referrerPolicy="no-referrer"
-                        className="w-full h-full object-cover cursor-pointer"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setZoomedPhotoUrl(getSafeImageUrl(displayPhoto));
-                        }}
-                        onError={(e) => {
-                          const target = e?.currentTarget as HTMLImageElement | undefined;
-                          if (target?.src && !target.src.startsWith("blob:")) {
-                            const fileIdMatch = target.src.match(/fileId=([^&]+)/) || target.src.match(/\/api\/drive-image\/([^?]+)/);
-                            if (fileIdMatch && fileIdMatch[1] && !target.dataset.triedFallback) {
-                              target.dataset.triedFallback = "true";
-                              target.src = `https://lh3.googleusercontent.com/d/${fileIdMatch[1]}`;
-                              return;
-                            }
-                          }
-                          setImageErrorIds((prev) => new Set(prev).add(customer.id));
-                        }}
-                      />
-                    ) : (
-                      <User size={24} />
-                    )}
-                  </div>
-                );
-              })()}
+              <div
+                className={cn(
+                  "w-16 h-16 rounded-xl flex items-center justify-center overflow-hidden shrink-0 shadow-sm",
+                  !hasValidPhoto
+                    ? customer.type === "domestic"
+                      ? "bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400"
+                      : "bg-orange-50 dark:bg-orange-900/20 text-orange-600 dark:text-orange-400"
+                    : ""
+                )}
+              >
+                {hasValidPhoto ? (
+                  <AuthDriveImage
+                    src={getSafeImageUrl(displayPhoto)}
+                    alt={customer.name}
+                    referrerPolicy="no-referrer"
+                    className="w-full h-full object-cover"
+                    onError={(e) => {
+                      const target = e?.currentTarget as HTMLImageElement | undefined;
+                      if (target?.src && !target.src.startsWith("blob:")) {
+                        const fileIdMatch = target.src.match(/fileId=([^&]+)/) || target.src.match(/\/api\/drive-image\/([^?]+)/);
+                        if (fileIdMatch && fileIdMatch[1] && !target.dataset.triedFallback) {
+                          target.dataset.triedFallback = "true";
+                          target.src = `https://lh3.googleusercontent.com/d/${fileIdMatch[1]}`;
+                          return;
+                        }
+                      }
+                      setImageErrorIds((prev) => new Set(prev).add(customer.id));
+                    }}
+                  />
+                ) : (
+                  <User size={24} />
+                )}
+              </div>
               <div className="flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                 <button
                   type="button"
@@ -1039,7 +1033,34 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
             
             <div className="space-y-1">
               <h3 className="text-lg font-bold flex items-center gap-2 dark:text-white flex-wrap">
-                <span>
+                <span
+                  role={hasValidPhoto ? "button" : undefined}
+                  tabIndex={hasValidPhoto ? 0 : undefined}
+                  onClick={
+                    hasValidPhoto
+                      ? (e) => {
+                          e.stopPropagation();
+                          setZoomedPhotoUrl(getSafeImageUrl(displayPhoto));
+                        }
+                      : undefined
+                  }
+                  onKeyDown={
+                    hasValidPhoto
+                      ? (e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            setZoomedPhotoUrl(getSafeImageUrl(displayPhoto));
+                          }
+                        }
+                      : undefined
+                  }
+                  className={cn(
+                    "inline-flex w-fit max-w-full",
+                    hasValidPhoto && "cursor-pointer"
+                  )}
+                  title={hasValidPhoto ? "프로필 사진 미리보기" : undefined}
+                >
                   {getCustomerDisplayName(customer) || customer.name || '성명 미입력'}
                 </span>
                 <span className={cn(
@@ -1088,7 +1109,8 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
               </button>
             </div>
           </motion.div>
-        ))}
+          );
+        })}
       </div>
 
       {/* Customer Form Modal */}

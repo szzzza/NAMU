@@ -10331,19 +10331,28 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     </h3>
 
                     <div className="flex flex-col gap-1 mt-1.5">
-                      <div
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleOpenTaskPhotoPreview(task);
-                        }}
-                        className="text-neutral-900 dark:text-white flex items-center gap-2 cursor-pointer hover:text-black dark:hover:text-white transition-all group/name min-w-0"
-                        title="프로필 사진 미리보기"
-                      >
+                      <div className="text-neutral-900 dark:text-white flex items-center gap-2 min-w-0">
                         <User
                           size={16}
-                          className="text-neutral-400 dark:text-neutral-500 group-hover/name:text-black dark:group-hover/name:text-white transition-colors shrink-0"
+                          className="text-neutral-400 dark:text-neutral-500 shrink-0"
                         />
-                        <div className="flex flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0">
+                        <span
+                          role="button"
+                          tabIndex={0}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenTaskPhotoPreview(task);
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              handleOpenTaskPhotoPreview(task);
+                            }
+                          }}
+                          className="inline-flex w-fit max-w-full flex-wrap items-baseline gap-x-1.5 gap-y-0.5 min-w-0 cursor-pointer group/name"
+                          title="프로필 사진 미리보기"
+                        >
                           <span className="text-[21px] leading-snug font-extrabold group-hover/name:text-blue-600 dark:group-hover/name:text-blue-400 transition-colors whitespace-nowrap break-keep">
                             {getTaskCustomerDisplayName(task, customers)}
                           </span>
@@ -10354,7 +10363,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                 ({task.customerName.trim()})
                               </span>
                             )}
-                        </div>
+                        </span>
                       </div>
                       <p className="text-xs text-neutral-500 dark:text-neutral-400 flex items-center gap-2">
                         <Phone

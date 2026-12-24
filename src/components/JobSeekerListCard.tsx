@@ -148,19 +148,7 @@ export default function JobSeekerListCard({
       {/* 1. 좌측: 프로필사진/아이콘 + 인적사항/기본정보 (4컬럼으로 확보하여 영문명 잘림 방지) */}
       <div className="md:col-span-4 flex items-center gap-3 min-w-0">
         {hasValidPhoto ? (
-          <div
-            className="w-11 h-11 rounded-lg overflow-hidden shrink-0 border border-neutral-200 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 cursor-zoom-in shadow-sm hover:opacity-90 transition-opacity flex items-center justify-center group/photo"
-            onClick={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onPhotoPreview?.({
-                url: candidatePhotoUrl,
-                title: seeker.nameKor || seeker.name || "구직자 프로필 사진",
-                subtitle: `${seeker.nationality || ""} ${seeker.visaType ? `(${seeker.visaType})` : ""}`.trim(),
-              });
-            }}
-            title="사진 크게 보기"
-          >
+          <div className="w-11 h-11 rounded-lg overflow-hidden shrink-0 border border-neutral-200 dark:border-neutral-700 bg-neutral-100 dark:bg-neutral-800 shadow-sm flex items-center justify-center">
             <img
               src={candidatePhotoUrl}
               alt={seeker.nameKor || seeker.name || "프로필 사진"}
@@ -206,26 +194,71 @@ export default function JobSeekerListCard({
           </div>
 
           {/* 2. 이름: 한글(영문) - truncate로 인한 잘림 방지 및 화면 크기 대응 반응형 래핑 */}
-          <div
-            className="flex flex-wrap items-baseline gap-x-1.5 leading-snug min-w-0"
-            title={
-              seeker.nameKor &&
-              seeker.name &&
-              seeker.name.trim() !== seeker.nameKor.trim()
-                ? `${seeker.nameKor.trim()} (${seeker.name.trim()})`
-                : seeker.nameKor?.trim() || seeker.name || "성명 미입력"
-            }
-          >
-            <h3 className="text-base md:text-lg font-bold text-neutral-900 dark:text-white shrink-0">
-              {seeker.nameKor?.trim() || seeker.name || "성명 미입력"}
-            </h3>
-            {seeker.nameKor &&
-              seeker.name &&
-              seeker.name.trim() !== seeker.nameKor.trim() && (
-                <span className="text-xs md:text-sm font-normal text-neutral-400 dark:text-neutral-500 break-words">
-                  ({seeker.name.trim()})
-                </span>
+          <div className="min-w-0">
+            <span
+              role={hasValidPhoto && onPhotoPreview ? "button" : undefined}
+              tabIndex={hasValidPhoto && onPhotoPreview ? 0 : undefined}
+              onClick={
+                hasValidPhoto && onPhotoPreview
+                  ? (e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onPhotoPreview({
+                        url: candidatePhotoUrl,
+                        title:
+                          seeker.nameKor ||
+                          seeker.name ||
+                          "구직자 프로필 사진",
+                        subtitle:
+                          `${seeker.nationality || ""} ${seeker.visaType ? `(${seeker.visaType})` : ""}`.trim(),
+                      });
+                    }
+                  : undefined
+              }
+              onKeyDown={
+                hasValidPhoto && onPhotoPreview
+                  ? (e) => {
+                      if (e.key === "Enter" || e.key === " ") {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onPhotoPreview({
+                          url: candidatePhotoUrl,
+                          title:
+                            seeker.nameKor ||
+                            seeker.name ||
+                            "구직자 프로필 사진",
+                          subtitle:
+                            `${seeker.nationality || ""} ${seeker.visaType ? `(${seeker.visaType})` : ""}`.trim(),
+                        });
+                      }
+                    }
+                  : undefined
+              }
+              className={cn(
+                "inline-flex w-fit max-w-full flex-wrap items-baseline gap-x-1.5 leading-snug min-w-0",
+                hasValidPhoto && onPhotoPreview && "cursor-pointer group/name",
               )}
+              title={
+                hasValidPhoto && onPhotoPreview
+                  ? "프로필 사진 미리보기"
+                  : seeker.nameKor &&
+                      seeker.name &&
+                      seeker.name.trim() !== seeker.nameKor.trim()
+                    ? `${seeker.nameKor.trim()} (${seeker.name.trim()})`
+                    : seeker.nameKor?.trim() || seeker.name || "성명 미입력"
+              }
+            >
+              <h3 className="text-base md:text-lg font-bold text-neutral-900 dark:text-white shrink-0">
+                {seeker.nameKor?.trim() || seeker.name || "성명 미입력"}
+              </h3>
+              {seeker.nameKor &&
+                seeker.name &&
+                seeker.name.trim() !== seeker.nameKor.trim() && (
+                  <span className="text-xs md:text-sm font-normal text-neutral-400 dark:text-neutral-500 break-words">
+                    ({seeker.name.trim()})
+                  </span>
+                )}
+            </span>
           </div>
 
           {/* 3. 업무내용 */}
