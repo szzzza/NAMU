@@ -20,6 +20,10 @@
       "destination": "/api/drive-action.ts"
     },
     {
+      "source": "/api/drive-upload",
+      "destination": "/api/drive-action.ts"
+    },
+    {
       "source": "/api/drive-action",
       "destination": "/api/drive-action.ts"
     },
@@ -105,6 +109,10 @@
     },
     {
       "source": "/api/ensure-task-folder",
+      "destination": "/api/ensure-folder.ts"
+    },
+    {
+      "source": "/api/ensure-template-folder",
       "destination": "/api/ensure-folder.ts"
     },
     {

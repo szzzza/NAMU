@@ -655,39 +655,64 @@ export const uploadTemplateToDrive = async (
   signal?: AbortSignal
 ): Promise<{ id: string, webViewLink: string, folderId: string }> => {
   try {
-    // 1. Ensure category folder in Templates
+    // 1. Ensure category folder in Templates (admin-verified)
+    if (onProgress) onProgress(5);
     const folderRes = await fetchAuthenticatedApi('/api/ensure-template-folder', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ category, templateName }),
       signal
     });
-    
+
     if (!folderRes.ok) {
-      const errData = await folderRes.json();
-      throw new Error(errData.error || 'Failed to prepare template folder');
+      const errData = await folderRes.json().catch(() => ({}));
+      throw new Error(errData.error || '서식 폴더 준비에 실패했습니다.');
     }
     const { folderId } = await folderRes.json();
 
-    // 2. Upload through server (simpler for templates)
-    const formData = new FormData();
-    formData.append('file', file);
-    formData.append('folderId', folderId);
-    formData.append('filename', file.name);
-    formData.append('makePublic', 'true');
-
-    const uploadAuthHeaders = await getAuthHeaders({ 'Content-Type': 'multipart/form-data' });
-    const uploadRes = await axios.post('/api/drive-upload', formData, {
-      headers: uploadAuthHeaders,
-      onUploadProgress: (progressEvent) => {
-        if (onProgress && progressEvent.total) {
-          onProgress(Math.round((progressEvent.loaded * 100) / progressEvent.total));
-        }
-      },
-      signal
+    // 2. Request a resumable upload session URL via /api/drive-action (avoids Vercel 4.5MB limit)
+    if (onProgress) onProgress(10);
+    const sessionRes = await fetchAuthenticatedApi('/api/drive-action', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        action: 'UPLOAD_SESSION',
+        folderId,
+        filename: file.name,
+        contentType: file.type || 'application/pdf',
+        fileSize: file.size,
+        origin: window.location.origin,
+      }),
+      signal,
     });
 
-    return { ...uploadRes.data, folderId };
+    const sessionData = await sessionRes.json().catch(() => ({}));
+    if (!sessionRes.ok) {
+      throw new Error(sessionData.error || '서식 업로드 세션 생성에 실패했습니다.');
+    }
+    const { uploadUrl } = sessionData;
+    if (!uploadUrl || typeof uploadUrl !== 'string' || !uploadUrl.startsWith('https://')) {
+      throw new Error('유효한 업로드 URL을 받지 못했습니다.');
+    }
+
+    // 3. Upload file directly to Google Drive using the resumable session URL
+    const uploaded = await uploadDirectlyToGoogle(uploadUrl, file, folderId, onProgress, signal);
+
+    // 4. Preserve previous public reader permission behavior (non-fatal if Drive policy blocks)
+    if (uploaded?.id && uploaded.id !== 'done') {
+      try {
+        await fetchAuthenticatedApi('/api/drive-action', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ action: 'SHARE_FILE', fileId: uploaded.id }),
+          signal,
+        });
+      } catch (permErr) {
+        console.warn('Template public permission setting skipped:', permErr);
+      }
+    }
+
+    return uploaded;
   } catch (error: any) {
     console.error('Template upload failed:', error);
     throw new Error(error.message || 'Failed to upload template');

@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "http";
 import path from "path";
 import fs from "fs";
-import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
+import { verifyStaffRequest, requireStaffRole, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
 
 export interface CustomerFolderInputData {
   name?: string;
@@ -573,6 +573,44 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
   try {
     const body = await parseBody(req);
     const { customerId, userEmail, managementNo, category, userName, taskFolder, postTitle, postDate, title } = body;
+
+    const isTemplateFolderReq =
+      body.type === "TEMPLATE" || req.url?.includes("ensure-template-folder");
+
+    // Handle TEMPLATE (서식관리: NAMU_Uploads -> 서식관리 -> {카테고리} -> {서식명})
+    if (isTemplateFolderReq) {
+      if (!requireStaffRole(res, authResult, ["admin"])) {
+        return;
+      }
+
+      const rawCategory =
+        typeof body.category === "string" ? body.category.trim() : "";
+      const rawTemplateName =
+        typeof body.templateName === "string" ? body.templateName.trim() : "";
+      const safeCategory =
+        rawCategory.replace(/[/\\?%*:|"<>]/g, "_").trim() || "Others";
+      const safeTemplateName = rawTemplateName
+        .replace(/[/\\?%*:|"<>]/g, "_")
+        .trim();
+
+      const { google } = await import("googleapis");
+      const client = getOAuth2Client(google);
+      const drive = google.drive({ version: "v3", auth: client });
+
+      const rootFolder = await getFolderId(drive, null, "NAMU_Uploads", userEmail);
+      const templatesRoot = await getFolderId(drive, rootFolder, "서식관리", userEmail);
+      const catFolder = await getFolderId(drive, templatesRoot, safeCategory, userEmail);
+
+      let targetFolderId = catFolder;
+      if (safeTemplateName) {
+        targetFolderId = await getFolderId(drive, catFolder, safeTemplateName, userEmail);
+      }
+
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ folderId: targetFolderId }));
+      return;
+    }
 
     const folderType =
       body.type ||

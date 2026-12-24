@@ -1371,17 +1371,23 @@ export default function BatchDocumentModal({
             <>
               <button
                 type="button"
-                onClick={() =>
+                disabled={!allDocsConfirmed}
+                onClick={() => {
+                  if (!allDocsConfirmed || !activeDoc?.url) return;
                   openDocumentPreview({
                     blob: activeDoc.blob || undefined,
                     url: activeDoc.url!,
                     name: activeDoc.fileName,
                     mimeType: 'application/pdf',
-                  })
+                  });
+                }}
+                title={
+                  allDocsConfirmed
+                    ? '새 미리보기 열기'
+                    : '모든 서류를 확인 완료한 뒤 열 수 있습니다.'
                 }
-                title="새 미리보기 열기"
                 aria-label="새 미리보기 열기"
-                className="w-8 h-8 flex items-center justify-center rounded-lg bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer"
+                className="w-8 h-8 flex items-center justify-center rounded-lg bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
               >
                 <ExternalLink size={14} />
               </button>

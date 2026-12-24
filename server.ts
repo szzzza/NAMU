@@ -2165,21 +2165,36 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
   app.post("/api/ensure-template-folder", async (req, res) => {
     try {
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+      if (!requireStaffRole(res, staffAuth, ["admin"])) {
+        return;
+      }
+
       const { category, templateName } = req.body;
+      const safeCategory =
+        (typeof category === "string" ? category : "")
+          .replace(/[/\\?%*:|"<>]/g, "_")
+          .trim() || "Others";
+      const safeTemplateName = (
+        typeof templateName === "string" ? templateName : ""
+      )
+        .replace(/[/\\?%*:|"<>]/g, "_")
+        .trim();
+
       const client = getOAuth2Client();
       const drive = google.drive({ version: "v3", auth: client });
 
       const rootFolder = await getFolderId(drive, null, "NAMU_Uploads");
       const templatesRoot = await getFolderId(drive, rootFolder, "서식관리");
-      const catFolder = await getFolderId(
-        drive,
-        templatesRoot,
-        category || "Others",
-      );
+      const catFolder = await getFolderId(drive, templatesRoot, safeCategory);
 
       let targetFolderId = catFolder;
-      if (templateName) {
-        targetFolderId = await getFolderId(drive, catFolder, templateName.replace(/\//g, "_"));
+      if (safeTemplateName) {
+        targetFolderId = await getFolderId(drive, catFolder, safeTemplateName);
       }
 
       res.json({ folderId: targetFolderId });
@@ -2292,11 +2307,20 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   });
 
   app.post("/api/drive-upload", upload.single("file"), async (req, res) => {
+    const file = req.file;
     try {
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+
       const { folderId, filename, makePublic } = req.body;
-      const file = req.file;
 
       if (!file) return res.status(400).send("No file uploaded");
+      if (!folderId || typeof folderId !== "string" || folderId.includes("/")) {
+        return res.status(400).json({ error: "Invalid folderId" });
+      }
 
       const client = getOAuth2Client();
       const drive = google.drive({ version: "v3", auth: client });
@@ -2308,8 +2332,8 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
 
       const driveRes = await drive.files.create({
         requestBody: {
-          name: filename || file.originalname,
-          parents: [folderId],
+          name: (typeof filename === "string" && filename.trim() ? filename.trim() : file.originalname).replace(/[/\\]/g, "_"),
+          parents: [folderId.trim()],
         },
         media: media,
         fields: "id, webViewLink, webContentLink",
@@ -2329,11 +2353,6 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         }
       }
 
-      // Cleanup temp file
-      fs.unlink(file.path, (err) => {
-        if (err) console.error("Temp file deletion failed:", err);
-      });
-
       res.json(driveRes.data);
     } catch (error: any) {
       console.error("Server Drive upload error:", error);
@@ -2342,6 +2361,12 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
         error.message ||
         "Unknown Drive error";
       res.status(500).json({ error: message });
+    } finally {
+      if (file?.path) {
+        fs.unlink(file.path, (err) => {
+          if (err) console.error("Temp file deletion failed:", err);
+        });
+      }
     }
   });
 

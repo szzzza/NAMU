@@ -401,8 +401,11 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
   try {
     const urlObj = new URL(req.url || "", "http://localhost");
+    const contentTypeHeader = String(req.headers["content-type"] || "").toLowerCase();
+    const isMultipartPost =
+      req.method === "POST" && contentTypeHeader.includes("multipart/form-data");
     let body: any = {};
-    if (req.method === "POST") {
+    if (req.method === "POST" && !isMultipartPost) {
       body = await parseBody(req);
     }
 
@@ -433,7 +436,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         ? "GET_FILE"
         : req.url?.includes("move-drive-file")
         ? "MOVE_FILE"
-        : req.url?.includes("drive-upload-session")
+        : req.url?.includes("drive-upload-session") || req.url?.includes("drive-upload")
         ? "UPLOAD_SESSION"
         : req.url?.includes("templates")
         ? "GET_TEMPLATES"
@@ -1023,13 +1026,35 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // 4. UPLOAD_SESSION
     else if (resolvedAction === "UPLOAD_SESSION") {
-      const { folderId, filename, contentType, fileSize, origin } = body;
-
-      if (!folderId || !filename) {
+      if (isMultipartPost) {
         res.statusCode = 400;
-        res.end(JSON.stringify({ error: "Missing folderId or filename" }));
+        res.end(
+          JSON.stringify({
+            error:
+              "Direct multipart upload is not supported on serverless deployment. Use UPLOAD_SESSION with JSON metadata.",
+          })
+        );
         return;
       }
+
+      const { folderId, filename, contentType, fileSize, origin } = body;
+
+      if (
+        !folderId ||
+        typeof folderId !== "string" ||
+        !folderId.trim() ||
+        folderId.includes("/") ||
+        !filename ||
+        typeof filename !== "string" ||
+        !filename.trim()
+      ) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Missing or invalid folderId or filename" }));
+        return;
+      }
+
+      const cleanFolderId = folderId.trim();
+      const cleanFilename = filename.trim().replace(/[/\\]/g, "_");
 
       const tokenRes = await client.getAccessToken();
       if (!tokenRes || !tokenRes.token) {
@@ -1040,8 +1065,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const sessionRes = await axios.post(
         `https://www.googleapis.com/upload/drive/v3/files?uploadType=resumable`,
         {
-          name: filename,
-          parents: [folderId],
+          name: cleanFilename,
+          parents: [cleanFolderId],
         },
         {
           headers: {
