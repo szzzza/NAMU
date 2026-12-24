@@ -74,6 +74,8 @@ import {
 import { useData } from '../contexts/DataContext';
 import { firestoreReadManager } from '../services/firestoreReadManager';
 import { Customer, UserProfile, Task, CustomerActiveSignature } from '../types';
+import { STATUS_LABELS } from '../constants';
+import { normalizeTaskStatus } from '../services/jobSeekerStatusMappingService';
 import { mergeCustomerPayload } from '../utils/customerMatcher';
 import { lookupExistingCustomerInFirestore, isMergedCustomer } from '../services/customerLookupService';
 import { syncFromCustomer } from '../utils/entitySync';
@@ -126,6 +128,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   const [selectedCustomer, setSelectedCustomer] = useState<Customer | null>(null);
   const [customerHistory, setCustomerHistory] = useState<Task[]>([]);
   const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [historySortOrder, setHistorySortOrder] = useState<'desc' | 'asc'>('desc');
   const [isPostcodeOpen, setIsPostcodeOpen] = useState(false);
   const [isResidenceProviderOpen, setIsResidenceProviderOpen] = useState(false);
   const [isIdentityGuarantorOpen, setIsIdentityGuarantorOpen] = useState(false);
@@ -822,17 +825,136 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     }
   };
 
+  const parseHistoryTimestamp = (value: any, dateOnly = false): number | null => {
+    if (!value) return null;
+    if (typeof value === 'number') {
+      if (!Number.isFinite(value)) return null;
+      if (!dateOnly) return value;
+      const d = new Date(value);
+      return isNaN(d.getTime()) ? null : new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+    }
+    if (typeof value?.toDate === 'function') {
+      const d = value.toDate();
+      if (!(d instanceof Date) || isNaN(d.getTime())) return null;
+      return dateOnly
+        ? new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime()
+        : d.getTime();
+    }
+    if (value instanceof Date) {
+      if (isNaN(value.getTime())) return null;
+      return dateOnly
+        ? new Date(value.getFullYear(), value.getMonth(), value.getDate()).getTime()
+        : value.getTime();
+    }
+    const raw = String(value).trim();
+    if (!raw) return null;
+    if (dateOnly) {
+      const ymdMatch = raw.match(/^(\d{4})[.\-/]\s*(\d{1,2})[.\-/]\s*(\d{1,2})/);
+      if (ymdMatch) {
+        return new Date(
+          parseInt(ymdMatch[1], 10),
+          parseInt(ymdMatch[2], 10) - 1,
+          parseInt(ymdMatch[3], 10)
+        ).getTime();
+      }
+      const parsed = parseDate(raw);
+      if (!parsed) return null;
+      return new Date(parsed.getFullYear(), parsed.getMonth(), parsed.getDate()).getTime();
+    }
+    const direct = new Date(raw);
+    if (!isNaN(direct.getTime())) return direct.getTime();
+    const fallback = parseDate(raw);
+    return fallback ? fallback.getTime() : null;
+  };
+
+  const getHistoryBaseDateValue = (task: Task): any => {
+    if (task.contractDate && String(task.contractDate).trim()) return task.contractDate;
+    if (task.receptionDate && String(task.receptionDate).trim()) return task.receptionDate;
+    if (task.createdAt && String(task.createdAt).trim()) return task.createdAt;
+    return null;
+  };
+
+  const sortedCustomerHistory = useMemo(() => {
+    return [...customerHistory].sort((a, b) => {
+      const aBase = parseHistoryTimestamp(getHistoryBaseDateValue(a), true);
+      const bBase = parseHistoryTimestamp(getHistoryBaseDateValue(b), true);
+
+      // Tasks with no date at all ALWAYS stay at the bottom regardless of sort direction
+      const aHasDate = aBase !== null;
+      const bHasDate = bBase !== null;
+      if (aHasDate && !bHasDate) return -1;
+      if (!aHasDate && bHasDate) return 1;
+
+      if (aBase !== null && bBase !== null && aBase !== bBase) {
+        return historySortOrder === 'desc' ? bBase - aBase : aBase - bBase;
+      }
+
+      // Tie-break by exact registration timestamp (createdAt)
+      const aCreated = parseHistoryTimestamp(a.createdAt, false) ?? 0;
+      const bCreated = parseHistoryTimestamp(b.createdAt, false) ?? 0;
+      if (aCreated !== bCreated) {
+        return historySortOrder === 'desc' ? bCreated - aCreated : aCreated - bCreated;
+      }
+      return 0;
+    });
+  }, [customerHistory, historySortOrder]);
+
   const fetchHistory = async (customer: Customer) => {
     setSelectedCustomer(customer);
-    const q = query(
-      collection(db, 'tasks'), 
-      where('customerName', '==', customer.name),
-      where('customerContact', '==', customer.contact),
-      orderBy('contractDate', 'desc')
-    );
-    const snap = await getDocs(q);
-    setCustomerHistory(snap.docs.map(doc => ({ ...doc.data(), id: doc.id } as Task)));
-    setIsHistoryOpen(true);
+    try {
+      const taskMap = new Map<string, Task>();
+      const tasksCol = collection(db, 'tasks');
+
+      const addIfValid = (docSnap: { id: string; data: () => any }, requireEmptyCustomerId: boolean) => {
+        if (taskMap.has(docSnap.id)) return;
+        const data = docSnap.data() || {};
+        if (data.isDeleted === true || data.deleted === true || data.status === 'deleted') {
+          return;
+        }
+        if (requireEmptyCustomerId && String(data.customerId || '').trim()) {
+          return;
+        }
+        taskMap.set(docSnap.id, { ...data, id: docSnap.id } as Task);
+      };
+
+      const queries: Promise<void>[] = [];
+
+      // 1. Primary lookup by customerId (includes merged tasks moved to this customer)
+      if (customer.id) {
+        queries.push(
+          getDocs(query(tasksCol, where('customerId', '==', customer.id))).then((snap) => {
+            snap.docs.forEach((d) => addIfValid(d, false));
+          })
+        );
+      }
+
+      // 2. Fallback ONLY for legacy tasks whose customerId is empty: match by name + contact
+      const custName = (customer.name || '').trim();
+      const custContact = (customer.contact || '').trim();
+      if (custName && custContact) {
+        queries.push(
+          getDocs(
+            query(
+              tasksCol,
+              where('customerName', '==', custName),
+              where('customerContact', '==', custContact)
+            )
+          ).then((snap) => {
+            snap.docs.forEach((d) => addIfValid(d, true));
+          })
+        );
+      }
+
+      await Promise.all(queries);
+      setCustomerHistory(Array.from(taskMap.values()));
+      setIsHistoryOpen(true);
+    } catch (error: any) {
+      console.error('Failed to fetch customer history:', error);
+      setToast({
+        message: `히스토리를 불러오지 못했습니다: ${error?.message || error}`,
+        type: 'error',
+      });
+    }
   };
 
   const handlePhotoUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -2017,51 +2139,106 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
               exit={{ x: '100%' }}
               className="bg-white dark:bg-neutral-900 w-full max-w-md h-full shadow-2xl flex flex-col"
             >
-              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
-                <div>
-                  <h3 className="text-xl font-bold dark:text-white">{selectedCustomer?.name}님 히스토리</h3>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">과거 업무 진행 이력</p>
+              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 space-y-3">
+                <div className="flex items-center justify-between">
+                  <div>
+                    <h3 className="text-xl font-bold dark:text-white">{selectedCustomer?.name}님 히스토리</h3>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400">과거 업무 진행 이력</p>
+                  </div>
+                  <button onClick={() => setIsHistoryOpen(false)} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"><X size={20} /></button>
                 </div>
-                <button onClick={() => setIsHistoryOpen(false)} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"><X size={20} /></button>
+                <div className="flex items-center justify-end gap-3">
+                  <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                    총 {sortedCustomerHistory.length}건
+                  </span>
+                  <div className="inline-flex rounded-xl bg-neutral-100 dark:bg-neutral-800 p-0.5 border border-neutral-200 dark:border-neutral-700">
+                    <button
+                      type="button"
+                      onClick={() => setHistorySortOrder('desc')}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg text-xs font-bold transition-colors',
+                        historySortOrder === 'desc'
+                          ? 'bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-sm'
+                          : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200'
+                      )}
+                    >
+                      최신순
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setHistorySortOrder('asc')}
+                      className={cn(
+                        'px-2.5 py-1 rounded-lg text-xs font-bold transition-colors',
+                        historySortOrder === 'asc'
+                          ? 'bg-white dark:bg-neutral-900 text-blue-600 dark:text-blue-400 shadow-sm'
+                          : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-700 dark:hover:text-neutral-200'
+                      )}
+                    >
+                      오래된순
+                    </button>
+                  </div>
+                </div>
               </div>
               <div className="flex-1 overflow-y-auto p-6 space-y-8">
-                {customerHistory.length > 0 ? (
+                {sortedCustomerHistory.length > 0 ? (
                   <div className="relative border-l-2 border-neutral-100 dark:border-neutral-800 ml-3 pl-8 space-y-10">
-                    {customerHistory.map((task, i) => (
-                      <div 
-                        key={task.id ? `${task.id}-${i}` : `hist-${i}`} 
-                        className="relative cursor-pointer group/item"
-                        onClick={() => {
-                          if (onNavigateToTask) {
-                            onNavigateToTask(task.id);
-                            setIsHistoryOpen(false);
-                          }
-                        }}
-                      >
-                        <div className="absolute -left-[41px] top-0 w-6 h-6 bg-white dark:bg-neutral-900 border-4 border-blue-600 dark:border-blue-400 rounded-full group-hover/item:scale-110 transition-transform" />
-                        <div className="space-y-2">
-                          <div className="flex items-center justify-between">
-                            <p className="text-xs font-bold text-neutral-400 dark:text-neutral-500">{formatDate(task.contractDate)}</p>
-                            <ChevronRight size={14} className="text-neutral-300 group-hover/item:text-blue-500 transition-colors" />
-                          </div>
-                          <h4 className="font-bold text-lg dark:text-white group-hover/item:text-blue-600 dark:group-hover/item:text-blue-400 transition-colors">{task.type}</h4>
-                          <div className="flex flex-wrap gap-2">
-                            <span className="text-[10px] px-2 py-0.5 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-full font-bold uppercase">{task.status}</span>
-                            {task.isBalancePaid && <span className="text-[10px] px-2 py-0.5 bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400 rounded-full font-bold">완납</span>}
-                          </div>
-                          <div className="bg-neutral-50 dark:bg-neutral-800 p-3 rounded-xl text-sm text-neutral-600 dark:text-neutral-300">
-                            <div className="flex justify-between mb-1">
-                              <span>계약금:</span>
-                              <span className="font-bold">{formatCurrency(task.downPayment)}</span>
+                    {sortedCustomerHistory.map((task, i) => {
+                      const baseDate = getHistoryBaseDateValue(task);
+                      const statusKey = normalizeTaskStatus(task.status, 'consultation');
+                      const statusLabel = STATUS_LABELS[statusKey] || task.status;
+                      const taskDetailText = String(task.customTaskContent || task.taskContent || '').trim();
+                      return (
+                        <div 
+                          key={task.id ? `${task.id}-${i}` : `hist-${i}`} 
+                          className="relative cursor-pointer group/item"
+                          onClick={() => {
+                            if (onNavigateToTask) {
+                              onNavigateToTask(task.id);
+                              setIsHistoryOpen(false);
+                            }
+                          }}
+                        >
+                          <div className="absolute -left-[41px] top-0 w-6 h-6 bg-white dark:bg-neutral-900 border-4 border-blue-600 dark:border-blue-400 rounded-full group-hover/item:scale-110 transition-transform" />
+                          <div className="space-y-2">
+                            <div className="flex items-center justify-between gap-2">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <p className="text-xs font-bold text-neutral-400 dark:text-neutral-500">
+                                  {baseDate ? formatDate(baseDate) : '날짜 없음'}
+                                </p>
+                                {task.serialNumber && (
+                                  <span className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400 truncate">
+                                    {task.serialNumber}
+                                  </span>
+                                )}
+                              </div>
+                              <ChevronRight size={14} className="text-neutral-300 group-hover/item:text-blue-500 transition-colors shrink-0" />
                             </div>
-                            <div className="flex justify-between">
-                              <span>잔금:</span>
-                              <span className="font-bold">{formatCurrency(task.balance)}</span>
+                            <h4 className="font-bold text-lg dark:text-white group-hover/item:text-blue-600 dark:group-hover/item:text-blue-400 transition-colors">
+                              {task.type}
+                              {taskDetailText && (
+                                <span className="block text-sm font-medium text-neutral-600 dark:text-neutral-300 mt-0.5">
+                                  {taskDetailText}
+                                </span>
+                              )}
+                            </h4>
+                            <div className="flex flex-wrap gap-2">
+                              <span className="text-[10px] px-2 py-0.5 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-full font-bold">{statusLabel}</span>
+                              {task.isBalancePaid && <span className="text-[10px] px-2 py-0.5 bg-green-50 dark:bg-green-900/20 text-green-600 dark:text-green-400 rounded-full font-bold">완납</span>}
+                            </div>
+                            <div className="bg-neutral-50 dark:bg-neutral-800 p-3 rounded-xl text-sm text-neutral-600 dark:text-neutral-300">
+                              <div className="flex justify-between mb-1">
+                                <span>계약금:</span>
+                                <span className="font-bold">{formatCurrency(task.downPayment)}</span>
+                              </div>
+                              <div className="flex justify-between">
+                                <span>잔금:</span>
+                                <span className="font-bold">{formatCurrency(task.balance)}</span>
+                              </div>
                             </div>
                           </div>
                         </div>
-                      </div>
-                    ))}
+                      );
+                    })}
                   </div>
                 ) : (
                   <div className="text-center py-20 text-neutral-400">

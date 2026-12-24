@@ -12,6 +12,9 @@ import {
   History,
   ArrowRight,
   ShieldAlert,
+  FolderInput,
+  FileText,
+  RefreshCw,
 } from 'lucide-react';
 import { cn, formatDate } from '../lib/utils';
 import type { Customer, UserProfile } from '../types';
@@ -21,11 +24,14 @@ import {
   scanDuplicateCustomerGroups,
   getMergeDiffFields,
   buildDefaultChosenFields,
+  buildCustomerDriveMovePreview,
   buildMergeBackupPayload,
   applyCustomerMerge,
+  retryFailedDriveMoves,
   listCustomerMergeHistory,
   undoCustomerMerge,
   type DuplicateCustomerGroup,
+  type DriveMovePreview,
   type CustomerMergeHistoryEntry,
 } from '../services/customerMergeService';
 
@@ -38,6 +44,8 @@ interface GroupWorkflowState {
   keepId: string;
   chosenFields: Record<string, any>;
   previewOpen: boolean;
+  isLoadingDrivePreview: boolean;
+  drivePreview: DriveMovePreview | null;
   backupDownloaded: boolean;
   confirmed: boolean;
   isExportingBackup: boolean;
@@ -58,6 +66,13 @@ function formatFieldValue(val: any): string {
   if (val === 'domestic') return '내국인';
   if (val === 'foreigner') return '외국인';
   return String(val);
+}
+
+function getDriveItemKindLabel(kind: string): string {
+  if (kind === 'common_file') return '공통서류';
+  if (kind === 'task_folder') return '업무 폴더';
+  if (kind === 'seeker_folder') return '구직자 폴더';
+  return '하위 폴더';
 }
 
 function triggerJsonDownload(payload: Record<string, any>, filename: string): void {
@@ -86,6 +101,7 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
   const [history, setHistory] = useState<CustomerMergeHistoryEntry[]>([]);
   const [isLoadingHistory, setIsLoadingHistory] = useState(false);
   const [showHistory, setShowHistory] = useState(false);
+  const [retryingLogId, setRetryingLogId] = useState<string | null>(null);
   const [undoTarget, setUndoTarget] = useState<CustomerMergeHistoryEntry | null>(null);
   const [isUndoing, setIsUndoing] = useState(false);
 
@@ -134,6 +150,8 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
           keepId: g.defaultKeepId,
           chosenFields: buildDefaultChosenFields(g.customers, g.defaultKeepId),
           previewOpen: false,
+          isLoadingDrivePreview: false,
+          drivePreview: null,
           backupDownloaded: false,
           confirmed: false,
           isExportingBackup: false,
@@ -170,13 +188,55 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
     }));
   };
 
+  const loadDrivePreviewForGroup = async (group: DuplicateCustomerGroup, targetKeepId: string) => {
+    updateWorkflow(group.groupId, { isLoadingDrivePreview: true });
+    try {
+      const preview = await buildCustomerDriveMovePreview(group, targetKeepId);
+      setWorkflows((prev) => {
+        const current = prev[group.groupId];
+        if (!current || current.keepId !== targetKeepId) return prev;
+        return {
+          ...prev,
+          [group.groupId]: {
+            ...current,
+            drivePreview: preview,
+            isLoadingDrivePreview: false,
+          },
+        };
+      });
+    } catch (err: any) {
+      console.error('Failed to preview Drive move:', err);
+      updateWorkflow(group.groupId, { isLoadingDrivePreview: false });
+      setToast({
+        message: `드라이브 이동 미리보기 조회에 실패했습니다: ${err?.message || err}`,
+        type: 'error',
+      });
+    }
+  };
+
+  const handleTogglePreview = async (group: DuplicateCustomerGroup) => {
+    const wf = workflows[group.groupId];
+    if (!wf) return;
+    const nextOpen = !wf.previewOpen;
+    updateWorkflow(group.groupId, { previewOpen: nextOpen });
+    if (nextOpen && !wf.drivePreview && !wf.isLoadingDrivePreview) {
+      await loadDrivePreviewForGroup(group, wf.keepId);
+    }
+  };
+
   const handleSelectKeep = (group: DuplicateCustomerGroup, nextKeepId: string) => {
+    const wf = workflows[group.groupId];
+    if (!wf || wf.keepId === nextKeepId) return;
     updateWorkflow(group.groupId, {
       keepId: nextKeepId,
       chosenFields: buildDefaultChosenFields(group.customers, nextKeepId),
+      drivePreview: null,
       backupDownloaded: false,
       confirmed: false,
     });
+    if (wf.previewOpen) {
+      void loadDrivePreviewForGroup(group, nextKeepId);
+    }
   };
 
   const handleSelectFieldValue = (groupId: string, fieldKey: string, value: any) => {
@@ -203,15 +263,29 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
     if (!wf) return;
     updateWorkflow(group.groupId, { isExportingBackup: true });
     try {
-      const payload = await buildMergeBackupPayload(group, wf.keepId, wf.chosenFields);
+      const previewToUse =
+        wf.drivePreview ?? (await buildCustomerDriveMovePreview(group, wf.keepId));
+      const payload = await buildMergeBackupPayload(
+        group,
+        wf.keepId,
+        wf.chosenFields,
+        previewToUse
+      );
       const keepCustomer = group.customers.find((c) => c.id === wf.keepId);
       const safeName = String(keepCustomer?.nameKor || keepCustomer?.name || 'customer')
         .replace(/[^a-zA-Z0-9가-힣_-]/g, '_')
         .slice(0, 30);
       const ts = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
       triggerJsonDownload(payload, `customer_merge_backup_${safeName}_${ts}.json`);
-      updateWorkflow(group.groupId, { backupDownloaded: true, isExportingBackup: false });
-      setToast({ message: '백업 JSON 파일을 내려받았습니다.', type: 'success' });
+      updateWorkflow(group.groupId, {
+        drivePreview: previewToUse,
+        backupDownloaded: true,
+        isExportingBackup: false,
+      });
+      setToast({
+        message: '원래 드라이브 폴더 위치가 포함된 백업 JSON 파일을 내려받았습니다.',
+        type: 'success',
+      });
     } catch (err: any) {
       console.error('Failed to build backup JSON:', err);
       updateWorkflow(group.groupId, { isExportingBackup: false });
@@ -228,17 +302,33 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
 
     updateWorkflow(group.groupId, { isApplying: true });
     try {
-      const entry = await applyCustomerMerge(group, wf.keepId, wf.chosenFields, {
-        uid: profile.uid,
-        displayName: profile.displayName || profile.email || '관리자',
-      });
+      const entry = await applyCustomerMerge(
+        group,
+        wf.keepId,
+        wf.chosenFields,
+        {
+          uid: profile.uid,
+          displayName: profile.displayName || profile.email || '관리자',
+        },
+        wf.drivePreview
+      );
       setGroups((prev) => prev.filter((g) => g.groupId !== group.groupId));
       setHistory((prev) => [entry, ...prev]);
       setShowHistory(true);
-      setToast({
-        message: `'${entry.keepName}' 고객으로 ${entry.mergedIds.length}건을 합쳤습니다. (연결 문서 ${entry.movedDocs.length}건 이동)`,
-        type: 'success',
-      });
+
+      const movedDriveCount = entry.movedDriveItems?.length ?? 0;
+      const failedDriveCount = entry.failedDriveItems?.length ?? 0;
+      if (failedDriveCount > 0) {
+        setToast({
+          message: `'${entry.keepName}' 고객 합치기 완료 (드라이브 이동 ${movedDriveCount}건 성공, ${failedDriveCount}건 실패). 아래 이력에서 다시 시도해 주세요.`,
+          type: 'error',
+        });
+      } else {
+        setToast({
+          message: `'${entry.keepName}' 고객으로 ${entry.mergedIds.length}건을 합쳤습니다. (연결 문서 ${entry.movedDocs.length}건, 드라이브 이동 ${movedDriveCount}건)`,
+          type: 'success',
+        });
+      }
     } catch (err: any) {
       console.error('Failed to apply customer merge:', err);
       updateWorkflow(group.groupId, { isApplying: false });
@@ -249,11 +339,40 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
     }
   };
 
+  const handleRetryFailedDriveMoves = async (entry: CustomerMergeHistoryEntry) => {
+    setRetryingLogId(entry.id);
+    try {
+      const res = await retryFailedDriveMoves(entry.id);
+      setHistory((prev) =>
+        prev.map((item) => (item.id === entry.id ? res.updatedEntry : item))
+      );
+      if (res.failedDriveItems.length === 0) {
+        setToast({
+          message: `실패했던 드라이브 항목 ${res.succeededCount}건을 모두 이동했습니다.`,
+          type: 'success',
+        });
+      } else {
+        setToast({
+          message: `${res.succeededCount}건 이동 성공, ${res.failedDriveItems.length}건은 계속 실패했습니다.`,
+          type: 'error',
+        });
+      }
+    } catch (err: any) {
+      console.error('Failed to retry Drive moves:', err);
+      setToast({
+        message: `드라이브 이동 재시도 실패: ${err?.message || err}`,
+        type: 'error',
+      });
+    } finally {
+      setRetryingLogId(null);
+    }
+  };
+
   const handleConfirmUndo = async () => {
     if (!undoTarget) return;
     setIsUndoing(true);
     try {
-      await undoCustomerMerge(undoTarget.id);
+      const { driveUndoFailures } = await undoCustomerMerge(undoTarget.id);
       setHistory((prev) =>
         prev.map((item) =>
           item.id === undoTarget.id
@@ -261,10 +380,17 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
             : item
         )
       );
-      setToast({
-        message: `'${undoTarget.keepName}' 합치기 작업을 되돌렸습니다.`,
-        type: 'success',
-      });
+      if (driveUndoFailures.length > 0) {
+        setToast({
+          message: `'${undoTarget.keepName}' 고객 기록은 되돌렸으나, 드라이브 ${driveUndoFailures.length}건(${driveUndoFailures[0].name} 등)을 원래 폴더로 옮기지 못했습니다.`,
+          type: 'error',
+        });
+      } else {
+        setToast({
+          message: `'${undoTarget.keepName}' 합치기 작업과 드라이브 위치를 되돌렸습니다.`,
+          type: 'success',
+        });
+      }
       setUndoTarget(null);
       if (hasScanned) {
         await handleScan();
@@ -295,8 +421,9 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
               등록번호, 여권번호, 또는 이름+연락처가 같은 고객을 묶어 확인합니다. 이름만 같은 고객은 묶지 않습니다.
             </p>
             <p className="text-xs text-neutral-400 dark:text-neutral-500 mt-1">
-              적용 시 연결된 8개 컬렉션의 <code className="px-1 py-0.5 bg-neutral-100 dark:bg-neutral-800 rounded">customerId</code>만 옮기며,
-              드라이브 파일·폴더는 이동하거나 삭제하지 않습니다. 합쳐진 문서는 삭제하지 않고 숨김(<code className="px-1 py-0.5 bg-neutral-100 dark:bg-neutral-800 rounded">mergedInto</code>) 처리합니다.
+              적용 시 8개 컬렉션의 <code className="px-1 py-0.5 bg-neutral-100 dark:bg-neutral-800 rounded">customerId</code>를 옮기고,
+              드라이브 공통서류는 남길 고객의 <code className="px-1 py-0.5 bg-neutral-100 dark:bg-neutral-800 rounded">공통서류</code> 폴더로, 업무·구직자 폴더는 폴더째 남길 고객 폴더 아래로 이동(ID 유지, 복사 없음)합니다.
+              같은 이름 파일은 둘 다 남기며 비게 된 옛 폴더는 삭제하지 않습니다.
             </p>
           </div>
           <div className="flex items-center gap-2 shrink-0">
@@ -365,7 +492,11 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
             if (!wf) return null;
             const diffs = getMergeDiffFields(group.customers);
             const keepCustomer = group.customers.find((c) => c.id === wf.keepId);
-            const canDownloadBackup = wf.previewOpen && !wf.isExportingBackup && !wf.isApplying;
+            const canDownloadBackup =
+              wf.previewOpen &&
+              !wf.isLoadingDrivePreview &&
+              !wf.isExportingBackup &&
+              !wf.isApplying;
             const canConfirm = wf.previewOpen && wf.backupDownloaded && !wf.isApplying;
             const canApply = wf.previewOpen && wf.backupDownloaded && wf.confirmed && !wf.isApplying;
 
@@ -503,76 +634,156 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
                     </table>
                   </div>
 
-                  {/* Step 1: Preview Diff */}
+                  {/* Step 1: Preview Diff & Drive Move Preview */}
                   {wf.previewOpen && (
-                    <div className="rounded-2xl border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-900/10 p-5 space-y-4">
-                      <div className="flex items-center justify-between gap-2">
+                    <div className="rounded-2xl border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-900/10 p-5 space-y-5">
+                      {/* Drive move count preview */}
+                      <div className="rounded-xl border border-blue-200/80 dark:border-blue-800/70 bg-white dark:bg-neutral-900 p-4 space-y-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="font-bold text-sm text-neutral-900 dark:text-white flex items-center gap-2">
+                            <FolderInput size={16} className="text-blue-600 dark:text-blue-400" />
+                            드라이브 이동 미리보기 (복사 없음 · 파일 ID 유지)
+                          </div>
+                          {wf.isLoadingDrivePreview && (
+                            <span className="inline-flex items-center gap-1.5 text-xs text-blue-600 dark:text-blue-400 font-bold">
+                              <Loader2 size={13} className="animate-spin" />
+                              파일 수 확인 중...
+                            </span>
+                          )}
+                        </div>
+
+                        {wf.drivePreview && !wf.isLoadingDrivePreview && (
+                          <div className="space-y-3 text-xs">
+                            <div className="flex flex-wrap gap-2">
+                              <span className="px-2.5 py-1 rounded-lg bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200 font-bold">
+                                총 옮길 파일 {wf.drivePreview.totalFiles}개
+                              </span>
+                              <span className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200">
+                                공통서류 파일 {wf.drivePreview.totalCommonFiles}개 → 남길 고객 &apos;공통서류&apos; 폴더
+                              </span>
+                              <span className="px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-neutral-700 dark:text-neutral-200">
+                                업무·구직자 폴더 {wf.drivePreview.totalFolders}개 (내부 파일 {wf.drivePreview.totalFilesInFolders}개) → 폴더째 이동
+                              </span>
+                            </div>
+
+                            {wf.drivePreview.folders.length > 0 && (
+                              <div className="text-neutral-600 dark:text-neutral-300 space-y-1">
+                                <div className="font-bold text-neutral-700 dark:text-neutral-200">
+                                  이동할 폴더
+                                </div>
+                                <ul className="space-y-0.5 pl-4 list-disc">
+                                  {wf.drivePreview.folders.slice(0, 10).map((f) => (
+                                    <li key={f.driveFileId}>
+                                      [{getDriveItemKindLabel(f.kind)}] {f.name} (파일 {f.fileCount}개)
+                                    </li>
+                                  ))}
+                                  {wf.drivePreview.folders.length > 10 && (
+                                    <li>외 {wf.drivePreview.folders.length - 10}개 폴더</li>
+                                  )}
+                                </ul>
+                              </div>
+                            )}
+
+                            {wf.drivePreview.docVersionMerges.length > 0 && (
+                              <div className="p-3 rounded-xl bg-amber-50 dark:bg-amber-900/20 border border-amber-200 dark:border-amber-800/70 space-y-1">
+                                <div className="font-bold text-amber-900 dark:text-amber-200 flex items-center gap-1.5">
+                                  <FileText size={13} />
+                                  같은 종류 서류 정리 (가장 최근 것만 현재 서류로 유지)
+                                </div>
+                                <ul className="space-y-0.5 pl-4 list-disc text-amber-800 dark:text-amber-300">
+                                  {wf.drivePreview.docVersionMerges.map((dv) => (
+                                    <li key={dv.documentType}>
+                                      {dv.label} {dv.totalCount}건 → 최신{' '}
+                                      <span className="font-bold">{dv.latestFileName}</span>(현재 서류), 나머지 {dv.archivedCount}건은 이전 서류로 보관
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+
+                            {wf.drivePreview.warnings.length > 0 && (
+                              <div className="p-3 rounded-xl bg-rose-50 dark:bg-rose-900/20 border border-rose-200 dark:border-rose-800 text-rose-800 dark:text-rose-200 space-y-1">
+                                {wf.drivePreview.warnings.map((w, idx) => (
+                                  <div key={idx}>• {w}</div>
+                                ))}
+                              </div>
+                            )}
+
+                            <p className="text-[11px] text-neutral-400">
+                              이름이 같은 파일도 덮어쓰지 않고 둘 다 남깁니다. 비게 된 옛 고객·공통서류 폴더는 삭제하지 않습니다.
+                            </p>
+                          </div>
+                        )}
+                      </div>
+
+                      {/* Side-by-side field diff */}
+                      <div className="space-y-3">
                         <div className="font-bold text-sm text-blue-900 dark:text-blue-200 flex items-center gap-2">
                           <AlertTriangle size={16} />
                           미리보기: 값이 다른 항목 선택 (유지할 고객: {keepCustomer?.nameKor || keepCustomer?.name || wf.keepId})
                         </div>
-                      </div>
 
-                      {diffs.length === 0 ? (
-                        <p className="text-sm text-neutral-600 dark:text-neutral-300">
-                          서로 다른 항목 값이 없습니다. 연결된 자료만 선택한 고객으로 모읍니다.
-                        </p>
-                      ) : (
-                        <div className="overflow-x-auto">
-                          <table className="w-full text-xs text-left border-collapse">
-                            <thead>
-                              <tr className="border-b border-blue-200 dark:border-blue-800/60 text-neutral-500 dark:text-neutral-400">
-                                <th className="py-2 pr-3 w-32">항목</th>
-                                {group.customers.map((c) => (
-                                  <th key={c.id} className="py-2 px-3">
-                                    {c.nameKor || c.name || c.id}
-                                    {c.id === wf.keepId ? ' (유지)' : ' (병합)'}
-                                  </th>
-                                ))}
-                              </tr>
-                            </thead>
-                            <tbody className="divide-y divide-blue-100 dark:divide-blue-900/30">
-                              {diffs.map((diff) => {
-                                const currentSelected = wf.chosenFields[diff.key];
-                                return (
-                                  <tr key={String(diff.key)}>
-                                    <td className="py-2.5 pr-3 font-bold text-neutral-700 dark:text-neutral-200">
-                                      {diff.label}
-                                    </td>
-                                    {group.customers.map((c) => {
-                                      const val = diff.valuesByCustomerId[c.id];
-                                      const isSelected =
-                                        String(currentSelected ?? '') === String(val ?? '');
-                                      return (
-                                        <td key={c.id} className="py-2 px-3">
-                                          <button
-                                            type="button"
-                                            onClick={() =>
-                                              handleSelectFieldValue(
-                                                group.groupId,
-                                                String(diff.key),
-                                                val
-                                              )
-                                            }
-                                            className={cn(
-                                              'w-full text-left px-3 py-1.5 rounded-xl border transition-colors break-all',
-                                              isSelected
-                                                ? 'bg-blue-600 text-white border-blue-600 font-bold'
-                                                : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-blue-400'
-                                            )}
-                                          >
-                                            {formatFieldValue(val)}
-                                          </button>
-                                        </td>
-                                      );
-                                    })}
-                                  </tr>
-                                );
-                              })}
-                            </tbody>
-                          </table>
-                        </div>
-                      )}
+                        {diffs.length === 0 ? (
+                          <p className="text-sm text-neutral-600 dark:text-neutral-300">
+                            서로 다른 항목 값이 없습니다. 연결된 자료와 드라이브 파일만 선택한 고객으로 모읍니다.
+                          </p>
+                        ) : (
+                          <div className="overflow-x-auto">
+                            <table className="w-full text-xs text-left border-collapse">
+                              <thead>
+                                <tr className="border-b border-blue-200 dark:border-blue-800/60 text-neutral-500 dark:text-neutral-400">
+                                  <th className="py-2 pr-3 w-32">항목</th>
+                                  {group.customers.map((c) => (
+                                    <th key={c.id} className="py-2 px-3">
+                                      {c.nameKor || c.name || c.id}
+                                      {c.id === wf.keepId ? ' (유지)' : ' (병합)'}
+                                    </th>
+                                  ))}
+                                </tr>
+                              </thead>
+                              <tbody className="divide-y divide-blue-100 dark:divide-blue-900/30">
+                                {diffs.map((diff) => {
+                                  const currentSelected = wf.chosenFields[diff.key];
+                                  return (
+                                    <tr key={String(diff.key)}>
+                                      <td className="py-2.5 pr-3 font-bold text-neutral-700 dark:text-neutral-200">
+                                        {diff.label}
+                                      </td>
+                                      {group.customers.map((c) => {
+                                        const val = diff.valuesByCustomerId[c.id];
+                                        const isSelected =
+                                          String(currentSelected ?? '') === String(val ?? '');
+                                        return (
+                                          <td key={c.id} className="py-2 px-3">
+                                            <button
+                                              type="button"
+                                              onClick={() =>
+                                                handleSelectFieldValue(
+                                                  group.groupId,
+                                                  String(diff.key),
+                                                  val
+                                                )
+                                              }
+                                              className={cn(
+                                                'w-full text-left px-3 py-1.5 rounded-xl border transition-colors break-all',
+                                                isSelected
+                                                  ? 'bg-blue-600 text-white border-blue-600 font-bold'
+                                                  : 'bg-white dark:bg-neutral-900 border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 hover:border-blue-400'
+                                              )}
+                                            >
+                                              {formatFieldValue(val)}
+                                            </button>
+                                          </td>
+                                        );
+                                      })}
+                                    </tr>
+                                  );
+                                })}
+                              </tbody>
+                            </table>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   )}
 
@@ -581,9 +792,7 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
                     <div className="flex flex-wrap items-center gap-2 text-xs text-neutral-500">
                       <button
                         type="button"
-                        onClick={() =>
-                          updateWorkflow(group.groupId, { previewOpen: !wf.previewOpen })
-                        }
+                        onClick={() => void handleTogglePreview(group)}
                         className={cn(
                           'px-4 py-2 rounded-xl font-bold text-sm border transition-colors flex items-center gap-1.5',
                           wf.previewOpen
@@ -657,13 +866,13 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
         </div>
       </div>
 
-      {/* Merge History & Undo */}
+      {/* Merge History, Failed Drive Move Retry & Undo */}
       {showHistory && (
         <div className="bg-white dark:bg-neutral-900 p-8 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
           <div className="flex items-center justify-between mb-4">
             <h3 className="text-lg font-bold text-neutral-900 dark:text-white flex items-center gap-2">
               <History size={18} />
-              합치기 이력 (되돌리기)
+              합치기 이력 (드라이브 재시도 / 되돌리기)
             </h3>
             <button
               type="button"
@@ -691,41 +900,90 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
             </p>
           ) : (
             <div className="space-y-3">
-              {history.map((entry) => (
-                <div
-                  key={entry.id}
-                  className="p-4 rounded-2xl border border-neutral-200 dark:border-neutral-700 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-bold text-neutral-900 dark:text-white">
-                        {entry.keepName}
-                      </span>
-                      <span className="text-xs text-neutral-500">
-                        ← {entry.mergedNames.join(', ')} ({entry.mergedIds.length}명 병합)
-                      </span>
-                      {entry.undone && (
-                        <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300">
-                          되돌림 완료
-                        </span>
+              {history.map((entry) => {
+                const failedItems = entry.failedDriveItems || [];
+                const movedDriveCount = entry.movedDriveItems?.length ?? 0;
+                const isRetrying = retryingLogId === entry.id;
+
+                return (
+                  <div
+                    key={entry.id}
+                    className="p-4 rounded-2xl border border-neutral-200 dark:border-neutral-700 space-y-3"
+                  >
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span className="font-bold text-neutral-900 dark:text-white">
+                            {entry.keepName}
+                          </span>
+                          <span className="text-xs text-neutral-500">
+                            ← {entry.mergedNames.join(', ')} ({entry.mergedIds.length}명 병합)
+                          </span>
+                          {entry.undone && (
+                            <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-neutral-200 dark:bg-neutral-700 text-neutral-600 dark:text-neutral-300">
+                              되돌림 완료
+                            </span>
+                          )}
+                          {!entry.undone && failedItems.length > 0 && (
+                            <span className="text-xs font-bold px-2 py-0.5 rounded-lg bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-300">
+                              드라이브 이동 실패 {failedItems.length}건
+                            </span>
+                          )}
+                        </div>
+                        <div className="text-xs text-neutral-400 mt-1">
+                          실행: {formatCustomerDate(entry.createdAt)} · 담당: {entry.executedByName} · 연결 문서: {entry.movedDocs?.length ?? 0}건 · 드라이브 이동: {movedDriveCount}건
+                        </div>
+                      </div>
+                      {!entry.undone && (
+                        <div className="flex items-center gap-2 shrink-0">
+                          {failedItems.length > 0 && (
+                            <button
+                              type="button"
+                              disabled={isRetrying}
+                              onClick={() => void handleRetryFailedDriveMoves(entry)}
+                              className="px-4 py-2 rounded-xl border border-rose-300 dark:border-rose-700 bg-rose-50 dark:bg-rose-900/20 text-rose-700 dark:text-rose-300 font-bold text-xs hover:bg-rose-100 dark:hover:bg-rose-900/40 transition-colors flex items-center gap-1.5 disabled:opacity-50"
+                            >
+                              {isRetrying ? (
+                                <Loader2 size={14} className="animate-spin" />
+                              ) : (
+                                <RefreshCw size={14} />
+                              )}
+                              실패 항목 다시 시도
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => setUndoTarget(entry)}
+                            className="px-4 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300 font-bold text-xs hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors flex items-center gap-1.5"
+                          >
+                            <RotateCcw size={14} />
+                            되돌리기
+                          </button>
+                        </div>
                       )}
                     </div>
-                    <div className="text-xs text-neutral-400 mt-1">
-                      실행: {formatCustomerDate(entry.createdAt)} · 담당: {entry.executedByName} · 이동한 연결 문서: {entry.movedDocs?.length ?? 0}건
-                    </div>
+
+                    {!entry.undone && failedItems.length > 0 && (
+                      <div className="rounded-xl bg-rose-50/70 dark:bg-rose-900/15 border border-rose-200 dark:border-rose-800/70 p-3 space-y-1.5 text-xs">
+                        <div className="font-bold text-rose-800 dark:text-rose-200">
+                          이동 실패한 드라이브 항목 ({failedItems.length}건)
+                        </div>
+                        <ul className="space-y-1 text-rose-700 dark:text-rose-300">
+                          {failedItems.map((fi) => (
+                            <li key={fi.driveFileId} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-0.5">
+                              <span>
+                                [{getDriveItemKindLabel(fi.kind)}] <span className="font-bold">{fi.name}</span>{' '}
+                                <span className="text-[11px] opacity-70 font-mono">({fi.driveFileId})</span>
+                              </span>
+                              <span className="text-[11px] opacity-85">{fi.error}</span>
+                            </li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
                   </div>
-                  {!entry.undone && (
-                    <button
-                      type="button"
-                      onClick={() => setUndoTarget(entry)}
-                      className="px-4 py-2 rounded-xl border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-900/20 text-amber-800 dark:text-amber-300 font-bold text-xs hover:bg-amber-100 dark:hover:bg-amber-900/40 transition-colors flex items-center gap-1.5 shrink-0"
-                    >
-                      <RotateCcw size={14} />
-                      되돌리기
-                    </button>
-                  )}
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -736,7 +994,7 @@ export const AdminCustomerMergePanel: React.FC<AdminCustomerMergePanelProps> = (
         title="고객 합치기 되돌리기"
         message={
           undoTarget
-            ? `'${undoTarget.keepName}' 고객으로 합쳤던 ${undoTarget.mergedIds.length}명의 고객과 이동한 연결 문서 ${undoTarget.movedDocs?.length ?? 0}건을 원래 상태로 되돌리시겠습니까?`
+            ? `'${undoTarget.keepName}' 고객으로 합쳤던 ${undoTarget.mergedIds.length}명의 고객, 연결 문서 ${undoTarget.movedDocs?.length ?? 0}건, 드라이브 항목 ${undoTarget.movedDriveItems?.length ?? 0}건을 원래 위치로 되돌리시겠습니까?`
             : ''
         }
         confirmText={isUndoing ? '되돌리는 중...' : '되돌리기'}

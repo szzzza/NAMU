@@ -826,11 +826,15 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       }
     }
 
-    // MOVE_FILE
+    // MOVE_FILE (moves files or folders by ID without copying, preserving file IDs)
     else if (resolvedAction === "MOVE_FILE") {
       const fileId = body.fileId || urlObj.searchParams.get("fileId");
       const addParents = body.addParents || urlObj.searchParams.get("addParents");
       const removeParents = body.removeParents || urlObj.searchParams.get("removeParents");
+      const removeCurrentParents =
+        body.removeCurrentParents === true ||
+        body.removeCurrentParents === "true" ||
+        urlObj.searchParams.get("removeCurrentParents") === "true";
 
       if (!fileId || !addParents) {
         res.statusCode = 400;
@@ -838,18 +842,48 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         return;
       }
 
+      const metaRes = await drive.files.get({
+        fileId,
+        fields: "id, name, mimeType, parents",
+        supportsAllDrives: true,
+      });
+      const prevParents: string[] = Array.isArray(metaRes.data?.parents)
+        ? metaRes.data.parents
+        : [];
+
+      const computedRemoveParents = removeParents
+        ? String(removeParents)
+        : removeCurrentParents
+          ? prevParents.filter((p) => p !== addParents).join(",")
+          : "";
+
+      // Idempotent guard: already located exclusively in target parent
+      if (prevParents.includes(addParents) && !computedRemoveParents) {
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            success: true,
+            alreadyInTarget: true,
+            file: metaRes.data,
+            prevParents,
+          })
+        );
+        return;
+      }
+
       const updateParams: any = {
         fileId,
         addParents,
-        fields: "id, parents",
+        supportsAllDrives: true,
+        fields: "id, name, mimeType, parents",
       };
-      if (removeParents) {
-        updateParams.removeParents = removeParents;
+      if (computedRemoveParents) {
+        updateParams.removeParents = computedRemoveParents;
       }
 
       const response = await drive.files.update(updateParams);
       res.statusCode = 200;
-      res.end(JSON.stringify({ success: true, file: response.data }));
+      res.end(JSON.stringify({ success: true, file: response.data, prevParents }));
       return;
     }
 

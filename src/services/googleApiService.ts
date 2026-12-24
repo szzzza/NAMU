@@ -845,8 +845,9 @@ export const ensureTaskFolderInDrive = async (params: {
 export const moveDriveFile = async (
   fileId: string,
   addParents: string,
-  removeParents?: string
-): Promise<{ success: boolean; file: any }> => {
+  removeParents?: string,
+  options?: { removeCurrentParents?: boolean }
+): Promise<{ success: boolean; alreadyInTarget?: boolean; file: any; prevParents?: string[] }> => {
   try {
     const res = await fetchAuthenticatedApi('/api/drive-action', {
       method: 'POST',
@@ -856,6 +857,7 @@ export const moveDriveFile = async (
         fileId,
         addParents,
         removeParents,
+        ...(options?.removeCurrentParents ? { removeCurrentParents: true } : {}),
       }),
     });
     if (!res.ok) {
