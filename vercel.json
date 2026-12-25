@@ -132,6 +132,10 @@
       "destination": "/api/hikorea-notices.ts"
     },
     {
+      "source": "/api/pdf/auto-place-fields",
+      "destination": "/api/pdf/auto-place-fields.ts"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index.ts"
     },

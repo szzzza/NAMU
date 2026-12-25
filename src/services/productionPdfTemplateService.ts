@@ -119,7 +119,7 @@ const BUILTIN_PDF_URLS: Record<string, string> = {
  */
 export async function resolveProductionPdfSource(
   templateKey: string,
-  options?: { staffUid?: string | null }
+  options?: { staffUid?: string | null; allowAnyStaffPdfFallback?: boolean }
 ): Promise<ResolvedPdfSource> {
   const isCanonical = !!BUILTIN_PDF_URLS[templateKey];
   const builtInUrl = BUILTIN_PDF_URLS[templateKey] || `/contract/${templateKey}.pdf`;
@@ -213,8 +213,8 @@ export async function resolveProductionPdfSource(
         pushCandidate(data, "pdf", data.fileName || `${templateKey}.pdf`);
       }
 
-      // 5. Non-canonical template with staff-only PDFs (e.g. coordinate editor without a specific staffUid)
-      if (!hasRequestedStaff && !isCanonical && sourcesToTry.length === 0) {
+      // 5. Non-canonical template with staff-only PDFs (ONLY when explicitly opted in, e.g. coordinate editor)
+      if (options?.allowAnyStaffPdfFallback && !hasRequestedStaff && !isCanonical && sourcesToTry.length === 0) {
         try {
           const staffPdfMap = await listStaffTemplatePdfs(docInfo.id);
           const firstStaffPdf = staffPdfMap ? Object.values(staffPdfMap)[0] : undefined;

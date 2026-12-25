@@ -744,7 +744,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
   app.post("/api/pdf/auto-place-fields", async (req, res) => {
     const authResult = await verifyStaffRequest(req);
     if (!authResult.ok) return sendStaffAuthError(res, authResult);
-    if (!requireStaffRole(res, authResult, ["admin", "manager"])) return;
+    if (!requireStaffRole(res, authResult, ["admin"])) return;
 
     try {
       const {

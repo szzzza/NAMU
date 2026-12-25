@@ -345,7 +345,9 @@ export default function PdfCoordinateEditorModal({
       let displayFileName: string | null = null;
 
       try {
-        const sourceResult = await resolveProductionPdfSource(entry.templateKey);
+        const sourceResult = await resolveProductionPdfSource(entry.templateKey, {
+          allowAnyStaffPdfFallback: true,
+        });
         if (sourceResult && sourceResult.bytes) {
           rawBytesCopy = new Uint8Array(sourceResult.bytes);
           const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(rawBytesCopy) });
@@ -1695,7 +1697,9 @@ ${warningText}`;
     try {
       setIsSaving(true);
 
-      const sourceResult = await resolveProductionPdfSource(entry.templateKey);
+      const sourceResult = await resolveProductionPdfSource(entry.templateKey, {
+        allowAnyStaffPdfFallback: true,
+      });
       if (!sourceResult || !sourceResult.bytes || sourceResult.bytes.length === 0) {
         throw new Error("원본 서식 PDF를 불러오지 못했습니다.");
       }
