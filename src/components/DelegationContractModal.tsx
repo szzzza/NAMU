@@ -20,6 +20,17 @@ import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureServ
 import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
 import { isOtherTaskContent } from '../utils/taskContentUtils';
 import { openDocumentPreview } from '../utils/documentPreviewStore';
+import {
+  STAMP_NONE_VALUE,
+  StaffStampMap,
+  canSelectAnyStaffStamp,
+  injectAssigneeStampIfAvailable,
+  loadAccessibleStaffStamps,
+  resolveDefaultStampOwnerUid,
+  resolveStampOwnerName,
+  templateHasAssigneeStampMapping,
+} from '../services/staffStampService';
+import { StaffStampSelectorBanner } from './StaffStampSelectorBanner';
 
 registerLocale('ko', ko);
 
@@ -120,6 +131,10 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
     hasSignatureField: boolean;
     activeSignature: any | null;
   }>({ hasSignatureField: false, activeSignature: null });
+  const [staffStamps, setStaffStamps] = useState<StaffStampMap>({});
+  const [isLoadingStamps, setIsLoadingStamps] = useState(false);
+  const [hasStampField, setHasStampField] = useState(false);
+  const [selectedStampOwnerUid, setSelectedStampOwnerUid] = useState<string>(STAMP_NONE_VALUE);
 
   const [formData, setFormData] = useState({
     gapName: '',
@@ -161,8 +176,21 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
         const contractDate = task.contractDate ? new Date(task.contractDate) : today;
         let totalFee = task.totalFee || 0;
         
+        const defaultOwnerUid = resolveDefaultStampOwnerUid({
+          profile,
+          assignedStaffId: task.assignedStaffId,
+        });
+        setSelectedStampOwnerUid(defaultOwnerUid);
+        const defaultOwnerName = resolveStampOwnerName({
+          ownerUid: defaultOwnerUid,
+          users,
+          profile,
+          task,
+        });
         const assignedUser = users.find(u => u.uid === task.assignedStaffId);
-        const defaultEulRep = task.assignedStaffName || (assignedUser ? assignedUser.displayName : '');
+        const defaultEulRep = !canSelectAnyStaffStamp(profile?.role)
+          ? (profile?.displayName || defaultOwnerName || '')
+          : (defaultOwnerName || task.assignedStaffName || (assignedUser ? assignedUser.displayName : ''));
 
         const resolvedArticle1 = isOtherTaskContent(task.taskContent)
           ? (task.customTaskContent || '').trim()
@@ -205,7 +233,45 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
         }
       }
     }
-  }, [isOpen, task, users]);
+  }, [isOpen, task, users, profile]);
+
+  useEffect(() => {
+    if (!isOpen || !task) return;
+    let cancelled = false;
+    setIsLoadingStamps(true);
+    Promise.all([
+      loadAccessibleStaffStamps(profile),
+      resolveProductionPdfMapping("delegation_contract"),
+    ])
+      .then(([stamps, mappingResult]) => {
+        if (cancelled) return;
+        setStaffStamps(stamps);
+        setHasStampField(templateHasAssigneeStampMapping(mappingResult?.mapping?.fields));
+      })
+      .catch((err) => {
+        console.warn('[DelegationContractModal] Failed to load staff stamps:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingStamps(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, task?.id, profile?.uid, profile?.role]);
+
+  const handleChangeStampOwner = (nextOwnerUid: string) => {
+    if (!canSelectAnyStaffStamp(profile?.role)) return;
+    setSelectedStampOwnerUid(nextOwnerUid);
+    const nextOwnerName = nextOwnerUid !== STAMP_NONE_VALUE
+      ? resolveStampOwnerName({ ownerUid: nextOwnerUid, users, profile, task })
+      : '';
+    if (nextOwnerUid !== STAMP_NONE_VALUE && nextOwnerName) {
+      setFormData(prev => ({ ...prev, eulRepresentative: nextOwnerName }));
+    }
+    if (step === 2) {
+      void generatePdf(undefined, nextOwnerUid, nextOwnerUid !== STAMP_NONE_VALUE ? nextOwnerName : undefined);
+    }
+  };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
@@ -215,14 +281,25 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
     }));
   };
 
-  const generatePdf = async (signatureOption?: boolean) => {
+  const generatePdf = async (
+    signatureOption?: boolean,
+    overrideStampOwnerUid?: string,
+    overrideEulRep?: string
+  ) => {
     setIsGenerating(true);
+    const effectiveStampOwnerUid = !canSelectAnyStaffStamp(profile?.role)
+      ? (profile?.uid || STAMP_NONE_VALUE)
+      : (overrideStampOwnerUid !== undefined ? overrideStampOwnerUid : selectedStampOwnerUid);
+    const effectiveFormData =
+      overrideEulRep !== undefined && overrideEulRep !== ''
+        ? { ...formData, eulRepresentative: overrideEulRep }
+        : formData;
     try {
       // Save form data to task
       const taskRef = doc(db, 'tasks', task.id);
       try {
         await updateDoc(taskRef, {
-          contractFormData: formData
+          contractFormData: effectiveFormData
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `tasks/${task.id}`);
@@ -294,7 +371,33 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
         eulAddress: formData.eulAddress || '',
       };
 
+      const stampOwnerNameForPdf =
+        effectiveStampOwnerUid !== STAMP_NONE_VALUE
+          ? resolveStampOwnerName({ ownerUid: effectiveStampOwnerUid, users, profile, task })
+          : '';
+      const resolvedEulRep =
+        (hasStampField || !canSelectAnyStaffStamp(profile?.role)) &&
+        effectiveStampOwnerUid !== STAMP_NONE_VALUE &&
+        stampOwnerNameForPdf
+          ? stampOwnerNameForPdf
+          : effectiveFormData.eulRepresentative;
+
+      fieldValues.eulRepresentative = resolvedEulRep || '';
+      fieldValues.eulName_sign_withRep = resolvedEulRep ? effectiveFormData.eulName : '';
+      fieldValues.eulRepresentative_sign = resolvedEulRep ? resolvedEulRep : '';
+      fieldValues.eulName_erase_sign_noRep = !resolvedEulRep && !!effectiveFormData.eulName;
+      fieldValues.eulName_sign_noRep = !resolvedEulRep ? effectiveFormData.eulName : '';
+
       if (mappingResult?.mapping?.fields) {
+        const stampRes = await injectAssigneeStampIfAvailable({
+          pdfDoc,
+          mappingFields: mappingResult.mapping.fields,
+          fieldValues,
+          ownerUid: effectiveStampOwnerUid,
+          preloadedStamps: staffStamps,
+        });
+        setHasStampField(stampRes.hasStampField);
+
         const sigRes = await injectCustomerSignatureIfAvailable({
           pdfDoc,
           mappingFields: mappingResult.mapping.fields,
@@ -384,6 +487,21 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
             {step === 1 ? (
               <div className="flex-1 overflow-y-auto p-6 flex justify-center custom-scrollbar">
                 <div className="w-full max-w-[800px] h-fit bg-white dark:bg-neutral-900 rounded-xl p-8 shadow-sm border border-neutral-200 dark:border-neutral-800 mb-8">
+                  {hasStampField && (
+                    <div className="mb-6">
+                      <StaffStampSelectorBanner
+                        hasStampField={hasStampField}
+                        profile={profile}
+                        users={users}
+                        stamps={staffStamps}
+                        selectedOwnerUid={selectedStampOwnerUid}
+                        onChangeOwnerUid={handleChangeStampOwner}
+                        defaultAssigneeUid={task.assignedStaffId}
+                        defaultAssigneeName={task.assignedStaffName}
+                        isLoading={isLoadingStamps}
+                      />
+                    </div>
+                  )}
                   <FormSection title="위임인(갑) 정보">
                     <div className="bg-neutral-50 dark:bg-neutral-800/40 p-5 pt-6 rounded-xl border border-neutral-200 dark:border-neutral-700/50 relative">
                       <div className="absolute -top-2.5 left-4 bg-white dark:bg-neutral-900 px-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">위임인(갑)</div>
@@ -559,6 +677,23 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
                         인쇄 좌표: {coordSourceType === "published" ? `관리자 적용 좌표 v${coordVersion}` : "기본 좌표"}
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {/* Staff Stamp Option Banner */}
+                {hasStampField && (
+                  <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
+                    <StaffStampSelectorBanner
+                      hasStampField={hasStampField}
+                      profile={profile}
+                      users={users}
+                      stamps={staffStamps}
+                      selectedOwnerUid={selectedStampOwnerUid}
+                      onChangeOwnerUid={handleChangeStampOwner}
+                      defaultAssigneeUid={task.assignedStaffId}
+                      defaultAssigneeName={task.assignedStaffName}
+                      isLoading={isLoadingStamps}
+                    />
                   </div>
                 )}
 

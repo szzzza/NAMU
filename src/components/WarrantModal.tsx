@@ -21,6 +21,17 @@ import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingServi
 import { injectCustomerSignatureIfAvailable } from '../services/pdfSignatureService';
 import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
 import { openDocumentPreview } from '../utils/documentPreviewStore';
+import {
+  STAMP_NONE_VALUE,
+  StaffStampMap,
+  canSelectAnyStaffStamp,
+  injectAssigneeStampIfAvailable,
+  loadAccessibleStaffStamps,
+  resolveDefaultStampOwnerUid,
+  resolveStampOwnerName,
+  templateHasAssigneeStampMapping,
+} from '../services/staffStampService';
+import { StaffStampSelectorBanner } from './StaffStampSelectorBanner';
 
 registerLocale('ko', ko);
 
@@ -90,6 +101,10 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
     hasSignatureField: boolean;
     activeSignature: any;
   }>({ hasSignatureField: false, activeSignature: null });
+  const [staffStamps, setStaffStamps] = useState<StaffStampMap>({});
+  const [isLoadingStamps, setIsLoadingStamps] = useState(false);
+  const [hasStampField, setHasStampField] = useState(false);
+  const [selectedStampOwnerUid, setSelectedStampOwnerUid] = useState<string>(STAMP_NONE_VALUE);
 
   
   const [formData, setFormData] = useState({
@@ -133,8 +148,21 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
         setPdfBlob(null);
 
         const today = new Date();
+        const defaultOwnerUid = resolveDefaultStampOwnerUid({
+          profile,
+          assignedStaffId: task.assignedStaffId,
+        });
+        setSelectedStampOwnerUid(defaultOwnerUid);
+        const defaultOwnerName = resolveStampOwnerName({
+          ownerUid: defaultOwnerUid,
+          users,
+          profile,
+          task,
+        });
         const assignedUser = users.find(u => u.uid === task.assignedStaffId);
-        const defaultDelegateeName = task.assignedStaffName || (assignedUser ? assignedUser.displayName : '');
+        const defaultDelegateeName = !canSelectAnyStaffStamp(profile?.role)
+          ? (profile?.displayName || defaultOwnerName || '')
+          : (defaultOwnerName || task.assignedStaffName || (assignedUser ? assignedUser.displayName : ''));
 
         const defaultData = {
           delegatorName: task.customerName || '',
@@ -197,7 +225,47 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
         }
       }
     }
-  }, [isOpen, task, users]);
+  }, [isOpen, task, users, profile]);
+
+  useEffect(() => {
+    if (!isOpen || !task) return;
+    let cancelled = false;
+    const templateKey = isImmigration ? "warrant_immigration" : "warrant_general";
+    setIsLoadingStamps(true);
+    Promise.all([
+      loadAccessibleStaffStamps(profile),
+      resolveProductionPdfMapping(templateKey),
+    ])
+      .then(([stamps, mappingResult]) => {
+        if (cancelled) return;
+        setStaffStamps(stamps);
+        const hasField = templateHasAssigneeStampMapping(mappingResult?.mapping?.fields);
+        setHasStampField(hasField);
+      })
+      .catch((err) => {
+        console.warn('[WarrantModal] Failed to load staff stamps:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingStamps(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, task?.id, isImmigration, profile?.uid, profile?.role]);
+
+  const handleChangeStampOwner = (nextOwnerUid: string) => {
+    if (!canSelectAnyStaffStamp(profile?.role)) return;
+    setSelectedStampOwnerUid(nextOwnerUid);
+    const nextOwnerName = nextOwnerUid !== STAMP_NONE_VALUE
+      ? resolveStampOwnerName({ ownerUid: nextOwnerUid, users, profile, task })
+      : '';
+    if (nextOwnerUid !== STAMP_NONE_VALUE && nextOwnerName) {
+      setFormData(prev => ({ ...prev, delegateeName: nextOwnerName }));
+    }
+    if (step === 2) {
+      void generatePdf(undefined, nextOwnerUid, nextOwnerUid !== STAMP_NONE_VALUE ? nextOwnerName : undefined);
+    }
+  };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => {
     const { name, value } = e.target;
@@ -207,14 +275,25 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
     }));
   };
 
-  const generatePdf = async (customUseSig?: boolean) => {
+  const generatePdf = async (
+    customUseSig?: boolean,
+    overrideStampOwnerUid?: string,
+    overrideDelegateeName?: string
+  ) => {
     setIsGenerating(true);
     const effectiveUseSig = customUseSig !== undefined ? customUseSig : useSignature;
+    const effectiveStampOwnerUid = !canSelectAnyStaffStamp(profile?.role)
+      ? (profile?.uid || STAMP_NONE_VALUE)
+      : (overrideStampOwnerUid !== undefined ? overrideStampOwnerUid : selectedStampOwnerUid);
+    const effectiveFormData =
+      overrideDelegateeName !== undefined && overrideDelegateeName !== ''
+        ? { ...formData, delegateeName: overrideDelegateeName }
+        : formData;
     try {
       const taskRef = doc(db, 'tasks', task.id);
       try {
         await updateDoc(taskRef, {
-          warrantFormData: formData
+          warrantFormData: effectiveFormData
         });
       } catch (error) {
         handleFirestoreError(error, OperationType.UPDATE, `tasks/${task.id}`);
@@ -343,7 +422,38 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
                 if (formData.warrantDay) fieldValues['std_warrantDay'] = formData.warrantDay;
               }
 
-              if (mappingResult?.mapping?.fields) {
+                const stampOwnerNameForPdf =
+                  effectiveStampOwnerUid !== STAMP_NONE_VALUE
+                    ? resolveStampOwnerName({ ownerUid: effectiveStampOwnerUid, users, profile, task })
+                    : '';
+                const resolvedDelegateeName =
+                  (hasStampField || !canSelectAnyStaffStamp(profile?.role)) &&
+                  effectiveStampOwnerUid !== STAMP_NONE_VALUE &&
+                  stampOwnerNameForPdf
+                    ? stampOwnerNameForPdf
+                    : effectiveFormData.delegateeName;
+
+                if (isImmigration) {
+                  if (resolvedDelegateeName) {
+                    fieldValues['imm_delegateeName1'] = resolvedDelegateeName;
+                    fieldValues['imm_delegateeName2'] = resolvedDelegateeName;
+                  }
+                } else {
+                  if (resolvedDelegateeName) {
+                    fieldValues['std_delegateeName'] = resolvedDelegateeName;
+                  }
+                }
+
+                if (mappingResult?.mapping?.fields) {
+                const stampRes = await injectAssigneeStampIfAvailable({
+                  pdfDoc,
+                  mappingFields: mappingResult.mapping.fields,
+                  fieldValues,
+                  ownerUid: effectiveStampOwnerUid,
+                  preloadedStamps: staffStamps,
+                });
+                setHasStampField(stampRes.hasStampField);
+
                 const sigRes = await injectCustomerSignatureIfAvailable({
                   pdfDoc,
                   mappingFields: mappingResult.mapping.fields,
@@ -435,7 +545,21 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
             {step === 1 ? (
               <div className="flex-1 overflow-y-auto p-6 flex justify-center custom-scrollbar">
                 <div className="w-full max-w-[800px] h-fit bg-white dark:bg-neutral-900 rounded-xl p-8 shadow-sm border border-neutral-200 dark:border-neutral-800 mb-8">
-                  
+                  {hasStampField && (
+                    <div className="mb-6">
+                      <StaffStampSelectorBanner
+                        hasStampField={hasStampField}
+                        profile={profile}
+                        users={users}
+                        stamps={staffStamps}
+                        selectedOwnerUid={selectedStampOwnerUid}
+                        onChangeOwnerUid={handleChangeStampOwner}
+                        defaultAssigneeUid={task.assignedStaffId}
+                        defaultAssigneeName={task.assignedStaffName}
+                        isLoading={isLoadingStamps}
+                      />
+                    </div>
+                  )}
                   {isImmigration ? (
                     <>
                       <FormSection title="위임인">
@@ -776,6 +900,23 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
                         인쇄 좌표: {coordSourceType === "published" ? `관리자 적용 좌표 v${coordVersion}` : "기본 좌표"}
                       </div>
                     </div>
+                  </div>
+                )}
+
+                {/* Staff Stamp Option Banner */}
+                {hasStampField && (
+                  <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
+                    <StaffStampSelectorBanner
+                      hasStampField={hasStampField}
+                      profile={profile}
+                      users={users}
+                      stamps={staffStamps}
+                      selectedOwnerUid={selectedStampOwnerUid}
+                      onChangeOwnerUid={handleChangeStampOwner}
+                      defaultAssigneeUid={task.assignedStaffId}
+                      defaultAssigneeName={task.assignedStaffName}
+                      isLoading={isLoadingStamps}
+                    />
                   </div>
                 )}
 

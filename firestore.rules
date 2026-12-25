@@ -52,6 +52,41 @@ service cloud.firestore {
       );
     }
 
+    function isRoleAdmin() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    function isRoleManager() {
+      return isAuthenticated() &&
+        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager';
+    }
+
+    function isValidStaffStampId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidStaffStamp(stampUid, data) {
+      return data.keys().hasAll(['uid', 'imageDataUrl', 'fileName', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['uid', 'imageDataUrl', 'fileName', 'width', 'height', 'updatedAt', 'updatedBy', 'updatedByName']) &&
+        data.uid is string && data.uid == stampUid &&
+        data.imageDataUrl is string &&
+        data.imageDataUrl.size() > 30 &&
+        data.imageDataUrl.size() <= 550000 &&
+        data.imageDataUrl.matches('^data:image/png;base64,.*') &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 200 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        (!('width' in data) || (data.width is number && data.width > 0 && data.width <= 2000)) &&
+        (!('height' in data) || (data.height is number && data.height > 0 && data.height <= 2000)) &&
+        (!('updatedByName' in data) || isValidString(data.updatedByName, 100));
+    }
+
     // Connection test path
     match /test/connection {
       allow read: if true;
@@ -85,6 +120,22 @@ service cloud.firestore {
           isAuthenticated() && resource.data.get('email', '') == request.auth.token.email
         );
       }
+    }
+
+    // Staff Stamps (도장 이미지 - 투명 PNG, 문서 ID = 직원 uid)
+    // employee: 자기 도장만 읽기 / manager, admin: 전체 읽기 / admin: 쓰기
+    match /staff_stamps/{stampUid} {
+      allow get: if isAuthenticated() &&
+        isValidStaffStampId(stampUid) &&
+        (isRoleAdmin() || isRoleManager() || request.auth.uid == stampUid);
+      allow list: if isAuthenticated() && (isRoleAdmin() || isRoleManager());
+      allow create, update: if isAuthenticated() &&
+        isValidStaffStampId(stampUid) &&
+        isRoleAdmin() &&
+        isValidStaffStamp(stampUid, request.resource.data);
+      allow delete: if isAuthenticated() &&
+        isValidStaffStampId(stampUid) &&
+        isRoleAdmin();
     }
 
     // Customers

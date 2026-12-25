@@ -56,6 +56,15 @@ import {
   saveBatchEnteredValuesToTaskAndCustomer,
 } from '../services/batchDocumentService';
 import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
+import { StaffStampSelectorBanner } from './StaffStampSelectorBanner';
+import {
+  STAMP_NONE_VALUE,
+  StaffStampMap,
+  canSelectAnyStaffStamp,
+  loadAccessibleStaffStamps,
+  resolveDefaultStampOwnerUid,
+  templateHasAssigneeStampMapping,
+} from '../services/staffStampService';
 import SearchableSelect from './SearchableSelect';
 import { openDocumentPreview } from '../utils/documentPreviewStore';
 import {
@@ -165,6 +174,9 @@ export default function BatchDocumentModal({
   const [driveFailures, setDriveFailures] = useState<
     Array<{ templateKey: CanonicalTemplateKey; displayName: string; error: string }>
   >([]);
+  const [staffStamps, setStaffStamps] = useState<StaffStampMap>({});
+  const [isLoadingStamps, setIsLoadingStamps] = useState(false);
+  const [selectedStampOwnerUid, setSelectedStampOwnerUid] = useState<string>(STAMP_NONE_VALUE);
 
   const generatedDocsRef = useRef<GeneratedBatchDocument[]>([]);
   generatedDocsRef.current = generatedDocs;
@@ -318,6 +330,12 @@ export default function BatchDocumentModal({
     revokeDocs(generatedDocsRef.current);
     setGeneratedDocs([]);
     setActiveDocKey(null);
+    setSelectedStampOwnerUid(
+      resolveDefaultStampOwnerUid({
+        profile,
+        assignedStaffId: task.assignedStaffId,
+      })
+    );
 
     const initialCandidates = resolveTaskBatchCandidates({
       task,
@@ -347,10 +365,32 @@ export default function BatchDocumentModal({
         if (!cancelled) setIsLoadingMappings(false);
       });
 
+    setIsLoadingStamps(true);
+    loadAccessibleStaffStamps(profile)
+      .then((loaded) => {
+        if (!cancelled) setStaffStamps(loaded);
+      })
+      .catch((err) => {
+        console.warn('[BatchDocumentModal] Failed to load staff stamps:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingStamps(false);
+      });
+
     return () => {
       cancelled = true;
     };
   }, [isOpen, task?.id]);
+
+  const hasAnyStampField = useMemo(() => {
+    return selectedKeys.some((key) =>
+      templateHasAssigneeStampMapping(mappingsByKey[key]?.mapping?.fields)
+    );
+  }, [selectedKeys, mappingsByKey]);
+
+  const effectiveStampOwnerUid = !canSelectAnyStaffStamp(profile?.role)
+    ? (profile?.uid || STAMP_NONE_VALUE)
+    : selectedStampOwnerUid;
 
   // Check signature status whenever selection or mappings change
   useEffect(() => {
@@ -442,8 +482,28 @@ export default function BatchDocumentModal({
     overridesForGen: BatchEnteredValues;
     signatureFlag: boolean;
     preserveConfirmations?: boolean;
+    stampOwnerUidOverride?: string;
+    keepDocOverrides?: boolean;
+    docOverridesSnapshot?: Partial<Record<CanonicalTemplateKey, BatchEnteredValues>>;
   }) => {
-    const { taskForGen, overridesForGen, signatureFlag, preserveConfirmations } = params;
+    const {
+      taskForGen,
+      overridesForGen,
+      signatureFlag,
+      preserveConfirmations,
+      stampOwnerUidOverride,
+      keepDocOverrides,
+      docOverridesSnapshot,
+    } = params;
+    const ownerUidForGen = !canSelectAnyStaffStamp(profile?.role)
+      ? (profile?.uid || STAMP_NONE_VALUE)
+      : (stampOwnerUidOverride !== undefined ? stampOwnerUidOverride : selectedStampOwnerUid);
+    const activeDocOverrides =
+      docOverridesSnapshot !== undefined
+        ? docOverridesSnapshot
+        : preserveConfirmations || keepDocOverrides
+          ? docOverridesRef.current
+          : {};
     setIsSavingAndGenerating(true);
     setActionError(null);
     setActionNotice(null);
@@ -457,8 +517,10 @@ export default function BatchDocumentModal({
         users,
         profile,
         overrides: overridesForGen,
-        docOverridesByKey: preserveConfirmations ? docOverridesRef.current : {},
+        docOverridesByKey: activeDocOverrides,
         useSignature: signatureFlag,
+        stampOwnerUid: ownerUidForGen,
+        stampMap: staffStamps,
       });
 
       revokeDocs(generatedDocsRef.current);
@@ -467,20 +529,68 @@ export default function BatchDocumentModal({
       setCurrentPageByKey({});
       if (!preserveConfirmations) {
         setConfirmedKeys([]);
-        setDocOverridesByKey({});
-        setEditedFieldKeysByDoc({});
-        setUnsavedDocKeys([]);
         setSavedDriveKeys([]);
         setDriveFailures([]);
-        setZoom(1);
+        if (!keepDocOverrides) {
+          setDocOverridesByKey({});
+          setEditedFieldKeysByDoc({});
+          setUnsavedDocKeys([]);
+          setZoom(1);
+        }
       }
       const firstValid = docs.find((d) => d.blob) || docs[0] || null;
-      setActiveDocKey(firstValid ? firstValid.templateKey : null);
+      setActiveDocKey((prev) =>
+        keepDocOverrides && prev && docs.some((d) => d.templateKey === prev)
+          ? prev
+          : firstValid
+            ? firstValid.templateKey
+            : null
+      );
       setStep(3);
     } catch (err: any) {
       setActionError(err?.message || '서류 작성 중 오류가 발생했습니다.');
     } finally {
       setIsSavingAndGenerating(false);
+    }
+  };
+
+  const handleChangeStampOwner = async (nextOwnerUid: string) => {
+    if (!canSelectAnyStaffStamp(profile?.role)) return;
+    setSelectedStampOwnerUid(nextOwnerUid);
+
+    // Strip any prior delegateeName override so the new stamp owner's name matches everywhere
+    const cleanedEntered: BatchEnteredValues = { ...enteredValues };
+    delete cleanedEntered.delegateeName;
+    if (enteredValues.delegateeName !== undefined) {
+      setEnteredValues(cleanedEntered);
+    }
+
+    const cleanedDocOverrides: Partial<Record<CanonicalTemplateKey, BatchEnteredValues>> = {};
+    for (const key of Object.keys(docOverridesRef.current) as CanonicalTemplateKey[]) {
+      const existing = docOverridesRef.current[key];
+      if (!existing) continue;
+      const copy = { ...existing };
+      delete copy.delegateeName;
+      cleanedDocOverrides[key] = copy;
+    }
+    docOverridesRef.current = cleanedDocOverrides;
+    setDocOverridesByKey(cleanedDocOverrides);
+
+    // Changing the stamp always reverts confirmed / Drive-saved status to "확인 전"
+    setConfirmedKeys([]);
+    setSavedDriveKeys([]);
+    setDriveFailures([]);
+
+    if (step === 3) {
+      await runGenerate({
+        taskForGen: workingTask,
+        overridesForGen: cleanedEntered,
+        signatureFlag: useSignature,
+        preserveConfirmations: false,
+        keepDocOverrides: true,
+        docOverridesSnapshot: cleanedDocOverrides,
+        stampOwnerUidOverride: nextOwnerUid,
+      });
     }
   };
 
@@ -570,6 +680,8 @@ export default function BatchDocumentModal({
             ...nextDocOverrides,
           },
           useSignature,
+          stampOwnerUid: effectiveStampOwnerUid,
+          stampMap: staffStamps,
         });
 
         setGeneratedDocs((prev) =>
@@ -589,7 +701,18 @@ export default function BatchDocumentModal({
         setRegeneratingKey((prev) => (prev === docKey ? null : prev));
       }
     },
-    [mappingsByKey, workingTask, linkedCustomer, customers, users, profile, enteredValues, useSignature]
+    [
+      mappingsByKey,
+      workingTask,
+      linkedCustomer,
+      customers,
+      users,
+      profile,
+      enteredValues,
+      useSignature,
+      effectiveStampOwnerUid,
+      staffStamps,
+    ]
   );
 
   // Editing a field in Step 3 right panel applies ONLY to that document & reverts confirmation
@@ -1630,6 +1753,20 @@ export default function BatchDocumentModal({
                   </div>
                 )}
 
+                {hasAnyStampField && (
+                  <StaffStampSelectorBanner
+                    hasStampField={hasAnyStampField}
+                    profile={profile}
+                    users={users}
+                    stamps={staffStamps}
+                    selectedOwnerUid={effectiveStampOwnerUid}
+                    onChangeOwnerUid={handleChangeStampOwner}
+                    defaultAssigneeUid={workingTask.assignedStaffId}
+                    defaultAssigneeName={workingTask.assignedStaffName}
+                    isLoading={isLoadingStamps}
+                  />
+                )}
+
                 {sigStatus.hasAnySignatureField && (
                   <PdfSignatureOptionBanner
                     hasSignatureField={sigStatus.hasAnySignatureField}
@@ -1829,6 +1966,22 @@ export default function BatchDocumentModal({
                     onTouchEnd={handleTouchEnd}
                     className="flex-1 overflow-auto p-3 sm:p-5 flex flex-col items-center touch-pan-x touch-pan-y"
                   >
+                    {hasAnyStampField && (
+                      <div className="w-full max-w-[680px] mb-3 shrink-0">
+                        <StaffStampSelectorBanner
+                          hasStampField={hasAnyStampField}
+                          profile={profile}
+                          users={users}
+                          stamps={staffStamps}
+                          selectedOwnerUid={effectiveStampOwnerUid}
+                          onChangeOwnerUid={handleChangeStampOwner}
+                          defaultAssigneeUid={workingTask.assignedStaffId}
+                          defaultAssigneeName={workingTask.assignedStaffName}
+                          isLoading={isLoadingStamps}
+                        />
+                      </div>
+                    )}
+
                     {sigStatus.hasAnySignatureField && (
                       <div className="w-full max-w-[680px] mb-3 shrink-0">
                         <PdfSignatureOptionBanner

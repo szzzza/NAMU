@@ -22,6 +22,22 @@
       },
       "required": ["uid", "email", "role"]
     },
+    "StaffStamp": {
+      "title": "StaffStamp",
+      "description": "Per-staff transparent PNG stamp image keyed by staff uid",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "imageDataUrl": { "type": "string", "minLength": 31, "maxLength": 550000, "pattern": "^data:image/png;base64,.*" },
+        "fileName": { "type": "string", "minLength": 1, "maxLength": 200 },
+        "width": { "type": "integer" },
+        "height": { "type": "integer" },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedBy": { "type": "string", "maxLength": 128 },
+        "updatedByName": { "type": "string", "maxLength": 100 }
+      },
+      "required": ["uid", "imageDataUrl", "fileName", "updatedAt", "updatedBy"]
+    },
     "Customer": {
       "title": "Customer",
       "description": "Customer information",
@@ -513,6 +529,10 @@
     "/users/{uid}": {
       "schema": "User",
       "description": "User profiles and permissions"
+    },
+    "/staff_stamps/{uid}": {
+      "schema": "StaffStamp",
+      "description": "Per-staff transparent PNG stamp images (doc ID = staff uid)"
     },
     "/customers/{customerId}": {
       "schema": "Customer",

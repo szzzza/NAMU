@@ -2,12 +2,118 @@ import { findTemplateDocument, getTemplateVersion } from "./pdfTemplateMappingSe
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
 import { fetchAuthenticatedApi, isProtectedDriveUrl } from "../utils/apiAuthClient";
 
+export type PdfSourceFileCategory = "write_pdf" | "pdf" | "built_in";
+
 export interface ResolvedPdfSource {
   bytes: Uint8Array;
   templateKey: string;
   sourceType: "writable_pdf" | "built_in";
+  fileCategory?: PdfSourceFileCategory;
   fileName: string;
   fallbackReason?: string;
+}
+
+const NON_PDF_MIME_FRAGMENTS = [
+  "hwp",
+  "msword",
+  "wordprocessingml",
+  "officedocument",
+  "spreadsheet",
+  "presentation",
+];
+
+function hasFileSource(file: any): boolean {
+  return !!(
+    file &&
+    (file.driveFileId || file.fileData || file.fileUrl || file.url || file.originalPdfUrl)
+  );
+}
+
+function isPdfMimeAndName(file: { fileName?: string; fileType?: string; mimeType?: string; fileData?: string }): boolean {
+  const rawMime = String(file.fileType || file.mimeType || "").toLowerCase();
+  if (rawMime && NON_PDF_MIME_FRAGMENTS.some((frag) => rawMime.includes(frag))) {
+    return false;
+  }
+
+  const rawData = String(file.fileData || "");
+  if (rawData.startsWith("data:") && !rawData.toLowerCase().startsWith("data:application/pdf")) {
+    return false;
+  }
+
+  const rawName = String(file.fileName || "").trim().toLowerCase();
+  if (rawName) {
+    const lastDot = rawName.lastIndexOf(".");
+    if (lastDot !== -1 && rawName.slice(lastDot) !== ".pdf") {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+/**
+ * Returns true only when a template file entry belongs to write_pdf or pdf slot
+ * and is an actual PDF file (never HWP/Word).
+ */
+export function isPdfTemplateFile(file: any): boolean {
+  if (!file || !hasFileSource(file)) return false;
+  if (file.fileCategory !== "write_pdf" && file.fileCategory !== "pdf") {
+    return false;
+  }
+  return isPdfMimeAndName(file);
+}
+
+/**
+ * Picks the preferred usable PDF file from a template's files array:
+ * write_pdf first, then pdf. HWP/Word files are ignored.
+ */
+export function pickPreferredPdfTemplateFile(
+  files?: any[] | null
+): { file: any; category: "write_pdf" | "pdf" } | null {
+  if (!Array.isArray(files) || files.length === 0) return null;
+  const writePdf = files.find((f) => f?.fileCategory === "write_pdf" && isPdfTemplateFile(f));
+  if (writePdf) return { file: writePdf, category: "write_pdf" };
+  const standardPdf = files.find((f) => f?.fileCategory === "pdf" && isPdfTemplateFile(f));
+  if (standardPdf) return { file: standardPdf, category: "pdf" };
+  return null;
+}
+
+/**
+ * Returns true if the template document has a usable write_pdf or pdf file (never HWP/Word).
+ */
+export function hasUsableTemplatePdf(templateDoc: any): boolean {
+  if (!templateDoc) return false;
+  if (pickPreferredPdfTemplateFile(templateDoc.files)) return true;
+  if (
+    !Array.isArray(templateDoc.files) &&
+    hasFileSource(templateDoc) &&
+    isPdfMimeAndName(templateDoc)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function inferSourceCategory(
+  src: any,
+  files?: any[] | null
+): "write_pdf" | "pdf" {
+  if (src?.fileCategory === "write_pdf" || src?.fileCategory === "pdf") {
+    return src.fileCategory;
+  }
+  if (Array.isArray(files)) {
+    const match = files.find(
+      (f) =>
+        (f?.fileCategory === "write_pdf" || f?.fileCategory === "pdf") &&
+        ((src?.driveFileId && f.driveFileId === src.driveFileId) ||
+          (src?.fileData && f.fileData === src.fileData) ||
+          (src?.fileName && f.fileName === src.fileName))
+    );
+    if (match?.fileCategory === "write_pdf" || match?.fileCategory === "pdf") {
+      return match.fileCategory;
+    }
+  }
+  return "pdf";
 }
 
 const BUILTIN_PDF_URLS: Record<string, string> = {
@@ -21,7 +127,7 @@ const BUILTIN_PDF_URLS: Record<string, string> = {
 
 /**
  * Resolves the production PDF source for a templateKey.
- * First tries to load the active version's or uploaded '작성용 PDF' if available, otherwise falls back to built-in PDF.
+ * Priority: write_pdf first, then pdf file (HWP/Word excluded), otherwise built-in PDF.
  * Never creates or returns a blank PDF. Throws an explicit error if original PDF bytes cannot be loaded.
  */
 export async function resolveProductionPdfSource(
@@ -30,7 +136,6 @@ export async function resolveProductionPdfSource(
 ): Promise<ResolvedPdfSource> {
   const isCanonical = !!BUILTIN_PDF_URLS[templateKey];
   const builtInUrl = BUILTIN_PDF_URLS[templateKey] || `/contract/${templateKey}.pdf`;
-  const builtInName = builtInUrl.split("/").pop() || `${templateKey}.pdf`;
 
   let fallbackReason: string | undefined;
 
@@ -38,77 +143,112 @@ export async function resolveProductionPdfSource(
     const docInfo = await findTemplateDocument(templateKey);
     if (docInfo && docInfo.data) {
       const data = docInfo.data;
+      const files: any[] = Array.isArray(data.files) ? data.files : [];
 
-      // 1. Determine target/active version PDF source
-      let targetPdfSource: any = null;
-      const versionIdToLoad = targetVersionId || (data.versionManagementEnabled ? data.activeVersionId : null);
+      const sourcesToTry: {
+        url?: string;
+        dataUrl?: string;
+        fileName: string;
+        fileCategory: "write_pdf" | "pdf";
+      }[] = [];
 
-      if (versionIdToLoad) {
+      const pushCandidate = (src: any, category: "write_pdf" | "pdf", fallbackName?: string) => {
+        if (!src || !isPdfMimeAndName(src)) return;
+        const fileName = src.fileName || fallbackName || `${templateKey}.pdf`;
+        if (src.driveFileId) {
+          sourcesToTry.push({
+            url: `/api/drive-action?action=GET_IMAGE&fileId=${src.driveFileId}`,
+            fileName,
+            fileCategory: category,
+          });
+        }
+        if (src.fileData) {
+          sourcesToTry.push({
+            dataUrl: src.fileData,
+            fileName,
+            fileCategory: category,
+          });
+        }
+        const extraUrl = src.url || src.fileUrl || src.originalPdfUrl;
+        if (extraUrl) {
+          sourcesToTry.push({
+            url: extraUrl,
+            fileName,
+            fileCategory: category,
+          });
+        }
+      };
+
+      // 1. If an explicit targetVersionId was requested, try its pdfSource first
+      if (targetVersionId) {
         try {
-          const verDoc = await getTemplateVersion(templateKey, versionIdToLoad);
-          if (verDoc && verDoc.pdfSource) {
-            targetPdfSource = verDoc.pdfSource;
+          const verDoc = await getTemplateVersion(templateKey, targetVersionId);
+          if (verDoc?.pdfSource && verDoc.pdfSource.fileType !== "builtin") {
+            pushCandidate(
+              verDoc.pdfSource,
+              inferSourceCategory(verDoc.pdfSource, files),
+              verDoc.pdfSource.fileName
+            );
           }
         } catch (verErr) {
-          console.warn(`[PDF Resolve] Failed to load version ${versionIdToLoad} for template '${templateKey}':`, verErr);
+          console.warn(
+            `[PDF Resolve] Failed to load version ${targetVersionId} for template '${templateKey}':`,
+            verErr
+          );
         }
       }
 
-      if (!targetPdfSource && data.activeVersionPdfSource) {
-        targetPdfSource = data.activeVersionPdfSource;
-      }
-
-      if (!targetPdfSource) {
-        const writePdfFile = data.files?.find((f: any) => f.fileCategory === "write_pdf");
-        const standardPdfFile = data.files?.find((f: any) => f.fileCategory === "pdf");
-        const fileToUse = writePdfFile || standardPdfFile || data.files?.[0];
-        if (fileToUse) {
-          targetPdfSource = {
-            fileName: fileToUse.fileName || "uploaded_write.pdf",
-            driveFileId: fileToUse.driveFileId,
-            fileData: fileToUse.fileData,
-            fileType: fileToUse.driveFileId ? "drive" : "data_url",
-          };
-        } else if (data.fileData || data.driveFileId) {
-          targetPdfSource = {
-            fileName: data.fileName || "uploaded.pdf",
-            driveFileId: data.driveFileId,
-            fileData: data.fileData,
-            fileType: data.driveFileId ? "drive" : "data_url",
-          };
+      // 2. Uploaded write_pdf files (highest priority after explicit version)
+      for (const f of files) {
+        if (f?.fileCategory === "write_pdf" && isPdfTemplateFile(f)) {
+          pushCandidate(f, "write_pdf", f.fileName || "uploaded_write.pdf");
         }
       }
 
-      const sourcesToTry: { url?: string; dataUrl?: string }[] = [];
-      const writePdfName = targetPdfSource?.fileName || data.fileName || `${templateKey}.pdf`;
+      // 3. Active version pdfSource (only if not builtin and not HWP/Word)
+      if (!targetVersionId && data.versionManagementEnabled && data.activeVersionId) {
+        try {
+          const verDoc = await getTemplateVersion(templateKey, data.activeVersionId);
+          if (verDoc?.pdfSource && verDoc.pdfSource.fileType !== "builtin") {
+            pushCandidate(
+              verDoc.pdfSource,
+              inferSourceCategory(verDoc.pdfSource, files),
+              verDoc.pdfSource.fileName
+            );
+          }
+        } catch (verErr) {
+          console.warn(
+            `[PDF Resolve] Failed to load active version ${data.activeVersionId} for template '${templateKey}':`,
+            verErr
+          );
+        }
+      }
+      if (data.activeVersionPdfSource && data.activeVersionPdfSource.fileType !== "builtin") {
+        pushCandidate(
+          data.activeVersionPdfSource,
+          inferSourceCategory(data.activeVersionPdfSource, files),
+          data.activeVersionPdfSource.fileName
+        );
+      }
 
-      if (targetPdfSource) {
-        if (targetPdfSource.driveFileId) {
-          sourcesToTry.push({ url: `/api/drive-action?action=GET_IMAGE&fileId=${targetPdfSource.driveFileId}` });
-        }
-        if (targetPdfSource.fileData) {
-          sourcesToTry.push({ dataUrl: targetPdfSource.fileData });
-        }
-        if (targetPdfSource.url || targetPdfSource.fileUrl || targetPdfSource.originalPdfUrl) {
-          sourcesToTry.push({ url: targetPdfSource.url || targetPdfSource.fileUrl || targetPdfSource.originalPdfUrl });
+      // 4. Uploaded pdf slot files (fallback when write_pdf is absent or fails; HWP/Word excluded)
+      for (const f of files) {
+        if (f?.fileCategory === "pdf" && isPdfTemplateFile(f)) {
+          pushCandidate(f, "pdf", f.fileName || "uploaded.pdf");
         }
       }
 
-      if (data.files && Array.isArray(data.files)) {
-        for (const f of data.files) {
-          if (f.driveFileId) sourcesToTry.push({ url: `/api/drive-action?action=GET_IMAGE&fileId=${f.driveFileId}` });
-          if (f.fileData) sourcesToTry.push({ dataUrl: f.fileData });
-          if (f.fileUrl || f.url || f.originalPdfUrl) sourcesToTry.push({ url: f.fileUrl || f.url || f.originalPdfUrl });
-        }
+      // 5. Legacy top-level single-file PDF fields (never HWP/Word)
+      if (hasFileSource(data) && isPdfMimeAndName(data)) {
+        pushCandidate(data, "pdf", data.fileName || `${templateKey}.pdf`);
       }
-      if (data.driveFileId) sourcesToTry.push({ url: `/api/drive-action?action=GET_IMAGE&fileId=${data.driveFileId}` });
-      if (data.fileData) sourcesToTry.push({ dataUrl: data.fileData });
-      if (data.fileUrl || data.originalPdfUrl) sourcesToTry.push({ url: data.fileUrl || data.originalPdfUrl });
 
-      // Deduplicate candidate sources
+      // Deduplicate candidate sources while preserving priority order
       const seen = new Set<string>();
-      const uniqueSourcesToTry = sourcesToTry.filter(s => {
-        const key = s.dataUrl ? `data:${s.dataUrl.slice(0, 80)}_${s.dataUrl.length}` : `url:${s.url}`;
+      const uniqueSourcesToTry = sourcesToTry.filter((s) => {
+        const key = s.dataUrl
+          ? `data:${s.dataUrl.slice(0, 80)}_${s.dataUrl.length}`
+          : `url:${s.url}`;
         if (seen.has(key)) return false;
         seen.add(key);
         return true;
@@ -121,7 +261,10 @@ export async function resolveProductionPdfSource(
             const rawData = src.dataUrl;
             if (rawData.startsWith("data:")) {
               const base64Idx = rawData.indexOf(";base64,");
-              const base64Str = base64Idx !== -1 ? rawData.substring(base64Idx + 8) : rawData.replace(/^data:[^;]*;?/, "");
+              const base64Str =
+                base64Idx !== -1
+                  ? rawData.substring(base64Idx + 8)
+                  : rawData.replace(/^data:[^;]*;?/, "");
               const binaryStr = atob(base64Str);
               const len = binaryStr.length;
               bytes = new Uint8Array(len);
@@ -139,11 +282,14 @@ export async function resolveProductionPdfSource(
           } else if (src.url) {
             const fetchUrl = src.url.startsWith("data:")
               ? src.url
-              : `${src.url}${src.url.includes('?') ? '&' : '?'}v=${Date.now()}`;
+              : `${src.url}${src.url.includes("?") ? "&" : "?"}v=${Date.now()}`;
 
             if (fetchUrl.startsWith("data:")) {
               const base64Idx = fetchUrl.indexOf(";base64,");
-              const base64Str = base64Idx !== -1 ? fetchUrl.substring(base64Idx + 8) : fetchUrl.replace(/^data:[^;]*;?/, "");
+              const base64Str =
+                base64Idx !== -1
+                  ? fetchUrl.substring(base64Idx + 8)
+                  : fetchUrl.replace(/^data:[^;]*;?/, "");
               const binaryStr = atob(base64Str);
               const len = binaryStr.length;
               bytes = new Uint8Array(len);
@@ -170,19 +316,28 @@ export async function resolveProductionPdfSource(
           }
 
           if (bytes && bytes.length >= 4) {
-            if (bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46) {
+            if (
+              bytes[0] === 0x25 &&
+              bytes[1] === 0x50 &&
+              bytes[2] === 0x44 &&
+              bytes[3] === 0x46
+            ) {
               return {
                 bytes,
                 templateKey,
                 sourceType: "writable_pdf",
-                fileName: writePdfName,
+                fileCategory: src.fileCategory,
+                fileName: src.fileName,
               };
             } else {
               throw new Error("Invalid PDF header (must start with %PDF)");
             }
           }
         } catch (primaryErr: any) {
-          console.warn(`[PDF Resolve] Candidate PDF source failed for '${templateKey}':`, primaryErr);
+          console.warn(
+            `[PDF Resolve] Candidate PDF source failed for '${templateKey}':`,
+            primaryErr
+          );
           fallbackReason = primaryErr?.message || String(primaryErr);
         }
       }

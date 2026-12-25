@@ -341,6 +341,16 @@ const customMetadataOverrides: Record<string, Partial<PdfFormDataBindingDefiniti
     defaultMappingType: "IMAGE",
     supportedMappingTypes: ["IMAGE", "image"]
   },
+  assigneeStamp: {
+    labelKo: "담당 직원 도장",
+    shortLabelKo: "담당 도장",
+    descriptionKo: "선택된 담당 직원의 도장 이미지 (투명 PNG)",
+    sourcePathKo: "직원관리 > staff_stamps > 도장 이미지 (PNG)",
+    categoryKo: "도장·서명",
+    sampleValue: "담당 직원 도장 (PNG)",
+    defaultMappingType: "IMAGE",
+    supportedMappingTypes: ["IMAGE", "image"]
+  },
   homeCountryAddress_fallback: {
     labelKo: "본국 주소 (대체 레이아웃)",
     descriptionKo: "본국 주소 출력이 길어지는 경우 하단에 보완 출력하는 주소",
@@ -351,15 +361,15 @@ const customMetadataOverrides: Record<string, Partial<PdfFormDataBindingDefiniti
 };
 
 // Map template key to its list of fields
-// Map template key to its list of fields (all include customerSignature)
+// Map template key to its list of fields (all include customerSignature & assigneeStamp)
 const templateKeysMap: Record<string, string[]> = {
-  warrant_general: [...warrantGeneralKeys, "customerSignature"],
-  warrant_immigration: [...warrantImmigrationKeys, "customerSignature"],
-  agency_confirmation: [...agencyConfirmationKeys, "customerSignature"],
-  delegation_contract: [...delegationContractKeys, "customerSignature"],
-  residence_provider: [...residenceProviderKeys, "customerSignature"],
-  integrated_application: [...integratedApplicationKeys, "customerSignature"],
-  job_seeker_checklist: [...jobSeekerChecklistKeys, "customerSignature"],
+  warrant_general: [...warrantGeneralKeys, "customerSignature", "assigneeStamp"],
+  warrant_immigration: [...warrantImmigrationKeys, "customerSignature", "assigneeStamp"],
+  agency_confirmation: [...agencyConfirmationKeys, "customerSignature", "assigneeStamp"],
+  delegation_contract: [...delegationContractKeys, "customerSignature", "assigneeStamp"],
+  residence_provider: [...residenceProviderKeys, "customerSignature", "assigneeStamp"],
+  integrated_application: [...integratedApplicationKeys, "customerSignature", "assigneeStamp"],
+  job_seeker_checklist: [...jobSeekerChecklistKeys, "customerSignature", "assigneeStamp"],
 };
 
 // Helper to resolve type classification for a binding key
@@ -368,8 +378,13 @@ function getBindingTypeInfo(key: string): {
   defaultMappingType: string;
   supportedMappingTypes: string[];
 } {
-  // 0. Image / Signature fields
-  if (key === "customerSignature" || key.endsWith("_signature_image") || key === "signature_image") {
+  // 0. Image / Signature / Staff Stamp fields
+  if (
+    key === "customerSignature" ||
+    key === "assigneeStamp" ||
+    key.endsWith("_signature_image") ||
+    key === "signature_image"
+  ) {
     return {
       valueType: "text",
       defaultMappingType: "IMAGE",

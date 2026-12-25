@@ -5,7 +5,7 @@ import { X, Save, Printer, ChevronLeft, Download, Info } from 'lucide-react';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import { ko } from 'date-fns/locale/ko';
 import { format } from 'date-fns';
-import { ResidenceProvider } from '../types';
+import { ResidenceProvider, UserProfile } from '../types';
 import { formatPhoneNumber, formatRegistrationNumber, cn } from '../lib/utils';
 import SearchableSelect from './SearchableSelect';
 import { useData } from '../contexts/DataContext';
@@ -19,6 +19,16 @@ import { residenceProviderMapping } from '../config/pdfMappings/residenceProvide
 import { resolveProductionPdfSource } from '../services/productionPdfTemplateService';
 import { resolveProductionPdfMapping } from '../services/pdfTemplateMappingService';
 import { openDocumentPreview } from '../utils/documentPreviewStore';
+import {
+  STAMP_NONE_VALUE,
+  StaffStampMap,
+  canSelectAnyStaffStamp,
+  injectAssigneeStampIfAvailable,
+  loadAccessibleStaffStamps,
+  resolveDefaultStampOwnerUid,
+  templateHasAssigneeStampMapping,
+} from '../services/staffStampService';
+import { StaffStampSelectorBanner } from './StaffStampSelectorBanner';
 import fontkit from '@pdf-lib/fontkit';
 import { embedKoreanFont } from '../utils/pdfFontLoader';
 import { Buffer } from 'buffer';
@@ -33,10 +43,21 @@ interface ResidenceProviderModalProps {
   onClose: () => void;
   onSave: (data: ResidenceProvider) => void;
   initialData?: ResidenceProvider;
-  }
+  profile?: UserProfile;
+  assignedStaffId?: string;
+  assignedStaffName?: string;
+}
 
-export default function ResidenceProviderModal({ isOpen, onClose, onSave, initialData }: ResidenceProviderModalProps) {
-  const { nationalities, badgeDescriptions } = useData();
+export default function ResidenceProviderModal({
+  isOpen,
+  onClose,
+  onSave,
+  initialData,
+  profile,
+  assignedStaffId,
+  assignedStaffName,
+}: ResidenceProviderModalProps) {
+  const { nationalities, badgeDescriptions, users } = useData();
   const [selectedDescriptionModal, setSelectedDescriptionModal] = useState<{ title: string, content: string } | null>(null);
   const [step, setStep] = useState(1);
   const [pdfUrl, setPdfUrl] = useState<string | null>(null);
@@ -46,6 +67,10 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
   const [coordSourceType, setCoordSourceType] = useState<'version' | 'published' | 'built_in' | null>(null);
   const [coordVersion, setCoordVersion] = useState<number | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [staffStamps, setStaffStamps] = useState<StaffStampMap>({});
+  const [isLoadingStamps, setIsLoadingStamps] = useState(false);
+  const [hasStampField, setHasStampField] = useState(false);
+  const [selectedStampOwnerUid, setSelectedStampOwnerUid] = useState<string>(STAMP_NONE_VALUE);
 
   const [formData, setFormData] = useState<Partial<ResidenceProvider>>(initialData || {
     name: '',
@@ -88,16 +113,57 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
         foreignerAddress: '',
         companyName: ''
       });
+      setSelectedStampOwnerUid(
+        resolveDefaultStampOwnerUid({
+          profile,
+          assignedStaffId,
+        })
+      );
     }
-  }, [isOpen, initialData]);
+  }, [isOpen, initialData, profile, assignedStaffId]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    let cancelled = false;
+    setIsLoadingStamps(true);
+    Promise.all([
+      profile ? loadAccessibleStaffStamps(profile) : Promise.resolve({}),
+      resolveProductionPdfMapping("residence_provider"),
+    ])
+      .then(([stamps, mappingResult]) => {
+        if (cancelled) return;
+        setStaffStamps(stamps);
+        setHasStampField(templateHasAssigneeStampMapping(mappingResult?.mapping?.fields));
+      })
+      .catch((err) => {
+        console.warn('[ResidenceProviderModal] Failed to load staff stamps:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingStamps(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, profile?.uid, profile?.role]);
+
+  const handleChangeStampOwner = (nextOwnerUid: string) => {
+    if (!canSelectAnyStaffStamp(profile?.role)) return;
+    setSelectedStampOwnerUid(nextOwnerUid);
+    if (step === 2) {
+      void generatePdf(nextOwnerUid);
+    }
+  };
 
   const handleSubmit = () => {
     onSave(formData as ResidenceProvider);
     onClose();
   };
 
-  const generatePdf = async () => {
+  const generatePdf = async (overrideStampOwnerUid?: string) => {
     setIsGenerating(true);
+    const effectiveStampOwnerUid = profile && !canSelectAnyStaffStamp(profile.role)
+      ? profile.uid
+      : (overrideStampOwnerUid !== undefined ? overrideStampOwnerUid : selectedStampOwnerUid);
     try {
       const [sourceResult, mappingResult] = await Promise.all([
         resolveProductionPdfSource("residence_provider"),
@@ -161,6 +227,17 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
         signature_name: formData.name || '',
         confirmation_name: formData.name || ''
       };
+
+      if (mappingResult?.mapping?.fields) {
+        const stampRes = await injectAssigneeStampIfAvailable({
+          pdfDoc,
+          mappingFields: mappingResult.mapping.fields,
+          fieldValues,
+          ownerUid: effectiveStampOwnerUid,
+          preloadedStamps: staffStamps,
+        });
+        setHasStampField(stampRes.hasStampField);
+      }
 
       renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
       
@@ -234,6 +311,19 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
             {step === 1 ? (
               <div className="flex-1 overflow-y-auto p-6 flex justify-center custom-scrollbar">
                 <div className="w-full max-w-[800px] h-fit mb-8 space-y-6">
+                  {hasStampField && profile && (
+                    <StaffStampSelectorBanner
+                      hasStampField={hasStampField}
+                      profile={profile}
+                      users={users}
+                      stamps={staffStamps}
+                      selectedOwnerUid={selectedStampOwnerUid}
+                      onChangeOwnerUid={handleChangeStampOwner}
+                      defaultAssigneeUid={assignedStaffId}
+                      defaultAssigneeName={assignedStaffName}
+                      isLoading={isLoadingStamps}
+                    />
+                  )}
                   {/* 거주/숙소를 제공 받는 자(외국인) 카드 */}
                   <div className="bg-white dark:bg-neutral-900 rounded-xl p-8 shadow-sm border border-neutral-200 dark:border-neutral-800 space-y-4">
                     <h2 className="text-lg font-bold text-neutral-800 dark:text-neutral-200 border-b border-neutral-100 dark:border-neutral-800 pb-3 mb-4">
@@ -580,6 +670,21 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
                     </div>
                   </div>
                 )}
+                {hasStampField && profile && (
+                  <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
+                    <StaffStampSelectorBanner
+                      hasStampField={hasStampField}
+                      profile={profile}
+                      users={users}
+                      stamps={staffStamps}
+                      selectedOwnerUid={selectedStampOwnerUid}
+                      onChangeOwnerUid={handleChangeStampOwner}
+                      defaultAssigneeUid={assignedStaffId}
+                      defaultAssigneeName={assignedStaffName}
+                      isLoading={isLoadingStamps}
+                    />
+                  </div>
+                )}
                 {pdfBlob ? (
                   <div className="p-8">
                     <Document
@@ -605,7 +710,7 @@ export default function ResidenceProviderModal({ isOpen, onClose, onSave, initia
                 <div></div>
                 
                 <button 
-                  onClick={generatePdf}
+                  onClick={() => generatePdf()}
                   disabled={isGenerating}
                   className="bg-blue-600 hover:bg-blue-700 disabled:bg-blue-400 text-white px-8 py-2.5 rounded-lg font-bold text-[0.85rem] tracking-wide transition-colors flex items-center justify-center gap-2 shadow-sm"
                 >

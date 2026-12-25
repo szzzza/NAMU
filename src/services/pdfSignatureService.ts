@@ -187,14 +187,20 @@ export async function loadAndEmbedSignature(
  */
 export function templateHasSignatureMapping(mappings: PdfFieldMapping[]): boolean {
   if (!mappings || !Array.isArray(mappings)) return false;
-  return mappings.some(
-    (m) =>
-      m.enabled &&
-      (m.bindingKey === "customerSignature" ||
-        m.type === "image" ||
-        m.type === "IMAGE" ||
-        m.fieldKey === "customerSignature")
-  );
+  return mappings.some((m) => {
+    if (!m.enabled) return false;
+    const bKey = (m.bindingKey || "").trim();
+    const fKey = (m.fieldKey || "").trim();
+    if (bKey === "assigneeStamp" || fKey === "assigneeStamp") {
+      return false;
+    }
+    return (
+      bKey === "customerSignature" ||
+      fKey === "customerSignature" ||
+      m.type === "image" ||
+      m.type === "IMAGE"
+    );
+  });
 }
 
 /**

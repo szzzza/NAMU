@@ -26,6 +26,12 @@ import {
   resolveCustomerActiveSignature,
   templateHasSignatureMapping,
 } from './pdfSignatureService';
+import {
+  STAMP_NONE_VALUE,
+  StaffStampMap,
+  injectAssigneeStampIfAvailable,
+  resolveStampOwnerName,
+} from './staffStampService';
 import { renderPdfMappings } from '../utils/renderPdfMappings';
 import { resolvePdfMappingValue } from '../utils/pdfMappingValueResolver';
 import { embedKoreanFont } from '../utils/pdfFontLoader';
@@ -170,6 +176,8 @@ export interface GeneratedBatchDocument {
   coordVersion?: number;
   hasSignatureField: boolean;
   activeSignature: CustomerActiveSignature | null;
+  hasStampField?: boolean;
+  stampRegistered?: boolean;
   pageDimensions?: PageDimension[];
   highlights?: PreviewFieldHighlight[];
   editableFields?: BatchLogicalFieldDef[];
@@ -1019,13 +1027,23 @@ export function buildTemplateFieldValues(params: {
   profile?: UserProfile;
   overrides?: BatchEnteredValues;
   customFont?: PDFFont;
+  stampOwnerUid?: string;
 }): Record<string, any> {
-  const { templateKey, task, customer, users, profile, overrides, customFont } = params;
+  const { templateKey, task, customer, users, profile, overrides, customFont, stampOwnerUid } =
+    params;
   const eff = resolveEffectiveTaskState(task, customer, overrides);
   const today = new Date();
   const fullAddress = getFullAddress(eff);
   const formattedPhone = formatPhoneNumber(eff.customerContact || '');
-  const delegateeName = resolveDefaultDelegateeName(eff, users, profile);
+  const stampOwnerName =
+    stampOwnerUid && stampOwnerUid !== STAMP_NONE_VALUE
+      ? resolveStampOwnerName({ ownerUid: stampOwnerUid, users, profile, task: eff })
+      : '';
+  const hasManualDelegateeOverride =
+    overrides?.delegateeName !== undefined && String(overrides.delegateeName).trim() !== '';
+  const delegateeName = hasManualDelegateeOverride
+    ? String(overrides!.delegateeName).trim()
+    : stampOwnerName || resolveDefaultDelegateeName(eff, users, profile);
   const customExtra = eff.batchCustomFieldValues || {};
 
   // Always expose base custom fields & common alias values safely (overridden by template-specific values below)
@@ -1731,7 +1749,7 @@ function resolveLogicalFieldForMapping(
 
   const rawKey = (mapping.bindingKey || mapping.fieldKey || mapping.id || '').trim();
   if (!rawKey) return null;
-  if (rawKey === 'customerSignature') return null;
+  if (rawKey === 'customerSignature' || rawKey === 'assigneeStamp') return null;
 
   if (templateKey === 'integrated_application') {
     const fd = effTask.applicationFormData || {};
@@ -2706,11 +2724,12 @@ export function extractLogicalFieldsAndValuesForTemplate(params: {
   users: UserProfile[];
   profile?: UserProfile;
   overrides?: BatchEnteredValues;
+  stampOwnerUid?: string;
 }): {
   editableFields: BatchLogicalFieldDef[];
   currentValues: BatchEnteredValues;
 } {
-  const { templateKey, mapping, task, customer, users, profile, overrides } = params;
+  const { templateKey, mapping, task, customer, users, profile, overrides, stampOwnerUid } = params;
   const eff = resolveEffectiveTaskState(task, customer, overrides);
   const activeFields = getEffectiveMappingFields(templateKey, mapping.fields);
   const fieldMap = new Map<string, BatchLogicalFieldDef>();
@@ -2824,8 +2843,21 @@ export function extractLogicalFieldsAndValuesForTemplate(params: {
         return eff.targetVisaType || fd.targetVisaType || '';
       case 'reentryDate':
         return fd.reentryDate || '';
-      case 'delegateeName':
+      case 'delegateeName': {
+        if (overrides?.delegateeName !== undefined && String(overrides.delegateeName).trim() !== '') {
+          return String(overrides.delegateeName).trim();
+        }
+        if (stampOwnerUid && stampOwnerUid !== STAMP_NONE_VALUE) {
+          const ownerName = resolveStampOwnerName({
+            ownerUid: stampOwnerUid,
+            users,
+            profile,
+            task: eff,
+          });
+          if (ownerName) return ownerName;
+        }
         return resolveDefaultDelegateeName(eff, users, profile);
+      }
       case 'immigrationMatters':
         return inferImmigrationMattersFromTask(eff);
       case 'generalDelegatedMatterTitle':
@@ -2907,7 +2939,9 @@ export function computePreviewFieldHighlights(params: {
       mapping.type === 'image' ||
       mapping.type === 'IMAGE' ||
       mapping.bindingKey === 'customerSignature' ||
-      mapping.fieldKey === 'customerSignature'
+      mapping.fieldKey === 'customerSignature' ||
+      mapping.bindingKey === 'assigneeStamp' ||
+      mapping.fieldKey === 'assigneeStamp'
     ) {
       continue;
     }
@@ -3078,6 +3112,8 @@ export async function regenerateSingleBatchPreviewPdf(params: {
   profile?: UserProfile;
   overrides?: BatchEnteredValues;
   useSignature: boolean;
+  stampOwnerUid?: string;
+  stampMap?: StaffStampMap;
 }): Promise<GeneratedBatchDocument> {
   const {
     templateKey,
@@ -3089,6 +3125,8 @@ export async function regenerateSingleBatchPreviewPdf(params: {
     profile,
     overrides,
     useSignature,
+    stampOwnerUid,
+    stampMap,
   } = params;
 
   const displayName = getCanonicalTemplateDisplayName(templateKey);
@@ -3129,6 +3167,7 @@ export async function regenerateSingleBatchPreviewPdf(params: {
       profile,
       overrides,
       customFont,
+      stampOwnerUid,
     });
 
     const effectiveFields = getEffectiveMappingFields(templateKey, mappingResult.mapping.fields);
@@ -3141,6 +3180,7 @@ export async function regenerateSingleBatchPreviewPdf(params: {
       users,
       profile,
       overrides,
+      stampOwnerUid,
     });
 
     const highlights = computePreviewFieldHighlights({
@@ -3154,8 +3194,20 @@ export async function regenerateSingleBatchPreviewPdf(params: {
 
     let hasSignatureField = false;
     let activeSignature: CustomerActiveSignature | null = null;
+    let hasStampField = false;
+    let stampRegistered = false;
 
     if (effectiveFields.length > 0) {
+      const stampRes = await injectAssigneeStampIfAvailable({
+        pdfDoc,
+        mappingFields: effectiveFields,
+        fieldValues,
+        ownerUid: stampOwnerUid,
+        preloadedStamps: stampMap,
+      });
+      hasStampField = stampRes.hasStampField;
+      stampRegistered = !!stampRes.stampRecord?.imageDataUrl;
+
       const sigRes = await injectCustomerSignatureIfAvailable({
         pdfDoc,
         mappingFields: effectiveFields,
@@ -3197,6 +3249,8 @@ export async function regenerateSingleBatchPreviewPdf(params: {
       coordVersion: mappingResult.publishedVersion,
       hasSignatureField,
       activeSignature,
+      hasStampField,
+      stampRegistered,
       pageDimensions,
       highlights,
       editableFields,
@@ -3233,6 +3287,8 @@ export async function generateBatchPreviewPdfs(params: {
   overrides?: BatchEnteredValues;
   docOverridesByKey?: Partial<Record<CanonicalTemplateKey, BatchEnteredValues>>;
   useSignature: boolean;
+  stampOwnerUid?: string;
+  stampMap?: StaffStampMap;
 }): Promise<GeneratedBatchDocument[]> {
   const {
     templateKeys,
@@ -3245,6 +3301,8 @@ export async function generateBatchPreviewPdfs(params: {
     overrides,
     docOverridesByKey,
     useSignature,
+    stampOwnerUid,
+    stampMap,
   } = params;
 
   const results: GeneratedBatchDocument[] = [];
@@ -3263,6 +3321,8 @@ export async function generateBatchPreviewPdfs(params: {
       profile,
       overrides: mergedOverrides,
       useSignature,
+      stampOwnerUid,
+      stampMap,
     });
     results.push(docItem);
   }

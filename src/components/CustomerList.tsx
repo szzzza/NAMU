@@ -2260,6 +2260,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         isOpen={isResidenceProviderOpen} 
         onClose={() => setIsResidenceProviderOpen(false)} 
         onSave={(data) => setFormData({ ...formData, residenceProvider: data })}
+        profile={profile}
         initialData={formData.residenceProvider || {
           id: crypto.randomUUID(),
           name: '',

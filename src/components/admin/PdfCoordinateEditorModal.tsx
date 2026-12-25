@@ -34,6 +34,7 @@ import {
   Upload,
   Plus,
   PenTool,
+  Stamp,
 } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
 import { PdfTemplateRegistryEntry } from "../../config/pdfTemplateRegistry";
@@ -207,7 +208,8 @@ export default function PdfCoordinateEditorModal({
   const containerRef = useRef<HTMLDivElement>(null);
   const pdfDocumentRef = useRef<any>(null);
 
-  const [pdfSource, setPdfSource] = useState<"write_pdf" | "builtin">("builtin");
+  const [pdfSource, setPdfSource] = useState<"write_pdf" | "pdf" | "builtin">("builtin");
+  const [pdfSourceFileName, setPdfSourceFileName] = useState<string | null>(null);
   const [uploadedPdfError, setUploadedPdfError] = useState<{ filename: string; reason: string } | null>(null);
   const [useManualFallback, setUseManualFallback] = useState<boolean>(false);
   const [retryCount, setRetryCount] = useState<number>(0);
@@ -330,6 +332,7 @@ export default function PdfCoordinateEditorModal({
       setHasTestPrinted(false);
 
       setPdfSource("builtin");
+      setPdfSourceFileName(null);
       setUploadedPdfError(null);
       setUseManualFallback(false);
 
@@ -349,14 +352,23 @@ export default function PdfCoordinateEditorModal({
       cleanupObjectUrl();
 
       let pdf: any = null;
-      let displaySource: "write_pdf" | "builtin" = "builtin";
+      let displaySource: "write_pdf" | "pdf" | "builtin" = "builtin";
+      let displayFileName: string | null = null;
 
       try {
         const sourceResult = await resolveProductionPdfSource(entry.templateKey, selectedVersion?.id);
         if (sourceResult && sourceResult.bytes) {
           const loadingTask = pdfjsLib.getDocument({ data: sourceResult.bytes });
           pdf = await loadingTask.promise;
-          displaySource = sourceResult.sourceType === "writable_pdf" ? "write_pdf" : "builtin";
+          displaySource =
+            sourceResult.fileCategory === "write_pdf"
+              ? "write_pdf"
+              : sourceResult.fileCategory === "pdf"
+                ? "pdf"
+                : sourceResult.sourceType === "writable_pdf"
+                  ? "pdf"
+                  : "builtin";
+          displayFileName = sourceResult.fileName || null;
         }
       } catch (err: any) {
         console.warn("[Coordinate Editor] Failed to resolve PDF source:", err);
@@ -382,6 +394,7 @@ export default function PdfCoordinateEditorModal({
         pdfDocumentRef.current = pdf;
         setTotalPages(pdf.numPages);
         setPdfSource(displaySource);
+        setPdfSourceFileName(displayFileName);
         setUploadedPdfError(null);
         setLoading(false);
       } else {
@@ -621,7 +634,11 @@ export default function PdfCoordinateEditorModal({
         fields: prev.fields.map((f) => {
           if (f.id === fieldId) {
             const updated = { ...f, [key]: value };
-            const isImg = f.type === "IMAGE" || f.type === "image" || f.bindingKey === "customerSignature";
+            const isImg =
+              f.type === "IMAGE" ||
+              f.type === "image" ||
+              f.bindingKey === "customerSignature" ||
+              f.bindingKey === "assigneeStamp";
             if (isImg) {
               if (key === "maxWidth") {
                 updated.width = value;
@@ -934,7 +951,9 @@ export default function PdfCoordinateEditorModal({
     const dragWidth = boxRight - boxLeft;
     const dragHeight = boxBottom - boxTop;
 
+    const isStamp = activePlacingBinding.key === "assigneeStamp";
     const isImage =
+      isStamp ||
       activePlacingBinding.key === "customerSignature" ||
       activePlacingBinding.defaultMappingType === "IMAGE" ||
       activePlacingBinding.defaultMappingType === "image";
@@ -961,8 +980,10 @@ export default function PdfCoordinateEditorModal({
     if (isImage) {
       pdfX = Math.round(pdfLeft * 100) / 100;
       pdfY = Math.round(pdfBottom * 100) / 100;
-      pdfMaxWidth = dragWidth >= 10 ? Math.round(Math.abs(pdfRight - pdfLeft) * 100) / 100 : 120;
-      pdfMaxHeight = dragHeight >= 8 ? Math.round(Math.abs(pdfTop - pdfBottom) * 100) / 100 : 50;
+      const defaultW = isStamp ? 42 : 120;
+      const defaultH = isStamp ? 42 : 50;
+      pdfMaxWidth = dragWidth >= 10 ? Math.round(Math.abs(pdfRight - pdfLeft) * 100) / 100 : defaultW;
+      pdfMaxHeight = dragHeight >= 8 ? Math.round(Math.abs(pdfTop - pdfBottom) * 100) / 100 : defaultH;
       autoWrap = false;
     } else if (dragWidth >= 10 && dragHeight >= 8) {
       pdfX = Math.round(pdfLeft * 100) / 100;
@@ -1978,7 +1999,7 @@ ${warningText}`;
               ) : null}
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              {entry.displayName} ({selectedVersion?.pdfSource?.fileName || entry.pdfPath.split("/").pop()})
+              {entry.displayName} ({pdfSourceFileName || selectedVersion?.pdfSource?.fileName || entry.pdfPath.split("/").pop()})
             </p>
           </div>
         </div>
@@ -2606,15 +2627,38 @@ ${warningText}`;
 
             {/* Active Source Badge & Fallback Controls */}
             <div className="flex items-center gap-2">
-              <span className="text-[11px] font-semibold text-neutral-400 dark:text-neutral-500">현재 보기:</span>
+              <span className="text-[11px] font-semibold text-neutral-400 dark:text-neutral-500">바탕 파일:</span>
               {pdfSource === "write_pdf" ? (
-                <span className="text-[11px] px-2 py-1 bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold rounded-lg border border-emerald-200/50 dark:border-emerald-800/30 flex items-center gap-1">
-                  <Check size={12} className="text-emerald-600" />
-                  작성용 PDF
+                <span
+                  className="text-[11px] px-2 py-1 bg-emerald-100 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300 font-bold rounded-lg border border-emerald-200/50 dark:border-emerald-800/30 flex items-center gap-1 max-w-[260px]"
+                  title={pdfSourceFileName || "작성용 PDF"}
+                >
+                  <Check size={12} className="text-emerald-600 shrink-0" />
+                  <span className="shrink-0">작성용 PDF</span>
+                  {pdfSourceFileName && (
+                    <span className="font-normal opacity-80 truncate">· {pdfSourceFileName}</span>
+                  )}
+                </span>
+              ) : pdfSource === "pdf" ? (
+                <span
+                  className="text-[11px] px-2 py-1 bg-blue-100 dark:bg-blue-950/40 text-blue-700 dark:text-blue-300 font-bold rounded-lg border border-blue-200/50 dark:border-blue-800/30 flex items-center gap-1 max-w-[260px]"
+                  title={pdfSourceFileName || "PDF 파일"}
+                >
+                  <Check size={12} className="text-blue-600 shrink-0" />
+                  <span className="shrink-0">PDF 파일</span>
+                  {pdfSourceFileName && (
+                    <span className="font-normal opacity-80 truncate">· {pdfSourceFileName}</span>
+                  )}
                 </span>
               ) : (
-                <span className="text-[11px] px-2 py-1 bg-neutral-100 dark:bg-neutral-800/60 text-neutral-700 dark:text-neutral-300 font-bold rounded-lg border border-neutral-300 dark:border-neutral-700 flex items-center gap-1">
-                  기본 PDF
+                <span
+                  className="text-[11px] px-2 py-1 bg-neutral-100 dark:bg-neutral-800/60 text-neutral-700 dark:text-neutral-300 font-bold rounded-lg border border-neutral-300 dark:border-neutral-700 flex items-center gap-1 max-w-[260px]"
+                  title={pdfSourceFileName || "기본 PDF"}
+                >
+                  <span className="shrink-0">기본 PDF</span>
+                  {pdfSourceFileName && (
+                    <span className="font-normal opacity-80 truncate">· {pdfSourceFileName}</span>
+                  )}
                 </span>
               )}
 
@@ -2777,11 +2821,15 @@ ${warningText}`;
                     const screenEraseWidth = (eraseWidth / pdfWidth) * renderedWidth;
                     const screenEraseHeight = (eraseHeight / pdfHeight) * renderedHeight;
 
+                    const isStampField =
+                      field.bindingKey === "assigneeStamp" ||
+                      field.fieldKey === "assigneeStamp";
                     const isImageField =
                       field.type === "IMAGE" ||
                       field.type === "image" ||
                       field.bindingKey === "customerSignature" ||
-                      field.fieldKey === "customerSignature";
+                      field.fieldKey === "customerSignature" ||
+                      isStampField;
                     const isCompatibleForWrap = (field.type === undefined || field.type === "text" || field.type === "text-array") && !isImageField;
                     const isWrapActive = field.maxWidth !== undefined && field.maxHeight !== undefined && field.maxHeight > 0 && isCompatibleForWrap;
 
@@ -2921,8 +2969,8 @@ ${warningText}`;
 
                     let imageAreaRect = null;
                     if (isImageField) {
-                      const imgBoxWidth = field.width || field.imageRect?.width || field.maxWidth || 120;
-                      const imgBoxHeight = field.height || field.imageRect?.height || field.maxHeight || 50;
+                      const imgBoxWidth = field.width || field.imageRect?.width || field.maxWidth || (isStampField ? 42 : 120);
+                      const imgBoxHeight = field.height || field.imageRect?.height || field.maxHeight || (isStampField ? 42 : 50);
                       const { x: sLeft, y: sTop } = pdfToScreen(
                         field.x,
                         field.y + imgBoxHeight,
@@ -2933,6 +2981,7 @@ ${warningText}`;
                       );
                       const sWidth = (imgBoxWidth / pdfWidth) * renderedWidth;
                       const sHeight = (imgBoxHeight / pdfHeight) * renderedHeight;
+                      const imgLabel = isStampField ? "담당 직원 도장" : "고객 전자서명";
 
                       imageAreaRect = (
                         <div
@@ -2951,12 +3000,16 @@ ${warningText}`;
                             }
                             handlePointerDown(e, field.id);
                           }}
-                          title={`고객 전자서명 영역\n위치: X=${field.x}, Y=${field.y}\n크기: 가로 ${Math.round(imgBoxWidth)}pt, 세로 ${Math.round(imgBoxHeight)}pt`}
+                          title={`${imgLabel} 영역\n위치: X=${field.x}, Y=${field.y}\n크기: 가로 ${Math.round(imgBoxWidth)}pt, 세로 ${Math.round(imgBoxHeight)}pt`}
                           className={cn(
                             "border-2 border-dashed transition-all cursor-move flex flex-col items-center justify-center select-none rounded-sm",
-                            isSelected
-                              ? "border-blue-600 bg-blue-500/15 shadow-lg ring-2 ring-blue-500/20"
-                              : "border-blue-400/80 bg-blue-50/10 hover:border-blue-500 hover:bg-blue-50/20"
+                            isStampField
+                              ? isSelected
+                                ? "border-emerald-600 bg-emerald-500/15 shadow-lg ring-2 ring-emerald-500/20"
+                                : "border-emerald-400/80 bg-emerald-50/10 hover:border-emerald-500 hover:bg-emerald-50/20"
+                              : isSelected
+                                ? "border-blue-600 bg-blue-500/15 shadow-lg ring-2 ring-blue-500/20"
+                                : "border-blue-400/80 bg-blue-50/10 hover:border-blue-500 hover:bg-blue-50/20"
                           )}
                         >
                           {isSelected && (
@@ -2976,11 +3029,22 @@ ${warningText}`;
                             />
                           )}
 
-                          <div className="flex items-center gap-1.5 pointer-events-none text-blue-700 dark:text-blue-300 font-bold text-center p-1">
-                            <PenTool size={14} className="shrink-0 text-blue-600 dark:text-blue-400" />
-                            <div className="flex flex-col text-left">
-                              <span className="text-[11px] leading-tight font-bold">고객 전자서명</span>
-                              <span className="text-[9px] font-mono opacity-80">
+                          <div
+                            className={cn(
+                              "flex items-center gap-1 pointer-events-none font-bold text-center p-0.5 overflow-hidden",
+                              isStampField
+                                ? "text-emerald-700 dark:text-emerald-300"
+                                : "text-blue-700 dark:text-blue-300"
+                            )}
+                          >
+                            {isStampField ? (
+                              <Stamp size={13} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                            ) : (
+                              <PenTool size={14} className="shrink-0 text-blue-600 dark:text-blue-400" />
+                            )}
+                            <div className="flex flex-col text-left leading-tight">
+                              <span className="text-[10px] leading-tight font-bold whitespace-nowrap">{imgLabel}</span>
+                              <span className="text-[9px] font-mono opacity-80 whitespace-nowrap">
                                 {Math.round(imgBoxWidth)} × {Math.round(imgBoxHeight)} pt
                               </span>
                             </div>
@@ -4296,51 +4360,77 @@ ${warningText}`;
                   </div>
                 )}
 
-                {/* Image (Electronic Signature) sizes */}
-                {(selectedField.type === "IMAGE" || selectedField.type === "image" || selectedField.bindingKey === "customerSignature") && (
-                  <div className="space-y-3 pt-2 border-t border-neutral-100 dark:border-neutral-800">
-                    <div className="p-2.5 rounded-xl bg-blue-50/70 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/40 flex items-center gap-2 text-xs font-bold text-blue-900 dark:text-blue-300">
-                      <PenTool size={14} className="text-blue-600" />
-                      <span>고객 전자서명 영역 (IMAGE)</span>
+                {/* Image (Electronic Signature / Staff Stamp) sizes */}
+                {(selectedField.type === "IMAGE" ||
+                  selectedField.type === "image" ||
+                  selectedField.bindingKey === "customerSignature" ||
+                  selectedField.bindingKey === "assigneeStamp" ||
+                  selectedField.fieldKey === "assigneeStamp") && (() => {
+                  const isStampSel =
+                    selectedField.bindingKey === "assigneeStamp" ||
+                    selectedField.fieldKey === "assigneeStamp";
+                  return (
+                    <div className="space-y-3 pt-2 border-t border-neutral-100 dark:border-neutral-800">
+                      <div
+                        className={cn(
+                          "p-2.5 rounded-xl border flex items-center gap-2 text-xs font-bold",
+                          isStampSel
+                            ? "bg-emerald-50/70 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900/40 text-emerald-900 dark:text-emerald-300"
+                            : "bg-blue-50/70 dark:bg-blue-950/40 border-blue-200 dark:border-blue-900/40 text-blue-900 dark:text-blue-300"
+                        )}
+                      >
+                        {isStampSel ? (
+                          <Stamp size={14} className="text-emerald-600" />
+                        ) : (
+                          <PenTool size={14} className="text-blue-600" />
+                        )}
+                        <span>
+                          {isStampSel ? "담당 직원 도장 영역 (IMAGE)" : "고객 전자서명 영역 (IMAGE)"}
+                        </span>
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
+                          {isStampSel ? "도장 가로 크기 (너비, pt)" : "서명 가로 크기 (너비, pt)"}
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="10"
+                          value={selectedField.width || selectedField.imageRect?.width || selectedField.maxWidth || (isStampSel ? 42 : 120)}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10) || 10;
+                            updateFieldProperty(selectedField.id, "width", val);
+                            updateFieldProperty(selectedField.id, "maxWidth", val);
+                            if (selectedField.imageRect) {
+                              updateFieldProperty(selectedField.id, "imageRect", { ...selectedField.imageRect, width: val });
+                            }
+                          }}
+                          className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500 font-bold"
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">
+                          {isStampSel ? "도장 세로 크기 (높이, pt)" : "서명 세로 크기 (높이, pt)"}
+                        </label>
+                        <input
+                          type="number"
+                          step="1"
+                          min="10"
+                          value={selectedField.height || selectedField.imageRect?.height || selectedField.maxHeight || (isStampSel ? 42 : 50)}
+                          onChange={(e) => {
+                            const val = parseInt(e.target.value, 10) || 10;
+                            updateFieldProperty(selectedField.id, "height", val);
+                            updateFieldProperty(selectedField.id, "maxHeight", val);
+                            if (selectedField.imageRect) {
+                              updateFieldProperty(selectedField.id, "imageRect", { ...selectedField.imageRect, height: val });
+                            }
+                          }}
+                          className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500 font-bold"
+                        />
+                      </div>
                     </div>
-                    <div className="space-y-1.5">
-                      <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">서명 가로 크기 (너비, pt)</label>
-                      <input
-                        type="number"
-                        step="1"
-                        min="10"
-                        value={selectedField.width || selectedField.imageRect?.width || selectedField.maxWidth || 120}
-                        onChange={(e) => {
-                          const val = parseInt(e.target.value, 10) || 10;
-                          updateFieldProperty(selectedField.id, "width", val);
-                          updateFieldProperty(selectedField.id, "maxWidth", val);
-                          if (selectedField.imageRect) {
-                            updateFieldProperty(selectedField.id, "imageRect", { ...selectedField.imageRect, width: val });
-                          }
-                        }}
-                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500 font-bold"
-                      />
-                    </div>
-                    <div className="space-y-1.5">
-                      <label className="text-[11px] font-bold text-neutral-500 dark:text-neutral-400">서명 세로 크기 (높이, pt)</label>
-                      <input
-                        type="number"
-                        step="1"
-                        min="10"
-                        value={selectedField.height || selectedField.imageRect?.height || selectedField.maxHeight || 50}
-                        onChange={(e) => {
-                          const val = parseInt(e.target.value, 10) || 10;
-                          updateFieldProperty(selectedField.id, "height", val);
-                          updateFieldProperty(selectedField.id, "maxHeight", val);
-                          if (selectedField.imageRect) {
-                            updateFieldProperty(selectedField.id, "imageRect", { ...selectedField.imageRect, height: val });
-                          }
-                        }}
-                        className="w-full px-3 py-2 bg-neutral-50 dark:bg-neutral-800/80 border border-neutral-200 dark:border-neutral-700 rounded-lg text-xs outline-none focus:ring-2 focus:ring-blue-500 font-bold"
-                      />
-                    </div>
-                  </div>
-                )}
+                  );
+                })()}
               </div>
 
               {/* Action buttons */}

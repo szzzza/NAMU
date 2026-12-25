@@ -89,7 +89,15 @@ import {
   Star,
   Building2,
   CreditCard,
+  Stamp,
 } from "lucide-react";
+import {
+  getStaffStamp,
+  saveStaffStamp,
+  deleteStaffStamp,
+  StaffStampRecord,
+  isStampAdminRole,
+} from "../services/staffStampService";
 import { syncTaskDefaultTemplate } from "../services/taskTemplateDefaultService";
 import { motion, AnimatePresence } from "motion/react";
 import DaumPostcodeEmbed from "react-daum-postcode";
@@ -1406,6 +1414,14 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [selectedUser, setSelectedUser] = useState<UserProfile | null>(null);
+  const [staffStampRecord, setStaffStampRecord] =
+    useState<StaffStampRecord | null>(null);
+  const [isLoadingStaffStamp, setIsLoadingStaffStamp] = useState(false);
+  const [isSavingStaffStamp, setIsSavingStaffStamp] = useState(false);
+  const [staffStampError, setStaffStampError] = useState<string | null>(null);
+  const [isDeleteStampConfirmOpen, setIsDeleteStampConfirmOpen] =
+    useState(false);
+  const staffStampInputRef = useRef<HTMLInputElement | null>(null);
   const [isRoleSettingsModalOpen, setIsRoleSettingsModalOpen] = useState(false);
   const [isMigratingPhotos, setIsMigratingPhotos] = useState(false);
   const [isPhotoMigrationConfirmOpen, setIsPhotoMigrationConfirmOpen] =
@@ -1413,6 +1429,78 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [photoMigrationProgress, setPhotoMigrationProgress] = useState("");
   const [photoMigrationResult, setPhotoMigrationResult] =
     useState<ProfilePhotoMigrationResult | null>(null);
+
+  const loadSelectedStaffStamp = async (uid: string) => {
+    if (!isStampAdminRole(profile.role) || !uid) {
+      setStaffStampRecord(null);
+      setStaffStampError(null);
+      return;
+    }
+    setIsLoadingStaffStamp(true);
+    setStaffStampError(null);
+    try {
+      const record = await getStaffStamp(uid);
+      setStaffStampRecord(record);
+    } catch (err) {
+      console.error("Failed to load staff stamp:", err);
+      setStaffStampRecord(null);
+      setStaffStampError("도장 정보를 불러오지 못했습니다.");
+    } finally {
+      setIsLoadingStaffStamp(false);
+    }
+  };
+
+  const handleStaffStampFileChange = async (
+    e: React.ChangeEvent<HTMLInputElement>,
+  ) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !selectedUser?.uid || !isStampAdminRole(profile.role)) return;
+    setIsSavingStaffStamp(true);
+    setStaffStampError(null);
+    try {
+      const saved = await saveStaffStamp({
+        uid: selectedUser.uid,
+        file,
+        adminProfile: profile,
+      });
+      setStaffStampRecord(saved);
+      setToast({
+        message: `${selectedUser.displayName || "직원"}의 도장이 저장되었습니다.`,
+        type: "success",
+      });
+    } catch (err: any) {
+      const msg = err?.message || "도장 이미지 저장 중 오류가 발생했습니다.";
+      setStaffStampError(msg);
+      setToast({ message: msg, type: "error" });
+    } finally {
+      setIsSavingStaffStamp(false);
+    }
+  };
+
+  const handleConfirmDeleteStaffStamp = async () => {
+    if (!selectedUser?.uid || !isStampAdminRole(profile.role)) return;
+    setIsSavingStaffStamp(true);
+    setStaffStampError(null);
+    try {
+      await deleteStaffStamp({
+        uid: selectedUser.uid,
+        adminProfile: profile,
+      });
+      setStaffStampRecord(null);
+      setIsDeleteStampConfirmOpen(false);
+      setToast({
+        message: `${selectedUser.displayName || "직원"}의 도장이 삭제되었습니다.`,
+        type: "success",
+      });
+    } catch (err: any) {
+      const msg = err?.message || "도장 삭제 중 오류가 발생했습니다.";
+      setStaffStampError(msg);
+      setToast({ message: msg, type: "error" });
+    } finally {
+      setIsSavingStaffStamp(false);
+    }
+  };
 
   const handleRunProfilePhotoMigration = () => {
     if (isMigratingPhotos) return;
@@ -4584,6 +4672,12 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           dashboardCards: { ...(employeeDefaults.dashboardCards || {}) },
         },
       });
+    }
+    setStaffStampRecord(null);
+    setStaffStampError(null);
+    setIsDeleteStampConfirmOpen(false);
+    if (user?.uid && isStampAdminRole(profile.role)) {
+      void loadSelectedStaffStamp(user.uid);
     }
     setIsModalOpen(true);
   };
@@ -9263,6 +9357,123 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                   </div>
                 </div>
 
+                {/* Staff Stamp (Admin Only) */}
+                {isStampAdminRole(profile.role) && selectedUser?.uid && (
+                  <div className="space-y-3 pt-1">
+                    <label className="text-sm font-bold text-neutral-700 dark:text-neutral-300 flex items-center gap-2">
+                      <Stamp size={16} /> 직원 도장 (투명 PNG)
+                    </label>
+                    <div className="p-4 rounded-2xl border border-neutral-200 dark:border-neutral-700 bg-neutral-50/70 dark:bg-neutral-800/40">
+                      <div className="flex items-center gap-4">
+                        <div
+                          className="w-16 h-16 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white flex items-center justify-center shrink-0 overflow-hidden"
+                          style={
+                            staffStampRecord?.imageDataUrl
+                              ? {
+                                  backgroundImage:
+                                    "linear-gradient(45deg, #f3f4f6 25%, transparent 25%), linear-gradient(-45deg, #f3f4f6 25%, transparent 25%), linear-gradient(45deg, transparent 75%, #f3f4f6 75%), linear-gradient(-45deg, transparent 75%, #f3f4f6 75%)",
+                                  backgroundSize: "10px 10px",
+                                  backgroundPosition:
+                                    "0 0, 0 5px, 5px -5px, -5px 0",
+                                }
+                              : undefined
+                          }
+                        >
+                          {isLoadingStaffStamp ? (
+                            <span className="text-[10px] text-neutral-400">
+                              불러오는 중
+                            </span>
+                          ) : staffStampRecord?.imageDataUrl ? (
+                            <img
+                              src={staffStampRecord.imageDataUrl}
+                              alt={`${selectedUser.displayName || "직원"} 도장`}
+                              className="w-full h-full object-contain p-1"
+                            />
+                          ) : (
+                            <Stamp size={22} className="text-neutral-300" />
+                          )}
+                        </div>
+
+                        <div className="flex-1 min-w-0 space-y-2">
+                          <div className="text-xs text-neutral-600 dark:text-neutral-300">
+                            {isLoadingStaffStamp ? (
+                              <span>도장 정보를 불러오는 중...</span>
+                            ) : staffStampRecord?.imageDataUrl ? (
+                              <div className="space-y-0.5">
+                                <p className="font-semibold text-neutral-800 dark:text-neutral-100 truncate">
+                                  {staffStampRecord.fileName}
+                                </p>
+                                <p className="text-[11px] text-neutral-400">
+                                  등록됨
+                                  {staffStampRecord.width &&
+                                  staffStampRecord.height
+                                    ? ` · ${staffStampRecord.width}×${staffStampRecord.height}px`
+                                    : ""}
+                                </p>
+                              </div>
+                            ) : (
+                              <span className="text-neutral-500">
+                                등록된 도장이 없습니다.
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center gap-2 flex-wrap">
+                            <input
+                              ref={staffStampInputRef}
+                              type="file"
+                              accept="image/png"
+                              className="hidden"
+                              onChange={handleStaffStampFileChange}
+                            />
+                            <button
+                              type="button"
+                              disabled={
+                                isSavingStaffStamp || isLoadingStaffStamp
+                              }
+                              onClick={() =>
+                                staffStampInputRef.current?.click()
+                              }
+                              className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
+                            >
+                              <Upload size={13} />
+                              {isSavingStaffStamp
+                                ? "처리 중..."
+                                : staffStampRecord
+                                  ? "도장 교체"
+                                  : "도장 등록"}
+                            </button>
+                            {staffStampRecord && (
+                              <button
+                                type="button"
+                                disabled={
+                                  isSavingStaffStamp || isLoadingStaffStamp
+                                }
+                                onClick={() =>
+                                  setIsDeleteStampConfirmOpen(true)
+                                }
+                                className="px-3 py-1.5 rounded-xl bg-red-50 dark:bg-red-950/30 text-red-600 dark:text-red-400 border border-red-200 dark:border-red-900/50 text-xs font-bold hover:bg-red-100 dark:hover:bg-red-950/50 transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
+                              >
+                                <Trash2 size={13} />
+                                도장 삭제
+                              </button>
+                            )}
+                          </div>
+
+                          {staffStampError && (
+                            <p className="text-[11px] text-red-600 dark:text-red-400 font-medium">
+                              {staffStampError}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+                      <p className="text-[11px] text-neutral-400 mt-2.5">
+                        배경이 투명한 PNG 파일만 등록할 수 있으며, 자동완성 서식의 &lsquo;담당 직원 도장&rsquo; 위치에 들어갑니다.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
                 <div className="pt-4 flex gap-3">
                   <button
                     type="button"
@@ -10559,6 +10770,17 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         onCancel={() => setDeleteConfirmId(null)}
         type="danger"
         isLoading={isDeleting}
+      />
+
+      <ConfirmModal
+        isOpen={isDeleteStampConfirmOpen}
+        title="직원 도장 삭제"
+        message={`${selectedUser?.displayName || "직원"}의 등록된 도장을 삭제하시겠습니까? 삭제 후 서식의 도장 칸은 빈칸으로 출력됩니다.`}
+        confirmText="삭제"
+        onConfirm={handleConfirmDeleteStaffStamp}
+        onCancel={() => setIsDeleteStampConfirmOpen(false)}
+        type="danger"
+        isLoading={isSavingStaffStamp}
       />
 
       <ConfirmModal

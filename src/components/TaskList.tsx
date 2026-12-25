@@ -6,7 +6,7 @@ import { subscribeUnifiedFiles, getUnifiedFiles, getUploadFileScopeAndKey, addUn
 import { OcrProgressModal } from "./document-ocr/OcrProgressModal";
 import { OcrReviewModal } from "./document-ocr/OcrReviewModal";
 import { OcrFieldReview, compareCustomerAndOcr } from "../utils/ocrFieldNormalizer";
-import { resolveRequiredDocToTemplateKey } from "../services/productionPdfTemplateService";
+import { resolveRequiredDocToTemplateKey, hasUsableTemplatePdf } from "../services/productionPdfTemplateService";
 import { findAllMatchingCustomers, mergeCustomerPayload, cleanDigits, cleanAlphaNum, compactName, CustomerMatchCandidate } from "../utils/customerMatcher";
 import { lookupExistingCustomerInFirestore } from "../services/customerLookupService";
 import {
@@ -540,11 +540,7 @@ export default function TaskList({
 
     if (!canonicalTemplateDoc) return null;
 
-    const files = canonicalTemplateDoc.files || [];
-    const writePdfFile = files.find((f: any) => f.fileCategory === "write_pdf");
-    const hasWritePdf = !!(writePdfFile && (writePdfFile.driveFileId || writePdfFile.fileData));
-
-    return hasWritePdf ? canonicalKey : null;
+    return hasUsableTemplatePdf(canonicalTemplateDoc) ? canonicalKey : null;
   };
 
   const handleOpenWritableForm = (canonicalKey: string) => {
@@ -16774,6 +16770,9 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         isOpen={isResidenceProviderModalOpen}
         onClose={() => setIsResidenceProviderModalOpen(false)}
         onSave={(data) => setFormData({ ...formData, residenceProvider: data })}
+        profile={profile}
+        assignedStaffId={selectedTask?.assignedStaffId || formData.assignedStaffId}
+        assignedStaffName={selectedTask?.assignedStaffName || formData.assignedStaffName}
         initialData={
           formData.residenceProvider || {
             id: crypto.randomUUID(),

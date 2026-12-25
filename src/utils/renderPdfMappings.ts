@@ -193,9 +193,11 @@ export const renderPdfMappings = (
       mapping.type === "image" ||
       mapping.type === "IMAGE" ||
       mapping.bindingKey === "customerSignature" ||
-      mapping.fieldKey === "customerSignature"
+      mapping.fieldKey === "customerSignature" ||
+      mapping.bindingKey === "assigneeStamp" ||
+      mapping.fieldKey === "assigneeStamp"
     ) {
-      // IMAGE mapping (Electronic Signature / Customer Signature)
+      // IMAGE mapping (Electronic Signature / Customer Signature / Staff Stamp)
       const imgObj = value;
       const actualImage =
         imgObj && typeof imgObj === "object" && "width" in imgObj && "height" in imgObj

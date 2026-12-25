@@ -17,6 +17,15 @@ export const commonFieldMetadata: Record<string, PdfFieldMetadata> = {
     sourcePathKo: "고객정보 > activeSignature > 전자서명 이미지",
     categoryKo: "전자서명",
   },
+  // Staff Stamp
+  assigneeStamp: {
+    labelKo: "담당 직원 도장",
+    shortLabelKo: "담당 도장",
+    descriptionKo: "선택된 담당 직원의 도장 이미지 (투명 PNG)",
+    sourcePathKo: "직원관리 > staff_stamps > 도장 이미지 (PNG)",
+    categoryKo: "도장·서명",
+    sampleValue: "담당 직원 도장 (PNG)",
+  },
   // Personal Info
   surname: {
     labelKo: "성(영문)",

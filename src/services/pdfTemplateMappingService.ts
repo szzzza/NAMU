@@ -407,9 +407,18 @@ export async function enableVersionManagementForTemplate(
       baseMapping = { templateKey: templateId, version: 1, fields: [] };
     }
 
-    // 2. Resolve initial PDF Source
+    // 2. Resolve initial PDF Source (write_pdf first, then pdf; ignore HWP/Word)
     let initialPdfSource: PdfSourceInfo;
-    const firstPdfFile = (existingData.files || []).find((f: any) => f.fileCategory === "pdf" || f.fileCategory === "write_pdf");
+    const isPdfEntry = (f: any) => {
+      if (!f || (f.fileCategory !== "write_pdf" && f.fileCategory !== "pdf")) return false;
+      const name = String(f.fileName || "").trim().toLowerCase();
+      if (name && name.includes(".") && !name.endsWith(".pdf")) return false;
+      return !!(f.driveFileId || f.fileData);
+    };
+    const existingFiles = Array.isArray(existingData.files) ? existingData.files : [];
+    const firstPdfFile =
+      existingFiles.find((f: any) => f?.fileCategory === "write_pdf" && isPdfEntry(f)) ||
+      existingFiles.find((f: any) => f?.fileCategory === "pdf" && isPdfEntry(f));
     const driveFileId = firstPdfFile?.driveFileId || existingData.driveFileId;
     const fileName = firstPdfFile?.fileName || existingData.fileName || registryEntry?.pdfPath.split("/").pop() || `${templateId}.pdf`;
 
