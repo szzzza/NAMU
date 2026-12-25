@@ -957,7 +957,9 @@ const SortableTemplateItem = ({
   );
 
   const effectiveKey = template.templateKey || registryEntry?.templateKey || template.id;
-  const pdfFile = template.files?.find((f: any) => f.fileCategory === "write_pdf" || f.fileCategory === "pdf");
+  const pdfFile =
+    template.files?.find((f: any) => f.fileCategory === "write_pdf") ||
+    template.files?.find((f: any) => f.fileCategory === "pdf");
   const pdfPath = registryEntry?.pdfPath || template.fileName || `${effectiveKey}.pdf`;
 
   const handleOpenCoords = (e: React.MouseEvent) => {
@@ -1095,6 +1097,12 @@ const SortableTemplateItem = ({
           )}
         </div>
       </div>
+
+      {template.needsCoordinateReview && (
+        <div className="mb-3 relative z-10 px-3 py-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+          서식이 교체되었습니다. 좌표를 확인해주세요
+        </div>
+      )}
 
       {/* Always Visible Coordinate & Field Binding Button */}
       <div className="mb-3 relative z-10 w-full">
@@ -5419,53 +5427,68 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             } catch (e) {}
           }
         }
-        const writePdfFile = templateFormData.files.find((f: any) => f.fileCategory === "write_pdf");
-        const standardPdfFile = templateFormData.files.find((f: any) => f.fileCategory === "pdf");
-        const targetPdf = writePdfFile || standardPdfFile;
-
-        let activeVersionPdfSource = null;
-        if (targetPdf) {
-          activeVersionPdfSource = {
-            fileType: targetPdf.driveFileId ? "drive" : (targetPdf.fileData ? "data_url" : "builtin"),
-            fileName: targetPdf.fileName || "template.pdf",
-            driveFileId: targetPdf.driveFileId || null,
-            fileData: targetPdf.fileData || null,
-            driveFolderId: targetPdf.driveFolderId || null,
-            uploadedAt: new Date().toISOString(),
-            uploadedBy: profile?.uid || auth.currentUser?.uid || "admin",
-            uploadedByName: profile?.displayName || auth.currentUser?.displayName || "관리자",
+        const pickEffectivePdf = (filesList: any[] | undefined, fallbackDoc?: any) => {
+          const list = Array.isArray(filesList) ? filesList : [];
+          const isPdf = (f: any) => {
+            if (!f || (f.fileCategory !== "write_pdf" && f.fileCategory !== "pdf")) return false;
+            const name = String(f.fileName || "").trim().toLowerCase();
+            if (name && name.includes(".") && !name.endsWith(".pdf")) return false;
+            return !!(f.driveFileId || f.fileData);
           };
-        }
+          const found =
+            list.find((f: any) => f.fileCategory === "write_pdf" && isPdf(f)) ||
+            list.find((f: any) => f.fileCategory === "pdf" && isPdf(f));
+          if (found) {
+            return {
+              category: found.fileCategory,
+              driveFileId: found.driveFileId || "",
+              fileData: found.fileData ? `${found.fileData.length}:${found.fileData.slice(0, 64)}` : "",
+              fileName: found.fileName || "",
+            };
+          }
+          if (list.length === 0 && fallbackDoc && (fallbackDoc.driveFileId || fallbackDoc.fileData)) {
+            return {
+              category: "legacy",
+              driveFileId: fallbackDoc.driveFileId || "",
+              fileData: fallbackDoc.fileData ? `${fallbackDoc.fileData.length}:${fallbackDoc.fileData.slice(0, 64)}` : "",
+              fileName: fallbackDoc.fileName || "",
+            };
+          }
+          return null;
+        };
+
+        const prevPdf = pickEffectivePdf(selectedTemplate.files, selectedTemplate);
+        const nextPdf = pickEffectivePdf(templateFormData.files);
+        const pdfReplaced = JSON.stringify(prevPdf) !== JSON.stringify(nextPdf) && nextPdf !== null;
 
         const dataToSave: any = {
           ...data,
-          ...(activeVersionPdfSource ? { activeVersionPdfSource } : {}),
+          ...(pdfReplaced
+            ? {
+                needsCoordinateReview: true,
+                templateReplacedAt: new Date().toISOString(),
+              }
+            : {}),
         };
 
         await setDoc(doc(db, "document_templates", selectedTemplate.id), dataToSave, {
           merge: true,
         });
 
-        if (activeVersionPdfSource) {
-          try {
-            const activeVerId = selectedTemplate.activeVersionId || "v1";
-            const verRef = doc(db, "document_templates", selectedTemplate.id, "versions", activeVerId);
-            const verSnap = await getDoc(verRef);
-            if (verSnap.exists()) {
-              await setDoc(verRef, {
-                pdfSource: activeVersionPdfSource,
-                updatedAt: new Date().toISOString(),
-                updatedBy: profile?.uid || auth.currentUser?.uid || "admin",
-              }, { merge: true });
-            }
-          } catch (verErr) {
-            console.warn("Failed to sync updated PDF source to versions subcollection:", verErr);
-          }
+        invalidateProductionPdfMappingCache(selectedTemplate.id);
+        if (data.templateKey && data.templateKey !== selectedTemplate.id) {
+          invalidateProductionPdfMappingCache(data.templateKey);
         }
-
-        invalidateProductionPdfMappingCache(data.templateKey || selectedTemplate.id);
+        if (selectedTemplate.templateKey && selectedTemplate.templateKey !== selectedTemplate.id) {
+          invalidateProductionPdfMappingCache(selectedTemplate.templateKey);
+        }
         savedTemplateId = selectedTemplate.id;
-        setToast({ message: "서식이 수정되었습니다.", type: "success" });
+        setToast({
+          message: pdfReplaced
+            ? "서식이 교체되었습니다. 좌표를 확인해주세요"
+            : "서식이 수정되었습니다.",
+          type: "success",
+        });
       } else {
         const categoryTemplates = allTemplatesList.filter(
           (t) =>

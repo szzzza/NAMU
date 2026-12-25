@@ -229,6 +229,8 @@ export interface PublishedStatusInfo {
   mappingPublishedFromDraftVersion: number | null;
   hasPreviousPublished: boolean;
   mappingPublished?: PdfTemplateMapping | null;
+  needsCoordinateReview?: boolean;
+  templateReplacedAt?: string | null;
   versionManagementEnabled?: boolean;
   activeVersionId?: string | null;
   activeVersionNumber?: number | null;
@@ -251,6 +253,8 @@ export async function getTemplateStatusInfo(
     mappingPublishedFromDraftVersion: d.mappingPublishedFromDraftVersion || null,
     hasPreviousPublished: !!d.mappingPreviousPublished,
     mappingPublished: d.mappingPublished || null,
+    needsCoordinateReview: !!d.needsCoordinateReview,
+    templateReplacedAt: d.templateReplacedAt || null,
     versionManagementEnabled: !!d.versionManagementEnabled,
     activeVersionId: d.activeVersionId || null,
     activeVersionNumber: d.activeVersionNumber || null,
@@ -305,6 +309,8 @@ export async function publishMapping(
       mappingPublishedAt: new Date().toISOString(),
       mappingPublishedBy: userId,
       mappingPublishedFromDraftVersion: currentDraftVersion,
+      needsCoordinateReview: false,
+      templateReplacedAt: null,
     };
 
     await repository.publish(templateKey, updateData, docInfo.ref);
@@ -977,7 +983,134 @@ const resolvedMappingCache: Record<string, { data: ResolvedPdfMapping; timestamp
 const CACHE_TTL_MS = 60000; // 1 minute cache
 
 export function invalidateProductionPdfMappingCache(templateKey: string) {
+  if (!templateKey) return;
   delete resolvedMappingCache[templateKey];
+  try {
+    if (typeof window !== "undefined" && window.localStorage) {
+      localStorage.removeItem(`cached_pdf_draft_${templateKey}`);
+      localStorage.removeItem(`cached_pdf_published_${templateKey}`);
+      localStorage.removeItem(`cached_pdf_versions_${templateKey}`);
+    }
+  } catch (e) {}
+}
+
+export interface LoadedSingleTemplateMapping {
+  mapping: PdfTemplateMapping;
+  needsCoordinateReview: boolean;
+  templateReplacedAt: string | null;
+  draftVersion: number;
+  migrated: boolean;
+}
+
+/**
+ * Loads the single coordinate mapping for a template in the editor.
+ * If the template previously used version management and does not yet have
+ * mappingDraft/mappingPublished on the parent doc, copies the active version's
+ * coordinates onto the parent doc WITHOUT deleting the versions subcollection.
+ */
+export async function loadSingleTemplateMappingForEditor(
+  templateKey: string,
+  fallbackMapping?: PdfTemplateMapping,
+  repository: PdfTemplateMappingRepository = defaultRepository
+): Promise<LoadedSingleTemplateMapping> {
+  const docInfo = await repository.load(templateKey);
+  const docData = docInfo?.data || null;
+  const needsCoordinateReview = !!docData?.needsCoordinateReview;
+  const templateReplacedAt = docData?.templateReplacedAt || null;
+  const draftVersion = docData?.mappingDraftVersion || 0;
+
+  const isValid = (m: any): m is PdfTemplateMapping => {
+    if (!m || !Array.isArray(m.fields)) return false;
+    return !validatePdfTemplateMapping(JSON.parse(JSON.stringify(m)), templateKey);
+  };
+
+  // 1. Existing draft on parent document (latest editable single coordinate set)
+  if (docData?.mappingDraft && isValid(docData.mappingDraft)) {
+    return {
+      mapping: JSON.parse(JSON.stringify(docData.mappingDraft)),
+      needsCoordinateReview,
+      templateReplacedAt,
+      draftVersion,
+      migrated: false,
+    };
+  }
+
+  // 2. Existing published mapping on parent document
+  if (docData?.mappingPublished && isValid(docData.mappingPublished)) {
+    return {
+      mapping: JSON.parse(JSON.stringify(docData.mappingPublished)),
+      needsCoordinateReview,
+      templateReplacedAt,
+      draftVersion,
+      migrated: false,
+    };
+  }
+
+  // 3. Migrate legacy active version coordinates (read-only from versions, never delete!)
+  let legacyMapping: PdfTemplateMapping | null = null;
+  if (docData?.activeVersionMapping && isValid(docData.activeVersionMapping)) {
+    legacyMapping = JSON.parse(JSON.stringify(docData.activeVersionMapping));
+  } else if (docData?.activeVersionId) {
+    try {
+      const verDoc = await repository.loadVersion(templateKey, docData.activeVersionId);
+      if (verDoc?.mapping && isValid(verDoc.mapping)) {
+        legacyMapping = JSON.parse(JSON.stringify(verDoc.mapping));
+      }
+    } catch (err) {
+      console.warn(`[Mapping Migration] Failed to read legacy active version ${docData.activeVersionId}:`, err);
+    }
+  }
+
+  if (legacyMapping) {
+    legacyMapping.templateKey = templateKey;
+    try {
+      const now = new Date().toISOString();
+      const userId = auth.currentUser?.uid || "system";
+      await repository.saveDraft(
+        templateKey,
+        {
+          templateKey,
+          mappingDraft: legacyMapping,
+          mappingDraftVersion: draftVersion + 1,
+          mappingPublished: legacyMapping,
+          mappingPublishedVersion: (docData?.mappingPublishedVersion || 0) + 1,
+          mappingPublishedAt: docData?.mappingPublishedAt || now,
+          mappingPublishedBy: docData?.mappingPublishedBy || userId,
+          mappingSchemaVersion: 1,
+          mappingUpdatedAt: now,
+          mappingUpdatedBy: userId,
+        },
+        undefined,
+        docInfo?.ref
+      );
+      invalidateProductionPdfMappingCache(templateKey);
+    } catch (migrateErr) {
+      console.warn("[Mapping Migration] Failed to persist migrated mapping to parent doc:", migrateErr);
+    }
+    return {
+      mapping: legacyMapping,
+      needsCoordinateReview,
+      templateReplacedAt,
+      draftVersion: draftVersion + 1,
+      migrated: true,
+    };
+  }
+
+  // 4. Fallback to provided mapping or built-in registry mapping
+  const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === templateKey);
+  const baseMapping = fallbackMapping || registryEntry?.mapping || {
+    templateKey,
+    version: 1,
+    fields: [],
+  };
+
+  return {
+    mapping: JSON.parse(JSON.stringify(baseMapping)),
+    needsCoordinateReview,
+    templateReplacedAt,
+    draftVersion,
+    migrated: false,
+  };
 }
 
 export async function resolveProductionPdfMapping(
@@ -997,14 +1130,37 @@ export async function resolveProductionPdfMapping(
     const docData = docInfo?.data;
     loadedDocData = docData;
 
-    // 1. Check if version management is enabled
-    if (docData && docData.versionManagementEnabled && (docData.activeVersionMapping || docData.activeVersionId)) {
+    // 1. Primary single coordinate mapping: mappingPublished on parent document
+    if (docData && docData.mappingPublished) {
+      const published = docData.mappingPublished as PdfTemplateMapping;
+      const validationError = validatePdfTemplateMapping(published, templateKey);
+      if (!validationError) {
+        const result: ResolvedPdfMapping = {
+          templateKey,
+          mapping: published,
+          sourceType: "published",
+          publishedVersion: docData.mappingPublishedVersion || 1,
+        };
+        resolvedMappingCache[templateKey] = { data: result, timestamp: now };
+        return result;
+      } else {
+        fallbackReason = `Published mapping validation failed: ${validationError}`;
+      }
+    }
+
+    // 2. Non-destructive legacy migration fallback: activeVersionMapping or active version subdoc
+    // (never deletes versions subcollection data)
+    if (docData && (docData.activeVersionMapping || docData.activeVersionId)) {
       let activeMapping = docData.activeVersionMapping as PdfTemplateMapping | undefined;
 
       if (!activeMapping && docData.activeVersionId) {
-        const verDoc = await repository.loadVersion(templateKey, docData.activeVersionId);
-        if (verDoc && verDoc.mapping) {
-          activeMapping = verDoc.mapping;
+        try {
+          const verDoc = await repository.loadVersion(templateKey, docData.activeVersionId);
+          if (verDoc && verDoc.mapping) {
+            activeMapping = verDoc.mapping;
+          }
+        } catch (verErr) {
+          console.warn(`[Mapping Resolve] Legacy active version read failed for '${templateKey}':`, verErr);
         }
       }
 
@@ -1014,36 +1170,18 @@ export async function resolveProductionPdfMapping(
           const result: ResolvedPdfMapping = {
             templateKey,
             mapping: activeMapping,
-            sourceType: "version",
-            activeVersionId: docData.activeVersionId,
-            activeVersionNumber: docData.activeVersionNumber || 1,
+            sourceType: "published",
             publishedVersion: docData.activeVersionNumber || 1,
           };
           resolvedMappingCache[templateKey] = { data: result, timestamp: now };
           return result;
         } else {
-          fallbackReason = `Active version mapping validation failed: ${validationError}`;
+          fallbackReason = `Legacy active version mapping validation failed: ${validationError}`;
         }
       }
     }
 
-    // 2. Resolve from Firestore mappingPublished (Compatibility mode)
-    if (docData && docData.mappingPublished) {
-      const published = docData.mappingPublished as PdfTemplateMapping;
-      const validationError = validatePdfTemplateMapping(published, templateKey);
-      if (!validationError) {
-        const result: ResolvedPdfMapping = {
-          templateKey,
-          mapping: published,
-          sourceType: "published",
-          publishedVersion: docData.mappingPublishedVersion || 0,
-        };
-        resolvedMappingCache[templateKey] = { data: result, timestamp: now };
-        return result;
-      } else {
-        fallbackReason = `Published mapping validation failed: ${validationError}`;
-      }
-    } else if (!fallbackReason) {
+    if (!fallbackReason) {
       fallbackReason = "No published mapping found in Firestore";
     }
   } catch (err: any) {
@@ -1070,7 +1208,8 @@ export async function resolveProductionPdfMapping(
 }
 
 /**
- * Resolves the active PDF source info for a template.
+ * Resolves the active PDF source info for a template strictly from current files
+ * (write_pdf first, then pdf; HWP/Word excluded). Never reads activeVersionPdfSource or versions.
  */
 export async function resolveProductionPdfSource(
   templateKey: string,
@@ -1079,16 +1218,30 @@ export async function resolveProductionPdfSource(
   try {
     const docInfo = await repository.load(templateKey);
     const docData = docInfo?.data;
+    const files = Array.isArray(docData?.files) ? docData.files : [];
 
-    if (docData?.versionManagementEnabled && docData?.activeVersionPdfSource) {
-      return docData.activeVersionPdfSource as PdfSourceInfo;
-    }
+    const isPdfFile = (f: any) => {
+      if (!f || (f.fileCategory !== "write_pdf" && f.fileCategory !== "pdf")) return false;
+      const name = String(f.fileName || "").trim().toLowerCase();
+      if (name && name.includes(".") && !name.endsWith(".pdf")) return false;
+      return !!(f.driveFileId || f.fileData || f.fileUrl || f.url);
+    };
 
-    if (docData?.versionManagementEnabled && docData?.activeVersionId) {
-      const ver = await repository.loadVersion(templateKey, docData.activeVersionId);
-      if (ver && ver.pdfSource) {
-        return ver.pdfSource;
-      }
+    const preferred =
+      files.find((f: any) => f?.fileCategory === "write_pdf" && isPdfFile(f)) ||
+      files.find((f: any) => f?.fileCategory === "pdf" && isPdfFile(f));
+
+    if (preferred) {
+      const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === templateKey);
+      return {
+        fileType: preferred.driveFileId ? "drive" : "data_url",
+        fileName: preferred.fileName || `${templateKey}.pdf`,
+        driveFileId: preferred.driveFileId || undefined,
+        driveFolderId: preferred.driveFolderId || undefined,
+        pageCount: registryEntry?.pageCount || 1,
+        uploadedAt: docData?.updatedAt || new Date().toISOString(),
+        uploadedBy: docData?.updatedBy || "admin",
+      };
     }
 
     const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === templateKey);

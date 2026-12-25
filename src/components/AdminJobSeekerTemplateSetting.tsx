@@ -83,11 +83,12 @@ export default function AdminJobSeekerTemplateSetting({
         const id = t.id || t.templateKey;
         if (!seenIds.has(id)) {
           seenIds.add(id);
-          const hasMapping = !!(t.activeVersionMapping?.fields?.length > 0 || t.activeVersionId);
+          const singleMapping = t.mappingPublished || t.mappingDraft || t.activeVersionMapping;
+          const hasMapping = !!(singleMapping?.fields?.length > 0);
           options.push({
             value: id,
             label: `${t.name || id} ${hasMapping ? '(매핑됨)' : '(매핑필요)'}`,
-            description: `카테고리: ${t.category || '출입국(VISA)'} | 파일: ${t.fileName || 'PDF'} | ${hasMapping ? '활성 매핑 보유' : '좌표 매핑 미완료'}`
+            description: `카테고리: ${t.category || '출입국(VISA)'} | 파일: ${t.fileName || 'PDF'} | ${hasMapping ? '좌표 매핑 보유' : '좌표 매핑 미완료'}`
           });
         }
       });
@@ -134,13 +135,16 @@ export default function AdminJobSeekerTemplateSetting({
     if (selectedTemplateObj.isBuiltIn) {
       return { ok: true, message: '표준 내장 매핑 활성화', fieldsCount: selectedTemplateObj.activeVersionMapping?.fields?.length || 0 };
     }
-    const hasFields = (selectedTemplateObj.activeVersionMapping?.fields || []).length > 0;
-    const hasActiveVer = !!selectedTemplateObj.activeVersionId;
-    if (hasFields || (hasActiveVer && selectedTemplateObj.isMappingConfirmed)) {
+    const singleMapping =
+      selectedTemplateObj.mappingPublished ||
+      selectedTemplateObj.mappingDraft ||
+      selectedTemplateObj.activeVersionMapping;
+    const hasFields = (singleMapping?.fields || []).length > 0;
+    if (hasFields) {
       return {
         ok: true,
-        message: `활성 버전 v${selectedTemplateObj.activeVersionNumber || 1} 매핑 완료`,
-        fieldsCount: selectedTemplateObj.activeVersionMapping?.fields?.length || 0
+        message: '좌표 설정 완료',
+        fieldsCount: singleMapping?.fields?.length || 0
       };
     }
     return {
@@ -216,7 +220,13 @@ export default function AdminJobSeekerTemplateSetting({
     if (!selectedTemplateObj || !onOpenCoordinateEditor) return;
     const effectiveKey = selectedTemplateObj.templateKey || selectedTemplateObj.id;
     const pdfPath = selectedTemplateObj.fileName || `${effectiveKey}.pdf`;
-    const pdfFile = selectedTemplateObj.files?.find((f: any) => f.fileCategory === "write_pdf" || f.fileCategory === "pdf");
+    const pdfFile =
+      selectedTemplateObj.files?.find((f: any) => f.fileCategory === "write_pdf") ||
+      selectedTemplateObj.files?.find((f: any) => f.fileCategory === "pdf");
+    const singleMapping =
+      selectedTemplateObj.mappingPublished ||
+      selectedTemplateObj.mappingDraft ||
+      selectedTemplateObj.activeVersionMapping;
 
     onOpenCoordinateEditor({
       templateKey: effectiveKey,
@@ -225,8 +235,8 @@ export default function AdminJobSeekerTemplateSetting({
       category: selectedTemplateObj.category || '출입국(VISA)',
       pdfPath: pdfPath,
       pageCount: 1,
-      fields: selectedTemplateObj.activeVersionMapping?.fields || [],
-      mapping: selectedTemplateObj.activeVersionMapping || {
+      fields: singleMapping?.fields || [],
+      mapping: singleMapping || {
         templateKey: effectiveKey,
         templateName: selectedTemplateObj.name || '서식',
         version: 'v1.0',

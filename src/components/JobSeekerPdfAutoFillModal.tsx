@@ -361,8 +361,11 @@ export default function JobSeekerPdfAutoFillModal({
       initialTemplateDoc ||
       (templates || []).find((t: any) => t.id === effectiveKey || t.templateKey === effectiveKey);
     const regEntry = pdfTemplateRegistry.find((r) => r.templateKey === effectiveKey);
-    const writePdfFile = tDoc?.files?.find((f: any) => f.fileCategory === "write_pdf" || f.fileCategory === "pdf");
+    const writePdfFile =
+      tDoc?.files?.find((f: any) => f.fileCategory === "write_pdf") ||
+      tDoc?.files?.find((f: any) => f.fileCategory === "pdf");
     const pdfPath = writePdfFile?.fileName || tDoc?.fileName || regEntry?.pdfPath || `${effectiveKey}.pdf`;
+    const singleMapping = tDoc?.mappingPublished || tDoc?.mappingDraft || tDoc?.activeVersionMapping;
 
     const entry: any = {
       templateKey: effectiveKey,
@@ -372,8 +375,8 @@ export default function JobSeekerPdfAutoFillModal({
       category: tDoc?.category || regEntry?.category || "출입국(VISA)",
       pdfPath: pdfPath,
       pageCount: regEntry?.pageCount || 1,
-      fields: tDoc?.activeVersionMapping?.fields || regEntry?.mapping?.fields || [],
-      mapping: tDoc?.activeVersionMapping || regEntry?.mapping || {
+      fields: singleMapping?.fields || regEntry?.mapping?.fields || [],
+      mapping: singleMapping || regEntry?.mapping || {
         templateKey: effectiveKey,
         templateName: tDoc?.name || effectiveKey,
         version: "v1.0",
@@ -659,8 +662,8 @@ export default function JobSeekerPdfAutoFillModal({
             displayName: t.name || key,
             titleKo: t.name || key,
             pdfPath: t.fileData || "",
-            mapping: t.activeVersionMapping || { fields: [] },
-            version: t.activeVersionNumber || 1,
+            mapping: t.mappingPublished || t.mappingDraft || t.activeVersionMapping || { fields: [] },
+            version: t.mappingPublishedVersion || t.activeVersionNumber || 1,
             category: t.category || "출입국(VISA)",
             descriptionKo: `등록 서식 (${t.fileName || t.name})`,
             isRecommended: isRec,
@@ -713,8 +716,8 @@ export default function JobSeekerPdfAutoFillModal({
         displayName: initialTemplateDoc.name,
         titleKo: initialTemplateDoc.name,
         pdfPath: initialTemplateDoc.fileData || "",
-        mapping: initialTemplateDoc.activeVersionMapping || { fields: [] },
-        version: initialTemplateDoc.activeVersionNumber || 1,
+        mapping: initialTemplateDoc.mappingPublished || initialTemplateDoc.mappingDraft || initialTemplateDoc.activeVersionMapping || { fields: [] },
+        version: initialTemplateDoc.mappingPublishedVersion || initialTemplateDoc.activeVersionNumber || 1,
         category: initialTemplateDoc.category || "출입국(VISA)",
         descriptionKo: `연계 서식 (${initialTemplateDoc.fileName || initialTemplateDoc.name})`
       };
@@ -729,8 +732,8 @@ export default function JobSeekerPdfAutoFillModal({
           displayName: custom.name,
           titleKo: custom.name,
           pdfPath: custom.fileData || "",
-          mapping: custom.activeVersionMapping || { fields: [] },
-          version: custom.activeVersionNumber || 1,
+          mapping: custom.mappingPublished || custom.mappingDraft || custom.activeVersionMapping || { fields: [] },
+          version: custom.mappingPublishedVersion || custom.activeVersionNumber || 1,
           category: custom.category || "출입국(VISA)",
           descriptionKo: `등록 서식 (${custom.fileName || custom.name})`
         };

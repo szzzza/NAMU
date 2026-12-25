@@ -16,29 +16,23 @@ import {
   Save,
   RefreshCw,
   Info,
-  Send,
   ArrowDownToLine,
   Undo2,
   Redo2,
   Sparkles,
   Copy,
   Trash2,
-  Layers,
-  History,
   ShieldCheck,
-  CheckCircle2,
-  AlertTriangle,
   Zap,
   Printer,
   ChevronDown,
-  Upload,
   Plus,
   PenTool,
   Stamp,
 } from "lucide-react";
 import * as pdfjsLib from "pdfjs-dist";
 import { PdfTemplateRegistryEntry } from "../../config/pdfTemplateRegistry";
-import { PdfFieldMapping, PdfTemplateMapping, PdfTemplateVersion } from "../../types/pdfMapping";
+import { PdfFieldMapping, PdfTemplateMapping } from "../../types/pdfMapping";
 import { screenToPdf, pdfToScreen } from "../../utils/pdfCoordinateTransform";
 import { renderPdfMappings } from "../../utils/renderPdfMappings";
 import { wrapText, FontInterface } from "../../utils/pdfTextLayout";
@@ -53,14 +47,7 @@ import { cn } from "../../lib/utils";
 import { getPdfFieldMetadata } from "../../config/pdfFieldMetadata";
 import { getPdfFormDataBindings, isBindingTypeCompatible, getPdfFormDataBinding, PdfFormDataBindingDefinition } from "../../config/pdfFormDataBindingCatalog";
 import {
-  listTemplateVersions,
-  getTemplateVersion,
-  updateVersionMapping,
-  confirmVersionMapping,
-  activateTemplateVersion,
-  createDraftVersionFromVersion,
-  enableVersionManagementForTemplate,
-  validatePdfTemplateMapping,
+  loadSingleTemplateMappingForEditor,
   loadMappingDraft,
   saveMappingDraft,
   publishMapping,
@@ -72,8 +59,6 @@ import {
 } from "../../services/pdfTemplateMappingService";
 import { resolveProductionPdfSource } from "../../services/productionPdfTemplateService";
 import { auth } from "../../firebase";
-import PdfTemplateVersionDrawer from "./PdfTemplateVersionDrawer";
-import PdfNewVersionUploadModal from "./PdfNewVersionUploadModal";
 import PdfSimpleFieldList from "./PdfSimpleFieldList";
 import PdfCompletionModal from "./PdfCompletionModal";
 import PdfFloatingFieldToolbar from "./PdfFloatingFieldToolbar";
@@ -122,15 +107,7 @@ export default function PdfCoordinateEditorModal({
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
   const [saveErrorMsg, setSaveErrorMsg] = useState<string | null>(null);
   const [statusInfo, setStatusInfo] = useState<PublishedStatusInfo | null>(null);
-
-  // Version management states
-  const [versionsList, setVersionsList] = useState<PdfTemplateVersion[]>([]);
-  const [selectedVersion, setSelectedVersion] = useState<PdfTemplateVersion | null>(null);
-  const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
-  const [isVersionDrawerOpen, setIsVersionDrawerOpen] = useState<boolean>(false);
-  const [isUploadModalOpen, setIsUploadModalOpen] = useState<boolean>(false);
-  const [hasTestPrinted, setHasTestPrinted] = useState<boolean>(false);
-  const [isVersionInitialized, setIsVersionInitialized] = useState<boolean>(false);
+  const [needsCoordinateReview, setNeedsCoordinateReview] = useState<boolean>(false);
 
   const [isLeftPanelOpen, setIsLeftPanelOpen] = useState<boolean>(true);
   const [isRightPanelOpen, setIsRightPanelOpen] = useState<boolean>(false);
@@ -247,78 +224,35 @@ export default function PdfCoordinateEditorModal({
     }
   };
 
-  const [loadedUpdatedAt, setLoadedUpdatedAt] = useState<string | null>(null);
-
   const fetchStatusInfo = async () => {
     try {
       const info = await getTemplateStatusInfo(entry.templateKey);
       setStatusInfo(info);
-      if (info.activeVersionId) {
-        setActiveVersionId(info.activeVersionId);
-      }
+      setNeedsCoordinateReview(!!info?.needsCoordinateReview);
     } catch (err) {
       console.error("Failed to load status info:", err);
     }
   };
 
-  const fetchVersionsAndDraft = async () => {
+  const fetchSingleMapping = async () => {
     setIsLoadingDraft(true);
     try {
-      let vers = await listTemplateVersions(entry.templateKey);
-      
-      // If template has no versions yet, initialize v1 draft version ("needs_review")
-      if (vers.length === 0) {
-        const user = auth.currentUser;
-        const initRes = await enableVersionManagementForTemplate(
-          entry.templateKey,
-          user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined
-        );
-        if (initRes.success && initRes.initialVersion) {
-          vers = await listTemplateVersions(entry.templateKey);
-        }
-      }
-
-      setVersionsList(vers);
-      
-      const active = vers.find(v => v.status === "active");
-      if (active) {
-        setActiveVersionId(active.id);
-      } else {
-        setActiveVersionId(null);
-      }
-
-      if (vers.length > 0) {
-        setIsVersionInitialized(true);
-        // Default to current selected version if still in list, or active, or the latest
-        const currentId = selectedVersion?.id;
-        const matched = currentId ? vers.find(v => v.id === currentId) : null;
-        const initialVer = matched || active || vers[0];
-        
-        setSelectedVersion(initialVer);
-        setDraftMapping(JSON.parse(JSON.stringify(initialVer.mapping)));
-        setSavedMapping(JSON.parse(JSON.stringify(initialVer.mapping)));
-        setLoadedUpdatedAt(initialVer.updatedAt || initialVer.createdAt || null);
-      } else {
-        setIsVersionInitialized(false);
-        const savedDraft = await loadMappingDraft(entry.templateKey);
-        if (savedDraft) {
-          setDraftMapping(JSON.parse(JSON.stringify(savedDraft)));
-          setSavedMapping(JSON.parse(JSON.stringify(savedDraft)));
-        } else {
-          const cloned = JSON.parse(JSON.stringify(entry.mapping)) as PdfTemplateMapping;
-          setDraftMapping(cloned);
-          setSavedMapping(cloned);
-        }
-      }
+      const loaded = await loadSingleTemplateMappingForEditor(entry.templateKey, entry.mapping);
+      setDraftMapping(JSON.parse(JSON.stringify(loaded.mapping)));
+      setSavedMapping(JSON.parse(JSON.stringify(loaded.mapping)));
+      setNeedsCoordinateReview(loaded.needsCoordinateReview);
       await fetchStatusInfo();
     } catch (err) {
-      console.error("Failed to load versions / draft:", err);
+      console.error("Failed to load template mapping:", err);
+      const cloned = JSON.parse(JSON.stringify(entry.mapping)) as PdfTemplateMapping;
+      setDraftMapping(cloned);
+      setSavedMapping(cloned);
     } finally {
       setIsLoadingDraft(false);
     }
   };
 
-  // 1. Initialize versions and mappings on open
+  // 1. Initialize single mapping on open
   useEffect(() => {
     if (isOpen) {
       setSelectedFieldId(null);
@@ -329,14 +263,14 @@ export default function PdfCoordinateEditorModal({
       setSaveSuccessMsg(null);
       setSaveErrorMsg(null);
       setStatusInfo(null);
-      setHasTestPrinted(false);
+      setNeedsCoordinateReview(false);
 
       setPdfSource("builtin");
       setPdfSourceFileName(null);
       setUploadedPdfError(null);
       setUseManualFallback(false);
 
-      fetchVersionsAndDraft();
+      fetchSingleMapping();
     }
   }, [isOpen, entry.templateKey]);
 
@@ -356,7 +290,7 @@ export default function PdfCoordinateEditorModal({
       let displayFileName: string | null = null;
 
       try {
-        const sourceResult = await resolveProductionPdfSource(entry.templateKey, selectedVersion?.id);
+        const sourceResult = await resolveProductionPdfSource(entry.templateKey);
         if (sourceResult && sourceResult.bytes) {
           const loadingTask = pdfjsLib.getDocument({ data: sourceResult.bytes });
           pdf = await loadingTask.promise;
@@ -407,7 +341,7 @@ export default function PdfCoordinateEditorModal({
     return () => {
       active = false;
     };
-  }, [isOpen, entry.templateKey, entry.pdfPath, entry.files, selectedVersion?.id, selectedVersion?.pdfSource?.fileData, selectedVersion?.pdfSource?.driveFileId, useManualFallback, retryCount]);
+  }, [isOpen, entry.templateKey, entry.pdfPath, entry.files, useManualFallback, retryCount]);
 
   // Clean up object URL on unmount or closing
   useEffect(() => {
@@ -1061,47 +995,32 @@ export default function PdfCoordinateEditorModal({
     setIsActivating(true);
     setActivationError(null);
     try {
-      const user = auth.currentUser;
-      const userParam = user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined;
-
       const mappingToSave = {
         ...draftMapping,
         templateKey: entry.templateKey,
       };
 
-      if (selectedVersion) {
-        const updateRes = await updateVersionMapping(entry.templateKey, selectedVersion.id, mappingToSave, userParam);
-        if (!updateRes.success) {
-          throw new Error(updateRes.error || "버전 매핑 저장에 실패했습니다.");
-        }
-        const confirmRes = await confirmVersionMapping(entry.templateKey, selectedVersion.id, userParam);
-        if (!confirmRes.success) {
-          throw new Error(confirmRes.error || "서식 매핑 검증에 실패했습니다.");
-        }
-        const actRes = await activateTemplateVersion(entry.templateKey, selectedVersion.id, userParam);
-        if (!actRes.success) {
-          throw new Error(actRes.error || "서식 버전 활성화에 실패했습니다.");
-        }
+      const saveRes = await saveMappingDraft(entry.templateKey, mappingToSave);
+      if (!saveRes.success || saveRes.version === undefined) {
+        throw new Error(saveRes.error || "좌표 임시 저장에 실패했습니다.");
       }
 
-      // Also sync directly to parent document mappingPublished & mappingDraft
-      await saveMappingDraft(entry.templateKey, mappingToSave);
-      const docInfo = await findTemplateDocument(entry.templateKey);
-      const currentDraftVer = docInfo?.data?.mappingDraftVersion || 1;
-      await publishMapping(entry.templateKey, currentDraftVer);
+      const publishRes = await publishMapping(entry.templateKey, saveRes.version);
+      if (!publishRes.success) {
+        throw new Error(publishRes.error || "좌표 적용에 실패했습니다.");
+      }
 
       invalidateProductionPdfMappingCache(entry.templateKey);
-
+      setNeedsCoordinateReview(false);
       setSavedMapping(JSON.parse(JSON.stringify(mappingToSave)));
       setDraftMapping(JSON.parse(JSON.stringify(mappingToSave)));
-      await fetchVersionsAndDraft();
       await fetchStatusInfo();
       setIsCompletionModalOpen(false);
-      setSaveSuccessMsg(`서식 좌표 설정이 완료되어 실제 출력에 정상 반영되었습니다!`);
+      setSaveSuccessMsg("서식 좌표 설정이 완료되어 실제 출력에 정상 반영되었습니다!");
       setTimeout(() => setSaveSuccessMsg(null), 5000);
     } catch (err: any) {
-      console.error("Failed to activate:", err);
-      setActivationError(err?.message || "활성화 중 오류가 발생했습니다.");
+      console.error("Failed to publish mapping:", err);
+      setActivationError(err?.message || "설정 완료 처리 중 오류가 발생했습니다.");
     } finally {
       setIsActivating(false);
     }
@@ -1116,19 +1035,14 @@ export default function PdfCoordinateEditorModal({
 
     setIsSaving(true);
     try {
-      const user = auth.currentUser;
-      const userParam = user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined;
-
-      // 1. Immediately save version and draft
-      if (selectedVersion) {
-        await updateVersionMapping(entry.templateKey, selectedVersion.id, mappingToSave, userParam);
-        await confirmVersionMapping(entry.templateKey, selectedVersion.id, userParam);
-        await activateTemplateVersion(entry.templateKey, selectedVersion.id, userParam);
+      const saveRes = await saveMappingDraft(entry.templateKey, mappingToSave);
+      if (saveRes.success && saveRes.version !== undefined) {
+        const publishRes = await publishMapping(entry.templateKey, saveRes.version);
+        if (publishRes.success) {
+          setNeedsCoordinateReview(false);
+          await fetchStatusInfo();
+        }
       }
-      await saveMappingDraft(entry.templateKey, mappingToSave);
-      const docInfo = await findTemplateDocument(entry.templateKey);
-      const currentDraftVer = docInfo?.data?.mappingDraftVersion || 1;
-      await publishMapping(entry.templateKey, currentDraftVer);
 
       invalidateProductionPdfMappingCache(entry.templateKey);
       setSavedMapping(JSON.parse(JSON.stringify(mappingToSave)));
@@ -1434,126 +1348,26 @@ ${warningText}`;
     return JSON.stringify(draftMapping) !== JSON.stringify(savedMapping);
   }, [draftMapping, savedMapping]);
 
-  const handleSelectVersion = (version: PdfTemplateVersion) => {
-    if (isDirty) {
-      if (!window.confirm("현재 편집 중인 미저장 변경사항이 있습니다. 버전을 전환하시겠습니까? (저장되지 않은 변경내용은 유실됩니다)")) {
-        return;
-      }
-    }
-    setSelectedVersion(version);
-    setDraftMapping(JSON.parse(JSON.stringify(version.mapping)));
-    setSavedMapping(JSON.parse(JSON.stringify(version.mapping)));
-    setLoadedUpdatedAt(version.updatedAt || version.createdAt || null);
-    setSelectedFieldId(null);
-    setPageIndex(0);
-    setHasTestPrinted(false);
-    setSaveSuccessMsg(null);
-    setSaveErrorMsg(null);
-  };
-
-  const handleCreateDraftVersion = async (fromVersion?: PdfTemplateVersion) => {
-    const baseVer = fromVersion || selectedVersion;
-    if (!baseVer) return;
-    setIsSaving(true);
-    setSaveSuccessMsg(null);
-    setSaveErrorMsg(null);
-    try {
-      const user = auth.currentUser;
-      const userParam = user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined;
-      const res = await createDraftVersionFromVersion(entry.templateKey, baseVer.id, {
-        currentUser: userParam,
-        mappingOverride: draftMapping || undefined,
-        memo: `v${baseVer.versionNumber} 기반 새 초안 버전`,
-        changeSummary: `v${baseVer.versionNumber}(${baseVer.status === "active" ? "운영 활성" : "보관"}) 복사본 생성`,
-      });
-      if (!res.success || !res.newVersion) {
-        throw new Error(res.error || "새 초안 버전 생성에 실패했습니다.");
-      }
-      const vers = await listTemplateVersions(entry.templateKey);
-      setVersionsList(vers);
-      setSelectedVersion(res.newVersion);
-      setDraftMapping(JSON.parse(JSON.stringify(res.newVersion.mapping)));
-      setSavedMapping(JSON.parse(JSON.stringify(res.newVersion.mapping)));
-      setLoadedUpdatedAt(res.newVersion.updatedAt || res.newVersion.createdAt || null);
-      setHasTestPrinted(false);
-      setSaveSuccessMsg(`새 초안 버전(v${res.newVersion.versionNumber})이 생성되었습니다! 기존 실사용 버전(v${baseVer.versionNumber})은 그대로 유지됩니다.`);
-      await fetchStatusInfo();
-      setTimeout(() => setSaveSuccessMsg(null), 5000);
-    } catch (err: any) {
-      setSaveErrorMsg(err.message || String(err));
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
   const handleSaveDraft = async () => {
     if (!draftMapping) return;
     setIsSaving(true);
     setSaveSuccessMsg(null);
     setSaveErrorMsg(null);
     try {
-      const user = auth.currentUser;
-      const userParam = user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined;
-
       const mappingToSave = {
         ...draftMapping,
         templateKey: entry.templateKey,
       };
 
-      if (selectedVersion) {
-        // If editing archived version, prompt to create new draft
-        if (selectedVersion.status === "archived") {
-          const wantNewDraft = window.confirm(
-            `현재 선택된 버전(v${selectedVersion.versionNumber})은 보관 상태입니다.\n새 초안 버전을 생성하여 현재 편집한 좌표를 저장하시겠습니까?`
-          );
-          if (!wantNewDraft) {
-            setIsSaving(false);
-            return;
-          }
-          await handleCreateDraftVersion(selectedVersion);
-          return;
-        }
-
-        const res = await updateVersionMapping(
-          entry.templateKey,
-          selectedVersion.id,
-          mappingToSave,
-          userParam,
-          undefined,
-          loadedUpdatedAt || undefined
-        );
-        if (!res.success) {
-          if (res.conflict) {
-            setSaveErrorMsg("⚠️ 다른 관리자가 이 버전의 매핑을 먼저 수정하여 저장했습니다. 최신 변경사항을 다시 불러온 후 편집해 주세요.");
-            return;
-          }
-          throw new Error(res.error || "버전 매핑 저장에 실패했습니다.");
-        }
+      const res = await saveMappingDraft(entry.templateKey, mappingToSave);
+      if (!res.success) {
+        throw new Error(res.error || "좌표 임시 저장에 실패했습니다.");
       }
 
-      // Always also save directly to draft mapping
-      await saveMappingDraft(entry.templateKey, mappingToSave);
-
-      // Invalidate resolved cache
       invalidateProductionPdfMappingCache(entry.templateKey);
-
       setSavedMapping(JSON.parse(JSON.stringify(mappingToSave)));
       setDraftMapping(JSON.parse(JSON.stringify(mappingToSave)));
-      setHasTestPrinted(false);
       setSaveSuccessMsg("좌표가 성공적으로 임시 저장되었습니다.");
-
-      // Refresh versions list
-      try {
-        const vers = await listTemplateVersions(entry.templateKey);
-        setVersionsList(vers);
-        if (selectedVersion) {
-          const updated = vers.find(v => v.id === selectedVersion.id);
-          if (updated) {
-            setSelectedVersion(updated);
-            setLoadedUpdatedAt(updated.updatedAt || updated.createdAt || null);
-          }
-        }
-      } catch (e) {}
 
       await fetchStatusInfo();
       setTimeout(() => setSaveSuccessMsg(null), 4000);
@@ -1572,28 +1386,11 @@ ${warningText}`;
     setSaveSuccessMsg(null);
     setSaveErrorMsg(null);
     try {
-      if (selectedVersion) {
-        const ver = await getTemplateVersion(entry.templateKey, selectedVersion.id);
-        if (ver) {
-          setSelectedVersion(ver);
-          setDraftMapping(JSON.parse(JSON.stringify(ver.mapping)));
-          setSavedMapping(JSON.parse(JSON.stringify(ver.mapping)));
-          setLoadedUpdatedAt(ver.updatedAt || ver.createdAt || null);
-          setSaveSuccessMsg("버전의 저장된 최신 좌표를 성공적으로 다시 불러왔습니다.");
-        }
-      } else {
-        const savedDraft = await loadMappingDraft(entry.templateKey);
-        if (savedDraft) {
-          setDraftMapping(JSON.parse(JSON.stringify(savedDraft)));
-          setSavedMapping(JSON.parse(JSON.stringify(savedDraft)));
-          setSaveSuccessMsg("저장된 좌표를 성공적으로 다시 불러왔습니다.");
-        } else {
-          const clonedBuiltIn = JSON.parse(JSON.stringify(entry.mapping)) as PdfTemplateMapping;
-          setDraftMapping(clonedBuiltIn);
-          setSavedMapping(clonedBuiltIn);
-          setSaveSuccessMsg("저장된 좌표가 없어 기본 좌표를 불러왔습니다.");
-        }
-      }
+      const loaded = await loadSingleTemplateMappingForEditor(entry.templateKey, entry.mapping);
+      setDraftMapping(JSON.parse(JSON.stringify(loaded.mapping)));
+      setSavedMapping(JSON.parse(JSON.stringify(loaded.mapping)));
+      setNeedsCoordinateReview(loaded.needsCoordinateReview);
+      setSaveSuccessMsg("저장된 좌표를 성공적으로 다시 불러왔습니다.");
       await fetchStatusInfo();
       setTimeout(() => setSaveSuccessMsg(null), 4000);
     } catch (err: any) {
@@ -1603,141 +1400,6 @@ ${warningText}`;
     }
   };
 
-  const handleConfirmVersionMapping = async () => {
-    if (!draftMapping || !selectedVersion) {
-      setSaveErrorMsg("확인할 버전이 선택되지 않았습니다.");
-      return;
-    }
-    if (isDirty) {
-      setSaveErrorMsg("저장되지 않은 변경사항이 있습니다. 먼저 [1. 매핑 저장]을 완료해 주세요.");
-      return;
-    }
-
-    // Strict validation
-    const validationErr = validatePdfTemplateMapping(
-      draftMapping,
-      entry.templateKey,
-      selectedVersion.pageCount || totalPages,
-      selectedVersion.pdfSource?.pageDimensions
-    );
-    if (validationErr) {
-      alert(`매핑 확인 실패 - 유효하지 않은 좌표 또는 페이지가 있습니다:\n\n${validationErr}`);
-      setSaveErrorMsg(`매핑 검증 실패: ${validationErr}`);
-      return;
-    }
-
-    const user = auth.currentUser;
-    setIsSaving(true);
-    setSaveSuccessMsg(null);
-    setSaveErrorMsg(null);
-
-    try {
-      const res = await confirmVersionMapping(
-        entry.templateKey,
-        selectedVersion.id,
-        user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined
-      );
-      if (!res.success) {
-        throw new Error(res.error || "확인 처리에 실패했습니다.");
-      }
-      setSaveSuccessMsg("매핑 확인이 완료되었습니다. 이제 [4. 서식 활성화]를 진행할 수 있습니다.");
-      
-      const vers = await listTemplateVersions(entry.templateKey);
-      setVersionsList(vers);
-      const updated = vers.find(v => v.id === selectedVersion.id);
-      if (updated) setSelectedVersion(updated);
-      await fetchStatusInfo();
-      setTimeout(() => setSaveSuccessMsg(null), 4000);
-    } catch (err: any) {
-      setSaveErrorMsg(err.message || String(err));
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleActivateVersion = async (targetVersion?: PdfTemplateVersion) => {
-    const ver = targetVersion || selectedVersion;
-    if (!ver) {
-      setSaveErrorMsg("활성화할 버전이 없습니다.");
-      return;
-    }
-    if (isDirty) {
-      setSaveErrorMsg("저장되지 않은 변경사항이 있습니다. 먼저 [1. 매핑 저장]을 완료해 주세요.");
-      return;
-    }
-    if (!ver.isMappingConfirmed) {
-      setSaveErrorMsg("매핑 확인이 완료되지 않았습니다. [3. 매핑 확인] 절차를 먼저 완료해 주세요.");
-      return;
-    }
-
-    const confirmed = window.confirm(
-      `v${ver.versionNumber} 버전을 실제 출력 서식으로 활성화하시겠습니까?\n\n` +
-      `- 서식명: ${entry.displayName}\n` +
-      `- 버전 ID: ${ver.id}\n\n` +
-      `⚠️ 즉시 모든 구직자 및 사용자의 실제 PDF 출력에 이 버전과 매핑이 적용됩니다.`
-    );
-    if (!confirmed) return;
-
-    setIsSaving(true);
-    setSaveSuccessMsg(null);
-    setSaveErrorMsg(null);
-
-    try {
-      const user = auth.currentUser;
-      const res = await activateTemplateVersion(
-        entry.templateKey,
-        ver.id,
-        user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined
-      );
-      if (!res.success) {
-        throw new Error(res.error || "버전 활성화에 실패했습니다.");
-      }
-      setSaveSuccessMsg(`v${ver.versionNumber} 버전이 실제 출력 서식으로 활성화되었습니다!`);
-      setActiveVersionId(ver.id);
-
-      const vers = await listTemplateVersions(entry.templateKey);
-      setVersionsList(vers);
-      const updated = vers.find(v => v.id === ver.id);
-      if (updated) setSelectedVersion(updated);
-      await fetchStatusInfo();
-      setTimeout(() => setSaveSuccessMsg(null), 5000);
-    } catch (err: any) {
-      setSaveErrorMsg(err.message || String(err));
-    } finally {
-      setIsSaving(false);
-    }
-  };
-
-  const handleInitializeVersionManagement = async () => {
-    setIsSaving(true);
-    setSaveSuccessMsg(null);
-    setSaveErrorMsg(null);
-    try {
-      const user = auth.currentUser;
-      const res = await enableVersionManagementForTemplate(
-        entry.templateKey,
-        user ? { uid: user.uid, displayName: user.displayName || undefined } : undefined
-      );
-      if (res.success && res.initialVersion) {
-        setIsVersionInitialized(true);
-        const vers = await listTemplateVersions(entry.templateKey);
-        setVersionsList(vers);
-        setSelectedVersion(res.initialVersion);
-        setActiveVersionId(res.initialVersion.id);
-        setDraftMapping(JSON.parse(JSON.stringify(res.initialVersion.mapping)));
-        setSavedMapping(JSON.parse(JSON.stringify(res.initialVersion.mapping)));
-        setSaveSuccessMsg("서식 버전 관리가 성공적으로 활성화되었습니다 (v1 생성됨).");
-        await fetchStatusInfo();
-      } else {
-        throw new Error(res.error || "버전 관리 활성화에 실패했습니다.");
-      }
-    } catch (err: any) {
-      setSaveErrorMsg(`버전 관리 활성화 실패: ${err.message || String(err)}`);
-    } finally {
-      setIsSaving(false);
-    }
-  };
-  
   const handleTestPdfPreview = async () => {
     if (!draftMapping) return;
     setIsTestPreviewOpen(true);
@@ -1747,7 +1409,7 @@ ${warningText}`;
     try {
       setIsSaving(true);
 
-      const sourceResult = await resolveProductionPdfSource(entry.templateKey, selectedVersion?.id);
+      const sourceResult = await resolveProductionPdfSource(entry.templateKey);
       if (!sourceResult || !sourceResult.bytes || sourceResult.bytes.length === 0) {
         throw new Error("원본 서식 PDF를 불러오지 못했습니다.");
       }
@@ -1806,7 +1468,6 @@ ${warningText}`;
       setTestPdfUrl(objectUrl);
       setTestPdfBlob(blob);
       setTestPdfCurrentPage(1);
-      setHasTestPrinted(true);
     } catch (e: any) {
       console.error(e);
       setTestPdfGenerationError(e instanceof Error ? e.message : String(e));
@@ -1985,21 +1646,9 @@ ${warningText}`;
           <div>
             <div className="flex items-center gap-2">
               <h2 className="text-md font-bold tracking-tight">서식 좌표 미리보기 편집기</h2>
-              {selectedVersion ? (
-                <span className={cn(
-                  "px-2 py-0.5 rounded-full text-[11px] font-bold border",
-                  selectedVersion.status === "active"
-                    ? "bg-green-50 dark:bg-green-950/30 text-green-700 dark:text-green-400 border-green-200/50"
-                    : selectedVersion.isMappingConfirmed
-                      ? "bg-blue-50 dark:bg-blue-950/30 text-blue-700 dark:text-blue-400 border-blue-200/50"
-                      : "bg-amber-50 dark:bg-amber-950/30 text-amber-700 dark:text-amber-400 border-amber-200/50"
-                )}>
-                  v{selectedVersion.versionNumber} {selectedVersion.status === "active" ? "(현재 활성)" : selectedVersion.isMappingConfirmed ? "(확인완료)" : "(매핑 확인 필요)"}
-                </span>
-              ) : null}
             </div>
             <p className="text-xs text-neutral-500 dark:text-neutral-400">
-              {entry.displayName} ({pdfSourceFileName || selectedVersion?.pdfSource?.fileName || entry.pdfPath.split("/").pop()})
+              {entry.displayName} ({pdfSourceFileName || entry.pdfPath.split("/").pop()})
             </p>
           </div>
         </div>
@@ -2099,29 +1748,6 @@ ${warningText}`;
           {editorMode === "advanced" && (
             <>
               <button
-                onClick={() => setIsVersionDrawerOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/30 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-400 text-xs font-bold rounded-xl border border-indigo-200/50 dark:border-indigo-900/40 transition-colors"
-                title="서식 버전 이력 및 관리"
-              >
-                <History size={14} />
-                <span>버전 관리</span>
-                {versionsList.length > 0 && (
-                  <span className="px-1.5 py-0.2 bg-indigo-200/60 dark:bg-indigo-900 text-indigo-800 dark:text-indigo-300 rounded-full text-[10px]">
-                    {versionsList.length}
-                  </span>
-                )}
-              </button>
-
-              <button
-                onClick={() => setIsUploadModalOpen(true)}
-                className="flex items-center gap-1.5 px-3 py-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 dark:hover:bg-blue-900/40 text-blue-700 dark:text-blue-400 text-xs font-bold rounded-xl border border-blue-200/50 dark:border-blue-900/40 transition-colors"
-                title="새 PDF 서식 버전 업로드"
-              >
-                <Upload size={14} />
-                <span>+ 새 버전</span>
-              </button>
-
-              <button
                 onClick={handleResetAllFields}
                 disabled={isLoadingDraft || isSaving}
                 className="flex items-center gap-1.5 px-3 py-2 bg-red-50 hover:bg-red-100 dark:bg-red-950/20 dark:hover:bg-red-900/30 text-red-600 dark:text-red-400 text-xs font-bold rounded-xl border border-red-200/30 dark:border-red-900/40 transition-colors disabled:opacity-50"
@@ -2217,6 +1843,13 @@ ${warningText}`;
           </button>
         </div>
       </header>
+
+      {needsCoordinateReview && (
+        <div className="flex items-center justify-center gap-2 px-4 py-2 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800/60 text-xs font-semibold text-amber-800 dark:text-amber-200 shrink-0">
+          <AlertCircle size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
+          <span>서식이 교체되었습니다. 좌표를 확인해주세요</span>
+        </div>
+      )}
 
       {/* Draft notice banner for small screens */}
       <div className="lg:hidden flex flex-col items-center justify-center gap-2 px-4 py-2.5 bg-neutral-50 dark:bg-neutral-900 text-center text-xs shrink-0 border-b border-neutral-200 dark:border-neutral-800">
@@ -3432,234 +3065,6 @@ ${warningText}`;
 
         {/* Right Panel: Coordinate & Property Editor */}
         <aside className={cn("bg-white dark:bg-neutral-900 flex flex-col shrink-0 overflow-y-auto transition-all", (isRightPanelOpen && editorMode === "advanced") ? "w-80 border-l border-neutral-200 dark:border-neutral-800" : "w-0 overflow-hidden border-l-0")}>
-          {/* 1. Version Workflow & Production Publish Control */}
-          <div className="p-4 border-b border-neutral-200 dark:border-neutral-800 bg-neutral-50 dark:bg-neutral-900/50 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-500 dark:text-neutral-400 flex items-center gap-1.5">
-                <Layers size={14} className="text-indigo-600 dark:text-indigo-400" />
-                서식 버전 및 게시 워크플로우
-              </h3>
-              <button
-                onClick={() => setIsVersionDrawerOpen(true)}
-                className="text-[11px] text-indigo-600 dark:text-indigo-400 font-bold hover:underline flex items-center gap-0.5"
-              >
-                <History size={12} />
-                버전 목록
-              </button>
-            </div>
-
-            {/* Version Status Card */}
-            <div className="p-3 bg-white dark:bg-neutral-800 rounded-xl border border-neutral-200 dark:border-neutral-700/60 text-xs space-y-2">
-              <div className="flex justify-between items-center">
-                <span className="text-neutral-400 dark:text-neutral-500">선택된 버전</span>
-                <span className="font-mono font-bold bg-neutral-100 dark:bg-neutral-750 px-2 py-0.5 rounded text-[11px] flex items-center gap-1">
-                  v{selectedVersion?.versionNumber || 1}
-                  {selectedVersion?.status === "active" ? (
-                    <span className="text-[10px] text-green-600 font-bold bg-green-50 px-1 rounded">(활성)</span>
-                  ) : selectedVersion?.status === "archived" ? (
-                    <span className="text-[10px] text-neutral-500 font-bold bg-neutral-100 px-1 rounded">(보관됨)</span>
-                  ) : (
-                    <span className="text-[10px] text-amber-600 font-bold bg-amber-50 px-1 rounded">(초안)</span>
-                  )}
-                </span>
-              </div>
-
-              <div className="flex justify-between items-center">
-                <span className="text-neutral-400 dark:text-neutral-500">운영 활성 버전</span>
-                <span className="font-mono font-bold bg-green-50 dark:bg-green-950/40 text-green-700 dark:text-green-400 px-2 py-0.5 rounded text-[11px] border border-green-200/30">
-                  {versionsList.find(v => v.status === "active") ? `v${versionsList.find(v => v.status === "active")?.versionNumber}` : (statusInfo?.mappingPublishedVersion ? `v${statusInfo.mappingPublishedVersion}` : "v1")}
-                </span>
-              </div>
-
-              <div className="pt-1.5 border-t border-neutral-100 dark:border-neutral-800/80 flex items-center justify-between">
-                <span className="text-neutral-400 dark:text-neutral-500">매핑 확인 여부</span>
-                {selectedVersion?.isMappingConfirmed ? (
-                  <span className="inline-flex items-center gap-1 text-[10px] text-green-600 dark:text-green-400 font-bold bg-green-50 dark:bg-green-950/20 px-1.5 py-0.5 rounded border border-green-200/20">
-                    <CheckCircle2 size={11} />
-                    확인 완료됨
-                  </span>
-                ) : (
-                  <span className="inline-flex items-center gap-1 text-[10px] text-amber-600 dark:text-amber-400 font-bold bg-amber-50 dark:bg-amber-950/20 px-1.5 py-0.5 rounded border border-amber-200/20 animate-pulse">
-                    <AlertTriangle size={11} />
-                    매핑 확인 필요
-                  </span>
-                )}
-              </div>
-
-              {selectedVersion?.confirmedAt && (
-                <div className="text-[10px] text-neutral-400 dark:text-neutral-500 flex justify-between">
-                  <span>확인 일시:</span>
-                  <span className="font-mono text-neutral-600 dark:text-neutral-300">
-                    {new Date(selectedVersion.confirmedAt).toLocaleDateString("ko-KR")}
-                  </span>
-                </div>
-              )}
-
-              {/* Immutability Banner & Fork Action for Active / Archived */}
-              {(selectedVersion?.status === "active" || selectedVersion?.status === "archived") && (
-                <div className="pt-2 border-t border-neutral-100 dark:border-neutral-800 space-y-1.5">
-                  <div className="text-[10px] text-neutral-500 dark:text-neutral-400 bg-neutral-50 dark:bg-neutral-900/60 p-2 rounded-lg border border-neutral-200/60 dark:border-neutral-800 leading-relaxed">
-                    🛡️ <span className="font-bold">{selectedVersion.status === "active" ? "운영 활성 버전" : "보관된 버전"}</span>은 불변성이 보장됩니다. 좌표를 수정하려면 새 초안 버전을 생성하세요.
-                  </div>
-                  <button
-                    onClick={() => handleCreateDraftVersion(selectedVersion)}
-                    disabled={isSaving || isLoadingDraft}
-                    className="w-full flex items-center justify-center gap-1.5 py-1.5 px-2.5 bg-indigo-50 hover:bg-indigo-100 dark:bg-indigo-950/40 dark:hover:bg-indigo-900/40 text-indigo-700 dark:text-indigo-300 font-bold text-[11px] rounded-lg border border-indigo-200/50 transition-colors cursor-pointer"
-                  >
-                    <Plus size={13} />
-                    이 서식 기반 새 초안 버전 생성
-                  </button>
-                </div>
-              )}
-            </div>
-
-            {/* 4-Step Action Workflow Sequence */}
-            <div className="space-y-2 pt-1">
-              <div className="text-[10px] font-bold text-neutral-400 dark:text-neutral-500 uppercase tracking-wider">
-                단계별 적용 절차 (Workflow)
-              </div>
-
-              {/* Step 1: Save Draft */}
-              <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-neutral-800 border border-neutral-200/60 dark:border-neutral-700/40">
-                <div className="w-5 h-5 rounded-full bg-blue-100 dark:bg-blue-950/50 text-blue-600 dark:text-blue-400 flex items-center justify-center font-bold text-[10px] shrink-0">
-                  1
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[11px] font-bold text-neutral-700 dark:text-neutral-200">좌표 임시 저장</div>
-                  <div className="text-[9px] text-neutral-400">편집 중인 좌표를 저장합니다.</div>
-                </div>
-                <button
-                  onClick={handleSaveDraft}
-                  disabled={isLoadingDraft || isSaving || !isDirty}
-                  className={cn(
-                    "px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all",
-                    isDirty
-                      ? "bg-blue-600 hover:bg-blue-700 text-white shadow-xs"
-                      : "bg-neutral-100 dark:bg-neutral-750 text-neutral-400 cursor-not-allowed"
-                  )}
-                >
-                  저장
-                </button>
-              </div>
-
-              {/* Step 2: Test Print */}
-              <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-neutral-800 border border-neutral-200/60 dark:border-neutral-700/40">
-                <div className={cn(
-                  "w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0",
-                  hasTestPrinted
-                    ? "bg-green-100 dark:bg-green-950/50 text-green-600 dark:text-green-400"
-                    : "bg-neutral-100 dark:bg-neutral-750 text-neutral-500"
-                )}>
-                  2
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[11px] font-bold text-neutral-700 dark:text-neutral-200 flex items-center gap-1">
-                    시험 출력
-                    {hasTestPrinted && <span className="text-[9px] text-green-600 font-normal">✓ 확인완료</span>}
-                  </div>
-                  <div className="text-[9px] text-neutral-400">샘플 데이터를 대입해 출력 확인</div>
-                </div>
-                <button
-                  onClick={handleTestPdfPreview}
-                  disabled={isSaving || isLoadingDraft}
-                  className="px-2.5 py-1 text-[11px] font-bold bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/30 text-blue-700 dark:text-blue-300 rounded-lg border border-blue-200/40 transition-all cursor-pointer"
-                >
-                  <Eye size={12} className="inline mr-1" />
-                  미리보기
-                </button>
-              </div>
-
-              {/* Step 3: Confirm Mapping */}
-              <div className="flex items-center gap-2 p-2 rounded-xl bg-white dark:bg-neutral-800 border border-neutral-200/60 dark:border-neutral-700/40">
-                <div className={cn(
-                  "w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0",
-                  selectedVersion?.isMappingConfirmed
-                    ? "bg-green-100 dark:bg-green-950/50 text-green-600 dark:text-green-400"
-                    : "bg-neutral-100 dark:bg-neutral-750 text-neutral-500"
-                )}>
-                  3
-                </div>
-                <div className="flex-1 min-w-0">
-                  <div className="text-[11px] font-bold text-neutral-700 dark:text-neutral-200">매핑 확인 완료</div>
-                  <div className="text-[9px] text-neutral-400">
-                    {isDirty ? "저장 후 확인 가능" : (selectedVersion?.isMappingConfirmed ? "검증 통과됨" : "좌표 검증 및 승인")}
-                  </div>
-                </div>
-                <button
-                  onClick={handleConfirmVersionMapping}
-                  disabled={isSaving || isLoadingDraft || isDirty}
-                  className={cn(
-                    "px-2.5 py-1 text-[11px] font-bold rounded-lg transition-all",
-                    selectedVersion?.isMappingConfirmed && !isDirty
-                      ? "bg-green-50 text-green-700 dark:bg-green-950/40 dark:text-green-400 border border-green-200/40"
-                      : isDirty
-                        ? "bg-neutral-100 dark:bg-neutral-750 text-neutral-400 cursor-not-allowed"
-                        : "bg-amber-500 hover:bg-amber-600 text-white shadow-xs"
-                  )}
-                >
-                  {selectedVersion?.isMappingConfirmed && !isDirty ? "완료됨" : "확인"}
-                </button>
-              </div>
-
-              {/* Step 4: Activate Version */}
-              <div className="p-2.5 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/20 border border-indigo-100 dark:border-indigo-900/30 space-y-2">
-                <div className="flex items-center gap-2">
-                  <div className={cn(
-                    "w-5 h-5 rounded-full flex items-center justify-center font-bold text-[10px] shrink-0",
-                    selectedVersion?.status === "active"
-                      ? "bg-green-600 text-white"
-                      : "bg-indigo-600 text-white"
-                  )}>
-                    4
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="text-[11px] font-bold text-neutral-800 dark:text-neutral-100">
-                      실제 출력 활성화
-                    </div>
-                    <div className="text-[9px] text-neutral-500 dark:text-neutral-400">
-                      {selectedVersion?.status === "active"
-                        ? "현재 운영에 활성화된 버전입니다"
-                        : "구직자 출력/제출서류에 즉시 적용"}
-                    </div>
-                  </div>
-                </div>
-
-                <button
-                  onClick={() => selectedVersion && handleActivateVersion(selectedVersion)}
-                  disabled={
-                    isSaving ||
-                    isLoadingDraft ||
-                    isDirty ||
-                    !selectedVersion?.isMappingConfirmed ||
-                    selectedVersion?.status === "active"
-                  }
-                  className={cn(
-                    "w-full flex items-center justify-center gap-2 py-2 px-3 text-xs font-bold rounded-xl transition-all shadow-sm border",
-                    selectedVersion?.status === "active"
-                      ? "bg-green-600 text-white border-green-700/20 cursor-default opacity-80"
-                      : selectedVersion?.isMappingConfirmed && !isDirty
-                        ? "bg-indigo-600 hover:bg-indigo-700 text-white border-indigo-700/20 cursor-pointer"
-                        : "bg-neutral-200 dark:bg-neutral-800 text-neutral-400 border-neutral-300 dark:border-neutral-700 cursor-not-allowed opacity-60"
-                  )}
-                >
-                  <Send size={14} />
-                  {selectedVersion?.status === "active" ? "현재 활성화 상태" : "이 버전 활성화 (운영 적용)"}
-                </button>
-              </div>
-
-              {/* Version initialization helper button if versions list is empty */}
-              {versionsList.length === 0 && (
-                <button
-                  onClick={handleInitializeVersionManagement}
-                  disabled={isSaving || isLoadingDraft}
-                  className="w-full mt-2 py-2 px-3 text-xs font-bold text-indigo-700 dark:text-indigo-300 bg-indigo-50 dark:bg-indigo-950/30 hover:bg-indigo-100 dark:hover:bg-indigo-900/40 rounded-xl border border-indigo-200 dark:border-indigo-900 transition-colors"
-                >
-                  이 서식을 버전 관리 시스템으로 전환
-                </button>
-              )}
-            </div>
-          </div>
-
           {/* 2. Individual Field Property Panel */}
           <div className="p-4 border-b border-neutral-100 dark:border-neutral-800">
             <h3 className="text-xs font-bold uppercase tracking-wider text-neutral-400 dark:text-neutral-500 flex items-center gap-1.5">
@@ -4692,42 +4097,11 @@ ${warningText}`;
         </div>
       )}
 
-      {/* Version Management Drawer */}
-      <PdfTemplateVersionDrawer
-        isOpen={isVersionDrawerOpen}
-        onClose={() => setIsVersionDrawerOpen(false)}
-        versions={versionsList}
-        selectedVersionId={selectedVersion?.id || null}
-        activeVersionId={activeVersionId}
-        onSelectVersion={handleSelectVersion}
-        onReactivateVersion={handleActivateVersion}
-        onOpenUploadNewVersion={() => {
-          setIsVersionDrawerOpen(false);
-          setIsUploadModalOpen(true);
-        }}
-        isLoading={isLoadingDraft}
-      />
-
-      {/* New Version Upload Modal */}
-      <PdfNewVersionUploadModal
-        isOpen={isUploadModalOpen}
-        onClose={() => setIsUploadModalOpen(false)}
-        templateKey={entry.templateKey}
-        templateName={entry.displayName}
-        onSuccess={(newVer) => {
-          handleSelectVersion(newVer);
-          setIsUploadModalOpen(false);
-          setSaveSuccessMsg(`새 버전 v${newVer.versionNumber}이 등록되었습니다. 매핑 확인 후 활성화하세요.`);
-          setTimeout(() => setSaveSuccessMsg(null), 5000);
-        }}
-      />
-
-      {/* 3-Step Setup Completion Modal (Verify & Activate Safely) */}
+      {/* Setup Completion Modal */}
       <PdfCompletionModal
         isOpen={isCompletionModalOpen}
         onClose={() => setIsCompletionModalOpen(false)}
         templateDisplayName={entry.displayName}
-        versionNumber={selectedVersion?.versionNumber || 1}
         pdfBlobUrl={testPdfUrl}
         placedFields={draftMapping?.fields || []}
         onConfirmAndActivate={handleConfirmAndActivate}

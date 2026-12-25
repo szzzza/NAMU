@@ -1,4 +1,4 @@
-import { findTemplateDocument, getTemplateVersion } from "./pdfTemplateMappingService";
+import { findTemplateDocument } from "./pdfTemplateMappingService";
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
 import { fetchAuthenticatedApi, isProtectedDriveUrl } from "../utils/apiAuthClient";
 
@@ -94,28 +94,6 @@ export function hasUsableTemplatePdf(templateDoc: any): boolean {
   return false;
 }
 
-function inferSourceCategory(
-  src: any,
-  files?: any[] | null
-): "write_pdf" | "pdf" {
-  if (src?.fileCategory === "write_pdf" || src?.fileCategory === "pdf") {
-    return src.fileCategory;
-  }
-  if (Array.isArray(files)) {
-    const match = files.find(
-      (f) =>
-        (f?.fileCategory === "write_pdf" || f?.fileCategory === "pdf") &&
-        ((src?.driveFileId && f.driveFileId === src.driveFileId) ||
-          (src?.fileData && f.fileData === src.fileData) ||
-          (src?.fileName && f.fileName === src.fileName))
-    );
-    if (match?.fileCategory === "write_pdf" || match?.fileCategory === "pdf") {
-      return match.fileCategory;
-    }
-  }
-  return "pdf";
-}
-
 const BUILTIN_PDF_URLS: Record<string, string> = {
   warrant_general: "/contract/warrant.pdf",
   warrant_immigration: "/contract/warrant_immigration.pdf",
@@ -131,8 +109,7 @@ const BUILTIN_PDF_URLS: Record<string, string> = {
  * Never creates or returns a blank PDF. Throws an explicit error if original PDF bytes cannot be loaded.
  */
 export async function resolveProductionPdfSource(
-  templateKey: string,
-  targetVersionId?: string
+  templateKey: string
 ): Promise<ResolvedPdfSource> {
   const isCanonical = !!BUILTIN_PDF_URLS[templateKey];
   const builtInUrl = BUILTIN_PDF_URLS[templateKey] || `/contract/${templateKey}.pdf`;
@@ -179,67 +156,22 @@ export async function resolveProductionPdfSource(
         }
       };
 
-      // 1. If an explicit targetVersionId was requested, try its pdfSource first
-      if (targetVersionId) {
-        try {
-          const verDoc = await getTemplateVersion(templateKey, targetVersionId);
-          if (verDoc?.pdfSource && verDoc.pdfSource.fileType !== "builtin") {
-            pushCandidate(
-              verDoc.pdfSource,
-              inferSourceCategory(verDoc.pdfSource, files),
-              verDoc.pdfSource.fileName
-            );
-          }
-        } catch (verErr) {
-          console.warn(
-            `[PDF Resolve] Failed to load version ${targetVersionId} for template '${templateKey}':`,
-            verErr
-          );
-        }
-      }
-
-      // 2. Uploaded write_pdf files (highest priority after explicit version)
+      // 1. Currently uploaded write_pdf files (highest priority)
       for (const f of files) {
         if (f?.fileCategory === "write_pdf" && isPdfTemplateFile(f)) {
           pushCandidate(f, "write_pdf", f.fileName || "uploaded_write.pdf");
         }
       }
 
-      // 3. Active version pdfSource (only if not builtin and not HWP/Word)
-      if (!targetVersionId && data.versionManagementEnabled && data.activeVersionId) {
-        try {
-          const verDoc = await getTemplateVersion(templateKey, data.activeVersionId);
-          if (verDoc?.pdfSource && verDoc.pdfSource.fileType !== "builtin") {
-            pushCandidate(
-              verDoc.pdfSource,
-              inferSourceCategory(verDoc.pdfSource, files),
-              verDoc.pdfSource.fileName
-            );
-          }
-        } catch (verErr) {
-          console.warn(
-            `[PDF Resolve] Failed to load active version ${data.activeVersionId} for template '${templateKey}':`,
-            verErr
-          );
-        }
-      }
-      if (data.activeVersionPdfSource && data.activeVersionPdfSource.fileType !== "builtin") {
-        pushCandidate(
-          data.activeVersionPdfSource,
-          inferSourceCategory(data.activeVersionPdfSource, files),
-          data.activeVersionPdfSource.fileName
-        );
-      }
-
-      // 4. Uploaded pdf slot files (fallback when write_pdf is absent or fails; HWP/Word excluded)
+      // 2. Currently uploaded pdf slot files (fallback when write_pdf is absent or fails; HWP/Word excluded)
       for (const f of files) {
         if (f?.fileCategory === "pdf" && isPdfTemplateFile(f)) {
           pushCandidate(f, "pdf", f.fileName || "uploaded.pdf");
         }
       }
 
-      // 5. Legacy top-level single-file PDF fields (never HWP/Word)
-      if (hasFileSource(data) && isPdfMimeAndName(data)) {
+      // 3. Legacy top-level single-file PDF fields only when no files array exists (never HWP/Word)
+      if (files.length === 0 && hasFileSource(data) && isPdfMimeAndName(data)) {
         pushCandidate(data, "pdf", data.fileName || `${templateKey}.pdf`);
       }
 
@@ -273,8 +205,8 @@ export async function resolveProductionPdfSource(
               }
             } else if (rawData.startsWith("http") || rawData.startsWith("/")) {
               const res = isProtectedDriveUrl(rawData)
-                ? await fetchAuthenticatedApi(rawData)
-                : await fetch(rawData);
+                ? await fetchAuthenticatedApi(rawData, { cache: "no-store" })
+                : await fetch(rawData, { cache: "no-store" });
               if (!res.ok) throw new Error(`HTTP status: ${res.status}`);
               const buf = await res.arrayBuffer();
               bytes = new Uint8Array(buf);
@@ -298,8 +230,8 @@ export async function resolveProductionPdfSource(
               }
             } else {
               const response = isProtectedDriveUrl(fetchUrl)
-                ? await fetchAuthenticatedApi(fetchUrl)
-                : await fetch(fetchUrl);
+                ? await fetchAuthenticatedApi(fetchUrl, { cache: "no-store" })
+                : await fetch(fetchUrl, { cache: "no-store" });
               if (!response.ok) {
                 throw new Error(`HTTP status: ${response.status}`);
               }
@@ -357,7 +289,7 @@ export async function resolveProductionPdfSource(
 
   for (const bUrl of candidateBuiltInUrls) {
     try {
-      const response = await fetch(`${bUrl}${bUrl.includes('?') ? '&' : '?'}v=${Date.now()}`);
+      const response = await fetch(`${bUrl}${bUrl.includes('?') ? '&' : '?'}v=${Date.now()}`, { cache: "no-store" });
       if (response.ok) {
         const buffer = await response.arrayBuffer();
         if (buffer.byteLength >= 4) {

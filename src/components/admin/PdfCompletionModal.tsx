@@ -22,7 +22,7 @@ interface PdfCompletionModalProps {
   isOpen: boolean;
   onClose: () => void;
   templateDisplayName: string;
-  versionNumber: number;
+  versionNumber?: number;
   pdfBlobUrl: string | null;
   placedFields: PdfFieldMapping[];
   onConfirmAndActivate: () => Promise<void>;
@@ -51,7 +51,7 @@ export default function PdfCompletionModal({
     if (!pdfBlobUrl) return;
     const a = document.createElement("a");
     a.href = pdfBlobUrl;
-    a.download = `[미리보기]_${templateDisplayName}_v${versionNumber}.pdf`;
+    a.download = `[미리보기]_${templateDisplayName}.pdf`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -61,7 +61,7 @@ export default function PdfCompletionModal({
     if (!pdfBlobUrl) return;
     openDocumentPreview({
       url: pdfBlobUrl,
-      name: `[미리보기]_${templateDisplayName}_v${versionNumber}.pdf`,
+      name: `[미리보기]_${templateDisplayName}.pdf`,
       mimeType: "application/pdf",
     });
   };
@@ -78,9 +78,6 @@ export default function PdfCompletionModal({
             <div>
               <div className="flex items-center gap-2">
                 <h2 className="text-base font-bold">서식 설정 완료 및 최종 출력 확인</h2>
-                <span className="bg-white/20 text-white text-[11px] font-bold px-2 py-0.5 rounded-full border border-white/30">
-                  v{versionNumber}
-                </span>
               </div>
               <p className="text-xs text-blue-100 mt-0.5">
                 {templateDisplayName} 서식의 필드 배치 결과를 최종 검토합니다.
@@ -205,12 +202,6 @@ export default function PdfCompletionModal({
                   <span className="text-neutral-500">배치된 필드 수:</span>
                   <span className="font-bold font-mono text-neutral-900 dark:text-white">
                     {placedFields.length}개
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-neutral-500">대상 버전:</span>
-                  <span className="font-bold text-blue-600 dark:text-blue-400 font-mono">
-                    v{versionNumber}
                   </span>
                 </div>
                 <div className="flex justify-between">
