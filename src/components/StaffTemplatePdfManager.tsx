@@ -42,17 +42,15 @@ export const StaffTemplatePdfManager: React.FC<StaffTemplatePdfManagerProps> = (
   const sortedUsers = useMemo(() => {
     const list = (users || []).filter((u) => !!u?.uid);
     return [...list].sort((a, b) => {
-      const nameA = (a.name || a.displayName || a.email || a.uid).trim();
-      const nameB = (b.name || b.displayName || b.email || b.uid).trim();
+      const nameA = (a.displayName || a.email || a.uid).trim();
+      const nameB = (b.displayName || b.email || b.uid).trim();
       return nameA.localeCompare(nameB, "ko");
     });
   }, [users]);
 
   const getUserDisplayName = (uid: string, fallbackName?: string) => {
     const found = sortedUsers.find((u) => u.uid === uid);
-    return (
-      (found?.name || found?.displayName || found?.email || fallbackName || uid).trim()
-    );
+    return (found?.displayName || found?.email || fallbackName || uid).trim();
   };
 
   useEffect(() => {
@@ -121,7 +119,7 @@ export const StaffTemplatePdfManager: React.FC<StaffTemplatePdfManagerProps> = (
         staffName,
         file,
         updatedBy: profile.uid,
-        updatedByName: profile.name || profile.displayName || profile.email || "",
+        updatedByName: profile.displayName || profile.email || "",
         previousDriveFileId: existing?.driveFileId,
         onProgress: (p) => setUploadProgress(p),
       });
@@ -209,7 +207,7 @@ export const StaffTemplatePdfManager: React.FC<StaffTemplatePdfManagerProps> = (
               ) : (
                 sortedUsers.map((u) => {
                   const hasPdf = !!staffPdfs[u.uid];
-                  const label = (u.name || u.displayName || u.email || u.uid).trim();
+                  const label = (u.displayName || u.email || u.uid).trim();
                   return (
                     <option key={u.uid} value={u.uid}>
                       {hasPdf ? `${label} (등록됨)` : label}
