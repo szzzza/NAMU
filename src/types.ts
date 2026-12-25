@@ -656,6 +656,7 @@ export interface Task {
   }[];
   requirements?: ChecklistItem[];
   requiredDocuments?: ChecklistItem[];
+  immigrationOfficeId?: string;
   status: TaskStatus;
   contractDate: string;
   receptionDate: string;
@@ -832,6 +833,7 @@ export interface VisaTaskContent {
   defaultTemplateId?: string;
   defaultTemplateKey?: string;
   defaultTemplateName?: string;
+  eApplicationAvailable?: boolean;
 }
 
 export interface Message {
@@ -899,4 +901,35 @@ export interface CustomerDocument {
   documentExpiryDate: string | null;
   lastUsedTaskId: string | null;
   lastUsedAt: string | null;
+}
+
+export type WorkContactCategory = 'government' | 'immigration';
+
+export type ImmigrationOfficeType = '' | '청' | '사무소' | '출장소';
+
+export interface WorkContactPhone {
+  label: string;
+  number: string;
+}
+
+export interface WorkContactJurisdiction {
+  sido: string;
+  sigungu?: string;
+}
+
+export interface WorkContact {
+  id: string;
+  category: WorkContactCategory;
+  organizationName: string;
+  department?: string;
+  duties?: string;
+  address?: string;
+  memo?: string;
+  phones: WorkContactPhone[];
+  officeType?: ImmigrationOfficeType;
+  jurisdictions?: WorkContactJurisdiction[];
+  createdAt?: string;
+  updatedAt?: string;
+  createdById?: string;
+  updatedById?: string;
 }

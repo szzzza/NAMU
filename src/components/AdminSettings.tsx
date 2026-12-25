@@ -1338,6 +1338,11 @@ const SortableVisaTaskContentItem = ({
         <p className="text-sm font-medium dark:text-white truncate">
           {item.content}
         </p>
+        {item.eApplicationAvailable && (
+          <span className="px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 rounded-md border border-emerald-200/80 dark:border-emerald-800/60 shrink-0">
+            전자민원 가능
+          </span>
+        )}
         {(item.defaultTemplateName || item.defaultTemplateId) && (
           <span className="px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 rounded-md border border-amber-200/80 dark:border-amber-800/60 flex items-center gap-1 shrink-0">
             <Star size={10} className="fill-amber-500 text-amber-500" />
@@ -1629,6 +1634,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [visaTaskContentFormData, setVisaTaskContentFormData] = useState({
     content: "",
     defaultTemplateId: "",
+    eApplicationAvailable: false,
   });
   const [selectedVisaTaskContent, setSelectedVisaTaskContent] =
     useState<VisaTaskContent | null>(null);
@@ -2825,10 +2831,15 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       setVisaTaskContentFormData({
         content: item.content,
         defaultTemplateId: item.defaultTemplateId || "",
+        eApplicationAvailable: !!item.eApplicationAvailable,
       });
     } else {
       setSelectedVisaTaskContent(null);
-      setVisaTaskContentFormData({ content: "", defaultTemplateId: "" });
+      setVisaTaskContentFormData({
+        content: "",
+        defaultTemplateId: "",
+        eApplicationAvailable: false,
+      });
     }
     setIsVisaTaskContentModalOpen(true);
   };
@@ -2865,6 +2876,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             defaultTemplateId,
             defaultTemplateKey,
             defaultTemplateName,
+            eApplicationAvailable: !!visaTaskContentFormData.eApplicationAvailable,
           },
         );
 
@@ -2892,6 +2904,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           defaultTemplateId,
           defaultTemplateKey,
           defaultTemplateName,
+          eApplicationAvailable: !!visaTaskContentFormData.eApplicationAvailable,
         });
 
         if (defaultTemplateId) {
@@ -9914,6 +9927,28 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                     ))}
                   </select>
                 </div>
+
+                <label className="flex items-start gap-2.5 p-3 bg-neutral-50 dark:bg-neutral-800/70 border border-neutral-200 dark:border-neutral-700 rounded-xl cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={!!visaTaskContentFormData.eApplicationAvailable}
+                    onChange={(e) =>
+                      setVisaTaskContentFormData({
+                        ...visaTaskContentFormData,
+                        eApplicationAvailable: e.target.checked,
+                      })
+                    }
+                    className="mt-0.5 w-4 h-4 rounded border-neutral-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
+                  />
+                  <div className="space-y-0.5">
+                    <span className="text-sm font-bold text-neutral-800 dark:text-white block">
+                      전자민원 가능
+                    </span>
+                    <span className="text-xs text-neutral-500 dark:text-neutral-400 block">
+                      출입국 업무 창의 관할 출입국 옆에 &apos;전자민원 가능&apos; 표시를 띄웁니다.
+                    </span>
+                  </div>
+                </label>
 
                 <div className="flex gap-3 pt-4">
                   <button

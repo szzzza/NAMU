@@ -103,6 +103,47 @@ service cloud.firestore {
         (!('updatedByName' in data) || isValidString(data.updatedByName, 100));
     }
 
+    function isValidWorkContactId(id) {
+      return id is string &&
+        id.size() >= 1 &&
+        id.size() <= 128 &&
+        id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidWorkContact(data) {
+      return data.keys().hasAll(['category', 'organizationName', 'phones']) &&
+        data.keys().hasOnly([
+          'category',
+          'organizationName',
+          'department',
+          'duties',
+          'address',
+          'memo',
+          'phones',
+          'officeType',
+          'jurisdictions',
+          'createdAt',
+          'updatedAt',
+          'createdById',
+          'updatedById'
+        ]) &&
+        data.category in ['government', 'immigration'] &&
+        data.organizationName is string &&
+        data.organizationName.size() >= 1 &&
+        data.organizationName.size() <= 150 &&
+        (!('department' in data) || isValidString(data.department, 150)) &&
+        (!('duties' in data) || isValidString(data.duties, 500)) &&
+        (!('address' in data) || isValidString(data.address, 300)) &&
+        (!('memo' in data) || isValidString(data.memo, 2000)) &&
+        data.phones is list && data.phones.size() <= 30 &&
+        (!('officeType' in data) || data.officeType in ['', '청', '사무소', '출장소']) &&
+        (!('jurisdictions' in data) || (data.jurisdictions is list && data.jurisdictions.size() <= 200)) &&
+        (!('createdAt' in data) || isValidString(data.createdAt, 64)) &&
+        (!('updatedAt' in data) || isValidString(data.updatedAt, 64)) &&
+        (!('createdById' in data) || isValidString(data.createdById, 128)) &&
+        (!('updatedById' in data) || isValidString(data.updatedById, 128));
+    }
+
     // Connection test path
     match /test/connection {
       allow read: if true;
@@ -452,6 +493,19 @@ service cloud.firestore {
         allow read: if isAuthenticated();
         allow create, update: if isAuthenticated();
         allow delete: if isAdmin() || isManager();
+      }
+    }
+
+    // Work Contacts (업무연락처 - 공공기관/출입국)
+    // 로그인한 직원: 읽기·등록·수정 / admin·manager(관리자): 삭제 가능
+    match /work_contacts {
+      allow list: if isStaff();
+      match /{contactId} {
+        allow get: if isStaff() && isValidWorkContactId(contactId);
+        allow create, update: if isStaff() &&
+          isValidWorkContactId(contactId) &&
+          isValidWorkContact(request.resource.data);
+        allow delete: if (isAdmin() || isManager()) && isValidWorkContactId(contactId);
       }
     }
   }

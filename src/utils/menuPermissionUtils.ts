@@ -16,6 +16,7 @@ export type ManagedMenuKey =
   | 'task-transfer'
   | 'immigration-tasks'
   | 'task-guide'
+  | 'work-contacts'
   | 'customers'
   | 'customer-list'
   | 'consultation-log'
@@ -62,10 +63,11 @@ export const MENU_PERMISSION_TREE: readonly MenuPermissionNode[] = [
     label: '업무관리',
     subItems: [
       { id: 'task-list', label: '업무목록' },
-      { id: 'task-processing-log', label: '업무처리부' },
-      { id: 'task-transfer', label: '업무이관' },
       { id: 'immigration-tasks', label: '출입국 업무' },
+      { id: 'task-transfer', label: '업무이관' },
       { id: 'task-guide', label: '업무톡톡' },
+      { id: 'work-contacts', label: '업무연락처' },
+      { id: 'task-processing-log', label: '업무처리부' },
     ],
   },
   {
@@ -169,6 +171,7 @@ export function getDefaultMenusForRole(role?: UserRole | string | null): Record<
     'task-transfer': true,
     'immigration-tasks': true,
     'task-guide': true,
+    'work-contacts': true,
     customers: true,
     'customer-list': true,
     'consultation-log': true,
@@ -547,10 +550,11 @@ export function resolveAuthorizedNavTarget(
     if (!canAccessMenu(profile, 'tasks', rolePermissionsMap)) return null;
     const taskNavOrder: Array<{ menuKey: ManagedMenuKey; navId: string }> = [
       { menuKey: 'task-list', navId: 'task-list' },
-      { menuKey: 'task-processing-log', navId: 'task-processing-log' },
-      { menuKey: 'task-transfer', navId: 'task-transfer' },
       { menuKey: 'immigration-tasks', navId: 'immigration-tasks-requirements' },
+      { menuKey: 'task-transfer', navId: 'task-transfer' },
       { menuKey: 'task-guide', navId: 'guide-visa' },
+      { menuKey: 'work-contacts', navId: 'work-contacts' },
+      { menuKey: 'task-processing-log', navId: 'task-processing-log' },
     ];
     const firstAllowed = taskNavOrder.find((item) =>
       canAccessMenu(profile, item.menuKey, rolePermissionsMap)
@@ -588,10 +592,11 @@ export function resolveAuthorizedNavTarget(
 const FALLBACK_NAV_CANDIDATES: readonly string[] = [
   'dashboard',
   'task-list',
-  'task-processing-log',
-  'task-transfer',
   'immigration-tasks-requirements',
+  'task-transfer',
   'guide-visa',
+  'work-contacts',
+  'task-processing-log',
   'customer-list',
   'consultation-log',
   'sns',

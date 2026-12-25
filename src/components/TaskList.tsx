@@ -35,6 +35,7 @@ import { normalizeVisaType } from "../utils/visaNormalizer";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
 import DriveSyncStatusBadge from "./DriveSyncStatusBadge";
 import { PhotoPreviewModal } from "./PhotoPreviewModal";
+import ImmigrationJurisdictionField from "./ImmigrationJurisdictionField";
 import {
   uploadFileToDrive,
   deleteFileFromDrive,
@@ -54,6 +55,7 @@ import {
   updateDoc,
   doc,
   deleteDoc,
+  deleteField,
   getDoc,
   query,
   orderBy,
@@ -6792,6 +6794,10 @@ export default function TaskList({
                 jobSearchInfo: sharedFieldsForTask.jobSearchInfo,
                 linkedDocuments:
                   Object.keys(newTaskLinkedDocsObj).length > 0 ? newTaskLinkedDocsObj : undefined,
+                immigrationOfficeId:
+                  formData.type === "출입국(VISA)" && formData.immigrationOfficeId
+                    ? formData.immigrationOfficeId
+                    : undefined,
               }),
             ),
           );
@@ -6834,6 +6840,10 @@ export default function TaskList({
                 createdAt: new Date().toISOString(),
                 linkedDocuments:
                   Object.keys(newTaskLinkedDocsObj).length > 0 ? newTaskLinkedDocsObj : undefined,
+                immigrationOfficeId:
+                  formData.type === "출입국(VISA)" && formData.immigrationOfficeId
+                    ? formData.immigrationOfficeId
+                    : undefined,
               }),
             ),
           );
@@ -7326,9 +7336,19 @@ export default function TaskList({
             isDownPaymentPaid: effectiveSubmitIsDownPaymentPaid,
             checklistProgress: updatedChecklistProgress,
             linkedDocuments: Object.keys(existingTaskLinkedDocsObj).length > 0 ? existingTaskLinkedDocsObj : undefined,
+            immigrationOfficeId:
+              formData.type === "출입국(VISA)" && formData.immigrationOfficeId
+                ? formData.immigrationOfficeId
+                : undefined,
             updatedAt: new Date().toISOString(),
           }),
         );
+        if (
+          selectedTask.immigrationOfficeId &&
+          !(formData.type === "출입국(VISA)" && formData.immigrationOfficeId)
+        ) {
+          savedData.immigrationOfficeId = deleteField();
+        }
         try {
           await updateDoc(doc(db, "tasks", selectedTask.id), savedData);
         } catch (err) {
@@ -7375,6 +7395,10 @@ export default function TaskList({
           driveFolderName: "",
           createdAt: new Date().toISOString(),
           linkedDocuments: Object.keys(newTaskLinkedDocsObj).length > 0 ? newTaskLinkedDocsObj : undefined,
+          immigrationOfficeId:
+            formData.type === "출입국(VISA)" && formData.immigrationOfficeId
+              ? formData.immigrationOfficeId
+              : undefined,
         };
 
         // Sanitize data
@@ -13914,6 +13938,24 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                         ))}
                                       </select>
                                     </div>
+                                    {formData.type === "출입국(VISA)" && (
+                                      <ImmigrationJurisdictionField
+                                        customerAddress={formData.customerAddress}
+                                        selectedOfficeId={formData.immigrationOfficeId}
+                                        eApplicationAvailable={
+                                          !!visaTaskContents.find(
+                                            (v) => v.content === formData.taskContent,
+                                          )?.eApplicationAvailable
+                                        }
+                                        disabled={formData.isDeleted || isReadOnly}
+                                        onChangeOfficeId={(officeId) =>
+                                          setFormData((prev) => ({
+                                            ...prev,
+                                            immigrationOfficeId: officeId,
+                                          }))
+                                        }
+                                      />
+                                    )}
                                   </div>
 
                                   {formData.type === "출입국(VISA)" && (

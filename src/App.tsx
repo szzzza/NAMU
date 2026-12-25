@@ -62,7 +62,8 @@ import {
   DollarSign,
   ClipboardList,
   Layers,
-  Database
+  Database,
+  Phone
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { auth, db, googleProvider, handleFirestoreError, OperationType, subscribeQuotaExceeded, getQuotaExceeded, resetQuotaExceeded } from './firebase';
@@ -170,8 +171,9 @@ const TaskTransferList = lazyWithRetry(() => import('./components/TaskTransferLi
 const ConfirmModal = lazyWithRetry(() => import('./components/ConfirmModal'));
 const NotificationSettings = lazyWithRetry(() => import('./components/NotificationSettings'));
 const FinanceManagement = lazyWithRetry(() => import('./components/FinanceManagement'));
+const WorkContacts = lazyWithRetry(() => import('./components/WorkContacts'));
 
-type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'settings' | 'admin-settings' | 'admin-settings-users' | 'admin-settings-visa' | 'admin-settings-templates' | 'admin-settings-dashboard' | 'admin-settings-ocr' | 'admin-settings-data' | 'notification-settings';
+type NavItem = 'dashboard' | 'customers' | 'customer-list' | 'consultation-log' | 'tasks' | 'task-list' | 'task-processing-log' | 'task-transfer' | 'immigration-tasks' | 'immigration-tasks-requirements' | 'immigration-tasks-points-calculator' | 'immigration-tasks-jobs-category' | 'immigration-tasks-jobs' | 'immigration-tasks-foreigners' | 'task-guide' | 'guide-visa' | 'guide-permit' | 'guide-corp' | 'guide-land' | 'guide-etc' | 'work-contacts' | 'sns' | 'finance' | 'finance-income' | 'finance-expense' | 'finance-receivable' | 'finance-settlement' | 'settings' | 'admin-settings' | 'admin-settings-users' | 'admin-settings-visa' | 'admin-settings-templates' | 'admin-settings-dashboard' | 'admin-settings-ocr' | 'admin-settings-data' | 'notification-settings';
 
 const isItemActive = (
   item: any,
@@ -1148,9 +1150,10 @@ export default function App() {
           icon: Layers,
           workFields: visibleMenuWorkFields,
         }] : []),
-        ...(hasMenu('task-processing-log') ? [{ id: 'task-processing-log', label: '업무처리부', icon: FileText }] : []),
         ...(hasMenu('task-transfer') ? [{ id: 'task-transfer', label: '업무이관', icon: ArrowRightLeft }] : []),
         ...(hasMenu('task-guide') ? [{ id: 'task-guide', label: '업무톡톡', icon: Info }] : []),
+        ...(hasMenu('work-contacts') ? [{ id: 'work-contacts', label: '업무연락처', icon: Phone }] : []),
+        ...(hasMenu('task-processing-log') ? [{ id: 'task-processing-log', label: '업무처리부', icon: FileText }] : []),
       ]
     }] : []),
     ...(hasMenu('customers') ? [{ 
@@ -1914,6 +1917,9 @@ export default function App() {
                     }
                   }}
                 />
+              )}
+              {activeNav === 'work-contacts' && canAccessNavItem(profile, 'work-contacts', rolePermissionsMap) && (
+                <WorkContacts profile={profile!} />
               )}
               {activeNav === 'task-processing-log' && canAccessNavItem(profile, 'task-processing-log', rolePermissionsMap) && (
                 <TaskProcessingLogList 
