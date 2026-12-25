@@ -632,10 +632,11 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
             <button
               type="button"
               onClick={addCareer}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 text-white rounded-xl text-xs font-bold hover:bg-amber-600 transition-all shadow-sm"
+              title="경력 추가"
+              aria-label="경력 추가"
+              className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
             >
               <Plus size={14} />
-              경력 추가
             </button>
           )}
         </div>
@@ -858,10 +859,11 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
             <button
               type="button"
               onClick={addPrevWorkplace}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-amber-500 text-white rounded-xl text-xs font-bold hover:bg-amber-600 transition-all shadow-sm"
+              title="근무처 추가"
+              aria-label="근무처 추가"
+              className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
             >
               <Plus size={14} />
-              근무처 추가
             </button>
           )}
         </div>
@@ -1344,10 +1346,11 @@ export const JobSearchInfoSection: React.FC<JobSearchInfoSectionProps> = ({
               <button
                 type="button"
                 onClick={addAccount}
-                className="flex items-center gap-1 px-2.5 py-1.5 bg-amber-500 text-white rounded-xl text-[11px] font-bold hover:bg-amber-600 transition-all shadow-sm"
+                title="계정 추가"
+                aria-label="계정 추가"
+                className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
               >
-                <Plus size={12} />
-                계정 추가
+                <Plus size={14} />
               </button>
             )}
           </div>

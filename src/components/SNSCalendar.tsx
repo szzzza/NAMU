@@ -232,11 +232,13 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
             </div>
           </div>
           <button 
+            type="button"
             onClick={() => handleOpenModal()}
-            className="flex items-center gap-2 bg-blue-600 text-white font-semibold py-2 px-6 rounded-xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200 dark:shadow-none"
+            title="콘텐츠 일정 등록"
+            aria-label="콘텐츠 일정 등록"
+            className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
           >
             <Plus size={20} />
-            콘텐츠 일정 등록
           </button>
         </div>
 

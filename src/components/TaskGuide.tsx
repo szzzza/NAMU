@@ -745,9 +745,12 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
                         <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">첨부파일 (구글 드라이브 보관 · 최대 1GB)</label>
-                        <label className="cursor-pointer bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors flex items-center gap-1">
-                          <Paperclip size={14} />
-                          파일 추가
+                        <label
+                          title="파일 추가"
+                          aria-label="파일 추가"
+                          className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
+                        >
+                          <Plus size={14} />
                           <input type="file" className="hidden" onChange={handleFileUpload} disabled={isUploading} />
                         </label>
                       </div>

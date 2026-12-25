@@ -2273,11 +2273,13 @@ export default function FinanceManagement({
               <p className="text-xs text-neutral-500 dark:text-neutral-400">총 {filteredTransactions.length}건의 수입이 조회되었습니다.</p>
             </div>
             <button
+              type="button"
               onClick={() => handleOpenModal('income')}
-              className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
+              title="수입 추가"
+              aria-label="수입 추가"
+              className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
             >
-              <Plus size={16} />
-              수입 추가
+              <Plus size={20} />
             </button>
           </div>
 
@@ -2439,11 +2441,13 @@ export default function FinanceManagement({
               <p className="text-xs text-neutral-500 dark:text-neutral-400">총 {filteredTransactions.length}건의 지출이 조회되었습니다.</p>
             </div>
             <button
+              type="button"
               onClick={() => handleOpenModal('expense')}
-              className="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-colors"
+              title="지출 추가"
+              aria-label="지출 추가"
+              className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
             >
-              <Plus size={16} />
-              지출 추가
+              <Plus size={20} />
             </button>
           </div>
 
@@ -3187,10 +3191,10 @@ export default function FinanceManagement({
                     onClick={handleDownloadSettlementExcel}
                     disabled={isExporting}
                     title="정산현황 Excel 다운로드 (.xlsx)"
-                    className="px-3 py-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 text-emerald-600 dark:text-emerald-400 border border-emerald-200/80 dark:border-emerald-800/60 rounded-xl text-xs font-bold active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shadow-xs"
+                    aria-label="정산현황 Excel 다운로드 (.xlsx)"
+                    className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
                   >
-                    {isExporting ? <Loader2 size={13} className="animate-spin" /> : <FileSpreadsheet size={13} />}
-                    <span>Excel</span>
+                    {isExporting ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />}
                   </button>
                 </div>
               </div>

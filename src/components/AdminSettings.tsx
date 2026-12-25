@@ -8,6 +8,7 @@ import { ResidenceCardOcrRegionSettings } from "./document-ocr/ResidenceCardOcrR
 import { AdminCustomerMergePanel } from "./AdminCustomerMergePanel";
 import { AdminCustomerNameSyncModal } from "./AdminCustomerNameSyncModal";
 import { StaffTemplatePdfManager } from "./StaffTemplatePdfManager";
+import EApplicationRulesSection from "./admin/EApplicationRulesSection";
 import {
   getTemplateAutoFillStatus,
   invalidateStaffPdfPresenceCache,
@@ -1146,14 +1147,16 @@ const SortableTemplateItem = ({
           if (sortedTemplateFiles.length === 0) {
             return (
               <button
+                type="button"
                 onClick={(e) => {
                   e.stopPropagation();
                   downloadTemplate(template);
                 }}
-                className="w-full flex items-center justify-center gap-2 py-2.5 bg-white dark:bg-neutral-900 text-neutral-600 dark:text-neutral-400 text-sm font-bold rounded-xl border border-neutral-200 dark:border-neutral-700 hover:bg-neutral-50 dark:hover:bg-neutral-800 transition-colors"
+                title="다운로드"
+                aria-label="다운로드"
+                className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
               >
-                <Download size={16} />
-                다운로드
+                <Download size={20} />
               </button>
             );
           }
@@ -1338,11 +1341,6 @@ const SortableVisaTaskContentItem = ({
         <p className="text-sm font-medium dark:text-white truncate">
           {item.content}
         </p>
-        {item.eApplicationAvailable && (
-          <span className="px-2 py-0.5 text-[11px] font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/40 rounded-md border border-emerald-200/80 dark:border-emerald-800/60 shrink-0">
-            전자민원 가능
-          </span>
-        )}
         {(item.defaultTemplateName || item.defaultTemplateId) && (
           <span className="px-2 py-0.5 text-[11px] font-bold text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 rounded-md border border-amber-200/80 dark:border-amber-800/60 flex items-center gap-1 shrink-0">
             <Star size={10} className="fill-amber-500 text-amber-500" />
@@ -1634,7 +1632,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [visaTaskContentFormData, setVisaTaskContentFormData] = useState({
     content: "",
     defaultTemplateId: "",
-    eApplicationAvailable: false,
   });
   const [selectedVisaTaskContent, setSelectedVisaTaskContent] =
     useState<VisaTaskContent | null>(null);
@@ -2831,14 +2828,12 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       setVisaTaskContentFormData({
         content: item.content,
         defaultTemplateId: item.defaultTemplateId || "",
-        eApplicationAvailable: !!item.eApplicationAvailable,
       });
     } else {
       setSelectedVisaTaskContent(null);
       setVisaTaskContentFormData({
         content: "",
         defaultTemplateId: "",
-        eApplicationAvailable: false,
       });
     }
     setIsVisaTaskContentModalOpen(true);
@@ -2876,7 +2871,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
             defaultTemplateId,
             defaultTemplateKey,
             defaultTemplateName,
-            eApplicationAvailable: !!visaTaskContentFormData.eApplicationAvailable,
           },
         );
 
@@ -2904,7 +2898,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
           defaultTemplateId,
           defaultTemplateKey,
           defaultTemplateName,
-          eApplicationAvailable: !!visaTaskContentFormData.eApplicationAvailable,
         });
 
         if (defaultTemplateId) {
@@ -6656,11 +6649,13 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                 </button>
               )}
               <button
+                type="button"
                 onClick={() => handleOpenModal()}
-                className="flex items-center gap-2 bg-blue-600 text-white px-4 py-2 rounded-xl font-bold hover:bg-blue-700 transition-colors shadow-sm shadow-blue-200 dark:shadow-none"
+                title="직원 등록"
+                aria-label="직원 등록"
+                className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
               >
-                <UserPlus size={18} />
-                직원 등록
+                <Plus size={20} />
               </button>
             </div>
           </div>
@@ -7921,6 +7916,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                     />
                                   </div>
                                   <button
+                                    type="button"
                                     onClick={() =>
                                       selectedNewHighRiskNationality &&
                                       handleToggleHighRisk(
@@ -7929,10 +7925,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                       )
                                     }
                                     disabled={!selectedNewHighRiskNationality}
-                                    className="bg-blue-500 text-white px-6 py-3 rounded-xl hover:bg-blue-600 transition-colors font-bold disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                                    title="추가"
+                                    aria-label="추가"
+                                    className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                                   >
                                     <Plus size={20} />
-                                    <span>추가</span>
                                   </button>
                                 </div>
                               </div>
@@ -8078,6 +8075,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                     />
                                   </div>
                                   <button
+                                    type="button"
                                     onClick={() =>
                                       selectedNewTuberculosisRiskNationality &&
                                       handleToggleTuberculosisRisk(
@@ -8088,10 +8086,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                     disabled={
                                       !selectedNewTuberculosisRiskNationality
                                     }
-                                    className="bg-blue-500 text-white px-6 py-3 rounded-xl hover:bg-blue-600 transition-colors font-bold disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                                    title="추가"
+                                    aria-label="추가"
+                                    className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                                   >
                                     <Plus size={20} />
-                                    <span>추가</span>
                                   </button>
                                 </div>
                               </div>
@@ -8230,6 +8229,7 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                     />
                                   </div>
                                   <button
+                                    type="button"
                                     onClick={() =>
                                       selectedNewApostilleNationality &&
                                       handleToggleApostille(
@@ -8238,10 +8238,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                       )
                                     }
                                     disabled={!selectedNewApostilleNationality}
-                                    className="bg-blue-500 text-white px-6 py-3 rounded-xl hover:bg-blue-600 transition-colors font-bold disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+                                    title="추가"
+                                    aria-label="추가"
+                                    className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
                                   >
                                     <Plus size={20} />
-                                    <span>추가</span>
                                   </button>
                                 </div>
                               </div>
@@ -8543,6 +8544,45 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           )}
                         </div>
 
+                        {/* 전자민원 조건표 */}
+                        <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden">
+                          <button
+                            onClick={() => toggleSection("eApplicationRules")}
+                            className="w-full flex items-center justify-between p-4 bg-neutral-50 dark:bg-neutral-800/30 hover:bg-neutral-100 dark:hover:bg-neutral-800/50 transition-colors"
+                          >
+                            <div className="flex items-center gap-3">
+                              <div>
+                                <h3 className="text-lg font-bold dark:text-white text-left">
+                                  전자민원 조건표
+                                </h3>
+                                <p className="text-sm text-neutral-500 dark:text-neutral-400 text-left">
+                                  업무내용과 현재·희망 체류자격에 따른 하이코리아 전자민원 가능/불가 조건을 관리합니다.
+                                </p>
+                              </div>
+                            </div>
+                            {expandedSections["eApplicationRules"] ? (
+                              <ChevronUp
+                                size={20}
+                                className="text-neutral-400"
+                              />
+                            ) : (
+                              <ChevronDown
+                                size={20}
+                                className="text-neutral-400"
+                              />
+                            )}
+                          </button>
+
+                          {expandedSections["eApplicationRules"] && (
+                            <EApplicationRulesSection
+                              profile={profile}
+                              visaTaskContents={visaTaskContents}
+                              visaTypes={visaTypes}
+                              onToast={setToast}
+                            />
+                          )}
+                        </div>
+
                         {/* 요건 및 제출서류 설정 */}
                         <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden">
                           <button
@@ -8608,20 +8648,22 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                   <Cloud size={20} />
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => exportRequirementsToExcel(taskChecklists, templates)}
                                   title="Excel 내보내기 (NAMU 요건 및 제출서류 규격)"
-                                  className="bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 px-3 py-2 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors flex items-center gap-1.5 text-xs font-bold shrink-0 shadow-sm"
+                                  aria-label="Excel 내보내기 (NAMU 요건 및 제출서류 규격)"
+                                  className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
                                 >
-                                  <Download size={16} />
-                                  <span>Excel 내보내기</span>
+                                  <Download size={20} />
                                 </button>
                                 <button
+                                  type="button"
                                   onClick={() => setIsRequirementsExcelImportOpen(true)}
                                   title="Excel 가져오기 (NAMU 요건 및 제출서류 규격)"
-                                  className="bg-sky-50 text-sky-600 dark:bg-sky-900/20 dark:text-sky-400 px-3 py-2 rounded-xl hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors flex items-center gap-1.5 text-xs font-bold shrink-0 shadow-sm"
+                                  aria-label="Excel 가져오기 (NAMU 요건 및 제출서류 규격)"
+                                  className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
                                 >
-                                  <Upload size={16} />
-                                  <span>Excel 가져오기</span>
+                                  <Upload size={20} />
                                 </button>
                                 <button
                                   onClick={() => handleOpenChecklistModal()}
@@ -9927,28 +9969,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                     ))}
                   </select>
                 </div>
-
-                <label className="flex items-start gap-2.5 p-3 bg-neutral-50 dark:bg-neutral-800/70 border border-neutral-200 dark:border-neutral-700 rounded-xl cursor-pointer select-none">
-                  <input
-                    type="checkbox"
-                    checked={!!visaTaskContentFormData.eApplicationAvailable}
-                    onChange={(e) =>
-                      setVisaTaskContentFormData({
-                        ...visaTaskContentFormData,
-                        eApplicationAvailable: e.target.checked,
-                      })
-                    }
-                    className="mt-0.5 w-4 h-4 rounded border-neutral-300 text-emerald-600 focus:ring-emerald-500 cursor-pointer"
-                  />
-                  <div className="space-y-0.5">
-                    <span className="text-sm font-bold text-neutral-800 dark:text-white block">
-                      전자민원 가능
-                    </span>
-                    <span className="text-xs text-neutral-500 dark:text-neutral-400 block">
-                      출입국 업무 창의 관할 출입국 옆에 &apos;전자민원 가능&apos; 표시를 띄웁니다.
-                    </span>
-                  </div>
-                </label>
 
                 <div className="flex gap-3 pt-4">
                   <button
@@ -12985,9 +13005,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             <button
                               type="button"
                               onClick={handleAddRequirement}
-                              className="col-span-2 w-full px-4 py-2 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 font-bold rounded-xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors h-[40px] flex items-center justify-center text-sm"
+                              title="추가"
+                              aria-label="추가"
+                              className="col-span-2 w-full h-[40px] flex items-center justify-center bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
                             >
-                              추가
+                              <Plus size={18} />
                             </button>
                           </div>
                           <div className="flex gap-2">
@@ -13176,9 +13198,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                             <button
                               type="button"
                               onClick={handleAddDocument}
-                              className="col-span-2 w-full px-4 py-2 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 font-bold rounded-xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors h-[40px] flex items-center justify-center text-sm"
+                              title="추가"
+                              aria-label="추가"
+                              className="col-span-2 w-full h-[40px] flex items-center justify-center bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
                             >
-                              추가
+                              <Plus size={18} />
                             </button>
                           </div>
 

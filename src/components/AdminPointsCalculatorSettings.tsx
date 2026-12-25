@@ -677,10 +677,11 @@ export const AdminPointsCalculatorSettings: React.FC<
             type="button"
             disabled={loading || calculators.length === 0}
             onClick={handleExportExcel}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-900/30 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 border border-emerald-200 dark:border-emerald-800 rounded-xl transition-colors disabled:opacity-50 cursor-pointer"
+            title={selectedCount > 0 ? `엑셀 내보내기 (${selectedCount}개)` : '엑셀 내보내기'}
+            aria-label={selectedCount > 0 ? `엑셀 내보내기 (${selectedCount}개)` : '엑셀 내보내기'}
+            className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
           >
-            <Download size={14} />
-            {selectedCount > 0 ? `엑셀 내보내기 (${selectedCount}개)` : '엑셀 내보내기'}
+            <Download size={20} />
           </button>
 
           {canManage && (
@@ -688,14 +689,15 @@ export const AdminPointsCalculatorSettings: React.FC<
               type="button"
               disabled={isParsingExcel}
               onClick={() => fileInputRef.current?.click()}
-              className="flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-all shadow-sm shadow-blue-500/25 disabled:opacity-60 cursor-pointer"
+              title="엑셀 가져오기"
+              aria-label="엑셀 가져오기"
+              className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
             >
               {isParsingExcel ? (
-                <Loader2 size={15} className="animate-spin" />
+                <Loader2 size={20} className="animate-spin" />
               ) : (
-                <Upload size={15} />
+                <Upload size={20} />
               )}
-              엑셀 가져오기
             </button>
           )}
         </div>

@@ -142,11 +142,13 @@ export default function PdfCompletionModal({
                 <div className="h-4 w-[1px] bg-neutral-200 dark:bg-neutral-700 mx-1" />
 
                 <button
+                  type="button"
                   onClick={handleDownload}
-                  className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-bold rounded-lg bg-neutral-100 dark:bg-neutral-800 hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
+                  title="PDF 다운로드"
+                  aria-label="PDF 다운로드"
+                  className="flex items-center justify-center p-1.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
                 >
-                  <Download size={13} />
-                  PDF 다운로드
+                  <Download size={15} />
                 </button>
                 <button
                   onClick={handlePrint}

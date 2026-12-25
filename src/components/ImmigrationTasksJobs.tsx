@@ -2391,11 +2391,13 @@ export default function ImmigrationTasksJobs({
                 </p>
                 {activeTab === 'registered' && (
                   <button
+                    type="button"
                     onClick={() => setShowAddModal(true)}
-                    className="mt-5 flex items-center gap-1.5 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-semibold transition-all shadow-sm cursor-pointer"
+                    title="구인회사 직접 등록"
+                    aria-label="구인회사 직접 등록"
+                    className="mt-5 flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
                   >
-                    <Plus size={16} />
-                    구인회사 직접 등록
+                    <Plus size={20} />
                   </button>
                 )}
               </div>
@@ -2734,9 +2736,11 @@ export default function ImmigrationTasksJobs({
                         <button
                           type="button"
                           onClick={handleAddContact}
-                          className="px-3 py-2 bg-neutral-800 hover:bg-neutral-900 dark:bg-neutral-700 dark:hover:bg-neutral-600 text-white rounded-xl text-xs font-bold shrink-0 transition-colors cursor-pointer"
+                          title="추가"
+                          aria-label="추가"
+                          className="flex items-center justify-center p-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                         >
-                          추가
+                          <Plus size={16} />
                         </button>
                       </div>
                     </div>
@@ -2875,10 +2879,11 @@ export default function ImmigrationTasksJobs({
                       <button
                         type="button"
                         onClick={handleAddForeignWorkerRow}
-                        className="px-2.5 py-1 bg-emerald-50 dark:bg-emerald-950/40 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 rounded-lg text-xs font-bold transition-all flex items-center gap-1 cursor-pointer shadow-2xs"
+                        title="외국인 비자 추가"
+                        aria-label="외국인 비자 추가"
+                        className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                       >
-                        <Plus size={13} />
-                        <span>외국인 비자 추가</span>
+                        <Plus size={14} />
                       </button>
                     </div>
 
@@ -3193,10 +3198,11 @@ export default function ImmigrationTasksJobs({
                     <button
                       type="button"
                       onClick={() => fileInputRef.current?.click()}
-                      className="px-3 py-1.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-xs flex items-center gap-1.5 cursor-pointer"
+                      title="파일 첨부"
+                      aria-label="파일 첨부"
+                      className="flex items-center justify-center p-1.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
                     >
-                      <Upload size={13} />
-                      <span>파일 첨부</span>
+                      <Upload size={15} />
                     </button>
                     <input
                       ref={fileInputRef}
@@ -3423,9 +3429,11 @@ export default function ImmigrationTasksJobs({
                     <button
                       type="button"
                       onClick={handleAddCategory}
-                      className="px-3.5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors cursor-pointer"
+                      title="추가"
+                      aria-label="추가"
+                      className="flex items-center justify-center p-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                     >
-                      추가
+                      <Plus size={16} />
                     </button>
                   </div>
                 </div>

@@ -1652,10 +1652,9 @@ export default function BatchDocumentModal({
                     : '모든 서류를 확인 완료한 뒤 내려받을 수 있습니다.'
                 }
                 aria-label="다운로드"
-                className="inline-flex items-center gap-1 px-2.5 h-8 rounded-lg bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-700 dark:text-neutral-200 text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                className="w-8 h-8 flex items-center justify-center rounded-lg bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed shrink-0"
               >
-                <Download size={14} />
-                <span className="hidden xl:inline">내려받기</span>
+                <Download size={15} />
               </button>
             </>
           )}

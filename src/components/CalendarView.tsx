@@ -923,10 +923,11 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
                 <button
                   type="button"
                   onClick={() => handleOpenAddModal(selectedDate)}
-                  className="mt-3 px-3.5 py-1.5 text-xs font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded-xl transition-colors flex items-center gap-1.5 cursor-pointer"
+                  title="일정 추가"
+                  aria-label="일정 추가"
+                  className="mt-3 flex items-center justify-center p-2 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
                 >
-                  <Plus size={14} />
-                  일정 추가
+                  <Plus size={18} />
                 </button>
               )}
             </div>
@@ -1296,9 +1297,11 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
                           }
                         ]);
                       }}
-                      className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-900/30 px-2.5 py-1.5 rounded-xl flex items-center gap-1 border border-blue-200 dark:border-neutral-700 transition-all cursor-pointer"
+                      title="일정 추가"
+                      aria-label="일정 추가"
+                      className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                     >
-                      <Plus size={14} /> 일정 추가
+                      <Plus size={14} />
                     </button>
                   </div>
 

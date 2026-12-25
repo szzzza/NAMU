@@ -657,6 +657,7 @@ export interface Task {
   requirements?: ChecklistItem[];
   requiredDocuments?: ChecklistItem[];
   immigrationOfficeId?: string;
+  jobCenterId?: string;
   status: TaskStatus;
   contractDate: string;
   receptionDate: string;
@@ -833,7 +834,6 @@ export interface VisaTaskContent {
   defaultTemplateId?: string;
   defaultTemplateKey?: string;
   defaultTemplateName?: string;
-  eApplicationAvailable?: boolean;
 }
 
 export interface Message {
@@ -903,7 +903,7 @@ export interface CustomerDocument {
   lastUsedAt: string | null;
 }
 
-export type WorkContactCategory = 'government' | 'immigration';
+export type WorkContactCategory = 'government' | 'immigration' | 'jobcenter';
 
 export type ImmigrationOfficeType = '' | '청' | '사무소' | '출장소';
 
@@ -931,5 +931,33 @@ export interface WorkContact {
   createdAt?: string;
   updatedAt?: string;
   createdById?: string;
+  updatedById?: string;
+}
+
+export type EApplicationRuleResult = 'possible' | 'impossible';
+
+export type EApplicationMethod = '' | 'e_only';
+
+export type EApplicationDayOfWeekPolicy = '' | 'birth_year_5day';
+
+export interface EApplicationRule {
+  id: string;
+  taskContent: string;
+  currentVisaTypes: string[];
+  targetVisaTypes: string[];
+  result: EApplicationRuleResult;
+  applicationMethod?: EApplicationMethod;
+  dayOfWeekPolicy?: EApplicationDayOfWeekPolicy;
+  createdAt?: string;
+  updatedAt?: string;
+  createdById?: string;
+  updatedById?: string;
+}
+
+export interface EApplicationHolidayYearDoc {
+  year: string;
+  dates: string[];
+  labels?: Record<string, string>;
+  updatedAt?: string;
   updatedById?: string;
 }

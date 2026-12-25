@@ -1,22 +1,42 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Copy, MapPin, RotateCcw, Search, X } from 'lucide-react';
 import { AnimatePresence, motion } from 'motion/react';
-import { WorkContact } from '../types';
+import {
+  EApplicationDayOfWeekPolicy,
+  EApplicationMethod,
+  WorkContact,
+} from '../types';
 import {
   fetchWorkContacts,
   subscribeWorkContactsCache,
 } from '../services/workContactsService';
 import {
+  EApplicationHolidaysState,
+  fetchEApplicationHolidays,
+  subscribeEApplicationHolidaysCache,
+} from '../services/eApplicationHolidaysService';
+import {
   cleanTelHref,
   formatJurisdiction,
   matchImmigrationOfficeByAddress,
 } from '../utils/immigrationJurisdictionUtils';
+import { EApplicationEvaluationResult } from '../utils/eApplicationRuleUtils';
+import {
+  calculateNextEApplicationDate,
+  DEFAULT_2027_E_APPLICATION_HOLIDAYS,
+  E_APPLICATION_ONLY_TOOLTIP,
+  extractApplicantBirthYear,
+} from '../utils/eApplicationScheduleUtils';
 import { cn } from '../lib/utils';
 
 interface ImmigrationJurisdictionFieldProps {
   customerAddress?: string;
   selectedOfficeId?: string;
-  eApplicationAvailable?: boolean;
+  eApplicationStatus?: EApplicationEvaluationResult;
+  eApplicationMethod?: EApplicationMethod;
+  eApplicationDayPolicy?: EApplicationDayOfWeekPolicy;
+  applicantBirthDate?: string;
+  applicantRegistrationNumber?: string;
   disabled?: boolean;
   onChangeOfficeId: (officeId: string | undefined) => void;
 }
@@ -27,11 +47,21 @@ const HIKOREA_E_APPLICATION_URL =
 export default function ImmigrationJurisdictionField({
   customerAddress,
   selectedOfficeId,
-  eApplicationAvailable,
+  eApplicationStatus,
+  eApplicationMethod,
+  eApplicationDayPolicy,
+  applicantBirthDate,
+  applicantRegistrationNumber,
   disabled,
   onChangeOfficeId,
 }: ImmigrationJurisdictionFieldProps) {
   const [contacts, setContacts] = useState<WorkContact[]>([]);
+  const [holidaysState, setHolidaysState] = useState<EApplicationHolidaysState>({
+    byYear: { '2027': [...DEFAULT_2027_E_APPLICATION_HOLIDAYS] },
+    labels: {},
+  });
+  const [showEOnlyTooltip, setShowEOnlyTooltip] = useState<boolean>(false);
+  const eOnlyTooltipRef = useRef<HTMLSpanElement>(null);
   const [isPhoneModalOpen, setIsPhoneModalOpen] = useState<boolean>(false);
   const [isPickerOpen, setIsPickerOpen] = useState<boolean>(false);
   const [pickerSearch, setPickerSearch] = useState<string>('');
@@ -39,20 +69,76 @@ export default function ImmigrationJurisdictionField({
 
   useEffect(() => {
     let mounted = true;
-    const unsubscribe = subscribeWorkContactsCache((list) => {
+    const unsubscribeContacts = subscribeWorkContactsCache((list) => {
       if (mounted) setContacts(list);
+    });
+    const unsubscribeHolidays = subscribeEApplicationHolidaysCache((state) => {
+      if (mounted) setHolidaysState(state);
     });
     fetchWorkContacts()
       .then((list) => {
         if (mounted) setContacts(list);
       })
       .catch(() => {});
+    fetchEApplicationHolidays()
+      .then((state) => {
+        if (mounted) setHolidaysState(state);
+      })
+      .catch(() => {});
 
     return () => {
       mounted = false;
-      unsubscribe();
+      unsubscribeContacts();
+      unsubscribeHolidays();
     };
   }, []);
+
+  useEffect(() => {
+    if (!showEOnlyTooltip) return;
+    const handleOutsideClick = (event: MouseEvent) => {
+      if (
+        eOnlyTooltipRef.current &&
+        !eOnlyTooltipRef.current.contains(event.target as Node)
+      ) {
+        setShowEOnlyTooltip(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutsideClick);
+    return () => document.removeEventListener('mousedown', handleOutsideClick);
+  }, [showEOnlyTooltip]);
+
+  const applicantBirthYear = useMemo(
+    () =>
+      extractApplicantBirthYear(
+        applicantBirthDate,
+        applicantRegistrationNumber
+      ),
+    [applicantBirthDate, applicantRegistrationNumber]
+  );
+
+  const fiveDaySchedule = useMemo(() => {
+    if (
+      eApplicationStatus !== 'possible' ||
+      eApplicationDayPolicy !== 'birth_year_5day' ||
+      applicantBirthYear === null
+    ) {
+      return null;
+    }
+    return calculateNextEApplicationDate({
+      birthYear: applicantBirthYear,
+      holidaysByYear: holidaysState.byYear,
+    });
+  }, [
+    eApplicationStatus,
+    eApplicationDayPolicy,
+    applicantBirthYear,
+    holidaysState.byYear,
+  ]);
+
+  const showPolicyLine =
+    eApplicationStatus === 'possible' &&
+    (eApplicationMethod === 'e_only' ||
+      eApplicationDayPolicy === 'birth_year_5day');
 
   const immigrationOffices = useMemo(
     () => contacts.filter((c) => c.category === 'immigration'),
@@ -110,7 +196,7 @@ export default function ImmigrationJurisdictionField({
           <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
             관할 출입국
           </span>
-          {eApplicationAvailable && (
+          {eApplicationStatus === 'possible' && (
             <a
               href={HIKOREA_E_APPLICATION_URL}
               target="_blank"
@@ -121,6 +207,11 @@ export default function ImmigrationJurisdictionField({
             >
               전자민원 가능
             </a>
+          )}
+          {eApplicationStatus === 'impossible' && (
+            <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-bold bg-rose-50 text-rose-700 border border-rose-200 dark:bg-rose-950/40 dark:text-rose-300 dark:border-rose-800 shrink-0">
+              전자민원 불가
+            </span>
           )}
         </div>
         {!disabled && (
@@ -204,6 +295,83 @@ export default function ImmigrationJurisdictionField({
           </span>
         )}
       </div>
+
+      {/* E-Application Method & 5-Day Schedule Info Line */}
+      {showPolicyLine && (
+        <div className="text-[11px] leading-snug text-neutral-600 dark:text-neutral-400 flex flex-wrap items-center gap-x-1 gap-y-0.5 px-0.5">
+          {eApplicationMethod === 'e_only' && (
+            <span
+              ref={eOnlyTooltipRef}
+              className="relative inline-flex items-center"
+              onMouseEnter={() => setShowEOnlyTooltip(true)}
+              onMouseLeave={() => setShowEOnlyTooltip(false)}
+            >
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowEOnlyTooltip((prev) => !prev);
+                }}
+                title={E_APPLICATION_ONLY_TOOLTIP}
+                className="font-semibold text-indigo-600 dark:text-indigo-400 underline decoration-dotted underline-offset-2 cursor-help"
+              >
+                전자민원만
+              </button>
+              {showEOnlyTooltip && (
+                <div
+                  role="tooltip"
+                  className="absolute left-0 bottom-full mb-1.5 z-50 w-64 max-w-[80vw] px-2.5 py-2 rounded-xl bg-neutral-900 text-white dark:bg-neutral-800 dark:border dark:border-neutral-700 text-[11px] leading-relaxed shadow-lg"
+                >
+                  {E_APPLICATION_ONLY_TOOLTIP}
+                </div>
+              )}
+            </span>
+          )}
+
+          {eApplicationMethod === 'e_only' &&
+            eApplicationDayPolicy === 'birth_year_5day' && (
+              <span className="text-neutral-300 dark:text-neutral-600">·</span>
+            )}
+
+          {eApplicationDayPolicy === 'birth_year_5day' &&
+            (fiveDaySchedule ? (
+              <>
+                <span className="font-semibold text-neutral-700 dark:text-neutral-300">
+                  {fiveDaySchedule.weekdayLabel}요일 신청
+                </span>
+                <span className="text-neutral-300 dark:text-neutral-600">·</span>
+                {fiveDaySchedule.isToday &&
+                fiveDaySchedule.todayStatus === 'open_now' ? (
+                  <span className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    지금 신청 가능 (22시까지)
+                  </span>
+                ) : fiveDaySchedule.isToday &&
+                  fiveDaySchedule.todayStatus === 'before_open' ? (
+                  <span className="font-semibold text-blue-600 dark:text-blue-400">
+                    오늘 07시부터
+                  </span>
+                ) : (
+                  <span>
+                    가장 빠른 날{' '}
+                    <span className="font-semibold text-neutral-800 dark:text-neutral-200">
+                      {fiveDaySchedule.formattedDate}
+                    </span>{' '}
+                    07~22시
+                  </span>
+                )}
+                {fiveDaySchedule.needsHolidayCheck && (
+                  <span className="text-amber-600 dark:text-amber-400 font-medium">
+                    (공휴일 확인 필요)
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="text-neutral-500 dark:text-neutral-400">
+                생년월일을 입력하면 신청 요일이 표시돼요
+              </span>
+            ))}
+        </div>
+      )}
 
       {/* Office Phone Numbers Modal */}
       <AnimatePresence>

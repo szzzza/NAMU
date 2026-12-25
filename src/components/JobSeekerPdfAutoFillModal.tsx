@@ -1230,11 +1230,11 @@ export default function JobSeekerPdfAutoFillModal({
                   type="button"
                   onClick={handleDownload}
                   disabled={!generatedResult || generating}
-                  className="px-3 py-1.5 text-xs font-medium text-neutral-700 dark:text-neutral-200 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg hover:bg-neutral-50 dark:hover:bg-neutral-700 transition-colors flex items-center gap-1.5 disabled:opacity-40 disabled:cursor-not-allowed"
                   title="PC로 PDF 다운로드"
+                  aria-label="PC로 PDF 다운로드"
+                  className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors disabled:opacity-40 disabled:cursor-not-allowed cursor-pointer shrink-0"
                 >
-                  <Download size={14} />
-                  <span className="hidden sm:inline">다운로드</span>
+                  <Download size={16} />
                 </button>
 
                 {/* Google Drive Save Action Button */}

@@ -371,10 +371,11 @@ export default function AdminFinanceCategoriesSettings({
         <button
           type="button"
           onClick={handleAddCategory}
-          className="w-full sm:w-auto px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-colors flex items-center justify-center gap-1.5 shrink-0 shadow-sm"
+          title="추가"
+          aria-label="추가"
+          className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
         >
-          <Plus size={16} />
-          추가
+          <Plus size={20} />
         </button>
       </div>
 

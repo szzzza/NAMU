@@ -2586,15 +2586,18 @@ ${warningText}`;
                     매핑 필드 목록 ({filteredFields.length})
                   </h3>
                   <button
+                    type="button"
                     onClick={() => {
                       setIsAddingField(true);
                       setSelectedBindingKey(null);
                       setSelectedMappingType(null);
                       setBindingSearchQuery("");
                     }}
-                    className="px-2 py-1 text-[11px] font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-blue-950/20 rounded-lg transition-colors border border-blue-200 dark:border-blue-900/45"
+                    title="좌표 필드 추가"
+                    aria-label="좌표 필드 추가"
+                    className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                   >
-                    + 좌표 필드 추가
+                    <Plus size={14} />
                   </button>
                 </div>
                 <input

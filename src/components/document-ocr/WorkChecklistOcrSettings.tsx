@@ -1114,9 +1114,12 @@ export function WorkChecklistOcrSettings({ userEmail }: WorkChecklistOcrSettings
               </p>
             </div>
           </div>
-          <label className="text-xs px-3 py-1.5 bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 font-bold rounded-xl text-neutral-700 dark:text-neutral-200 cursor-pointer transition flex items-center gap-1">
-            <Upload size={13} />
-            양식 불러오기
+          <label
+            title="양식 불러오기"
+            aria-label="양식 불러오기"
+            className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
+          >
+            <Upload size={18} />
             <input
               ref={fileInputRef}
               type="file"

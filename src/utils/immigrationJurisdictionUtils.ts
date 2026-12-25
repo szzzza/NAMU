@@ -295,24 +295,25 @@ export interface ImmigrationOfficeMatchResult {
   candidates: WorkContact[];
 }
 
-export function matchImmigrationOfficeByAddress(
+export function matchWorkContactByAddress(
   rawAddress: string | undefined | null,
-  contacts: WorkContact[]
+  contacts: WorkContact[],
+  category: 'immigration' | 'jobcenter'
 ): ImmigrationOfficeMatchResult {
   const { sido: addrSido, restTokens } = parseKoreanAddressParts(rawAddress);
   if (!addrSido) {
     return { status: 'none', office: null, candidates: [] };
   }
 
-  const immigrationOffices = contacts.filter((c) => c.category === 'immigration');
-  if (immigrationOffices.length === 0) {
+  const targetOffices = contacts.filter((c) => c.category === category);
+  if (targetOffices.length === 0) {
     return { status: 'none', office: null, candidates: [] };
   }
 
   let bestScore = 0;
   let matchedOffices: WorkContact[] = [];
 
-  for (const office of immigrationOffices) {
+  for (const office of targetOffices) {
     const jurisdictions = office.jurisdictions || [];
     if (jurisdictions.length === 0) continue;
 
@@ -341,6 +342,20 @@ export function matchImmigrationOfficeByAddress(
     return { status: 'ambiguous', office: null, candidates: matchedOffices };
   }
   return { status: 'none', office: null, candidates: [] };
+}
+
+export function matchImmigrationOfficeByAddress(
+  rawAddress: string | undefined | null,
+  contacts: WorkContact[]
+): ImmigrationOfficeMatchResult {
+  return matchWorkContactByAddress(rawAddress, contacts, 'immigration');
+}
+
+export function isE9Visa(visaType: string | undefined | null): boolean {
+  const cleaned = String(visaType || '').trim().toUpperCase();
+  if (!cleaned) return false;
+  const code = cleaned.split(/[\s(]/)[0];
+  return code === 'E-9' || code.startsWith('E-9-');
 }
 
 export function cleanTelHref(phoneNumber: string): string {

@@ -127,7 +127,7 @@ service cloud.firestore {
           'createdById',
           'updatedById'
         ]) &&
-        data.category in ['government', 'immigration'] &&
+        data.category in ['government', 'immigration', 'jobcenter'] &&
         data.organizationName is string &&
         data.organizationName.size() >= 1 &&
         data.organizationName.size() <= 150 &&
@@ -141,6 +141,48 @@ service cloud.firestore {
         (!('createdAt' in data) || isValidString(data.createdAt, 64)) &&
         (!('updatedAt' in data) || isValidString(data.updatedAt, 64)) &&
         (!('createdById' in data) || isValidString(data.createdById, 128)) &&
+        (!('updatedById' in data) || isValidString(data.updatedById, 128));
+    }
+
+    function isValidEApplicationRule(data) {
+      return data.keys().hasAll(['taskContent', 'currentVisaTypes', 'targetVisaTypes', 'result']) &&
+        data.keys().hasOnly([
+          'taskContent',
+          'currentVisaTypes',
+          'targetVisaTypes',
+          'result',
+          'applicationMethod',
+          'dayOfWeekPolicy',
+          'createdAt',
+          'updatedAt',
+          'createdById',
+          'updatedById'
+        ]) &&
+        data.taskContent is string &&
+        data.taskContent.size() >= 1 &&
+        data.taskContent.size() <= 150 &&
+        data.currentVisaTypes is list && data.currentVisaTypes.size() <= 100 &&
+        data.targetVisaTypes is list && data.targetVisaTypes.size() <= 100 &&
+        data.result in ['possible', 'impossible'] &&
+        (!('applicationMethod' in data) || data.applicationMethod in ['', 'e_only']) &&
+        (!('dayOfWeekPolicy' in data) || data.dayOfWeekPolicy in ['', 'birth_year_5day']) &&
+        (!('createdAt' in data) || isValidString(data.createdAt, 64)) &&
+        (!('updatedAt' in data) || isValidString(data.updatedAt, 64)) &&
+        (!('createdById' in data) || isValidString(data.createdById, 128)) &&
+        (!('updatedById' in data) || isValidString(data.updatedById, 128));
+    }
+
+    function isValidHolidayYearId(yearId) {
+      return yearId is string && yearId.matches('^[0-9]{4}$');
+    }
+
+    function isValidEApplicationHolidayYear(yearId, data) {
+      return data.keys().hasAll(['year', 'dates']) &&
+        data.keys().hasOnly(['year', 'dates', 'labels', 'updatedAt', 'updatedById']) &&
+        data.year is string && data.year == yearId &&
+        data.dates is list && data.dates.size() <= 100 &&
+        (!('labels' in data) || (data.labels is map && data.labels.size() <= 100)) &&
+        (!('updatedAt' in data) || isValidString(data.updatedAt, 64)) &&
         (!('updatedById' in data) || isValidString(data.updatedById, 128));
     }
 
@@ -496,17 +538,37 @@ service cloud.firestore {
       }
     }
 
-    // Work Contacts (업무연락처 - 공공기관/출입국)
+    // Work Contacts (업무연락처 - 공공기관/출입국/고용센터)
     // 로그인한 직원: 읽기·등록·수정 / admin·manager(관리자): 삭제 가능
-    match /work_contacts {
+    match /work_contacts/{contactId} {
       allow list: if isStaff();
-      match /{contactId} {
-        allow get: if isStaff() && isValidWorkContactId(contactId);
-        allow create, update: if isStaff() &&
-          isValidWorkContactId(contactId) &&
-          isValidWorkContact(request.resource.data);
-        allow delete: if (isAdmin() || isManager()) && isValidWorkContactId(contactId);
-      }
+      allow get: if isStaff() && isValidWorkContactId(contactId);
+      allow create, update: if isStaff() &&
+        isValidWorkContactId(contactId) &&
+        isValidWorkContact(request.resource.data);
+      allow delete: if (isAdmin() || isManager()) && isValidWorkContactId(contactId);
+    }
+
+    // E-Application Rules (전자민원 조건표)
+    // 로그인한 직원: 읽기 / admin·manager(관리자): 등록·수정·삭제
+    match /e_application_rules/{ruleId} {
+      allow list: if isStaff();
+      allow get: if isStaff() && isValidWorkContactId(ruleId);
+      allow create, update: if (isAdmin() || isManager()) &&
+        isValidWorkContactId(ruleId) &&
+        isValidEApplicationRule(request.resource.data);
+      allow delete: if (isAdmin() || isManager()) && isValidWorkContactId(ruleId);
+    }
+
+    // E-Application Holidays (전자민원 요일제 공휴일)
+    // 로그인한 직원: 읽기 / admin·manager(관리자): 추가·수정·삭제
+    match /e_application_holidays/{yearId} {
+      allow list: if isStaff();
+      allow get: if isStaff() && isValidHolidayYearId(yearId);
+      allow create, update: if (isAdmin() || isManager()) &&
+        isValidHolidayYearId(yearId) &&
+        isValidEApplicationHolidayYear(yearId, request.resource.data);
+      allow delete: if (isAdmin() || isManager()) && isValidHolidayYearId(yearId);
     }
   }
 }

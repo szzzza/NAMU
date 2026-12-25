@@ -2041,10 +2041,11 @@ export function ResidenceCardUploadModal({
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
                 disabled={isPreparingFiles}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-neutral-700 dark:text-neutral-300 bg-white dark:bg-neutral-800 border border-neutral-300 dark:border-neutral-700 rounded-xl hover:bg-neutral-50 dark:hover:bg-neutral-700/50 transition-all shadow-sm cursor-pointer disabled:opacity-50"
+                title="파일 추가"
+                aria-label="파일 추가"
+                className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed shrink-0"
               >
-                <Plus size={14} />
-                <span>파일 추가</span>
+                <Plus size={15} />
               </button>
             )}
             <button

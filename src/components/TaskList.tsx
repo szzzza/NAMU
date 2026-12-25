@@ -36,6 +36,13 @@ import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
 import DriveSyncStatusBadge from "./DriveSyncStatusBadge";
 import { PhotoPreviewModal } from "./PhotoPreviewModal";
 import ImmigrationJurisdictionField from "./ImmigrationJurisdictionField";
+import JobCenterJurisdictionField from "./JobCenterJurisdictionField";
+import {
+  fetchEApplicationRules,
+  subscribeEApplicationRulesCache,
+} from "../services/eApplicationRulesService";
+import { evaluateEApplicationRuleDetails } from "../utils/eApplicationRuleUtils";
+import { isE9Visa } from "../utils/immigrationJurisdictionUtils";
 import {
   uploadFileToDrive,
   deleteFileFromDrive,
@@ -169,6 +176,7 @@ import {
   OcrNationalitySelectionState,
   ImmigrationTaskDraft,
   TaskOpenOptions,
+  EApplicationRule,
 } from "../types";
 import {
   calculateActiveGroupIds,
@@ -2288,6 +2296,115 @@ export default function TaskList({
   }>({});
   const formDataRef = useRef<Partial<Task>>(formData);
   formDataRef.current = formData;
+
+  const [eApplicationRules, setEApplicationRules] = useState<EApplicationRule[]>([]);
+
+  useEffect(() => {
+    let mounted = true;
+    const unsubscribe = subscribeEApplicationRulesCache((list) => {
+      if (mounted) setEApplicationRules(list);
+    });
+    fetchEApplicationRules()
+      .then((list) => {
+        if (mounted) setEApplicationRules(list);
+      })
+      .catch(() => {});
+    return () => {
+      mounted = false;
+      unsubscribe();
+    };
+  }, []);
+
+  const eApplicationDetails = React.useMemo(
+    () =>
+      evaluateEApplicationRuleDetails(eApplicationRules, {
+        taskContent: getTaskContentLabel(
+          formData.taskContent,
+          formData.customTaskContent,
+        ),
+        currentVisaType: formData.visaType,
+        targetVisaType: formData.targetVisaType,
+      }),
+    [
+      eApplicationRules,
+      formData.taskContent,
+      formData.customTaskContent,
+      formData.visaType,
+      formData.targetVisaType,
+    ],
+  );
+
+  const linkedJobCompanyInfo = React.useMemo(() => {
+    if (
+      seekerFormData?.id ||
+      seekerFormData?.targetJobId ||
+      seekerFormData?.targetJobCompany
+    ) {
+      return {
+        targetJobId: (seekerFormData?.targetJobId || "") as string,
+        targetJobCompany: (seekerFormData?.targetJobCompany || "") as string,
+        targetJobAddress: (seekerFormData?.targetJobAddress || "") as string,
+        targetJobLocation: (seekerFormData?.targetJobLocation || "") as string,
+      };
+    }
+
+    const linkedSeekerId =
+      formData.jobSeekerId ||
+      formData.foreignJobSeekerId ||
+      selectedTask?.jobSeekerId ||
+      selectedTask?.foreignJobSeekerId;
+    const normalizedMgmtNo = (selectedTask?.managementNo || "").trim();
+    const normalizedRegNo = (
+      formData.registrationNumber ||
+      selectedTask?.registrationNumber ||
+      ""
+    ).trim();
+
+    const matchedSeeker =
+      (linkedSeekerId
+        ? jobSeekers.find((s: any) => s.id === linkedSeekerId)
+        : undefined) ||
+      (selectedTask?.id
+        ? jobSeekers.find((s: any) => s.taskId === selectedTask.id)
+        : undefined) ||
+      (normalizedMgmtNo
+        ? jobSeekers.find(
+            (s: any) => (s.managementNo || "").trim() === normalizedMgmtNo,
+          )
+        : undefined) ||
+      (formData.customerId
+        ? jobSeekers.find((s: any) => s.customerId === formData.customerId)
+        : undefined) ||
+      (normalizedRegNo
+        ? jobSeekers.find(
+            (s: any) =>
+              (s.registrationNumber || "").trim() === normalizedRegNo,
+          )
+        : undefined);
+
+    return {
+      targetJobId: (matchedSeeker?.targetJobId || "") as string,
+      targetJobCompany: (matchedSeeker?.targetJobCompany || "") as string,
+      targetJobAddress: (matchedSeeker?.targetJobAddress || "") as string,
+      targetJobLocation: (matchedSeeker?.targetJobLocation || "") as string,
+    };
+  }, [
+    seekerFormData?.id,
+    seekerFormData?.targetJobId,
+    seekerFormData?.targetJobCompany,
+    seekerFormData?.targetJobAddress,
+    seekerFormData?.targetJobLocation,
+    formData.jobSeekerId,
+    formData.foreignJobSeekerId,
+    formData.customerId,
+    formData.registrationNumber,
+    selectedTask?.id,
+    selectedTask?.managementNo,
+    selectedTask?.registrationNumber,
+    selectedTask?.jobSeekerId,
+    selectedTask?.foreignJobSeekerId,
+    jobSeekers,
+  ]);
 
   const [customerDocs, setCustomerDocs] = useState<{
     passport?: CustomerDocument;
@@ -6798,6 +6915,10 @@ export default function TaskList({
                   formData.type === "출입국(VISA)" && formData.immigrationOfficeId
                     ? formData.immigrationOfficeId
                     : undefined,
+                jobCenterId:
+                  isE9Visa(formData.visaType) && formData.jobCenterId
+                    ? formData.jobCenterId
+                    : undefined,
               }),
             ),
           );
@@ -6843,6 +6964,10 @@ export default function TaskList({
                 immigrationOfficeId:
                   formData.type === "출입국(VISA)" && formData.immigrationOfficeId
                     ? formData.immigrationOfficeId
+                    : undefined,
+                jobCenterId:
+                  isE9Visa(formData.visaType) && formData.jobCenterId
+                    ? formData.jobCenterId
                     : undefined,
               }),
             ),
@@ -7340,6 +7465,10 @@ export default function TaskList({
               formData.type === "출입국(VISA)" && formData.immigrationOfficeId
                 ? formData.immigrationOfficeId
                 : undefined,
+            jobCenterId:
+              isE9Visa(formData.visaType) && formData.jobCenterId
+                ? formData.jobCenterId
+                : undefined,
             updatedAt: new Date().toISOString(),
           }),
         );
@@ -7348,6 +7477,12 @@ export default function TaskList({
           !(formData.type === "출입국(VISA)" && formData.immigrationOfficeId)
         ) {
           savedData.immigrationOfficeId = deleteField();
+        }
+        if (
+          selectedTask.jobCenterId &&
+          !(isE9Visa(formData.visaType) && formData.jobCenterId)
+        ) {
+          savedData.jobCenterId = deleteField();
         }
         try {
           await updateDoc(doc(db, "tasks", selectedTask.id), savedData);
@@ -7398,6 +7533,10 @@ export default function TaskList({
           immigrationOfficeId:
             formData.type === "출입국(VISA)" && formData.immigrationOfficeId
               ? formData.immigrationOfficeId
+              : undefined,
+          jobCenterId:
+            isE9Visa(formData.visaType) && formData.jobCenterId
+              ? formData.jobCenterId
               : undefined,
         };
 
@@ -13942,10 +14081,18 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       <ImmigrationJurisdictionField
                                         customerAddress={formData.customerAddress}
                                         selectedOfficeId={formData.immigrationOfficeId}
-                                        eApplicationAvailable={
-                                          !!visaTaskContents.find(
-                                            (v) => v.content === formData.taskContent,
-                                          )?.eApplicationAvailable
+                                        eApplicationStatus={eApplicationDetails.status}
+                                        eApplicationMethod={
+                                          eApplicationDetails.applicationMethod
+                                        }
+                                        eApplicationDayPolicy={
+                                          eApplicationDetails.dayOfWeekPolicy
+                                        }
+                                        applicantBirthDate={
+                                          formData.customerBirthDate
+                                        }
+                                        applicantRegistrationNumber={
+                                          formData.registrationNumber
                                         }
                                         disabled={formData.isDeleted || isReadOnly}
                                         onChangeOfficeId={(officeId) =>
@@ -13955,6 +14102,36 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           }))
                                         }
                                       />
+                                    )}
+                                    {isE9Visa(formData.visaType) && (
+                                      <div
+                                        className={
+                                          formData.type === "출입국(VISA)"
+                                            ? "md:col-start-2"
+                                            : undefined
+                                        }
+                                      >
+                                        <JobCenterJurisdictionField
+                                          targetJobId={linkedJobCompanyInfo.targetJobId}
+                                          targetJobCompany={
+                                            linkedJobCompanyInfo.targetJobCompany
+                                          }
+                                          targetJobAddress={
+                                            linkedJobCompanyInfo.targetJobAddress
+                                          }
+                                          targetJobLocation={
+                                            linkedJobCompanyInfo.targetJobLocation
+                                          }
+                                          selectedJobCenterId={formData.jobCenterId}
+                                          disabled={formData.isDeleted || isReadOnly}
+                                          onChangeJobCenterId={(jobCenterId) =>
+                                            setFormData((prev) => ({
+                                              ...prev,
+                                              jobCenterId,
+                                            }))
+                                          }
+                                        />
+                                      </div>
                                     )}
                                   </div>
 
@@ -14982,35 +15159,39 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                         </div>
                       )}
                     {!isReadOnly && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          const newTask = {
-                            id: "add_" + Date.now(),
-                            type: "출입국(VISA)",
-                            taskContent: "",
-                            customTaskContent: "",
-                            targetVisaType: "",
-                            requirements: [],
-                            requiredDocuments: [],
-                            checklistProgress: {
+                      <div className="mt-6 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const newTask = {
+                              id: "add_" + Date.now(),
+                              type: "출입국(VISA)",
+                              taskContent: "",
+                              customTaskContent: "",
+                              targetVisaType: "",
                               requirements: [],
                               requiredDocuments: [],
-                            },
-                            description: "",
-                          };
-                          setFormData({
-                            ...formData,
-                            additionalTasks: [
-                              ...(formData.additionalTasks || []),
-                              newTask,
-                            ],
-                          });
-                        }}
-                        className="w-full py-3 mt-6 border-2 border-dashed border-neutral-300 dark:border-neutral-700 rounded-xl text-neutral-500 dark:text-neutral-400 text-sm font-bold hover:border-indigo-400 hover:text-indigo-500 dark:hover:border-indigo-500 dark:hover:text-indigo-400 hover:bg-indigo-50/50 dark:hover:bg-indigo-900/10 transition-colors flex items-center justify-center gap-2"
-                      >
-                        <Plus size={18} /> 업무 추가
-                      </button>
+                              checklistProgress: {
+                                requirements: [],
+                                requiredDocuments: [],
+                              },
+                              description: "",
+                            };
+                            setFormData({
+                              ...formData,
+                              additionalTasks: [
+                                ...(formData.additionalTasks || []),
+                                newTask,
+                              ],
+                            });
+                          }}
+                          title="업무 추가"
+                          aria-label="업무 추가"
+                          className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
+                        >
+                          <Plus size={20} />
+                        </button>
+                      </div>
                     )}
                               </fieldset>
                               {selectedTask && (
@@ -15106,9 +15287,12 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             </button>
                           )}
                           {!isReadOnly && (
-                            <label className="cursor-pointer bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300 px-3 py-1.5 rounded-lg text-xs font-bold hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors flex items-center gap-1">
+                            <label
+                              title="파일 추가"
+                              aria-label="파일 추가"
+                              className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
+                            >
                               <Plus size={14} />
-                              파일 추가
                               <input
                                 type="file"
                                 multiple
@@ -15769,9 +15953,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     <button
                                       type="button"
                                       onClick={addItemizedFee}
-                                      className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
+                                      title="항목 추가"
+                                      aria-label="항목 추가"
+                                      className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                                     >
-                                      <Plus size={14} /> 항목 추가
+                                      <Plus size={14} />
                                     </button>
                                     <button
                                       type="button"
@@ -15810,9 +15996,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   <button
                                     type="button"
                                     onClick={addItemizedFee}
-                                    className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-sm"
+                                    title="항목 추가"
+                                    aria-label="항목 추가"
+                                    className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                                   >
-                                    <Plus size={14} /> 항목 추가
+                                    <Plus size={14} />
                                   </button>
                                 </>
                               )}
@@ -16283,9 +16471,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                     <button
                                       type="button"
                                       onClick={addSchedule}
-                                      className="text-xs font-bold text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 px-2 py-1 rounded-lg flex items-center gap-1"
+                                      title="일정 추가"
+                                      aria-label="일정 추가"
+                                      className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                                     >
-                                      <Plus size={14} /> 일정 추가
+                                      <Plus size={14} />
                                     </button>
                                   )}
                                 </div>

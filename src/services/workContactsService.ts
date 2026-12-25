@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   updateDoc,
 } from 'firebase/firestore';
@@ -78,6 +79,12 @@ export interface WorkContactInput {
   jurisdictions?: WorkContactJurisdiction[];
 }
 
+function normalizeCategory(raw: any): WorkContactCategory {
+  if (raw === 'immigration') return 'immigration';
+  if (raw === 'jobcenter') return 'jobcenter';
+  return 'government';
+}
+
 function sanitizeWorkContactPayload(
   input: WorkContactInput,
   actorUid: string,
@@ -86,8 +93,7 @@ function sanitizeWorkContactPayload(
   existingCreatedById?: string
 ): Omit<WorkContact, 'id'> {
   const now = new Date().toISOString();
-  const category: WorkContactCategory =
-    input.category === 'immigration' ? 'immigration' : 'government';
+  const category: WorkContactCategory = normalizeCategory(input.category);
 
   const cleanPhones: WorkContactPhone[] = (input.phones || [])
     .map((p) => ({
@@ -97,16 +103,16 @@ function sanitizeWorkContactPayload(
     .filter((p) => p.number.length > 0)
     .slice(0, 30);
 
-  const cleanJurisdictions: WorkContactJurisdiction[] =
-    category === 'immigration'
-      ? (input.jurisdictions || [])
-          .map((j) => ({
-            sido: normalizeSido(j.sido).slice(0, 40),
-            sigungu: String(j.sigungu || '').trim().slice(0, 60),
-          }))
-          .filter((j) => j.sido.length > 0)
-          .slice(0, 200)
-      : [];
+  const hasJurisdictions = category === 'immigration' || category === 'jobcenter';
+  const cleanJurisdictions: WorkContactJurisdiction[] = hasJurisdictions
+    ? (input.jurisdictions || [])
+        .map((j) => ({
+          sido: normalizeSido(j.sido).slice(0, 40),
+          sigungu: String(j.sigungu || '').trim().slice(0, 60),
+        }))
+        .filter((j) => j.sido.length > 0)
+        .slice(0, 200)
+    : [];
 
   const allowedOfficeTypes: ImmigrationOfficeType[] = ['', '청', '사무소', '출장소'];
   const officeType: ImmigrationOfficeType =
@@ -155,7 +161,7 @@ export async function fetchWorkContacts(options?: {
         const data = d.data() as Omit<WorkContact, 'id'>;
         return {
           id: d.id,
-          category: data.category === 'immigration' ? 'immigration' : 'government',
+          category: normalizeCategory(data.category),
           organizationName: data.organizationName || '',
           department: data.department || '',
           duties: data.duties || '',
@@ -309,4 +315,53 @@ export async function batchUpsertWorkContacts(
   notifyListeners();
 
   return { created: createdCount, updated: updatedCount };
+}
+
+const jobAddressCache = new Map<string, string>();
+
+/**
+ * Fallback lookup for a linked recruitment job's address when foreign_job_seekers.targetJobAddress is empty.
+ * Cached in memory per targetJobId to avoid repeated Firestore reads.
+ */
+export async function fetchLinkedJobAddress(targetJobId?: string | null): Promise<string> {
+  const rawId = String(targetJobId || '').trim();
+  if (!rawId) return '';
+  if (jobAddressCache.has(rawId)) {
+    return jobAddressCache.get(rawId) || '';
+  }
+
+  const normalizedId = rawId.replace(/^(direct_|work24_)/, '');
+  const candidates: Array<{ col: string; id: string }> = [];
+  if (rawId.startsWith('direct_')) {
+    candidates.push({ col: 'jobs', id: normalizedId });
+  } else if (rawId.startsWith('work24_')) {
+    candidates.push({ col: 'work24_jobs', id: normalizedId });
+    candidates.push({ col: 'jobs', id: normalizedId });
+  } else {
+    candidates.push({ col: 'jobs', id: rawId });
+    candidates.push({ col: 'work24_jobs', id: rawId });
+  }
+
+  let hadError = false;
+  for (const cand of candidates) {
+    if (!cand.id) continue;
+    try {
+      const snap = await getDoc(doc(db, cand.col, cand.id));
+      if (snap.exists()) {
+        const data = snap.data() as Record<string, any>;
+        const addr = String(data.address || data.location || '').trim();
+        if (addr) {
+          jobAddressCache.set(rawId, addr);
+          return addr;
+        }
+      }
+    } catch {
+      hadError = true;
+    }
+  }
+
+  if (!hadError) {
+    jobAddressCache.set(rawId, '');
+  }
+  return '';
 }

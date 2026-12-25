@@ -221,12 +221,19 @@ export const StaffTemplatePdfManager: React.FC<StaffTemplatePdfManagerProps> = (
               type="button"
               disabled={isBusy || !selectedStaffUid}
               onClick={() => fileInputRef.current?.click()}
-              className="h-9 px-3.5 rounded-lg bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0 transition-colors disabled:opacity-50 cursor-pointer"
+              title={
+                selectedStaffUid && staffPdfs[selectedStaffUid]
+                  ? "선택 직원 PDF 교체"
+                  : "개별 PDF 등록"
+              }
+              aria-label={
+                selectedStaffUid && staffPdfs[selectedStaffUid]
+                  ? "선택 직원 PDF 교체"
+                  : "개별 PDF 등록"
+              }
+              className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
             >
-              <Upload size={14} />
-              {selectedStaffUid && staffPdfs[selectedStaffUid]
-                ? "선택 직원 PDF 교체"
-                : "개별 PDF 등록"}
+              <Upload size={18} />
             </button>
             <input
               ref={fileInputRef}

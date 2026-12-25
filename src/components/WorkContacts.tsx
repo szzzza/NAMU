@@ -1,5 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
+  Briefcase,
   Building2,
   Check,
   Copy,
@@ -50,7 +51,7 @@ import {
   serializePhones,
 } from '../utils/immigrationJurisdictionUtils';
 import ConfirmModal from './ConfirmModal';
-import Toast, { ToastType } from './Toast';
+import Toast from './Toast';
 import { cn } from '../lib/utils';
 
 interface WorkContactsProps {
@@ -100,7 +101,10 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
   const [activeTab, setActiveTab] = useState<WorkContactCategory>('government');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
-  const [toast, setToast] = useState<{ message: string; type: ToastType } | null>(null);
+  const [toast, setToast] = useState<{
+    message: string;
+    type: 'success' | 'error' | 'info';
+  } | null>(null);
 
   // Create/Edit Modal state
   const [isFormOpen, setIsFormOpen] = useState<boolean>(false);
@@ -183,11 +187,13 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
   const tabCounts = useMemo(() => {
     let gov = 0;
     let imm = 0;
+    let job = 0;
     contacts.forEach((c) => {
       if (c.category === 'immigration') imm += 1;
+      else if (c.category === 'jobcenter') job += 1;
       else gov += 1;
     });
-    return { government: gov, immigration: imm };
+    return { government: gov, immigration: imm, jobcenter: job };
   }, [contacts]);
 
   const tabContacts = useMemo(
@@ -369,7 +375,10 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
       memo: formMemo.trim(),
       phones: cleanedPhones,
       officeType: category === 'immigration' ? formOfficeType : '',
-      jurisdictions: category === 'immigration' ? formJurisdictions : [],
+      jurisdictions:
+        category === 'immigration' || category === 'jobcenter'
+          ? formJurisdictions
+          : [],
     };
 
     setIsSaving(true);
@@ -406,9 +415,12 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
   // Excel Export
   const handleExportExcel = () => {
     const isImmigration = activeTab === 'immigration';
+    const isJobCenter = activeTab === 'jobcenter';
     const headers = isImmigration
       ? ['ID', '기관명', '구분', '부서', '담당 업무', '주소', '관할구역', '연락처', '메모']
-      : ['ID', '기관명', '부서', '담당 업무', '주소', '연락처', '메모'];
+      : isJobCenter
+        ? ['ID', '기관명', '부서', '담당 업무', '주소', '연락처', '메모', '관할구역']
+        : ['ID', '기관명', '부서', '담당 업무', '주소', '연락처', '메모'];
 
     const rows = tabContacts.map((c) => {
       if (isImmigration) {
@@ -422,6 +434,18 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
           관할구역: serializeJurisdictions(c.jurisdictions),
           연락처: serializePhones(c.phones),
           메모: c.memo || '',
+        };
+      }
+      if (isJobCenter) {
+        return {
+          ID: c.id,
+          기관명: c.organizationName || '',
+          부서: c.department || '',
+          '담당 업무': c.duties || '',
+          주소: c.address || '',
+          연락처: serializePhones(c.phones),
+          메모: c.memo || '',
+          관할구역: serializeJurisdictions(c.jurisdictions),
         };
       }
       return {
@@ -448,18 +472,33 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
           { wch: 34 },
           { wch: 24 },
         ]
-      : [
-          { wch: 22 },
-          { wch: 24 },
-          { wch: 18 },
-          { wch: 24 },
-          { wch: 36 },
-          { wch: 34 },
-          { wch: 24 },
-        ];
+      : isJobCenter
+        ? [
+            { wch: 22 },
+            { wch: 24 },
+            { wch: 18 },
+            { wch: 24 },
+            { wch: 36 },
+            { wch: 34 },
+            { wch: 24 },
+            { wch: 40 },
+          ]
+        : [
+            { wch: 22 },
+            { wch: 24 },
+            { wch: 18 },
+            { wch: 24 },
+            { wch: 36 },
+            { wch: 34 },
+            { wch: 24 },
+          ];
 
     const workbook = XLSX.utils.book_new();
-    const sheetName = isImmigration ? '출입국' : '공공기관(행정청)';
+    const sheetName = isImmigration
+      ? '출입국'
+      : isJobCenter
+        ? '고용센터'
+        : '공공기관(행정청)';
     XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
     const today = new Date().toISOString().slice(0, 10).replace(/-/g, '');
     XLSX.writeFile(workbook, `업무연락처_${sheetName}_${today}.xlsx`);
@@ -469,9 +508,12 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
   // Blank Template Download
   const handleDownloadBlankTemplate = () => {
     const isImmigration = activeTab === 'immigration';
+    const isJobCenter = activeTab === 'jobcenter';
     const headers = isImmigration
       ? ['ID', '기관명', '구분', '부서', '담당 업무', '주소', '관할구역', '연락처', '메모']
-      : ['ID', '기관명', '부서', '담당 업무', '주소', '연락처', '메모'];
+      : isJobCenter
+        ? ['ID', '기관명', '부서', '담당 업무', '주소', '연락처', '메모', '관할구역']
+        : ['ID', '기관명', '부서', '담당 업무', '주소', '연락처', '메모'];
 
     const worksheet = XLSX.utils.aoa_to_sheet([headers]);
     worksheet['!cols'] = isImmigration
@@ -486,18 +528,33 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
           { wch: 34 },
           { wch: 24 },
         ]
-      : [
-          { wch: 18 },
-          { wch: 24 },
-          { wch: 18 },
-          { wch: 24 },
-          { wch: 36 },
-          { wch: 34 },
-          { wch: 24 },
-        ];
+      : isJobCenter
+        ? [
+            { wch: 18 },
+            { wch: 24 },
+            { wch: 18 },
+            { wch: 24 },
+            { wch: 36 },
+            { wch: 34 },
+            { wch: 24 },
+            { wch: 40 },
+          ]
+        : [
+            { wch: 18 },
+            { wch: 24 },
+            { wch: 18 },
+            { wch: 24 },
+            { wch: 36 },
+            { wch: 34 },
+            { wch: 24 },
+          ];
 
     const workbook = XLSX.utils.book_new();
-    const sheetName = isImmigration ? '출입국_양식' : '공공기관_양식';
+    const sheetName = isImmigration
+      ? '출입국_양식'
+      : isJobCenter
+        ? '고용센터_양식'
+        : '공공기관_양식';
     XLSX.utils.book_append_sheet(workbook, worksheet, sheetName);
     XLSX.writeFile(workbook, `업무연락처_${sheetName}.xlsx`);
   };
@@ -531,6 +588,8 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
       });
 
       const isImmigration = activeTab === 'immigration';
+      const hasJurisdictions =
+        activeTab === 'immigration' || activeTab === 'jobcenter';
       const existingById = new Map<string, WorkContact>(
         contacts.map((c) => [c.id, c])
       );
@@ -551,7 +610,7 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
       rawJson.forEach((row, idx) => {
         const rowNumber = idx + 2; // Excel row number (header = 1)
         const rawId = getHeaderCellValue(row, ['ID', 'id']);
-        const rawOrgName = getHeaderCellValue(row, ['기관명', '관서명']);
+        const rawOrgName = getHeaderCellValue(row, ['기관명', '관서명', '센터명']);
         const rawDept = getHeaderCellValue(row, ['부서', '부서명']);
         const rawDuties = getHeaderCellValue(row, ['담당 업무', '담당업무']);
         const rawAddress = getHeaderCellValue(row, ['주소']);
@@ -608,7 +667,7 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
         }
 
         const phones = parsePhonesCell(rawPhones);
-        const jurisdictions = isImmigration
+        const jurisdictions = hasJurisdictions
           ? parseJurisdictionsCell(rawJurisdictions)
           : [];
 
@@ -632,6 +691,19 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
         if (rawId) {
           const byId = existingById.get(rawId);
           if (byId) {
+            if (byId.category !== activeTab) {
+              parsed.push({
+                rowNumber,
+                status: 'error',
+                reason: '다른 탭에 등록된 ID입니다.',
+                rawOrgName,
+                rawDept,
+                rawOfficeType,
+                rawJurisdictions,
+                rawPhones,
+              });
+              return;
+            }
             matched = byId;
             matchReason = 'ID 일치 (갱신)';
           }
@@ -709,7 +781,7 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
 
       setImportRows(parsed);
       if (parsed.length === 0) {
-        setToast({ message: '가져올 데이터가 없습니다.', type: 'warning' });
+        setToast({ message: '가져올 데이터가 없습니다.', type: 'info' });
       }
     } catch (err) {
       console.error('[WorkContacts] Excel parse error:', err);
@@ -770,7 +842,7 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
             업무연락처
           </h1>
           <p className="text-sm text-neutral-500 dark:text-neutral-400 mt-1">
-            공공기관(행정청) 및 출입국 관서의 연락처와 관할구역을 관리합니다.
+            공공기관(행정청), 출입국, 고용센터 연락처와 관할구역을 관리합니다.
           </p>
         </div>
 
@@ -819,7 +891,7 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
       <div className="bg-white dark:bg-neutral-900 rounded-3xl shadow-sm border border-neutral-200 dark:border-neutral-800 flex flex-col flex-1 overflow-hidden">
         {/* Tabs + Search */}
         <div className="p-4 sm:p-6 border-b border-neutral-100 dark:border-neutral-800 flex flex-col md:flex-row md:items-center justify-between gap-4">
-          <div className="inline-flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-2xl self-start">
+          <div className="inline-flex flex-wrap bg-neutral-100 dark:bg-neutral-800 p-1 rounded-2xl self-start">
             <button
               type="button"
               onClick={() => setActiveTab('government')}
@@ -850,6 +922,22 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
               <span>출입국</span>
               <span className="text-xs font-semibold px-1.5 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
                 {tabCounts.immigration}
+              </span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('jobcenter')}
+              className={cn(
+                'px-4 py-2 rounded-xl text-sm font-bold transition-all flex items-center gap-2 cursor-pointer',
+                activeTab === 'jobcenter'
+                  ? 'bg-white dark:bg-neutral-900 text-neutral-900 dark:text-white shadow-xs'
+                  : 'text-neutral-500 dark:text-neutral-400 hover:text-neutral-800 dark:hover:text-neutral-200'
+              )}
+            >
+              <Briefcase size={15} />
+              <span>고용센터</span>
+              <span className="text-xs font-semibold px-1.5 py-0.5 rounded-md bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-300">
+                {tabCounts.jobcenter}
               </span>
             </button>
           </div>
@@ -892,7 +980,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                   ? '검색 조건에 맞는 연락처가 없습니다.'
                   : activeTab === 'immigration'
                     ? '등록된 출입국 관서 연락처가 없습니다.'
-                    : '등록된 공공기관(행정청) 연락처가 없습니다.'}
+                    : activeTab === 'jobcenter'
+                      ? '등록된 고용센터 연락처가 없습니다.'
+                      : '등록된 공공기관(행정청) 연락처가 없습니다.'}
               </p>
             </div>
           ) : (
@@ -957,8 +1047,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                     </div>
                   )}
 
-                  {/* Jurisdictions (Immigration tab) */}
-                  {contact.category === 'immigration' &&
+                  {/* Jurisdictions (Immigration & JobCenter tabs) */}
+                  {(contact.category === 'immigration' ||
+                    contact.category === 'jobcenter') &&
                     contact.jurisdictions &&
                     contact.jurisdictions.length > 0 && (
                       <div className="space-y-1">
@@ -1054,7 +1145,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                   <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
                     {(editingContact ? editingContact.category : activeTab) === 'immigration'
                       ? '출입국 관서'
-                      : '공공기관(행정청)'}
+                      : (editingContact ? editingContact.category : activeTab) === 'jobcenter'
+                        ? '고용센터'
+                        : '공공기관(행정청)'}
                   </p>
                 </div>
                 <button
@@ -1083,7 +1176,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                       placeholder={
                         (editingContact ? editingContact.category : activeTab) === 'immigration'
                           ? '예: 서울출입국·외국인청'
-                          : '예: 강남구청'
+                          : (editingContact ? editingContact.category : activeTab) === 'jobcenter'
+                            ? '예: 서울강남고용센터'
+                            : '예: 강남구청'
                       }
                       className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
                     />
@@ -1118,7 +1213,11 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                         type="text"
                         value={formDepartment}
                         onChange={(e) => setFormDepartment(e.target.value)}
-                        placeholder="예: 민원여권과"
+                        placeholder={
+                          (editingContact ? editingContact.category : activeTab) === 'jobcenter'
+                            ? '예: 외국인력팀'
+                            : '예: 민원여권과'
+                        }
                         className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
                       />
                     </div>
@@ -1163,7 +1262,11 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                       type="text"
                       value={formDuties}
                       onChange={(e) => setFormDuties(e.target.value)}
-                      placeholder="예: 인허가, 일반음식점 영업신고"
+                      placeholder={
+                        (editingContact ? editingContact.category : activeTab) === 'jobcenter'
+                          ? '예: 고용허가제, 사업장 변경'
+                          : '예: 인허가, 일반음식점 영업신고'
+                      }
                       className="w-full p-3 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
                     />
                   </div>
@@ -1191,9 +1294,11 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                     <button
                       type="button"
                       onClick={handleAddPhoneRow}
-                      className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline flex items-center gap-1 cursor-pointer"
+                      title="연락처 추가"
+                      aria-label="연락처 추가"
+                      className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                     >
-                      <Plus size={14} /> 연락처 추가
+                      <Plus size={14} />
                     </button>
                   </div>
                   <div className="space-y-2">
@@ -1230,8 +1335,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                   </div>
                 </div>
 
-                {/* Jurisdictions (Immigration tab only) */}
-                {(editingContact ? editingContact.category : activeTab) === 'immigration' && (
+                {/* Jurisdictions (Immigration & JobCenter tabs) */}
+                {((editingContact ? editingContact.category : activeTab) === 'immigration' ||
+                  (editingContact ? editingContact.category : activeTab) === 'jobcenter') && (
                   <div className="space-y-2 pt-2 border-t border-neutral-100 dark:border-neutral-800">
                     <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
                       관할구역 (시·도 + 시·군·구)
@@ -1264,9 +1370,11 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                       <button
                         type="button"
                         onClick={handleAddJurisdiction}
-                        className="px-4 py-2.5 bg-neutral-900 dark:bg-white text-white dark:text-neutral-900 text-xs font-bold rounded-xl hover:opacity-90 transition-opacity shrink-0 cursor-pointer"
+                        title="추가"
+                        aria-label="추가"
+                        className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                       >
-                        추가
+                        <Plus size={20} />
                       </button>
                     </div>
                     {formJurisdictions.length > 0 && (
@@ -1343,7 +1451,13 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                   </div>
                   <div>
                     <h2 className="text-lg font-bold text-neutral-900 dark:text-white">
-                      Excel 가져오기 ({activeTab === 'immigration' ? '출입국' : '공공기관(행정청)'})
+                      Excel 가져오기 (
+                      {activeTab === 'immigration'
+                        ? '출입국'
+                        : activeTab === 'jobcenter'
+                          ? '고용센터'
+                          : '공공기관(행정청)'}
+                      )
                     </h2>
                     <p className="text-xs text-neutral-500 dark:text-neutral-400 mt-0.5">
                       ID 일치 시 갱신, ID가 없으면 기관명+부서 일치 시 갱신, 그 외는 신규 등록됩니다. 파일에 없는 기존 연락처는 삭제되지 않습니다.
@@ -1367,7 +1481,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                       열 구성:{' '}
                       {activeTab === 'immigration'
                         ? 'ID, 기관명, 구분, 부서, 담당 업무, 주소, 관할구역, 연락처, 메모'
-                        : 'ID, 기관명, 부서, 담당 업무, 주소, 연락처, 메모'}
+                        : activeTab === 'jobcenter'
+                          ? 'ID, 기관명, 부서, 담당 업무, 주소, 연락처, 메모, 관할구역'
+                          : 'ID, 기관명, 부서, 담당 업무, 주소, 연락처, 메모'}
                     </p>
                     <p>연락처 형식: 대표전화:02-0000-0000; 팩스:02-0000-0001</p>
                     {activeTab === 'immigration' && (
@@ -1375,22 +1491,29 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                         구분: 청 / 사무소 / 출장소 · 관할구역 형식: 서울특별시 종로구; 서울특별시 중구
                       </p>
                     )}
+                    {activeTab === 'jobcenter' && (
+                      <p>관할구역 형식: 서울특별시 종로구; 서울특별시 중구</p>
+                    )}
                   </div>
                   <button
                     type="button"
                     onClick={handleDownloadBlankTemplate}
-                    className="px-3.5 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 text-neutral-700 dark:text-neutral-200 text-xs font-bold rounded-xl hover:bg-neutral-100 dark:hover:bg-neutral-800 transition-colors flex items-center gap-1.5 shrink-0 cursor-pointer"
+                    title="빈 양식 내려받기"
+                    aria-label="빈 양식 내려받기"
+                    className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
                   >
-                    <Download size={14} />
-                    빈 양식 내려받기
+                    <Download size={18} />
                   </button>
                 </div>
 
                 {/* File Upload Input */}
                 <div className="flex items-center gap-3">
-                  <label className="px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white text-xs font-bold rounded-xl transition-colors cursor-pointer inline-flex items-center gap-2 shrink-0">
-                    <Upload size={15} />
-                    엑셀 파일 선택
+                  <label
+                    title="엑셀 파일 선택"
+                    aria-label="엑셀 파일 선택"
+                    className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
+                  >
+                    <Upload size={20} />
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -1446,6 +1569,10 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                               {activeTab === 'immigration' && (
                                 <th className="px-3 py-2.5 font-bold">관서구분</th>
                               )}
+                              {(activeTab === 'immigration' ||
+                                activeTab === 'jobcenter') && (
+                                <th className="px-3 py-2.5 font-bold">관할구역</th>
+                              )}
                               <th className="px-3 py-2.5 font-bold">연락처</th>
                               <th className="px-3 py-2.5 font-bold">비고</th>
                             </tr>
@@ -1488,6 +1615,12 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                                 {activeTab === 'immigration' && (
                                   <td className="px-3 py-2 text-neutral-600 dark:text-neutral-300">
                                     {row.rawOfficeType || '-'}
+                                  </td>
+                                )}
+                                {(activeTab === 'immigration' ||
+                                  activeTab === 'jobcenter') && (
+                                  <td className="px-3 py-2 text-neutral-600 dark:text-neutral-300 max-w-[180px] truncate">
+                                    {row.rawJurisdictions || '-'}
                                   </td>
                                 )}
                                 <td className="px-3 py-2 text-neutral-600 dark:text-neutral-300 max-w-[200px] truncate">

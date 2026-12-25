@@ -158,7 +158,8 @@
             "requiredDocuments": { "type": "array", "items": { "type": "string" } }
           }
         },
-        "immigrationOfficeId": { "type": "string", "maxLength": 128 }
+        "immigrationOfficeId": { "type": "string", "maxLength": 128 },
+        "jobCenterId": { "type": "string", "maxLength": 128 }
       },
       "required": ["customerName", "customerContact", "type", "status"]
     },
@@ -345,8 +346,7 @@
       "properties": {
         "id": { "type": "string" },
         "content": { "type": "string" },
-        "order": { "type": "integer" },
-        "eApplicationAvailable": { "type": "boolean" }
+        "order": { "type": "integer" }
       },
       "required": ["content", "order"]
     },
@@ -500,10 +500,10 @@
     },
     "WorkContact": {
       "title": "WorkContact",
-      "description": "Directory of public agencies and immigration offices with phone numbers and jurisdictions",
+      "description": "Directory of public agencies, immigration offices, and job centers with phone numbers and jurisdictions",
       "type": "object",
       "properties": {
-        "category": { "type": "string", "enum": ["government", "immigration"] },
+        "category": { "type": "string", "enum": ["government", "immigration", "jobcenter"] },
         "organizationName": { "type": "string", "minLength": 1, "maxLength": 150 },
         "department": { "type": "string", "maxLength": 150 },
         "duties": { "type": "string", "maxLength": 500 },
@@ -518,12 +518,51 @@
         "updatedById": { "type": "string", "maxLength": 128 }
       },
       "required": ["category", "organizationName", "phones"]
+    },
+    "EApplicationRule": {
+      "title": "EApplicationRule",
+      "description": "Condition table row determining HiKorea e-application eligibility, application method, and day-of-week policy",
+      "type": "object",
+      "properties": {
+        "taskContent": { "type": "string", "minLength": 1, "maxLength": 150 },
+        "currentVisaTypes": { "type": "array", "description": "Current visa codes (empty = any, max 100)" },
+        "targetVisaTypes": { "type": "array", "description": "Target visa codes (empty = any, max 100)" },
+        "result": { "type": "string", "enum": ["possible", "impossible"] },
+        "applicationMethod": { "type": "string", "enum": ["", "e_only"] },
+        "dayOfWeekPolicy": { "type": "string", "enum": ["", "birth_year_5day"] },
+        "createdAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "createdById": { "type": "string", "maxLength": 128 },
+        "updatedById": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["taskContent", "currentVisaTypes", "targetVisaTypes", "result"]
+    },
+    "EApplicationHolidayYear": {
+      "title": "EApplicationHolidayYear",
+      "description": "Per-year public/temporary holidays used for HiKorea 5-day birth-year schedule calculation",
+      "type": "object",
+      "properties": {
+        "year": { "type": "string", "pattern": "^[0-9]{4}$" },
+        "dates": { "type": "array", "description": "List of YYYY-MM-DD holiday dates (max 100)" },
+        "labels": { "type": "object", "description": "Optional date -> holiday label map" },
+        "updatedAt": { "type": "string", "format": "date-time", "maxLength": 64 },
+        "updatedById": { "type": "string", "maxLength": 128 }
+      },
+      "required": ["year", "dates"]
     }
   },
   "firestore": {
     "/work_contacts/{contactId}": {
       "schema": "WorkContact",
-      "description": "Public agency and immigration office work contacts directory"
+      "description": "Public agency, immigration office, and job center work contacts directory"
+    },
+    "/e_application_rules/{ruleId}": {
+      "schema": "EApplicationRule",
+      "description": "E-application eligibility condition rules table"
+    },
+    "/e_application_holidays/{year}": {
+      "schema": "EApplicationHolidayYear",
+      "description": "Admin-managed public and temporary holidays per year for e-application day-of-week schedule"
     },
     "/signature_tokens/{tokenId}": {
       "schema": "SignatureToken",

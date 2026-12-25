@@ -2394,11 +2394,11 @@ export default function ForeignJobSeekerFormFields({
             <button
               type="button"
               onClick={handleAddPrevWorkplace}
-              className="flex items-center gap-1.5 px-3 py-1.5 bg-teal-50 dark:bg-teal-900/30 text-teal-600 dark:text-teal-400 hover:bg-teal-100 dark:hover:bg-teal-900/50 rounded-lg text-xs font-semibold border border-teal-200 dark:border-teal-800 transition-colors cursor-pointer"
               title="이전 근무처 추가"
+              aria-label="이전 근무처 추가"
+              className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
             >
-              <Plus size={15} />
-              <span>이전 근무처 추가</span>
+              <Plus size={14} />
             </button>
           )}
         </div>
@@ -2775,9 +2775,11 @@ export default function ForeignJobSeekerFormFields({
               <button
                 type="button"
                 onClick={handleAddManualExperience}
-                className="flex items-center gap-1 text-xs bg-blue-50 dark:bg-blue-900/30 text-blue-600 dark:text-blue-400 px-3 py-1.5 rounded-lg hover:bg-blue-100 dark:hover:bg-blue-900/50 transition-colors font-medium border border-blue-200 dark:border-blue-800/50 cursor-pointer"
+                title="추가 경력"
+                aria-label="추가 경력"
+                className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
               >
-                <Plus size={14} /> 추가 경력
+                <Plus size={14} />
               </button>
             )}
           </div>
@@ -2975,10 +2977,11 @@ export default function ForeignJobSeekerFormFields({
             <button
               type="button"
               onClick={handleAddAccount}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs sm:text-sm font-semibold text-blue-600 dark:text-blue-400 bg-blue-50 dark:bg-blue-900/30 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded-lg transition-colors"
+              title="계정 추가"
+              aria-label="계정 추가"
+              className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
             >
               <Plus size={14} />
-              <span>계정 추가</span>
             </button>
           )}
         </div>
@@ -3799,9 +3802,11 @@ export default function ForeignJobSeekerFormFields({
                 <button
                   type="button"
                   onClick={addItemizedFee}
-                  className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-xs cursor-pointer"
+                  title="항목 추가"
+                  aria-label="항목 추가"
+                  className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
                 >
-                  <Plus size={14} /> 항목 추가
+                  <Plus size={14} />
                 </button>
               </div>
             </div>
@@ -4246,9 +4251,11 @@ export default function ForeignJobSeekerFormFields({
             <button
               type="button"
               onClick={addSchedule}
-              className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-neutral-800 px-2.5 py-1.5 rounded-xl flex items-center gap-1.5 border border-blue-200 dark:border-neutral-700 transition-all shadow-xs cursor-pointer"
+              title="일정 추가"
+              aria-label="일정 추가"
+              className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
             >
-              <Plus size={14} /> 일정 추가
+              <Plus size={14} />
             </button>
           </div>
 

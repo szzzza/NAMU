@@ -1131,15 +1131,15 @@ export const UnifiedDocumentPreviewModal: React.FC<UnifiedDocumentPreviewModalPr
               type="button"
               onClick={handleDownload}
               disabled={isDownloading}
-              className="px-2.5 sm:px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-xs font-semibold transition-colors cursor-pointer flex items-center gap-1.5"
               title="다운로드"
+              aria-label="다운로드"
+              className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
             >
               {isDownloading ? (
-                <Loader2 size={15} className="animate-spin" />
+                <Loader2 size={16} className="animate-spin" />
               ) : (
-                <Download size={15} />
+                <Download size={16} />
               )}
-              <span className="hidden sm:inline">다운로드</span>
             </button>
           )}
 
@@ -1258,14 +1258,15 @@ export const UnifiedDocumentPreviewModal: React.FC<UnifiedDocumentPreviewModalPr
                   type="button"
                   onClick={handleDownload}
                   disabled={isDownloading}
-                  className="px-5 py-2.5 rounded-xl bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white text-sm font-bold flex items-center gap-2 shadow-lg transition-colors cursor-pointer"
+                  title="다운로드"
+                  aria-label="다운로드"
+                  className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
                 >
                   {isDownloading ? (
-                    <Loader2 size={18} className="animate-spin" />
+                    <Loader2 size={20} className="animate-spin" />
                   ) : (
-                    <Download size={18} />
+                    <Download size={20} />
                   )}
-                  다운로드
                 </button>
               )}
             </div>

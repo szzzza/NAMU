@@ -350,16 +350,17 @@ export default function PdfSimpleFieldList({
                             onSelectBindingForPlacement(binding);
                           }
                         }}
+                        aria-label={isPlacingThis ? "드래그 대기 취소" : "추가하기"}
                         className={cn(
-                          "text-[10px] font-bold px-2 py-0.5 rounded-full transition-all flex items-center gap-0.5 border cursor-pointer",
+                          "transition-all flex items-center justify-center cursor-pointer shrink-0",
                           isPlacingThis
-                            ? "bg-blue-600 text-white border-blue-600 animate-pulse shadow-xs"
-                            : "bg-blue-50/80 hover:bg-blue-600 hover:text-white dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border-blue-200 dark:border-blue-900/60 shadow-2xs"
+                            ? "text-[10px] font-bold px-2 py-0.5 rounded-full gap-0.5 border bg-blue-600 text-white border-blue-600 animate-pulse shadow-xs"
+                            : "p-1 bg-blue-600 text-white rounded-lg hover:bg-blue-700 shadow-sm"
                         )}
                         title="다른 위치(예: 날짜, 서명란 등)에 동일한 값을 추가로 배치합니다"
                       >
-                        <Plus size={10} />
-                        {isPlacingThis ? "드래그 대기" : "추가하기"}
+                        <Plus size={12} />
+                        {isPlacingThis && "드래그 대기"}
                       </button>
                     </>
                   ) : (

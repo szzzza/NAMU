@@ -417,10 +417,11 @@ export function FinanceDataAuditModal({
                 <button
                   type="button"
                   onClick={handleExportExcel}
-                  className="px-3 py-2 rounded-xl text-xs font-bold bg-emerald-50 dark:bg-emerald-900/30 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800 hover:bg-emerald-100 dark:hover:bg-emerald-900/50 flex items-center gap-1.5 cursor-pointer"
+                  title="검증 결과 Excel"
+                  aria-label="검증 결과 Excel"
+                  className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
                 >
-                  <Download size={14} />
-                  <span>검증 결과 Excel</span>
+                  <Download size={18} />
                 </button>
                 <button
                   type="button"

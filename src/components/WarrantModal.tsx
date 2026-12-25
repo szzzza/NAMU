@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
-import { X, Download, ChevronLeft, User, MapPin, Building, FileText, Calendar, Phone, IdCard, Info } from 'lucide-react';
+import { X, Download, ChevronLeft, User, MapPin, Building, FileText, Calendar, Phone, IdCard, Info, Plus } from 'lucide-react';
 import { Task, UserProfile } from '../types';
 import { useData } from '../contexts/DataContext';
 import { PDFDocument, rgb } from 'pdf-lib';
@@ -838,18 +838,22 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
                             </div>
                           ))}
                           
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setFormData({
-                                ...formData,
-                                delegatedMatters: [...formData.delegatedMatters, { title: '', quantity: '0', usage: '' }]
-                              });
-                            }}
-                            className="w-full py-3 border-2 border-dashed border-blue-200 dark:border-blue-800 hover:bg-blue-50 dark:hover:bg-blue-900/20 text-blue-600 dark:text-blue-400 font-bold rounded-2xl text-[0.8rem] transition-colors"
-                          >
-                            + 추가하기
-                          </button>
+                          <div className="flex justify-center">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setFormData({
+                                  ...formData,
+                                  delegatedMatters: [...formData.delegatedMatters, { title: '', quantity: '0', usage: '' }]
+                                });
+                              }}
+                              title="추가하기"
+                              aria-label="추가하기"
+                              className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
+                            >
+                              <Plus size={14} />
+                            </button>
+                          </div>
                         </div>
                       </FormGroup>
                     </div>

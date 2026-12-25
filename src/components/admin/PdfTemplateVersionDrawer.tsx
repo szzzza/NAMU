@@ -12,7 +12,8 @@ import {
   ChevronRight,
   Layers,
   ArrowRight,
-  Info
+  Info,
+  Upload
 } from "lucide-react";
 import { PdfTemplateVersion } from "../../types/pdfMapping";
 import { cn } from "../../lib/utils";
@@ -112,13 +113,15 @@ export default function PdfTemplateVersionDrawer({
         </div>
 
         {/* Action Button: Upload New Version */}
-        <div className="p-4 border-b border-neutral-100 dark:border-neutral-800 bg-white dark:bg-neutral-900">
+        <div className="p-4 border-b border-neutral-100 dark:border-neutral-800 bg-white dark:bg-neutral-900 flex justify-end">
           <button
+            type="button"
             onClick={onOpenUploadNewVersion}
-            className="w-full flex items-center justify-center gap-2 py-2.5 px-4 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-xs font-bold transition-all shadow-sm shadow-blue-500/10 cursor-pointer"
+            title="새 PDF 서식 버전 업로드"
+            aria-label="새 PDF 서식 버전 업로드"
+            className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
           >
-            <Layers size={15} />
-            새 PDF 서식 버전 업로드 (+)
+            <Upload size={20} />
           </button>
         </div>
 
