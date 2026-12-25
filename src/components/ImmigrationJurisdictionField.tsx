@@ -7,6 +7,7 @@ import {
   WorkContact,
 } from '../types';
 import {
+  fetchLinkedJobAddress,
   fetchWorkContacts,
   subscribeWorkContactsCache,
 } from '../services/workContactsService';
@@ -28,10 +29,18 @@ import {
   extractApplicantBirthYear,
 } from '../utils/eApplicationScheduleUtils';
 import { cn } from '../lib/utils';
+import AgencyCounterBadge from './AgencyCounterBadge';
 
 interface ImmigrationJurisdictionFieldProps {
   customerAddress?: string;
   selectedOfficeId?: string;
+  useWorkplaceAddress?: boolean;
+  targetJobId?: string;
+  targetJobCompany?: string;
+  targetJobAddress?: string;
+  targetJobLocation?: string;
+  currentWorkplace?: string;
+  currentWorkplaceAddress?: string;
   eApplicationStatus?: EApplicationEvaluationResult;
   eApplicationMethod?: EApplicationMethod;
   eApplicationDayPolicy?: EApplicationDayOfWeekPolicy;
@@ -47,6 +56,13 @@ const HIKOREA_E_APPLICATION_URL =
 export default function ImmigrationJurisdictionField({
   customerAddress,
   selectedOfficeId,
+  useWorkplaceAddress = false,
+  targetJobId,
+  targetJobCompany,
+  targetJobAddress,
+  targetJobLocation,
+  currentWorkplace,
+  currentWorkplaceAddress,
   eApplicationStatus,
   eApplicationMethod,
   eApplicationDayPolicy,
@@ -66,6 +82,7 @@ export default function ImmigrationJurisdictionField({
   const [isPickerOpen, setIsPickerOpen] = useState<boolean>(false);
   const [pickerSearch, setPickerSearch] = useState<string>('');
   const [copiedIdx, setCopiedIdx] = useState<number | null>(null);
+  const [fallbackJobAddress, setFallbackJobAddress] = useState<string>('');
 
   useEffect(() => {
     let mounted = true;
@@ -92,6 +109,37 @@ export default function ImmigrationJurisdictionField({
       unsubscribeHolidays();
     };
   }, []);
+
+  const directJobAddress = (targetJobAddress || '').trim();
+  const normalizedJobId = (targetJobId || '').trim();
+  const normalizedJobLocation = (targetJobLocation || '').trim();
+  const normalizedCurrentWorkplaceAddress = (currentWorkplaceAddress || '').trim();
+  const normalizedTargetJobCompany = (targetJobCompany || '').trim();
+  const normalizedCurrentWorkplace = (currentWorkplace || '').trim();
+
+  useEffect(() => {
+    if (!useWorkplaceAddress || directJobAddress || !normalizedJobId) {
+      setFallbackJobAddress('');
+      return;
+    }
+
+    let cancelled = false;
+    fetchLinkedJobAddress(normalizedJobId)
+      .then((addr) => {
+        if (!cancelled) {
+          setFallbackJobAddress((addr || '').trim());
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setFallbackJobAddress('');
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [useWorkplaceAddress, directJobAddress, normalizedJobId]);
 
   useEffect(() => {
     if (!showEOnlyTooltip) return;
@@ -152,9 +200,23 @@ export default function ImmigrationJurisdictionField({
     return immigrationOffices.find((o) => o.id === selectedOfficeId) || null;
   }, [immigrationOffices, selectedOfficeId]);
 
+  const linkedJobResolvedAddress =
+    directJobAddress || fallbackJobAddress || normalizedJobLocation;
+
+  const resolvedWorkplaceAddress =
+    linkedJobResolvedAddress || normalizedCurrentWorkplaceAddress;
+
+  const workplaceCompanyName = linkedJobResolvedAddress
+    ? normalizedTargetJobCompany || normalizedCurrentWorkplace
+    : normalizedCurrentWorkplace || normalizedTargetJobCompany;
+
+  const lookupAddress = useWorkplaceAddress
+    ? resolvedWorkplaceAddress
+    : customerAddress;
+
   const autoMatch = useMemo(
-    () => matchImmigrationOfficeByAddress(customerAddress, immigrationOffices),
-    [customerAddress, immigrationOffices]
+    () => matchImmigrationOfficeByAddress(lookupAddress, immigrationOffices),
+    [lookupAddress, immigrationOffices]
   );
 
   const displayedOffice: WorkContact | null = isManual
@@ -193,9 +255,21 @@ export default function ImmigrationJurisdictionField({
       {/* Label Row */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 min-w-0">
-          <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+          <span className="text-xs font-bold text-neutral-500 dark:text-neutral-400 shrink-0">
             관할 출입국
           </span>
+          {useWorkplaceAddress && (
+            <span
+              className="text-[11px] font-medium text-neutral-400 dark:text-neutral-500 truncate"
+              title={
+                workplaceCompanyName
+                  ? `사업장 기준(${workplaceCompanyName})`
+                  : '사업장 기준'
+              }
+            >
+              · 사업장 기준{workplaceCompanyName ? `(${workplaceCompanyName})` : ''}
+            </span>
+          )}
           {eApplicationStatus === 'possible' && (
             <a
               href={HIKOREA_E_APPLICATION_URL}
@@ -254,36 +328,43 @@ export default function ImmigrationJurisdictionField({
       >
         {displayedOffice ? (
           <>
-            <div className="flex items-center min-w-0 leading-tight">
-              <span className="text-sm font-bold text-neutral-900 dark:text-white truncate">
-                {displayedOffice.organizationName}
-              </span>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setCopiedIdx(null);
-                  setIsPhoneModalOpen(true);
-                }}
-                title="관서 연락처 보기"
-                aria-label={`${displayedOffice.organizationName} 연락처 보기`}
-                className="inline-flex items-center justify-center shrink-0 -my-1.5 -mr-1.5 p-2 ml-0.5 text-blue-500 opacity-70 hover:opacity-100 transition-opacity cursor-pointer rounded-full"
-              >
-                <svg
-                  width="14"
-                  height="14"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.9"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
+            <div className="flex items-center flex-wrap gap-x-1 gap-y-1 min-w-0 leading-tight">
+              <div className="flex items-center min-w-0 max-w-full">
+                <span className="text-sm font-bold text-neutral-900 dark:text-white truncate">
+                  {displayedOffice.organizationName}
+                </span>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setCopiedIdx(null);
+                    setIsPhoneModalOpen(true);
+                  }}
+                  title="관서 연락처 보기"
+                  aria-label={`${displayedOffice.organizationName} 연락처 보기`}
+                  className="inline-flex items-center justify-center shrink-0 -my-1.5 -mr-0.5 p-2 ml-0.5 text-blue-500 opacity-70 hover:opacity-100 transition-opacity cursor-pointer rounded-full"
                 >
-                  <circle cx="12" cy="12" r="10" />
-                  <path d="M15.8 14.3l-1.5-.6a.9.9 0 0 0-1 .2l-.6.7a7.5 7.5 0 0 1-3.3-3.3l.7-.6a.9.9 0 0 0 .2-1l-.6-1.5a.9.9 0 0 0-1-.5l-1.3.3a.9.9 0 0 0-.7.9c0 4.6 3.7 8.3 8.3 8.3a.9.9 0 0 0 .9-.7l.3-1.3a.9.9 0 0 0-.4-.9z" />
-                </svg>
-              </button>
+                  <svg
+                    width="14"
+                    height="14"
+                    viewBox="0 0 24 24"
+                    fill="none"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    aria-hidden="true"
+                  >
+                    <circle cx="12" cy="12" r="10" />
+                    <path d="M15.8 14.3l-1.5-.6a.9.9 0 0 0-1 .2l-.6.7a7.5 7.5 0 0 1-3.3-3.3l.7-.6a.9.9 0 0 0 .2-1l-.6-1.5a.9.9 0 0 0-1-.5l-1.3.3a.9.9 0 0 0-.7.9c0 4.6 3.7 8.3 8.3 8.3a.9.9 0 0 0 .9-.7l.3-1.3a.9.9 0 0 0-.4-.9z" />
+                  </svg>
+                </button>
+              </div>
+              <AgencyCounterBadge
+                days={displayedOffice.agencyCounterDays}
+                hours={displayedOffice.agencyCounterHours}
+                note={displayedOffice.agencyCounterNote}
+              />
             </div>
             <p className="text-[11px] text-neutral-500 dark:text-neutral-400 truncate leading-tight mt-0.5">
               {displayedOffice.address || '주소 미등록'}
@@ -291,7 +372,9 @@ export default function ImmigrationJurisdictionField({
           </>
         ) : (
           <span className="text-sm text-neutral-400 dark:text-neutral-500">
-            선택해 주세요
+            {useWorkplaceAddress && !resolvedWorkplaceAddress
+              ? '근무처 주소를 입력해 주세요'
+              : '선택해 주세요'}
           </span>
         )}
       </div>

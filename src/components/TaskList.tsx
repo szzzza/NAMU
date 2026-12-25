@@ -42,7 +42,10 @@ import {
   subscribeEApplicationRulesCache,
 } from "../services/eApplicationRulesService";
 import { evaluateEApplicationRuleDetails } from "../utils/eApplicationRuleUtils";
-import { isE9Visa } from "../utils/immigrationJurisdictionUtils";
+import {
+  isE9Visa,
+  isWorkplaceJurisdictionImmigrationTask,
+} from "../utils/immigrationJurisdictionUtils";
 import {
   uploadFileToDrive,
   deleteFileFromDrive,
@@ -2338,13 +2341,17 @@ export default function TaskList({
     if (
       seekerFormData?.id ||
       seekerFormData?.targetJobId ||
-      seekerFormData?.targetJobCompany
+      seekerFormData?.targetJobCompany ||
+      seekerFormData?.currentWorkplace ||
+      seekerFormData?.currentWorkplaceAddress
     ) {
       return {
         targetJobId: (seekerFormData?.targetJobId || "") as string,
         targetJobCompany: (seekerFormData?.targetJobCompany || "") as string,
         targetJobAddress: (seekerFormData?.targetJobAddress || "") as string,
         targetJobLocation: (seekerFormData?.targetJobLocation || "") as string,
+        currentWorkplace: (seekerFormData?.currentWorkplace || "") as string,
+        currentWorkplaceAddress: (seekerFormData?.currentWorkplaceAddress || "") as string,
       };
     }
 
@@ -2387,6 +2394,8 @@ export default function TaskList({
       targetJobCompany: (matchedSeeker?.targetJobCompany || "") as string,
       targetJobAddress: (matchedSeeker?.targetJobAddress || "") as string,
       targetJobLocation: (matchedSeeker?.targetJobLocation || "") as string,
+      currentWorkplace: (matchedSeeker?.currentWorkplace || "") as string,
+      currentWorkplaceAddress: (matchedSeeker?.currentWorkplaceAddress || "") as string,
     };
   }, [
     seekerFormData?.id,
@@ -2394,6 +2403,8 @@ export default function TaskList({
     seekerFormData?.targetJobCompany,
     seekerFormData?.targetJobAddress,
     seekerFormData?.targetJobLocation,
+    seekerFormData?.currentWorkplace,
+    seekerFormData?.currentWorkplaceAddress,
     formData.jobSeekerId,
     formData.foreignJobSeekerId,
     formData.customerId,
@@ -2405,6 +2416,15 @@ export default function TaskList({
     selectedTask?.foreignJobSeekerId,
     jobSeekers,
   ]);
+
+  const useWorkplaceAddressForImmigration = React.useMemo(
+    () =>
+      isWorkplaceJurisdictionImmigrationTask(
+        getTaskContentLabel(formData.taskContent, formData.customTaskContent),
+        formData.targetVisaType,
+      ),
+    [formData.taskContent, formData.customTaskContent, formData.targetVisaType],
+  );
 
   const [customerDocs, setCustomerDocs] = useState<{
     passport?: CustomerDocument;
@@ -14114,6 +14134,25 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                       <ImmigrationJurisdictionField
                                         customerAddress={formData.customerAddress}
                                         selectedOfficeId={formData.immigrationOfficeId}
+                                        useWorkplaceAddress={
+                                          useWorkplaceAddressForImmigration
+                                        }
+                                        targetJobId={linkedJobCompanyInfo.targetJobId}
+                                        targetJobCompany={
+                                          linkedJobCompanyInfo.targetJobCompany
+                                        }
+                                        targetJobAddress={
+                                          linkedJobCompanyInfo.targetJobAddress
+                                        }
+                                        targetJobLocation={
+                                          linkedJobCompanyInfo.targetJobLocation
+                                        }
+                                        currentWorkplace={
+                                          linkedJobCompanyInfo.currentWorkplace
+                                        }
+                                        currentWorkplaceAddress={
+                                          linkedJobCompanyInfo.currentWorkplaceAddress
+                                        }
                                         eApplicationStatus={eApplicationDetails.status}
                                         eApplicationMethod={
                                           eApplicationDetails.applicationMethod

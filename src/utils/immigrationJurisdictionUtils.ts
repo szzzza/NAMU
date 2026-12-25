@@ -358,6 +358,35 @@ export function isE9Visa(visaType: string | undefined | null): boolean {
   return code === 'E-9' || code.startsWith('E-9-');
 }
 
+export const WORKPLACE_JURISDICTION_TARGET_VISAS = new Set([
+  'F-2-R',
+  'E-7-4',
+  'E-7-4R',
+]);
+
+const WORKPLACE_JURISDICTION_TARGET_COMPACT_VISAS = new Set([
+  'F2R',
+  'E74',
+  'E74R',
+]);
+
+export function isWorkplaceJurisdictionImmigrationTask(
+  taskContent: string | undefined | null,
+  targetVisaType: string | undefined | null
+): boolean {
+  const normalizedContent = String(taskContent || '').trim().replace(/\s+/g, ' ');
+  if (normalizedContent !== '체류자격 변경허가') return false;
+
+  const cleanedVisa = String(targetVisaType || '').trim().toUpperCase();
+  if (!cleanedVisa) return false;
+
+  const code = cleanedVisa.split(/[\s(]/)[0];
+  if (WORKPLACE_JURISDICTION_TARGET_VISAS.has(code)) return true;
+
+  const compact = code.replace(/-/g, '');
+  return WORKPLACE_JURISDICTION_TARGET_COMPACT_VISAS.has(compact);
+}
+
 export function cleanTelHref(phoneNumber: string): string {
   return String(phoneNumber || '').replace(/[^\d+*#]/g, '');
 }

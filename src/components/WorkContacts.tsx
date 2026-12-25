@@ -52,6 +52,7 @@ import {
 } from '../utils/immigrationJurisdictionUtils';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
+import AgencyCounterBadge from './AgencyCounterBadge';
 import { cn } from '../lib/utils';
 
 interface WorkContactsProps {
@@ -69,6 +70,9 @@ interface ParsedImportRow {
   rawOfficeType?: string;
   rawJurisdictions?: string;
   rawPhones: string;
+  rawAgencyCounterDays?: string;
+  rawAgencyCounterHours?: string;
+  rawAgencyCounterNote?: string;
 }
 
 const SUPER_ADMIN_EMAILS = ['sangyeon.kor@gmail.com', 'mp.sangyeon@gmail.com'];
@@ -92,6 +96,12 @@ function getHeaderCellValue(row: Record<string, any>, aliases: string[]): string
     }
   }
   return '';
+}
+
+function hasHeaderAlias(normalizedHeaders: Set<string>, aliases: string[]): boolean {
+  return aliases.some((alias) =>
+    normalizedHeaders.has(alias.replace(/\s+/g, '').toLowerCase())
+  );
 }
 
 export default function WorkContacts({ profile }: WorkContactsProps) {
@@ -120,6 +130,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
   ]);
   const [formOfficeType, setFormOfficeType] = useState<ImmigrationOfficeType>('');
   const [formJurisdictions, setFormJurisdictions] = useState<WorkContactJurisdiction[]>([]);
+  const [formAgencyCounterDays, setFormAgencyCounterDays] = useState<string>('');
+  const [formAgencyCounterHours, setFormAgencyCounterHours] = useState<string>('');
+  const [formAgencyCounterNote, setFormAgencyCounterNote] = useState<string>('');
   const [newJurSido, setNewJurSido] = useState<string>('서울특별시');
   const [newJurSigungu, setNewJurSigungu] = useState<string>('');
 
@@ -215,6 +228,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
         c.address || '',
         c.memo || '',
         c.officeType || '',
+        c.agencyCounterDays || '',
+        c.agencyCounterHours || '',
+        c.agencyCounterNote || '',
         ...(c.phones || []).flatMap((p) => [p.label || '', p.number || '']),
         ...(c.jurisdictions || []).flatMap((j) => [
           j.sido || '',
@@ -263,6 +279,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
     setFormPhones([{ label: '대표전화', number: '' }]);
     setFormOfficeType('');
     setFormJurisdictions([]);
+    setFormAgencyCounterDays('');
+    setFormAgencyCounterHours('');
+    setFormAgencyCounterNote('');
     setNewJurSido('서울특별시');
     setNewJurSigungu('');
     setIsFormOpen(true);
@@ -287,6 +306,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
         sigungu: j.sigungu || '',
       }))
     );
+    setFormAgencyCounterDays(contact.agencyCounterDays || '');
+    setFormAgencyCounterHours(contact.agencyCounterHours || '');
+    setFormAgencyCounterNote(contact.agencyCounterNote || '');
     setNewJurSido('서울특별시');
     setNewJurSigungu('');
     setIsFormOpen(true);
@@ -379,6 +401,12 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
         category === 'immigration' || category === 'jobcenter'
           ? formJurisdictions
           : [],
+      agencyCounterDays:
+        category === 'immigration' ? formAgencyCounterDays.trim() : '',
+      agencyCounterHours:
+        category === 'immigration' ? formAgencyCounterHours.trim() : '',
+      agencyCounterNote:
+        category === 'immigration' ? formAgencyCounterNote.trim() : '',
     };
 
     setIsSaving(true);
@@ -417,7 +445,20 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
     const isImmigration = activeTab === 'immigration';
     const isJobCenter = activeTab === 'jobcenter';
     const headers = isImmigration
-      ? ['ID', '기관명', '구분', '부서', '담당 업무', '주소', '관할구역', '연락처', '메모']
+      ? [
+          'ID',
+          '기관명',
+          '구분',
+          '부서',
+          '담당 업무',
+          '주소',
+          '관할구역',
+          '연락처',
+          '메모',
+          '대행창구 요일',
+          '대행창구 시간',
+          '대행창구 비고',
+        ]
       : isJobCenter
         ? ['ID', '기관명', '부서', '담당 업무', '주소', '연락처', '메모', '관할구역']
         : ['ID', '기관명', '부서', '담당 업무', '주소', '연락처', '메모'];
@@ -434,6 +475,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
           관할구역: serializeJurisdictions(c.jurisdictions),
           연락처: serializePhones(c.phones),
           메모: c.memo || '',
+          '대행창구 요일': c.agencyCounterDays || '',
+          '대행창구 시간': c.agencyCounterHours || '',
+          '대행창구 비고': c.agencyCounterNote || '',
         };
       }
       if (isJobCenter) {
@@ -471,6 +515,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
           { wch: 40 },
           { wch: 34 },
           { wch: 24 },
+          { wch: 14 },
+          { wch: 16 },
+          { wch: 18 },
         ]
       : isJobCenter
         ? [
@@ -510,7 +557,20 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
     const isImmigration = activeTab === 'immigration';
     const isJobCenter = activeTab === 'jobcenter';
     const headers = isImmigration
-      ? ['ID', '기관명', '구분', '부서', '담당 업무', '주소', '관할구역', '연락처', '메모']
+      ? [
+          'ID',
+          '기관명',
+          '구분',
+          '부서',
+          '담당 업무',
+          '주소',
+          '관할구역',
+          '연락처',
+          '메모',
+          '대행창구 요일',
+          '대행창구 시간',
+          '대행창구 비고',
+        ]
       : isJobCenter
         ? ['ID', '기관명', '부서', '담당 업무', '주소', '연락처', '메모', '관할구역']
         : ['ID', '기관명', '부서', '담당 업무', '주소', '연락처', '메모'];
@@ -527,6 +587,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
           { wch: 40 },
           { wch: 34 },
           { wch: 24 },
+          { wch: 14 },
+          { wch: 16 },
+          { wch: 18 },
         ]
       : isJobCenter
         ? [
@@ -583,6 +646,17 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
         return;
       }
       const worksheet = workbook.Sheets[firstSheetName];
+      const headerRows = XLSX.utils.sheet_to_json<any[]>(worksheet, { header: 1 });
+      const normalizedHeaders = new Set<string>(
+        (headerRows[0] || []).map((h) => String(h || '').replace(/\s+/g, '').toLowerCase())
+      );
+      const agencyDaysAliases = ['대행창구 요일', '대행창구요일'];
+      const agencyHoursAliases = ['대행창구 시간', '대행창구시간'];
+      const agencyNoteAliases = ['대행창구 비고', '대행창구비고'];
+      const hasAgencyDaysCol = hasHeaderAlias(normalizedHeaders, agencyDaysAliases);
+      const hasAgencyHoursCol = hasHeaderAlias(normalizedHeaders, agencyHoursAliases);
+      const hasAgencyNoteCol = hasHeaderAlias(normalizedHeaders, agencyNoteAliases);
+
       const rawJson = XLSX.utils.sheet_to_json<Record<string, any>>(worksheet, {
         defval: '',
       });
@@ -618,6 +692,15 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
         const rawMemo = getHeaderCellValue(row, ['메모', '비고']);
         const rawOfficeType = getHeaderCellValue(row, ['구분']);
         const rawJurisdictions = getHeaderCellValue(row, ['관할구역', '관할']);
+        const rawAgencyDays = hasAgencyDaysCol
+          ? getHeaderCellValue(row, agencyDaysAliases)
+          : '';
+        const rawAgencyHours = hasAgencyHoursCol
+          ? getHeaderCellValue(row, agencyHoursAliases)
+          : '';
+        const rawAgencyNote = hasAgencyNoteCol
+          ? getHeaderCellValue(row, agencyNoteAliases)
+          : '';
 
         // Skip completely empty rows
         if (
@@ -629,7 +712,10 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
           !rawPhones &&
           !rawMemo &&
           !rawOfficeType &&
-          !rawJurisdictions
+          !rawJurisdictions &&
+          !rawAgencyDays &&
+          !rawAgencyHours &&
+          !rawAgencyNote
         ) {
           return;
         }
@@ -644,6 +730,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
             rawOfficeType,
             rawJurisdictions,
             rawPhones,
+            rawAgencyCounterDays: hasAgencyDaysCol ? rawAgencyDays : undefined,
+            rawAgencyCounterHours: hasAgencyHoursCol ? rawAgencyHours : undefined,
+            rawAgencyCounterNote: hasAgencyNoteCol ? rawAgencyNote : undefined,
           });
           return;
         }
@@ -662,6 +751,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
             rawOfficeType,
             rawJurisdictions,
             rawPhones,
+            rawAgencyCounterDays: hasAgencyDaysCol ? rawAgencyDays : undefined,
+            rawAgencyCounterHours: hasAgencyHoursCol ? rawAgencyHours : undefined,
+            rawAgencyCounterNote: hasAgencyNoteCol ? rawAgencyNote : undefined,
           });
           return;
         }
@@ -683,6 +775,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
             ? (rawOfficeType as ImmigrationOfficeType)
             : '',
           jurisdictions,
+          agencyCounterDays: isImmigration && hasAgencyDaysCol ? rawAgencyDays : '',
+          agencyCounterHours: isImmigration && hasAgencyHoursCol ? rawAgencyHours : '',
+          agencyCounterNote: isImmigration && hasAgencyNoteCol ? rawAgencyNote : '',
         };
 
         let matched: WorkContact | undefined;
@@ -733,6 +828,23 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
             return;
           }
           seenTargetIds.add(matched.id);
+          // Old files without agency counter columns keep existing values;
+          // files that include the column clear the value when the cell is empty.
+          const resolvedAgencyDays = isImmigration
+            ? hasAgencyDaysCol
+              ? rawAgencyDays
+              : matched.agencyCounterDays || ''
+            : '';
+          const resolvedAgencyHours = isImmigration
+            ? hasAgencyHoursCol
+              ? rawAgencyHours
+              : matched.agencyCounterHours || ''
+            : '';
+          const resolvedAgencyNote = isImmigration
+            ? hasAgencyNoteCol
+              ? rawAgencyNote
+              : matched.agencyCounterNote || ''
+            : '';
           parsed.push({
             rowNumber,
             status: 'update',
@@ -742,12 +854,18 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
               ...input,
               // Preserve matched category if updated by ID
               category: matched.category,
+              agencyCounterDays: resolvedAgencyDays,
+              agencyCounterHours: resolvedAgencyHours,
+              agencyCounterNote: resolvedAgencyNote,
             },
             rawOrgName,
             rawDept,
             rawOfficeType,
             rawJurisdictions,
             rawPhones,
+            rawAgencyCounterDays: hasAgencyDaysCol ? rawAgencyDays : undefined,
+            rawAgencyCounterHours: hasAgencyHoursCol ? rawAgencyHours : undefined,
+            rawAgencyCounterNote: hasAgencyNoteCol ? rawAgencyNote : undefined,
           });
         } else {
           const newKey = `${normalizeKeyPart(rawOrgName)}||${normalizeKeyPart(rawDept)}`;
@@ -775,6 +893,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
             rawOfficeType,
             rawJurisdictions,
             rawPhones,
+            rawAgencyCounterDays: hasAgencyDaysCol ? rawAgencyDays : undefined,
+            rawAgencyCounterHours: hasAgencyHoursCol ? rawAgencyHours : undefined,
+            rawAgencyCounterNote: hasAgencyNoteCol ? rawAgencyNote : undefined,
           });
         }
       });
@@ -1008,6 +1129,13 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                           <span className="px-2 py-0.5 text-[11px] font-semibold rounded-md bg-neutral-100 text-neutral-700 dark:bg-neutral-700 dark:text-neutral-200 shrink-0">
                             {contact.department}
                           </span>
+                        )}
+                        {contact.category === 'immigration' && (
+                          <AgencyCounterBadge
+                            days={contact.agencyCounterDays}
+                            hours={contact.agencyCounterHours}
+                            note={contact.agencyCounterNote}
+                          />
                         )}
                       </div>
                       {contact.duties && (
@@ -1399,6 +1527,61 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                   </div>
                 )}
 
+                {/* Agency Counter Info (Immigration tab only) */}
+                {(editingContact ? editingContact.category : activeTab) === 'immigration' && (
+                  <div className="space-y-2 pt-2 border-t border-neutral-100 dark:border-neutral-800">
+                    <div className="flex items-center justify-between gap-2">
+                      <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
+                        대행기관 전용창구
+                      </label>
+                      <span className="text-[11px] text-neutral-400 dark:text-neutral-500">
+                        비워두면 운영하지 않는 것으로 봅니다
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+                          대행창구 요일
+                        </label>
+                        <input
+                          type="text"
+                          value={formAgencyCounterDays}
+                          onChange={(e) => setFormAgencyCounterDays(e.target.value)}
+                          maxLength={60}
+                          placeholder="예: 월~금"
+                          className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+                          대행창구 시간
+                        </label>
+                        <input
+                          type="text"
+                          value={formAgencyCounterHours}
+                          onChange={(e) => setFormAgencyCounterHours(e.target.value)}
+                          maxLength={60}
+                          placeholder="예: 09:00~12:00"
+                          className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label className="text-[11px] font-semibold text-neutral-500 dark:text-neutral-400">
+                          대행창구 비고
+                        </label>
+                        <input
+                          type="text"
+                          value={formAgencyCounterNote}
+                          onChange={(e) => setFormAgencyCounterNote(e.target.value)}
+                          maxLength={200}
+                          placeholder="예: 시범 운영"
+                          className="w-full p-2.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
+                        />
+                      </div>
+                    </div>
+                  </div>
+                )}
+
                 <div className="space-y-1">
                   <label className="text-xs font-bold text-neutral-500 dark:text-neutral-400">
                     메모
@@ -1480,7 +1663,7 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                     <p className="font-bold text-neutral-800 dark:text-neutral-100">
                       열 구성:{' '}
                       {activeTab === 'immigration'
-                        ? 'ID, 기관명, 구분, 부서, 담당 업무, 주소, 관할구역, 연락처, 메모'
+                        ? 'ID, 기관명, 구분, 부서, 담당 업무, 주소, 관할구역, 연락처, 메모, 대행창구 요일, 대행창구 시간, 대행창구 비고'
                         : activeTab === 'jobcenter'
                           ? 'ID, 기관명, 부서, 담당 업무, 주소, 연락처, 메모, 관할구역'
                           : 'ID, 기관명, 부서, 담당 업무, 주소, 연락처, 메모'}
@@ -1488,7 +1671,7 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                     <p>연락처 형식: 대표전화:02-0000-0000; 팩스:02-0000-0001</p>
                     {activeTab === 'immigration' && (
                       <p>
-                        구분: 청 / 사무소 / 출장소 · 관할구역 형식: 서울특별시 종로구; 서울특별시 중구
+                        구분: 청 / 사무소 / 출장소 · 관할구역 형식: 서울특별시 종로구; 서울특별시 중구 · 대행창구 열이 없는 예전 파일은 기존 값을 유지합니다.
                       </p>
                     )}
                     {activeTab === 'jobcenter' && (
@@ -1574,6 +1757,9 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                                 <th className="px-3 py-2.5 font-bold">관할구역</th>
                               )}
                               <th className="px-3 py-2.5 font-bold">연락처</th>
+                              {activeTab === 'immigration' && (
+                                <th className="px-3 py-2.5 font-bold">대행창구</th>
+                              )}
                               <th className="px-3 py-2.5 font-bold">비고</th>
                             </tr>
                           </thead>
@@ -1626,6 +1812,25 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                                 <td className="px-3 py-2 text-neutral-600 dark:text-neutral-300 max-w-[200px] truncate">
                                   {row.rawPhones || '-'}
                                 </td>
+                                {activeTab === 'immigration' && (
+                                  <td className="px-3 py-2 text-neutral-600 dark:text-neutral-300 whitespace-nowrap">
+                                    {row.rawAgencyCounterDays === undefined &&
+                                    row.rawAgencyCounterHours === undefined &&
+                                    row.rawAgencyCounterNote === undefined
+                                      ? '(기존 유지)'
+                                      : row.rawAgencyCounterDays
+                                        ? `${row.rawAgencyCounterDays}${
+                                            row.rawAgencyCounterHours
+                                              ? ` | ${row.rawAgencyCounterHours}`
+                                              : ''
+                                          }${
+                                            row.rawAgencyCounterNote
+                                              ? ` (${row.rawAgencyCounterNote})`
+                                              : ''
+                                          }`
+                                        : '-'}
+                                  </td>
+                                )}
                                 <td
                                   className={cn(
                                     'px-3 py-2',

@@ -3736,69 +3736,51 @@ const saveHikoreaCache = () => {
   }
 };
 
+const fetchDirectHtmlWithRetry = async (
+  url: string,
+  options: { timeoutMs?: number; referer?: string; validate?: (html: string) => boolean; label: string }
+): Promise<string | null> => {
+  const timeoutMs = options.timeoutMs ?? 12000;
+  const headers: Record<string, string> = {
+    'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36',
+    'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8',
+    'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7',
+    'Cache-Control': 'no-cache',
+    'Pragma': 'no-cache',
+  };
+  if (options.referer) {
+    headers.Referer = options.referer;
+  }
+
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      const res = await axios.get(url, { headers, timeout: timeoutMs, responseType: 'text' });
+      if (res.status === 200 && typeof res.data === 'string') {
+        if (!options.validate || options.validate(res.data)) {
+          return res.data;
+        }
+      }
+    } catch (err: any) {
+      console.warn(`[${options.label}] Direct fetch attempt ${attempt} failed:`, err?.message || err);
+    }
+    if (attempt < 2) {
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
+  }
+  return null;
+};
+
 const fetchHikoreaNotices = async () => {
   const timestampBuster = new Date().getTime();
   const targetUrl = `https://www.hikorea.go.kr/board/BoardListR.pt?BBS_SEQ=1&BBS_GB_CD=1&_=${timestampBuster}`;
-  const apiKey = process.env.SCRAPING_ANT_API_KEY || 'c36f76be971e4e698f4f2cdf7f8850d1';
-  let data: any = null;
-  let fetchedDirectly = false;
-
-  // 1. Try direct fetch first (fast, free, avoids ScrapingAnt errors)
-  try {
-    const directRes = await axios.get(targetUrl, {
-      headers: {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-        'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7'
-      },
-      timeout: 12000
-    });
-    if (directRes.status === 200 && directRes.data && directRes.data.includes('table')) {
-      data = directRes.data;
-      fetchedDirectly = true;
-      console.log("Successfully fetched HiKorea notices directly");
-    }
-  } catch (err: any) {
-    console.warn("Direct HiKorea fetch failed, trying ScrapingAnt:", err.message);
-  }
-
-  // 2. Fallback to ScrapingAnt if direct fetch failed
-  if (!data) {
-    try {
-      const scrapingAntRes = await axios.get('https://api.scrapingant.com/v2/general', {
-        params: {
-          url: targetUrl,
-          'x-api-key': apiKey,
-          proxy_country: 'KR'
-        },
-        timeout: 25000
-      });
-      data = scrapingAntRes.data;
-      console.log("Successfully fetched HiKorea notices via ScrapingAnt");
-    } catch (err: any) {
-      console.error("ScrapingAnt HiKorea fetch failed:", err.message);
-    }
-  }
+  const data = await fetchDirectHtmlWithRetry(targetUrl, {
+    timeoutMs: 12000,
+    validate: (html) => html.includes('table'),
+    label: 'HiKorea Notices',
+  });
 
   if (!data) {
-    // Return early or set cached data if both failed, but do not crash
-    console.error("Both direct fetch and ScrapingAnt failed to retrieve HiKorea notices");
-    if (cachedHikoreaManuals.length === 0) {
-        cachedHikoreaManuals = [
-          {
-            title: '260601 사증.체류 민원 자격별 안내 매뉴얼 수정 이력(공개).hwp',
-            link: 'https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1'
-          },
-          {
-            title: '260521 사증민원 자격별 안내 매뉴얼.hwp',
-            link: 'https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1'
-          },
-          {
-            title: '260601_체류민원_자격별_안내_매뉴얼(숙련기능인력 제도 개선사항 반영).hwp',
-            link: 'https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1'
-          }
-        ];
-    }
+    console.error("Direct fetch (with retry) failed to retrieve HiKorea notices");
     lastHikoreaFetchTime = Date.now() - (1000 * 60 * 55); // Retry in 5 minutes
     return;
   }
@@ -3831,65 +3813,67 @@ const fetchHikoreaNotices = async () => {
 
     if (notices.length > 0) {
       cachedHikoreaNotices = notices;
-      
-      // Also fetch manuals
+
+      // Fetch manuals directly from the detail page attachment list (1 retry on failure)
       const manualsUrl = 'https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1';
-      let manualsData: any = null;
-
-      // Try direct first for manuals
-      try {
-        const directRes = await axios.get(manualsUrl, {
-          headers: {
-            'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-            'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,*/*;q=0.8',
-            'Accept-Language': 'ko-KR,ko;q=0.9,en-US;q=0.8,en;q=0.7'
-          },
-          timeout: 10000
-        });
-        if (directRes.status === 200 && directRes.data && directRes.data.includes('NTCCTT_SEQ')) {
-          manualsData = directRes.data;
-          console.log("Successfully fetched HiKorea manuals directly");
-        }
-      } catch (err: any) {
-        console.warn("Direct HiKorea manuals fetch failed, trying ScrapingAnt:", err.message);
-      }
-
-      // Fallback to ScrapingAnt for manuals
-      if (!manualsData) {
-        try {
-          const scrapingAntRes = await axios.get('https://api.scrapingant.com/v2/general', {
-            params: { url: manualsUrl, 'x-api-key': apiKey, proxy_country: 'KR' },
-            timeout: 45000
-          });
-          manualsData = scrapingAntRes.data;
-          console.log("Successfully fetched HiKorea manuals via ScrapingAnt");
-        } catch (err: any) {
-          console.error("ScrapingAnt HiKorea manuals fetch failed:", err.message);
-        }
-      }
+      const manualsData = await fetchDirectHtmlWithRetry(manualsUrl, {
+        timeoutMs: 12000,
+        referer: 'https://www.hikorea.go.kr/board/BoardListR.pt?BBS_SEQ=1&BBS_GB_CD=1',
+        validate: (html) => html.length > 500,
+        label: 'HiKorea Manuals',
+      });
 
       if (manualsData) {
         const $m = cheerio.load(manualsData);
         const manuals: any[] = [];
-        $m('a').each((i, el) => {
-           const o = $m(el).attr('onclick');
-           const t = $m(el).text().trim();
-           if(t && (t.includes('pdf') || t.includes('hwp') || t.includes('doc') || (o && o.includes('ownload')) || (o && o.includes('file')))) {
-             if (!manuals.find(m => m.title === t)) {
-                manuals.push({ title: t, link: manualsUrl });
-             }
-           }
+        const fileExtRegex = /\.(hwpx?|pdf|docx?|xlsx?|pptx?|zip|csv|txt)(\b|$)/i;
+        const ignoredLabels = new Set(['다운로드', '미리보기', '바로보기', '보기', '닫기', '목록', '이전', '다음', '저장', '인쇄']);
+        const seen = new Set<string>();
+
+        const collectFrom = (links: any) => {
+          links.each((_: number, el: any) => {
+            const clone = $m(el).clone();
+            clone.find('.sound_only, .sr-only, .blind, .hidden, img, svg').remove();
+            const t = clone.text().replace(/\s+/g, ' ').trim()
+              .replace(/\s*[\[(]\s*[\d.,]+\s*(?:bytes?|kb|mb|gb)\s*[\])]\s*$/i, '').trim();
+            const o = $m(el).attr('onclick') || '';
+            const h = $m(el).attr('href') || '';
+            if (!t || t.length < 3 || ignoredLabels.has(t) || /^[\d.,]+\s*(?:bytes?|kb|mb|gb)$/i.test(t)) return;
+            const isFile = fileExtRegex.test(t) || /(?:filedown|download|fn_file|atchfile|board_file|file_down|fileview|fn_down)/i.test(`${o} ${h}`);
+            if (isFile && !seen.has(t)) {
+              seen.add(t);
+              manuals.push({ title: t, link: manualsUrl });
+            }
+          });
+        };
+
+        const attachmentAreas: any[] = [];
+        $m('th, dt').each((_, el) => {
+          if (/첨부/.test($m(el).text())) {
+            const next = $m(el).next('td, dd');
+            if (next.length > 0) attachmentAreas.push(next);
+          }
         });
+        if (attachmentAreas.length === 0) {
+          $m('.file_area, .board_file, .atch_file, .attach_file, .attach, .fileList, .file_list, .bbs_file').each((_, el) => {
+            attachmentAreas.push($m(el));
+          });
+        }
+        attachmentAreas.forEach((area) => collectFrom(area.find('a')));
+        if (manuals.length === 0) {
+          collectFrom($m('a'));
+        }
+
         if (manuals.length > 0) {
-            cachedHikoreaManuals = manuals;
-            console.log("Successfully fetched manuals:", manuals.length);
+          cachedHikoreaManuals = manuals;
+          console.log("Successfully fetched manuals:", manuals.length);
         } else {
-            console.log("No manuals found in the fetched page.");
+          console.log("No manuals found in the fetched page.");
         }
       } else {
-         console.warn("Could not fetch manuals data from either method, keeping current or defaults");
+        console.warn("Could not fetch manuals data directly, keeping current cache");
       }
-      
+
       lastHikoreaFetchTime = Date.now();
       saveHikoreaCache();
       console.log("Successfully fetched and cached HiKorea notices and manuals");
@@ -3898,23 +3882,6 @@ const fetchHikoreaNotices = async () => {
     }
   } catch (error: any) {
     console.error("Error parsing/fetching HiKorea notices:", error.message);
-    // Add default manuals if empty
-    if (cachedHikoreaManuals.length === 0) {
-        cachedHikoreaManuals = [
-          {
-            title: '260601 사증.체류 민원 자격별 안내 매뉴얼 수정 이력(공개).hwp',
-            link: 'https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1'
-          },
-          {
-            title: '260521 사증민원 자격별 안내 매뉴얼.hwp',
-            link: 'https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1'
-          },
-          {
-            title: '260601_체류민원_자격별_안내_매뉴얼(숙련기능인력 제도 개선사항 반영).hwp',
-            link: 'https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1'
-          }
-        ];
-    }
     lastHikoreaFetchTime = Date.now() - (1000 * 60 * 55); // Retry in 5 minutes
   }
 };
@@ -4124,22 +4091,14 @@ app.get("/api/hikorea-notices", async (req, res) => {
     if (!res.headersSent) {
       res.setHeader("Content-Type", "application/json; charset=utf-8");
       res.status(200).json({
-        notices: [
-          {
-            isNotice: true,
-            title: "하이코리아 공지사항 바로가기 (출입국·외국인정책본부)",
-            date: new Date().toISOString().split("T")[0],
-            link: "https://www.hikorea.go.kr/board/BoardListR.pt?BBS_SEQ=1&BBS_GB_CD=1",
-          },
-        ],
-        manuals: [
-          {
-            title: "260901 사증.체류 민원 자격별 안내 매뉴얼 수정 이력.hwp",
-            link: "https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=1062&page=1",
-          },
-        ],
-        lastFetchTime: Date.now(),
-        fallback: true,
+        notices: [],
+        manuals: [],
+        noticesUpdated: false,
+        manualsUpdated: false,
+        lastFetchTime: null,
+        lastCheckedAt: Date.now(),
+        lastError: err?.message || "하이코리아 정보를 불러오지 못했습니다.",
+        stale: true,
       });
     }
   }

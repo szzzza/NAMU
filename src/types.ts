@@ -928,6 +928,9 @@ export interface WorkContact {
   phones: WorkContactPhone[];
   officeType?: ImmigrationOfficeType;
   jurisdictions?: WorkContactJurisdiction[];
+  agencyCounterDays?: string;
+  agencyCounterHours?: string;
+  agencyCounterNote?: string;
   createdAt?: string;
   updatedAt?: string;
   createdById?: string;

@@ -196,7 +196,6 @@ import SearchableSelect from "./SearchableSelect";
 import RequirementGroupSelect from "./RequirementGroupSelect";
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
 import { Sliders, Loader2 } from "lucide-react";
-import AdminJobSeekerTemplateSetting from "./AdminJobSeekerTemplateSetting";
 import PdfCoordinateEditorModal from "./admin/PdfCoordinateEditorModal";
 import { invalidateProductionPdfMappingCache } from "../services/pdfTemplateMappingService";
 
@@ -2364,7 +2363,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     dashboardSettingsCard: true,
     hikoreaShortcutsCard: true,
     jobSeekerStatusMapping: true,
-    jobSeekerTemplateSetting: true,
     taskStatusesManagement: true,
   });
 
@@ -8929,58 +8927,6 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                         : type || "info",
                                   })
                                 }
-                              />
-                            </div>
-                          )}
-                        </div>
-
-                        {/* 구직외국인 등록 시 서식 자동작성 연계 설정 */}
-                        <div className="border border-neutral-200 dark:border-neutral-800 rounded-2xl overflow-hidden">
-                          <button
-                            onClick={() => toggleSection("jobSeekerTemplateSetting")}
-                            className="w-full flex items-center justify-between p-4 bg-neutral-50 dark:bg-neutral-800/30 hover:bg-neutral-100 dark:hover:bg-neutral-800/50 transition-colors"
-                          >
-                            <div className="flex items-center gap-3">
-                              <div>
-                                <h3 className="text-lg font-bold dark:text-white text-left">
-                                  구직외국인 등록 시 서식 자동작성 연계 설정
-                                </h3>
-                                <p className="text-sm text-neutral-500 dark:text-neutral-400 text-left">
-                                  구직자 등록 완료 시 자동 생성할 서식(예: 구직자 체크리스트)을 지정하고 연동 설정을 관리합니다.
-                                </p>
-                              </div>
-                            </div>
-                            {expandedSections["jobSeekerTemplateSetting"] ? (
-                              <ChevronUp
-                                size={20}
-                                className="text-neutral-400"
-                              />
-                            ) : (
-                              <ChevronDown
-                                size={20}
-                                className="text-neutral-400"
-                              />
-                            )}
-                          </button>
-
-                          {expandedSections["jobSeekerTemplateSetting"] && (
-                            <div className="p-6 bg-white dark:bg-neutral-900 border-t border-neutral-200 dark:border-neutral-800">
-                              <AdminJobSeekerTemplateSetting
-                                onToast={(message, type) =>
-                                  setToast({
-                                    message,
-                                    type:
-                                      type === "warning"
-                                        ? "error"
-                                        : type || "info",
-                                  })
-                                }
-                                onOpenCoordinateEditor={(entry: any) => {
-                                  setEditorTemplateEntry(entry);
-                                }}
-                                onNavigateToTab={(tabId) => {
-                                  setActiveTab(tabId as any);
-                                }}
                               />
                             </div>
                           )}

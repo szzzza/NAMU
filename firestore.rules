@@ -122,6 +122,9 @@ service cloud.firestore {
           'phones',
           'officeType',
           'jurisdictions',
+          'agencyCounterDays',
+          'agencyCounterHours',
+          'agencyCounterNote',
           'createdAt',
           'updatedAt',
           'createdById',
@@ -138,6 +141,9 @@ service cloud.firestore {
         data.phones is list && data.phones.size() <= 30 &&
         (!('officeType' in data) || data.officeType in ['', '청', '사무소', '출장소']) &&
         (!('jurisdictions' in data) || (data.jurisdictions is list && data.jurisdictions.size() <= 200)) &&
+        (!('agencyCounterDays' in data) || isValidString(data.agencyCounterDays, 60)) &&
+        (!('agencyCounterHours' in data) || isValidString(data.agencyCounterHours, 60)) &&
+        (!('agencyCounterNote' in data) || isValidString(data.agencyCounterNote, 200)) &&
         (!('createdAt' in data) || isValidString(data.createdAt, 64)) &&
         (!('updatedAt' in data) || isValidString(data.updatedAt, 64)) &&
         (!('createdById' in data) || isValidString(data.createdById, 128)) &&

@@ -77,6 +77,9 @@ export interface WorkContactInput {
   phones: WorkContactPhone[];
   officeType?: ImmigrationOfficeType;
   jurisdictions?: WorkContactJurisdiction[];
+  agencyCounterDays?: string;
+  agencyCounterHours?: string;
+  agencyCounterNote?: string;
 }
 
 function normalizeCategory(raw: any): WorkContactCategory {
@@ -132,6 +135,18 @@ function sanitizeWorkContactPayload(
     phones: cleanPhones,
     officeType,
     jurisdictions: cleanJurisdictions,
+    agencyCounterDays:
+      category === 'immigration'
+        ? String(input.agencyCounterDays || '').trim().slice(0, 60)
+        : '',
+    agencyCounterHours:
+      category === 'immigration'
+        ? String(input.agencyCounterHours || '').trim().slice(0, 60)
+        : '',
+    agencyCounterNote:
+      category === 'immigration'
+        ? String(input.agencyCounterNote || '').trim().slice(0, 200)
+        : '',
     createdAt: isCreate ? now : existingCreatedAt || now,
     updatedAt: now,
     createdById: isCreate ? actorUid : existingCreatedById || actorUid,
@@ -170,6 +185,9 @@ export async function fetchWorkContacts(options?: {
           phones: Array.isArray(data.phones) ? data.phones : [],
           officeType: data.officeType || '',
           jurisdictions: Array.isArray(data.jurisdictions) ? data.jurisdictions : [],
+          agencyCounterDays: data.agencyCounterDays || '',
+          agencyCounterHours: data.agencyCounterHours || '',
+          agencyCounterNote: data.agencyCounterNote || '',
           createdAt: data.createdAt,
           updatedAt: data.updatedAt,
           createdById: data.createdById,
