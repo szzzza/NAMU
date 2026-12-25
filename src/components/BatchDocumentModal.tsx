@@ -42,6 +42,7 @@ import {
   BatchLogicalFieldDef,
   BatchMissingFieldItem,
   BatchTemplateCandidate,
+  CANONICAL_TEMPLATE_KEYS,
   CanonicalTemplateKey,
   checkBatchSignatureStatus,
   generateBatchPreviewPdfs,
@@ -57,6 +58,7 @@ import {
 } from '../services/batchDocumentService';
 import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
 import { StaffStampSelectorBanner } from './StaffStampSelectorBanner';
+import { listStaffTemplatePdfs } from '../services/staffTemplatePdfService';
 import {
   STAMP_NONE_VALUE,
   StaffStampMap,
@@ -377,10 +379,37 @@ export default function BatchDocumentModal({
         if (!cancelled) setIsLoadingStamps(false);
       });
 
+    setIsLoadingStaffPdfs(true);
+    Promise.all(
+      CANONICAL_TEMPLATE_KEYS.map(async (key) => {
+        const map = await listStaffTemplatePdfs(key);
+        return [key, new Set(Object.keys(map || {}))] as const;
+      })
+    )
+      .then((entries) => {
+        if (cancelled) return;
+        const next: Partial<Record<CanonicalTemplateKey, Set<string>>> = {};
+        for (const [k, set] of entries) {
+          next[k] = set;
+        }
+        setStaffPdfUidsByKey(next);
+      })
+      .catch((err) => {
+        console.warn('[BatchDocumentModal] Failed to load staff template PDFs:', err);
+      })
+      .finally(() => {
+        if (!cancelled) setIsLoadingStaffPdfs(false);
+      });
+
     return () => {
       cancelled = true;
     };
   }, [isOpen, task?.id]);
+
+  const [staffPdfUidsByKey, setStaffPdfUidsByKey] = useState<
+    Partial<Record<CanonicalTemplateKey, Set<string>>>
+  >({});
+  const [isLoadingStaffPdfs, setIsLoadingStaffPdfs] = useState(false);
 
   const hasAnyStampField = useMemo(() => {
     return selectedKeys.some((key) =>
@@ -391,6 +420,33 @@ export default function BatchDocumentModal({
   const effectiveStampOwnerUid = !canSelectAnyStaffStamp(profile?.role)
     ? (profile?.uid || STAMP_NONE_VALUE)
     : selectedStampOwnerUid;
+
+  const selectedStaffPdfUnion = useMemo(() => {
+    const union = new Set<string>();
+    for (const key of selectedKeys) {
+      const s = staffPdfUidsByKey[key];
+      if (!s) continue;
+      s.forEach((uid) => union.add(uid));
+    }
+    return union;
+  }, [selectedKeys, staffPdfUidsByKey]);
+
+  const selectedCustomPdfCount = useMemo(() => {
+    if (!effectiveStampOwnerUid || effectiveStampOwnerUid === STAMP_NONE_VALUE) return 0;
+    let count = 0;
+    for (const key of selectedKeys) {
+      if (staffPdfUidsByKey[key]?.has(effectiveStampOwnerUid)) {
+        count += 1;
+      }
+    }
+    return count;
+  }, [selectedKeys, staffPdfUidsByKey, effectiveStampOwnerUid]);
+
+  const batchPdfStatusLabel = useMemo(() => {
+    if (selectedKeys.length === 0 || selectedCustomPdfCount === 0) return undefined;
+    if (selectedCustomPdfCount === selectedKeys.length) return '개별 서식 사용';
+    return `개별 서식 ${selectedCustomPdfCount}/${selectedKeys.length}건`;
+  }, [selectedKeys.length, selectedCustomPdfCount]);
 
   // Check signature status whenever selection or mappings change
   useEffect(() => {
@@ -1753,19 +1809,21 @@ export default function BatchDocumentModal({
                   </div>
                 )}
 
-                {hasAnyStampField && (
-                  <StaffStampSelectorBanner
-                    hasStampField={hasAnyStampField}
-                    profile={profile}
-                    users={users}
-                    stamps={staffStamps}
-                    selectedOwnerUid={effectiveStampOwnerUid}
-                    onChangeOwnerUid={handleChangeStampOwner}
-                    defaultAssigneeUid={workingTask.assignedStaffId}
-                    defaultAssigneeName={workingTask.assignedStaffName}
-                    isLoading={isLoadingStamps}
-                  />
-                )}
+                <StaffStampSelectorBanner
+                  hasStampField={hasAnyStampField}
+                  profile={profile}
+                  users={users}
+                  stamps={staffStamps}
+                  selectedOwnerUid={effectiveStampOwnerUid}
+                  onChangeOwnerUid={handleChangeStampOwner}
+                  defaultAssigneeUid={workingTask.assignedStaffId}
+                  defaultAssigneeName={workingTask.assignedStaffName}
+                  isLoading={isLoadingStamps}
+                  isLoadingPdf={isLoadingStaffPdfs}
+                  staffPdfUids={selectedStaffPdfUnion}
+                  hasCustomPdfForSelected={selectedCustomPdfCount > 0}
+                  pdfStatusLabel={batchPdfStatusLabel}
+                />
 
                 {sigStatus.hasAnySignatureField && (
                   <PdfSignatureOptionBanner
@@ -1966,21 +2024,33 @@ export default function BatchDocumentModal({
                     onTouchEnd={handleTouchEnd}
                     className="flex-1 overflow-auto p-3 sm:p-5 flex flex-col items-center touch-pan-x touch-pan-y"
                   >
-                    {hasAnyStampField && (
-                      <div className="w-full max-w-[680px] mb-3 shrink-0">
-                        <StaffStampSelectorBanner
-                          hasStampField={hasAnyStampField}
-                          profile={profile}
-                          users={users}
-                          stamps={staffStamps}
-                          selectedOwnerUid={effectiveStampOwnerUid}
-                          onChangeOwnerUid={handleChangeStampOwner}
-                          defaultAssigneeUid={workingTask.assignedStaffId}
-                          defaultAssigneeName={workingTask.assignedStaffName}
-                          isLoading={isLoadingStamps}
-                        />
-                      </div>
-                    )}
+                    <div className="w-full max-w-[680px] mb-3 shrink-0">
+                      <StaffStampSelectorBanner
+                        hasStampField={hasAnyStampField}
+                        profile={profile}
+                        users={users}
+                        stamps={staffStamps}
+                        selectedOwnerUid={effectiveStampOwnerUid}
+                        onChangeOwnerUid={handleChangeStampOwner}
+                        defaultAssigneeUid={workingTask.assignedStaffId}
+                        defaultAssigneeName={workingTask.assignedStaffName}
+                        isLoading={isLoadingStamps}
+                        isLoadingPdf={isLoadingStaffPdfs}
+                        staffPdfUids={selectedStaffPdfUnion}
+                        hasCustomPdfForSelected={
+                          activeDoc
+                            ? !!activeDoc.isStaffCustomPdf
+                            : selectedCustomPdfCount > 0
+                        }
+                        pdfStatusLabel={
+                          activeDoc
+                            ? activeDoc.isStaffCustomPdf
+                              ? '이 서류: 개별 서식'
+                              : '이 서류: 공통 서식'
+                            : batchPdfStatusLabel
+                        }
+                      />
+                    </div>
 
                     {sigStatus.hasAnySignatureField && (
                       <div className="w-full max-w-[680px] mb-3 shrink-0">

@@ -32,6 +32,10 @@ import {
   templateHasAssigneeStampMapping,
 } from '../services/staffStampService';
 import { StaffStampSelectorBanner } from './StaffStampSelectorBanner';
+import {
+  listStaffTemplatePdfs,
+  stripOfficeAndAgentFieldsForStaffPdf,
+} from '../services/staffTemplatePdfService';
 
 registerLocale('ko', ko);
 
@@ -227,6 +231,8 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
     }
   }, [isOpen, task, users, profile]);
 
+  const [staffPdfUids, setStaffPdfUids] = useState<Set<string>>(new Set());
+
   useEffect(() => {
     if (!isOpen || !task) return;
     let cancelled = false;
@@ -235,15 +241,17 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
     Promise.all([
       loadAccessibleStaffStamps(profile),
       resolveProductionPdfMapping(templateKey),
+      listStaffTemplatePdfs(templateKey),
     ])
-      .then(([stamps, mappingResult]) => {
+      .then(([stamps, mappingResult, staffPdfs]) => {
         if (cancelled) return;
         setStaffStamps(stamps);
+        setStaffPdfUids(new Set(Object.keys(staffPdfs || {})));
         const hasField = templateHasAssigneeStampMapping(mappingResult?.mapping?.fields);
         setHasStampField(hasField);
       })
       .catch((err) => {
-        console.warn('[WarrantModal] Failed to load staff stamps:', err);
+        console.warn('[WarrantModal] Failed to load staff stamps/pdfs:', err);
       })
       .finally(() => {
         if (!cancelled) setIsLoadingStamps(false);
@@ -301,7 +309,7 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
 
       const templateKey = isImmigration ? "warrant_immigration" : "warrant_general";
       const [sourceResult, mappingResult] = await Promise.all([
-        resolveProductionPdfSource(templateKey),
+        resolveProductionPdfSource(templateKey, { staffUid: effectiveStampOwnerUid }),
         resolveProductionPdfMapping(templateKey),
       ]);
 
@@ -469,7 +477,11 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
                 });
               }
 
-              renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
+              const finalFieldValues = sourceResult.isStaffCustomPdf
+                ? stripOfficeAndAgentFieldsForStaffPdf(templateKey, fieldValues)
+                : fieldValues;
+
+              renderPdfMappings(pages, mappingResult.mapping.fields, finalFieldValues, customFont);
             }
 
       const pdfBytes = await pdfDoc.save();
@@ -545,21 +557,24 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
             {step === 1 ? (
               <div className="flex-1 overflow-y-auto p-6 flex justify-center custom-scrollbar">
                 <div className="w-full max-w-[800px] h-fit bg-white dark:bg-neutral-900 rounded-xl p-8 shadow-sm border border-neutral-200 dark:border-neutral-800 mb-8">
-                  {hasStampField && (
-                    <div className="mb-6">
-                      <StaffStampSelectorBanner
-                        hasStampField={hasStampField}
-                        profile={profile}
-                        users={users}
-                        stamps={staffStamps}
-                        selectedOwnerUid={selectedStampOwnerUid}
-                        onChangeOwnerUid={handleChangeStampOwner}
-                        defaultAssigneeUid={task.assignedStaffId}
-                        defaultAssigneeName={task.assignedStaffName}
-                        isLoading={isLoadingStamps}
-                      />
-                    </div>
-                  )}
+                  <div className="mb-6">
+                    <StaffStampSelectorBanner
+                      hasStampField={hasStampField}
+                      profile={profile}
+                      users={users}
+                      stamps={staffStamps}
+                      selectedOwnerUid={selectedStampOwnerUid}
+                      onChangeOwnerUid={handleChangeStampOwner}
+                      defaultAssigneeUid={task.assignedStaffId}
+                      defaultAssigneeName={task.assignedStaffName}
+                      isLoading={isLoadingStamps}
+                      staffPdfUids={staffPdfUids}
+                      hasCustomPdfForSelected={
+                        selectedStampOwnerUid !== STAMP_NONE_VALUE &&
+                        staffPdfUids.has(selectedStampOwnerUid)
+                      }
+                    />
+                  </div>
                   {isImmigration ? (
                     <>
                       <FormSection title="위임인">
@@ -903,22 +918,25 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
                   </div>
                 )}
 
-                {/* Staff Stamp Option Banner */}
-                {hasStampField && (
-                  <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
-                    <StaffStampSelectorBanner
-                      hasStampField={hasStampField}
-                      profile={profile}
-                      users={users}
-                      stamps={staffStamps}
-                      selectedOwnerUid={selectedStampOwnerUid}
-                      onChangeOwnerUid={handleChangeStampOwner}
-                      defaultAssigneeUid={task.assignedStaffId}
-                      defaultAssigneeName={task.assignedStaffName}
-                      isLoading={isLoadingStamps}
-                    />
-                  </div>
-                )}
+                {/* Unified Staff (Individual PDF + Stamp) Option Banner */}
+                <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
+                  <StaffStampSelectorBanner
+                    hasStampField={hasStampField}
+                    profile={profile}
+                    users={users}
+                    stamps={staffStamps}
+                    selectedOwnerUid={selectedStampOwnerUid}
+                    onChangeOwnerUid={handleChangeStampOwner}
+                    defaultAssigneeUid={task.assignedStaffId}
+                    defaultAssigneeName={task.assignedStaffName}
+                    isLoading={isLoadingStamps}
+                    staffPdfUids={staffPdfUids}
+                    hasCustomPdfForSelected={
+                      selectedStampOwnerUid !== STAMP_NONE_VALUE &&
+                      staffPdfUids.has(selectedStampOwnerUid)
+                    }
+                  />
+                </div>
 
                 {/* Electronic Signature Option Banner */}
                 {sigInfo.hasSignatureField && (

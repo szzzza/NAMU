@@ -7,6 +7,7 @@ import { PassportOcrRegionSettings } from "./document-ocr/PassportOcrRegionSetti
 import { ResidenceCardOcrRegionSettings } from "./document-ocr/ResidenceCardOcrRegionSettings";
 import { AdminCustomerMergePanel } from "./AdminCustomerMergePanel";
 import { AdminCustomerNameSyncModal } from "./AdminCustomerNameSyncModal";
+import { StaffTemplatePdfManager } from "./StaffTemplatePdfManager";
 import {
   extractExcelDocId,
   lookupExistingCustomerInFirestore,
@@ -10737,6 +10738,17 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                           />
                         </div>
                       </div>
+                    )}
+
+                    {profile.role === "admin" && (
+                      <StaffTemplatePdfManager
+                        templateDocId={selectedTemplate?.id || null}
+                        templateCategory={templateFormData.category}
+                        templateName={templateFormData.name}
+                        profile={profile}
+                        users={users}
+                        onToast={(message, type) => setToast({ message, type })}
+                      />
                     )}
                   </div>
                 </div>

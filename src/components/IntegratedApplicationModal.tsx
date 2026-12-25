@@ -25,6 +25,10 @@ import {
   templateHasAssigneeStampMapping,
 } from '../services/staffStampService';
 import { StaffStampSelectorBanner } from './StaffStampSelectorBanner';
+import {
+  listStaffTemplatePdfs,
+  stripOfficeAndAgentFieldsForStaffPdf,
+} from '../services/staffTemplatePdfService';
 import fontkit from '@pdf-lib/fontkit';
 import { embedKoreanFont } from '../utils/pdfFontLoader';
 import { Buffer } from 'buffer';
@@ -311,6 +315,8 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
     }
   }, [isOpen, task, profile]);
 
+  const [staffPdfUids, setStaffPdfUids] = useState<Set<string>>(new Set());
+
   useEffect(() => {
     if (!isOpen || !task) return;
     let cancelled = false;
@@ -318,14 +324,16 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
     Promise.all([
       loadAccessibleStaffStamps(profile),
       resolveProductionPdfMapping("integrated_application"),
+      listStaffTemplatePdfs("integrated_application"),
     ])
-      .then(([stamps, mappingResult]) => {
+      .then(([stamps, mappingResult, staffPdfs]) => {
         if (cancelled) return;
         setStaffStamps(stamps);
+        setStaffPdfUids(new Set(Object.keys(staffPdfs || {})));
         setHasStampField(templateHasAssigneeStampMapping(mappingResult?.mapping?.fields));
       })
       .catch((err) => {
-        console.warn('[IntegratedApplicationModal] Failed to load staff stamps:', err);
+        console.warn('[IntegratedApplicationModal] Failed to load staff stamps/pdfs:', err);
       })
       .finally(() => {
         if (!cancelled) setIsLoadingStamps(false);
@@ -368,7 +376,7 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
       }
 
       const [sourceResult, mappingResult] = await Promise.all([
-        resolveProductionPdfSource("integrated_application"),
+        resolveProductionPdfSource("integrated_application", { staffUid: effectiveStampOwnerUid }),
         resolveProductionPdfMapping("integrated_application"),
       ]);
 
@@ -666,7 +674,11 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
         });
       }
 
-      renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
+      const finalFieldValues = sourceResult.isStaffCustomPdf
+        ? stripOfficeAndAgentFieldsForStaffPdf("integrated_application", fieldValues)
+        : fieldValues;
+
+      renderPdfMappings(pages, mappingResult.mapping.fields, finalFieldValues, customFont);
       const pdfBytes = await pdfDoc.save();
 
       const blob = new Blob([pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer], { type: 'application/pdf' });
@@ -745,21 +757,24 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
             {step === 1 ? (
               <div className="flex-1 overflow-y-auto p-6 flex justify-center custom-scrollbar">
                 <div className="w-full max-w-[700px] h-fit bg-white dark:bg-neutral-900 rounded-xl p-8 shadow-sm border border-neutral-200 dark:border-neutral-800 mb-8">
-                  {hasStampField && (
-                    <div className="mb-6">
-                      <StaffStampSelectorBanner
-                        hasStampField={hasStampField}
-                        profile={profile}
-                        users={users}
-                        stamps={staffStamps}
-                        selectedOwnerUid={selectedStampOwnerUid}
-                        onChangeOwnerUid={handleChangeStampOwner}
-                        defaultAssigneeUid={task.assignedStaffId}
-                        defaultAssigneeName={task.assignedStaffName}
-                        isLoading={isLoadingStamps}
-                      />
-                    </div>
-                  )}
+                  <div className="mb-6">
+                    <StaffStampSelectorBanner
+                      hasStampField={hasStampField}
+                      profile={profile}
+                      users={users}
+                      stamps={staffStamps}
+                      selectedOwnerUid={selectedStampOwnerUid}
+                      onChangeOwnerUid={handleChangeStampOwner}
+                      defaultAssigneeUid={task.assignedStaffId}
+                      defaultAssigneeName={task.assignedStaffName}
+                      isLoading={isLoadingStamps}
+                      staffPdfUids={staffPdfUids}
+                      hasCustomPdfForSelected={
+                        selectedStampOwnerUid !== STAMP_NONE_VALUE &&
+                        staffPdfUids.has(selectedStampOwnerUid)
+                      }
+                    />
+                  </div>
                   <FormSection title="신청/신고 정보">
                     <div className="bg-neutral-50 dark:bg-neutral-800/40 p-5 pt-6 rounded-xl border border-neutral-200 dark:border-neutral-700/50 relative mb-6">
                       <div className="absolute -top-2.5 left-4 bg-white dark:bg-neutral-900 px-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">유형</div>
@@ -1216,22 +1231,25 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
                   </div>
                 )}
 
-                {/* Staff Stamp Option Banner */}
-                {hasStampField && (
-                  <div className="w-full max-w-[800px] mt-3 px-4 shrink-0">
-                    <StaffStampSelectorBanner
-                      hasStampField={hasStampField}
-                      profile={profile}
-                      users={users}
-                      stamps={staffStamps}
-                      selectedOwnerUid={selectedStampOwnerUid}
-                      onChangeOwnerUid={handleChangeStampOwner}
-                      defaultAssigneeUid={task.assignedStaffId}
-                      defaultAssigneeName={task.assignedStaffName}
-                      isLoading={isLoadingStamps}
-                    />
-                  </div>
-                )}
+                {/* Unified Staff (Individual PDF + Stamp) Option Banner */}
+                <div className="w-full max-w-[800px] mt-3 px-4 shrink-0">
+                  <StaffStampSelectorBanner
+                    hasStampField={hasStampField}
+                    profile={profile}
+                    users={users}
+                    stamps={staffStamps}
+                    selectedOwnerUid={selectedStampOwnerUid}
+                    onChangeOwnerUid={handleChangeStampOwner}
+                    defaultAssigneeUid={task.assignedStaffId}
+                    defaultAssigneeName={task.assignedStaffName}
+                    isLoading={isLoadingStamps}
+                    staffPdfUids={staffPdfUids}
+                    hasCustomPdfForSelected={
+                      selectedStampOwnerUid !== STAMP_NONE_VALUE &&
+                      staffPdfUids.has(selectedStampOwnerUid)
+                    }
+                  />
+                </div>
 
                 {/* Electronic Signature Option Banner */}
                 {sigInfo.hasSignatureField && (

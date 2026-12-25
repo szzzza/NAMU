@@ -31,6 +31,10 @@ import {
   templateHasAssigneeStampMapping,
 } from '../services/staffStampService';
 import { StaffStampSelectorBanner } from './StaffStampSelectorBanner';
+import {
+  listStaffTemplatePdfs,
+  stripOfficeAndAgentFieldsForStaffPdf,
+} from '../services/staffTemplatePdfService';
 
 registerLocale('ko', ko);
 
@@ -132,6 +136,7 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
     activeSignature: any | null;
   }>({ hasSignatureField: false, activeSignature: null });
   const [staffStamps, setStaffStamps] = useState<StaffStampMap>({});
+  const [staffPdfUids, setStaffPdfUids] = useState<Set<string>>(new Set());
   const [isLoadingStamps, setIsLoadingStamps] = useState(false);
   const [hasStampField, setHasStampField] = useState(false);
   const [selectedStampOwnerUid, setSelectedStampOwnerUid] = useState<string>(STAMP_NONE_VALUE);
@@ -242,14 +247,16 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
     Promise.all([
       loadAccessibleStaffStamps(profile),
       resolveProductionPdfMapping("delegation_contract"),
+      listStaffTemplatePdfs("delegation_contract"),
     ])
-      .then(([stamps, mappingResult]) => {
+      .then(([stamps, mappingResult, staffPdfs]) => {
         if (cancelled) return;
         setStaffStamps(stamps);
+        setStaffPdfUids(new Set(Object.keys(staffPdfs || {})));
         setHasStampField(templateHasAssigneeStampMapping(mappingResult?.mapping?.fields));
       })
       .catch((err) => {
-        console.warn('[DelegationContractModal] Failed to load staff stamps:', err);
+        console.warn('[DelegationContractModal] Failed to load staff stamps/pdfs:', err);
       })
       .finally(() => {
         if (!cancelled) setIsLoadingStamps(false);
@@ -306,7 +313,7 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
       }
 
       const [sourceResult, mappingResult] = await Promise.all([
-        resolveProductionPdfSource("delegation_contract"),
+        resolveProductionPdfSource("delegation_contract", { staffUid: effectiveStampOwnerUid }),
         resolveProductionPdfMapping("delegation_contract")
       ]);
 
@@ -413,7 +420,11 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
         });
       }
 
-      renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
+      const finalFieldValues = sourceResult.isStaffCustomPdf
+        ? stripOfficeAndAgentFieldsForStaffPdf("delegation_contract", fieldValues)
+        : fieldValues;
+
+      renderPdfMappings(pages, mappingResult.mapping.fields, finalFieldValues, customFont);
 
       const pdfBytes = await pdfDoc.save();
       const blob = new Blob([pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer], { type: 'application/pdf' });
@@ -487,21 +498,24 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
             {step === 1 ? (
               <div className="flex-1 overflow-y-auto p-6 flex justify-center custom-scrollbar">
                 <div className="w-full max-w-[800px] h-fit bg-white dark:bg-neutral-900 rounded-xl p-8 shadow-sm border border-neutral-200 dark:border-neutral-800 mb-8">
-                  {hasStampField && (
-                    <div className="mb-6">
-                      <StaffStampSelectorBanner
-                        hasStampField={hasStampField}
-                        profile={profile}
-                        users={users}
-                        stamps={staffStamps}
-                        selectedOwnerUid={selectedStampOwnerUid}
-                        onChangeOwnerUid={handleChangeStampOwner}
-                        defaultAssigneeUid={task.assignedStaffId}
-                        defaultAssigneeName={task.assignedStaffName}
-                        isLoading={isLoadingStamps}
-                      />
-                    </div>
-                  )}
+                  <div className="mb-6">
+                    <StaffStampSelectorBanner
+                      hasStampField={hasStampField}
+                      profile={profile}
+                      users={users}
+                      stamps={staffStamps}
+                      selectedOwnerUid={selectedStampOwnerUid}
+                      onChangeOwnerUid={handleChangeStampOwner}
+                      defaultAssigneeUid={task.assignedStaffId}
+                      defaultAssigneeName={task.assignedStaffName}
+                      isLoading={isLoadingStamps}
+                      staffPdfUids={staffPdfUids}
+                      hasCustomPdfForSelected={
+                        selectedStampOwnerUid !== STAMP_NONE_VALUE &&
+                        staffPdfUids.has(selectedStampOwnerUid)
+                      }
+                    />
+                  </div>
                   <FormSection title="위임인(갑) 정보">
                     <div className="bg-neutral-50 dark:bg-neutral-800/40 p-5 pt-6 rounded-xl border border-neutral-200 dark:border-neutral-700/50 relative">
                       <div className="absolute -top-2.5 left-4 bg-white dark:bg-neutral-900 px-2 text-xs font-semibold text-neutral-500 dark:text-neutral-400">위임인(갑)</div>
@@ -680,22 +694,25 @@ export default function DelegationContractModal({ isOpen, onClose, task, profile
                   </div>
                 )}
 
-                {/* Staff Stamp Option Banner */}
-                {hasStampField && (
-                  <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
-                    <StaffStampSelectorBanner
-                      hasStampField={hasStampField}
-                      profile={profile}
-                      users={users}
-                      stamps={staffStamps}
-                      selectedOwnerUid={selectedStampOwnerUid}
-                      onChangeOwnerUid={handleChangeStampOwner}
-                      defaultAssigneeUid={task.assignedStaffId}
-                      defaultAssigneeName={task.assignedStaffName}
-                      isLoading={isLoadingStamps}
-                    />
-                  </div>
-                )}
+                {/* Unified Staff (Individual PDF + Stamp) Option Banner */}
+                <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
+                  <StaffStampSelectorBanner
+                    hasStampField={hasStampField}
+                    profile={profile}
+                    users={users}
+                    stamps={staffStamps}
+                    selectedOwnerUid={selectedStampOwnerUid}
+                    onChangeOwnerUid={handleChangeStampOwner}
+                    defaultAssigneeUid={task.assignedStaffId}
+                    defaultAssigneeName={task.assignedStaffName}
+                    isLoading={isLoadingStamps}
+                    staffPdfUids={staffPdfUids}
+                    hasCustomPdfForSelected={
+                      selectedStampOwnerUid !== STAMP_NONE_VALUE &&
+                      staffPdfUids.has(selectedStampOwnerUid)
+                    }
+                  />
+                </div>
 
                 {/* Electronic Signature Option Banner */}
                 {sigInfo.hasSignatureField && (

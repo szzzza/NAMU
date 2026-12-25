@@ -1,8 +1,10 @@
 import { findTemplateDocument } from "./pdfTemplateMappingService";
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
 import { fetchAuthenticatedApi, isProtectedDriveUrl } from "../utils/apiAuthClient";
+import { getStaffTemplatePdf } from "./staffTemplatePdfService";
+import { STAMP_NONE_VALUE } from "./staffStampService";
 
-export type PdfSourceFileCategory = "write_pdf" | "pdf" | "built_in";
+export type PdfSourceFileCategory = "staff_pdf" | "write_pdf" | "pdf" | "built_in";
 
 export interface ResolvedPdfSource {
   bytes: Uint8Array;
@@ -11,6 +13,9 @@ export interface ResolvedPdfSource {
   fileCategory?: PdfSourceFileCategory;
   fileName: string;
   fallbackReason?: string;
+  isStaffCustomPdf?: boolean;
+  staffUid?: string;
+  staffName?: string;
 }
 
 const NON_PDF_MIME_FRAGMENTS = [
@@ -105,14 +110,22 @@ const BUILTIN_PDF_URLS: Record<string, string> = {
 
 /**
  * Resolves the production PDF source for a templateKey.
- * Priority: write_pdf first, then pdf file (HWP/Word excluded), otherwise built-in PDF.
+ * Priority:
+ * 1. Selected staff's individual PDF (document_templates/{id}/staff_pdfs/{staffUid})
+ * 2. Uploaded write_pdf file
+ * 3. Uploaded pdf file (HWP/Word excluded)
+ * 4. Built-in fallback PDF
  * Never creates or returns a blank PDF. Throws an explicit error if original PDF bytes cannot be loaded.
  */
 export async function resolveProductionPdfSource(
-  templateKey: string
+  templateKey: string,
+  options?: { staffUid?: string | null }
 ): Promise<ResolvedPdfSource> {
   const isCanonical = !!BUILTIN_PDF_URLS[templateKey];
   const builtInUrl = BUILTIN_PDF_URLS[templateKey] || `/contract/${templateKey}.pdf`;
+  const requestedStaffUid = (options?.staffUid || "").trim();
+  const hasRequestedStaff =
+    !!requestedStaffUid && requestedStaffUid !== STAMP_NONE_VALUE;
 
   let fallbackReason: string | undefined;
 
@@ -126,10 +139,17 @@ export async function resolveProductionPdfSource(
         url?: string;
         dataUrl?: string;
         fileName: string;
-        fileCategory: "write_pdf" | "pdf";
+        fileCategory: "staff_pdf" | "write_pdf" | "pdf";
+        staffUid?: string;
+        staffName?: string;
       }[] = [];
 
-      const pushCandidate = (src: any, category: "write_pdf" | "pdf", fallbackName?: string) => {
+      const pushCandidate = (
+        src: any,
+        category: "staff_pdf" | "write_pdf" | "pdf",
+        fallbackName?: string,
+        meta?: { staffUid?: string; staffName?: string }
+      ) => {
         if (!src || !isPdfMimeAndName(src)) return;
         const fileName = src.fileName || fallbackName || `${templateKey}.pdf`;
         if (src.driveFileId) {
@@ -137,6 +157,7 @@ export async function resolveProductionPdfSource(
             url: `/api/drive-action?action=GET_IMAGE&fileId=${src.driveFileId}`,
             fileName,
             fileCategory: category,
+            ...meta,
           });
         }
         if (src.fileData) {
@@ -144,6 +165,7 @@ export async function resolveProductionPdfSource(
             dataUrl: src.fileData,
             fileName,
             fileCategory: category,
+            ...meta,
           });
         }
         const extraUrl = src.url || src.fileUrl || src.originalPdfUrl;
@@ -152,25 +174,41 @@ export async function resolveProductionPdfSource(
             url: extraUrl,
             fileName,
             fileCategory: category,
+            ...meta,
           });
         }
       };
 
-      // 1. Currently uploaded write_pdf files (highest priority)
+      // 1. Selected staff's individual pre-printed PDF (highest priority)
+      if (hasRequestedStaff) {
+        const staffPdf = await getStaffTemplatePdf(templateKey, requestedStaffUid, {
+          knownTemplateDocId: docInfo.id,
+        });
+        if (staffPdf) {
+          pushCandidate(
+            staffPdf,
+            "staff_pdf",
+            staffPdf.fileName || `${templateKey}_${requestedStaffUid}.pdf`,
+            { staffUid: staffPdf.staffUid, staffName: staffPdf.staffName }
+          );
+        }
+      }
+
+      // 2. Currently uploaded write_pdf files
       for (const f of files) {
         if (f?.fileCategory === "write_pdf" && isPdfTemplateFile(f)) {
           pushCandidate(f, "write_pdf", f.fileName || "uploaded_write.pdf");
         }
       }
 
-      // 2. Currently uploaded pdf slot files (fallback when write_pdf is absent or fails; HWP/Word excluded)
+      // 3. Currently uploaded pdf slot files (fallback when write_pdf is absent or fails; HWP/Word excluded)
       for (const f of files) {
         if (f?.fileCategory === "pdf" && isPdfTemplateFile(f)) {
           pushCandidate(f, "pdf", f.fileName || "uploaded.pdf");
         }
       }
 
-      // 3. Legacy top-level single-file PDF fields only when no files array exists (never HWP/Word)
+      // 4. Legacy top-level single-file PDF fields only when no files array exists (never HWP/Word)
       if (files.length === 0 && hasFileSource(data) && isPdfMimeAndName(data)) {
         pushCandidate(data, "pdf", data.fileName || `${templateKey}.pdf`);
       }
@@ -260,6 +298,9 @@ export async function resolveProductionPdfSource(
                 sourceType: "writable_pdf",
                 fileCategory: src.fileCategory,
                 fileName: src.fileName,
+                isStaffCustomPdf: src.fileCategory === "staff_pdf",
+                ...(src.staffUid ? { staffUid: src.staffUid } : {}),
+                ...(src.staffName ? { staffName: src.staffName } : {}),
               };
             } else {
               throw new Error("Invalid PDF header (must start with %PDF)");

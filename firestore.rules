@@ -87,6 +87,22 @@ service cloud.firestore {
         (!('updatedByName' in data) || isValidString(data.updatedByName, 100));
     }
 
+    function isValidStaffPdf(staffUid, data) {
+      return data.keys().hasAll(['staffUid', 'fileName', 'mimeType', 'driveFileId', 'updatedAt', 'updatedBy']) &&
+        data.keys().hasOnly(['staffUid', 'staffName', 'fileName', 'mimeType', 'driveFileId', 'driveFolderId', 'fileData', 'fileSize', 'updatedAt', 'updatedBy', 'updatedByName']) &&
+        data.staffUid is string && data.staffUid == staffUid &&
+        data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 255 &&
+        data.mimeType is string && data.mimeType == 'application/pdf' &&
+        data.driveFileId is string && data.driveFileId.size() >= 1 && data.driveFileId.size() <= 255 &&
+        data.updatedAt is string && data.updatedAt.size() >= 1 && data.updatedAt.size() <= 64 &&
+        data.updatedBy is string && data.updatedBy == request.auth.uid &&
+        (!('staffName' in data) || isValidString(data.staffName, 100)) &&
+        (!('driveFolderId' in data) || isValidString(data.driveFolderId, 255)) &&
+        (!('fileData' in data) || isValidString(data.fileData, 1024)) &&
+        (!('fileSize' in data) || (data.fileSize is number && data.fileSize >= 0)) &&
+        (!('updatedByName' in data) || isValidString(data.updatedByName, 100));
+    }
+
     // Connection test path
     match /test/connection {
       allow read: if true;
@@ -335,6 +351,17 @@ service cloud.firestore {
         match /versions/{versionId} {
           allow read, list: if isAuthenticated();
           allow write: if isAdmin() || isManager();
+        }
+
+        match /staff_pdfs/{staffUid} {
+          allow read, list: if isAuthenticated();
+          allow create, update: if isAuthenticated() &&
+            isValidStaffStampId(staffUid) &&
+            isRoleAdmin() &&
+            isValidStaffPdf(staffUid, request.resource.data);
+          allow delete: if isAuthenticated() &&
+            isValidStaffStampId(staffUid) &&
+            isRoleAdmin();
         }
       }
     }

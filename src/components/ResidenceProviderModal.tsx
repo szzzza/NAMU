@@ -29,6 +29,10 @@ import {
   templateHasAssigneeStampMapping,
 } from '../services/staffStampService';
 import { StaffStampSelectorBanner } from './StaffStampSelectorBanner';
+import {
+  listStaffTemplatePdfs,
+  stripOfficeAndAgentFieldsForStaffPdf,
+} from '../services/staffTemplatePdfService';
 import fontkit from '@pdf-lib/fontkit';
 import { embedKoreanFont } from '../utils/pdfFontLoader';
 import { Buffer } from 'buffer';
@@ -122,6 +126,8 @@ export default function ResidenceProviderModal({
     }
   }, [isOpen, initialData, profile, assignedStaffId]);
 
+  const [staffPdfUids, setStaffPdfUids] = useState<Set<string>>(new Set());
+
   useEffect(() => {
     if (!isOpen) return;
     let cancelled = false;
@@ -129,14 +135,16 @@ export default function ResidenceProviderModal({
     Promise.all([
       profile ? loadAccessibleStaffStamps(profile) : Promise.resolve({}),
       resolveProductionPdfMapping("residence_provider"),
+      listStaffTemplatePdfs("residence_provider"),
     ])
-      .then(([stamps, mappingResult]) => {
+      .then(([stamps, mappingResult, staffPdfs]) => {
         if (cancelled) return;
         setStaffStamps(stamps);
+        setStaffPdfUids(new Set(Object.keys(staffPdfs || {})));
         setHasStampField(templateHasAssigneeStampMapping(mappingResult?.mapping?.fields));
       })
       .catch((err) => {
-        console.warn('[ResidenceProviderModal] Failed to load staff stamps:', err);
+        console.warn('[ResidenceProviderModal] Failed to load staff stamps/pdfs:', err);
       })
       .finally(() => {
         if (!cancelled) setIsLoadingStamps(false);
@@ -166,7 +174,7 @@ export default function ResidenceProviderModal({
       : (overrideStampOwnerUid !== undefined ? overrideStampOwnerUid : selectedStampOwnerUid);
     try {
       const [sourceResult, mappingResult] = await Promise.all([
-        resolveProductionPdfSource("residence_provider"),
+        resolveProductionPdfSource("residence_provider", { staffUid: effectiveStampOwnerUid }),
         resolveProductionPdfMapping("residence_provider"),
       ]);
 
@@ -239,7 +247,11 @@ export default function ResidenceProviderModal({
         setHasStampField(stampRes.hasStampField);
       }
 
-      renderPdfMappings(pages, mappingResult.mapping.fields, fieldValues, customFont);
+      const finalFieldValues = sourceResult.isStaffCustomPdf
+        ? stripOfficeAndAgentFieldsForStaffPdf("residence_provider", fieldValues)
+        : fieldValues;
+
+      renderPdfMappings(pages, mappingResult.mapping.fields, finalFieldValues, customFont);
       
       const pdfBytes = await pdfDoc.save();
       const blob = new Blob([pdfBytes.buffer.slice(pdfBytes.byteOffset, pdfBytes.byteOffset + pdfBytes.byteLength) as ArrayBuffer], { type: 'application/pdf' });
@@ -311,7 +323,7 @@ export default function ResidenceProviderModal({
             {step === 1 ? (
               <div className="flex-1 overflow-y-auto p-6 flex justify-center custom-scrollbar">
                 <div className="w-full max-w-[800px] h-fit mb-8 space-y-6">
-                  {hasStampField && profile && (
+                  {profile && (
                     <StaffStampSelectorBanner
                       hasStampField={hasStampField}
                       profile={profile}
@@ -322,6 +334,11 @@ export default function ResidenceProviderModal({
                       defaultAssigneeUid={assignedStaffId}
                       defaultAssigneeName={assignedStaffName}
                       isLoading={isLoadingStamps}
+                      staffPdfUids={staffPdfUids}
+                      hasCustomPdfForSelected={
+                        selectedStampOwnerUid !== STAMP_NONE_VALUE &&
+                        staffPdfUids.has(selectedStampOwnerUid)
+                      }
                     />
                   )}
                   {/* 거주/숙소를 제공 받는 자(외국인) 카드 */}
@@ -670,7 +687,7 @@ export default function ResidenceProviderModal({
                     </div>
                   </div>
                 )}
-                {hasStampField && profile && (
+                {profile && (
                   <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
                     <StaffStampSelectorBanner
                       hasStampField={hasStampField}
@@ -682,6 +699,11 @@ export default function ResidenceProviderModal({
                       defaultAssigneeUid={assignedStaffId}
                       defaultAssigneeName={assignedStaffName}
                       isLoading={isLoadingStamps}
+                      staffPdfUids={staffPdfUids}
+                      hasCustomPdfForSelected={
+                        selectedStampOwnerUid !== STAMP_NONE_VALUE &&
+                        staffPdfUids.has(selectedStampOwnerUid)
+                      }
                     />
                   </div>
                 )}

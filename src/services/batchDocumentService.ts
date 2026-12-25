@@ -32,6 +32,7 @@ import {
   injectAssigneeStampIfAvailable,
   resolveStampOwnerName,
 } from './staffStampService';
+import { stripOfficeAndAgentFieldsForStaffPdf } from './staffTemplatePdfService';
 import { renderPdfMappings } from '../utils/renderPdfMappings';
 import { resolvePdfMappingValue } from '../utils/pdfMappingValueResolver';
 import { embedKoreanFont } from '../utils/pdfFontLoader';
@@ -171,6 +172,8 @@ export interface GeneratedBatchDocument {
   blob: Blob | null;
   url: string | null;
   sourceType?: 'writable_pdf' | 'built_in';
+  isStaffCustomPdf?: boolean;
+  sourceFileName?: string;
   fallbackReason?: string;
   coordSourceType?: 'version' | 'published' | 'built_in';
   coordVersion?: number;
@@ -3140,7 +3143,7 @@ export async function regenerateSingleBatchPreviewPdf(params: {
 
   try {
     const [sourceResult, mappingResult] = await Promise.all([
-      resolveProductionPdfSource(templateKey),
+      resolveProductionPdfSource(templateKey, { staffUid: stampOwnerUid }),
       mappingsByKey[templateKey]
         ? Promise.resolve(mappingsByKey[templateKey]!)
         : resolveProductionPdfMapping(templateKey),
@@ -3159,7 +3162,7 @@ export async function regenerateSingleBatchPreviewPdf(params: {
     });
 
     const effTask = resolveEffectiveTaskState(task, customer, overrides);
-    const fieldValues = buildTemplateFieldValues({
+    const rawFieldValues = buildTemplateFieldValues({
       templateKey,
       task,
       customer,
@@ -3169,6 +3172,12 @@ export async function regenerateSingleBatchPreviewPdf(params: {
       customFont,
       stampOwnerUid,
     });
+
+    // When using a staff member's individual pre-printed PDF, never overlay (or highlight)
+    // office name, office address, or agent/representative info.
+    const fieldValues = sourceResult.isStaffCustomPdf
+      ? stripOfficeAndAgentFieldsForStaffPdf(templateKey, rawFieldValues)
+      : rawFieldValues;
 
     const effectiveFields = getEffectiveMappingFields(templateKey, mappingResult.mapping.fields);
 
@@ -3244,6 +3253,8 @@ export async function regenerateSingleBatchPreviewPdf(params: {
       blob,
       url,
       sourceType: sourceResult.sourceType,
+      isStaffCustomPdf: !!sourceResult.isStaffCustomPdf,
+      sourceFileName: sourceResult.fileName,
       fallbackReason: sourceResult.fallbackReason,
       coordSourceType: mappingResult.sourceType,
       coordVersion: mappingResult.publishedVersion,
