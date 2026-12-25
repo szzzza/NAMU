@@ -740,7 +740,7 @@ ${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
     }
   });
 
-  // --- AI PDF Blank Field Auto-Placement (Gemini Interactions API, gemini-helium) ---
+  // --- AI PDF Blank Field Auto-Placement (Gemini Interactions API, gemini-3.5-flash-lite) ---
   app.post("/api/pdf/auto-place-fields", async (req, res) => {
     const authResult = await verifyStaffRequest(req);
     if (!authResult.ok) return sendStaffAuthError(res, authResult);
@@ -875,7 +875,7 @@ ${bindingCatalogText}
       for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
         try {
           const interaction = await ai.interactions.create({
-            model: "gemini-helium",
+            model: "gemini-3.5-flash-lite",
             store: false,
             generation_config: {
               thinking_level: "low",

@@ -292,7 +292,7 @@ ${bindingCatalogText}
     for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
       try {
         const interaction = await ai.interactions.create({
-          model: "gemini-helium",
+          model: "gemini-3.5-flash-lite",
           store: false,
           generation_config: {
             thinking_level: "low",

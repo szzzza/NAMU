@@ -1,7 +1,7 @@
 import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
 
 const GEMINI_OCR_MODEL = "gemini-3.5-flash-lite";
-const GEMINI_HIGHER_FLASH_MODEL = "gemini-helium";
+const GEMINI_HIGHER_FLASH_MODEL = "gemini-3.5-flash-lite";
 
 type DetectedCardType = "외국인등록증" | "국내거소신고증" | "영주증" | "알 수 없음";
 type DetectedCardSide = "앞면" | "뒷면" | "앞뒤 모두";
