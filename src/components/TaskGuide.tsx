@@ -520,12 +520,14 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
             <p className="text-sm text-neutral-500 dark:text-neutral-400">전체 업무 가이드와 정보를 공유하는 통합 게시판입니다.</p>
           </div>
         </div>
-        <button 
+        <button
+          type="button"
           onClick={() => handleOpenModal()}
-          className="flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-6 py-3 rounded-xl font-bold transition-all shadow-lg shadow-blue-200 dark:shadow-none"
+          title="글쓰기"
+          aria-label="글쓰기"
+          className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
         >
           <Plus size={20} />
-          글쓰기
         </button>
       </div>
 

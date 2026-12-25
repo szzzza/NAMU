@@ -1180,10 +1180,11 @@ export default function AdminJobSeekerStatusMappingSettings({
                   });
                   setIsAddingTaskStatus(true);
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-all shadow-xs cursor-pointer"
+                title="업무상태 생성"
+                aria-label="업무상태 생성"
+                className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
               >
                 <Plus size={14} />
-                <span>업무상태 생성</span>
               </button>
             )}
           </div>
@@ -1425,10 +1426,11 @@ export default function AdminJobSeekerStatusMappingSettings({
                   setSeekerTypeForm({ name: '', color: COLOR_PRESETS[0].value, description: '' });
                   setIsAddingSeekerType(true);
                 }}
-                className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold text-white bg-blue-600 hover:bg-blue-700 rounded-xl transition-all shadow-xs cursor-pointer"
+                title="구직자 유형 생성"
+                aria-label="구직자 유형 생성"
+                className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
               >
                 <Plus size={14} />
-                <span>구직자 유형 생성</span>
               </button>
             )}
           </div>

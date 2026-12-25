@@ -194,18 +194,22 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
             />
           </div>
           <button
+            type="button"
             onClick={handleExportExcel}
             title="엑셀 다운로드"
-            className="p-3 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
+            aria-label="엑셀 다운로드"
+            className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
           >
             <Download size={20} />
           </button>
-          <button 
+          <button
+            type="button"
             onClick={() => handleOpenModal()}
-            className="bg-blue-600 text-white px-6 py-3 rounded-2xl font-bold hover:bg-blue-700 transition-colors shadow-lg shadow-blue-200 dark:shadow-none flex items-center gap-2"
+            title="상담일지 작성"
+            aria-label="상담일지 작성"
+            className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
           >
             <Plus size={20} />
-            상담일지 작성
           </button>
         </div>
       </div>

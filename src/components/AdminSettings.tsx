@@ -195,7 +195,7 @@ import Toast from "./Toast";
 import SearchableSelect from "./SearchableSelect";
 import RequirementGroupSelect from "./RequirementGroupSelect";
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
-import { Sliders } from "lucide-react";
+import { Sliders, Loader2 } from "lucide-react";
 import AdminJobSeekerTemplateSetting from "./AdminJobSeekerTemplateSetting";
 import PdfCoordinateEditorModal from "./admin/PdfCoordinateEditorModal";
 import { invalidateProductionPdfMappingCache } from "../services/pdfTemplateMappingService";
@@ -9552,14 +9552,27 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                               onClick={() =>
                                 staffStampInputRef.current?.click()
                               }
-                              className="px-3 py-1.5 rounded-xl bg-blue-600 text-white text-xs font-bold hover:bg-blue-700 transition-colors disabled:opacity-50 inline-flex items-center gap-1.5"
+                              title={
+                                isSavingStaffStamp
+                                  ? "처리 중..."
+                                  : staffStampRecord
+                                    ? "도장 교체"
+                                    : "도장 등록"
+                              }
+                              aria-label={
+                                isSavingStaffStamp
+                                  ? "처리 중..."
+                                  : staffStampRecord
+                                    ? "도장 교체"
+                                    : "도장 등록"
+                              }
+                              className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
                             >
-                              <Upload size={13} />
-                              {isSavingStaffStamp
-                                ? "처리 중..."
-                                : staffStampRecord
-                                  ? "도장 교체"
-                                  : "도장 등록"}
+                              {isSavingStaffStamp ? (
+                                <Loader2 size={18} className="animate-spin" />
+                              ) : (
+                                <Upload size={18} />
+                              )}
                             </button>
                             {staffStampRecord && (
                               <button

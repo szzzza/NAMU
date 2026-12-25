@@ -14014,12 +14014,45 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                   </div>
                                 </div>
                                 <div className="bg-white dark:bg-neutral-900 rounded-3xl border-2 border-indigo-100 dark:border-indigo-900/40 p-6 shadow-sm space-y-6 relative mt-6">
-                                  <h4 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
-                                    <Briefcase size={18} />{" "}
-                                    {formData.type && formData.taskContent
-                                      ? `[${formData.type}] ${getTaskContentLabel(formData.taskContent, formData.customTaskContent)}`
-                                      : "본 업무"}
-                                  </h4>
+                                  {isE9Visa(formData.visaType) ? (
+                                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4 md:items-center">
+                                      <h4 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2 min-w-0">
+                                        <Briefcase size={18} className="shrink-0" />{" "}
+                                        {formData.type && formData.taskContent
+                                          ? `[${formData.type}] ${getTaskContentLabel(formData.taskContent, formData.customTaskContent)}`
+                                          : "본 업무"}
+                                      </h4>
+                                      <div className="min-w-0">
+                                        <JobCenterJurisdictionField
+                                          targetJobId={linkedJobCompanyInfo.targetJobId}
+                                          targetJobCompany={
+                                            linkedJobCompanyInfo.targetJobCompany
+                                          }
+                                          targetJobAddress={
+                                            linkedJobCompanyInfo.targetJobAddress
+                                          }
+                                          targetJobLocation={
+                                            linkedJobCompanyInfo.targetJobLocation
+                                          }
+                                          selectedJobCenterId={formData.jobCenterId}
+                                          disabled={formData.isDeleted || isReadOnly}
+                                          onChangeJobCenterId={(jobCenterId) =>
+                                            setFormData((prev) => ({
+                                              ...prev,
+                                              jobCenterId,
+                                            }))
+                                          }
+                                        />
+                                      </div>
+                                    </div>
+                                  ) : (
+                                    <h4 className="text-sm font-bold text-indigo-600 dark:text-indigo-400 flex items-center gap-2">
+                                      <Briefcase size={18} />{" "}
+                                      {formData.type && formData.taskContent
+                                        ? `[${formData.type}] ${getTaskContentLabel(formData.taskContent, formData.customTaskContent)}`
+                                        : "본 업무"}
+                                    </h4>
+                                  )}
                                   <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                     <div className="space-y-1">
                                       <label
@@ -14102,36 +14135,6 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                                           }))
                                         }
                                       />
-                                    )}
-                                    {isE9Visa(formData.visaType) && (
-                                      <div
-                                        className={
-                                          formData.type === "출입국(VISA)"
-                                            ? "md:col-start-2"
-                                            : undefined
-                                        }
-                                      >
-                                        <JobCenterJurisdictionField
-                                          targetJobId={linkedJobCompanyInfo.targetJobId}
-                                          targetJobCompany={
-                                            linkedJobCompanyInfo.targetJobCompany
-                                          }
-                                          targetJobAddress={
-                                            linkedJobCompanyInfo.targetJobAddress
-                                          }
-                                          targetJobLocation={
-                                            linkedJobCompanyInfo.targetJobLocation
-                                          }
-                                          selectedJobCenterId={formData.jobCenterId}
-                                          disabled={formData.isDeleted || isReadOnly}
-                                          onChangeJobCenterId={(jobCenterId) =>
-                                            setFormData((prev) => ({
-                                              ...prev,
-                                              jobCenterId,
-                                            }))
-                                          }
-                                        />
-                                      </div>
                                     )}
                                   </div>
 

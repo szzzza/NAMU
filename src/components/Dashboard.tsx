@@ -2011,11 +2011,14 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
             <h3 className="font-bold">공지사항</h3>
           </div>
           {(profile.role === 'admin' || profile.role === 'manager') && (
-            <button 
+            <button
+              type="button"
               onClick={() => handleOpenAnnouncementModal()}
-              className="text-xs flex items-center gap-1 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 px-3 py-1.5 rounded-lg font-bold hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors"
+              title="공지 작성"
+              aria-label="공지 작성"
+              className="flex items-center justify-center p-1.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
             >
-              <Plus size={14} /> 공지 작성
+              <Plus size={14} />
             </button>
           )}
         </div>

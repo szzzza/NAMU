@@ -2072,9 +2072,12 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                             <span>문서 이력</span>
                           </button>
                           {!isViewMode && (
-                            <label className="flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold bg-blue-50 hover:bg-blue-100 dark:bg-blue-900/30 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 rounded-lg cursor-pointer transition-colors">
-                              <Upload size={13} />
-                              <span>서류 등록</span>
+                            <label
+                              title="서류 등록"
+                              aria-label="서류 등록"
+                              className="flex items-center justify-center p-1.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
+                            >
+                              <Upload size={15} />
                               <input
                                 type="file"
                                 className="hidden"
