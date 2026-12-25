@@ -43,19 +43,19 @@ import {
   BatchMissingFieldItem,
   BatchTemplateCandidate,
   CANONICAL_TEMPLATE_KEYS,
-  CanonicalTemplateKey,
   checkBatchSignatureStatus,
   generateBatchPreviewPdfs,
   GeneratedBatchDocument,
   getMissingLogicalFieldsForTemplate,
   IMMIGRATION_WARRANT_MATTERS,
-  loadAllCanonicalMappings,
+  loadMappingsForTemplates,
   mergeBatchPdfsForPrint,
   regenerateSingleBatchPreviewPdf,
   resolveTaskBatchCandidates,
   saveBatchDocumentsToCustomerDrive,
   saveBatchEnteredValuesToTaskAndCustomer,
 } from '../services/batchDocumentService';
+import { loadStaffPdfTemplateIdSet } from '../utils/templateAutoFillUtils';
 import { PdfSignatureOptionBanner } from './PdfSignatureOptionBanner';
 import { StaffStampSelectorBanner } from './StaffStampSelectorBanner';
 import { listStaffTemplatePdfs } from '../services/staffTemplatePdfService';
@@ -115,6 +115,7 @@ interface BatchDocumentModalProps {
   nationalities: any[];
   visaTaskContents: any[];
   onTaskUpdated?: (updatedTask: Task) => void;
+  initialSelectedTemplateKeys?: string[] | null;
 }
 
 export default function BatchDocumentModal({
@@ -130,16 +131,18 @@ export default function BatchDocumentModal({
   nationalities,
   visaTaskContents,
   onTaskUpdated,
+  initialSelectedTemplateKeys,
 }: BatchDocumentModalProps) {
   const [step, setStep] = useState<1 | 2 | 3>(1);
   const [workingTask, setWorkingTask] = useState<Task>(task);
   const [isLoadingMappings, setIsLoadingMappings] = useState(false);
   const [mappingError, setMappingError] = useState<string | null>(null);
   const [mappingsByKey, setMappingsByKey] = useState<
-    Partial<Record<CanonicalTemplateKey, ResolvedPdfMapping>>
+    Partial<Record<string, ResolvedPdfMapping>>
   >({});
 
-  const [selectedKeys, setSelectedKeys] = useState<CanonicalTemplateKey[]>([]);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  const [staffPdfTemplateIds, setStaffPdfTemplateIds] = useState<Set<string>>(new Set());
   const [enteredValues, setEnteredValues] = useState<BatchEnteredValues>({});
   const [cameFromMissingStep, setCameFromMissingStep] = useState(false);
 
@@ -153,28 +156,28 @@ export default function BatchDocumentModal({
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionNotice, setActionNotice] = useState<string | null>(null);
   const [generatedDocs, setGeneratedDocs] = useState<GeneratedBatchDocument[]>([]);
-  const [activeDocKey, setActiveDocKey] = useState<CanonicalTemplateKey | null>(null);
+  const [activeDocKey, setActiveDocKey] = useState<string | null>(null);
   const [pageCounts, setPageCounts] = useState<Record<string, number>>({});
 
   // Stage 2 ("최종 확인") states
   const [currentPageByKey, setCurrentPageByKey] = useState<Record<string, number>>({});
   const [zoom, setZoom] = useState<number>(1);
   const [isFullscreen, setIsFullscreen] = useState(false);
-  const [confirmedKeys, setConfirmedKeys] = useState<CanonicalTemplateKey[]>([]);
+  const [confirmedKeys, setConfirmedKeys] = useState<string[]>([]);
   const [docOverridesByKey, setDocOverridesByKey] = useState<
-    Partial<Record<CanonicalTemplateKey, BatchEnteredValues>>
+    Partial<Record<string, BatchEnteredValues>>
   >({});
   const [editedFieldKeysByDoc, setEditedFieldKeysByDoc] = useState<
-    Partial<Record<CanonicalTemplateKey, string[]>>
+    Partial<Record<string, string[]>>
   >({});
-  const [unsavedDocKeys, setUnsavedDocKeys] = useState<CanonicalTemplateKey[]>([]);
-  const [regeneratingKey, setRegeneratingKey] = useState<CanonicalTemplateKey | null>(null);
+  const [unsavedDocKeys, setUnsavedDocKeys] = useState<string[]>([]);
+  const [regeneratingKey, setRegeneratingKey] = useState<string | null>(null);
   const [isSavingDocToEntity, setIsSavingDocToEntity] = useState(false);
   const [isPrinting, setIsPrinting] = useState(false);
   const [isSavingToDrive, setIsSavingToDrive] = useState(false);
-  const [savedDriveKeys, setSavedDriveKeys] = useState<CanonicalTemplateKey[]>([]);
+  const [savedDriveKeys, setSavedDriveKeys] = useState<string[]>([]);
   const [driveFailures, setDriveFailures] = useState<
-    Array<{ templateKey: CanonicalTemplateKey; displayName: string; error: string }>
+    Array<{ templateKey: string; displayName: string; error: string }>
   >([]);
   const [staffStamps, setStaffStamps] = useState<StaffStampMap>({});
   const [isLoadingStamps, setIsLoadingStamps] = useState(false);
@@ -291,8 +294,9 @@ export default function BatchDocumentModal({
       templates,
       taskChecklists,
       visaTypes,
+      staffPdfTemplateIds,
     });
-  }, [workingTask, templates, taskChecklists, visaTypes]);
+  }, [workingTask, templates, taskChecklists, visaTypes, staffPdfTemplateIds]);
 
   const linkedCandidates = useMemo(
     () => candidates.filter((c) => c.linked),
@@ -339,33 +343,95 @@ export default function BatchDocumentModal({
       })
     );
 
+    let cancelled = false;
+    const presetKeys =
+      Array.isArray(initialSelectedTemplateKeys) && initialSelectedTemplateKeys.length > 0
+        ? initialSelectedTemplateKeys.filter(Boolean)
+        : null;
+
     const initialCandidates = resolveTaskBatchCandidates({
       task,
       templates,
       taskChecklists,
       visaTypes,
     });
-    const defaultKeys = initialCandidates
-      .filter((c) => c.defaultSelected && c.templateKey)
-      .map((c) => c.templateKey as CanonicalTemplateKey);
+    const defaultKeys = presetKeys
+      ? presetKeys
+      : initialCandidates
+          .filter((c) => c.defaultSelected && c.templateKey)
+          .map((c) => c.templateKey as string);
     setSelectedKeys(defaultKeys);
 
-    let cancelled = false;
+    const allTemplateIds = (templates || []).map((t: any) => t?.id).filter(Boolean) as string[];
+    const initCustomKeys = Array.from(
+      new Set([
+        ...CANONICAL_TEMPLATE_KEYS,
+        ...(presetKeys || []),
+        ...initialCandidates.filter((c) => c.templateKey).map((c) => c.templateKey as string),
+      ])
+    );
+
     setIsLoadingMappings(true);
-    loadAllCanonicalMappings()
-      .then((loaded) => {
+    setIsLoadingStaffPdfs(true);
+
+    (async () => {
+      try {
+        const presentStaffPdfSet = await loadStaffPdfTemplateIdSet(allTemplateIds);
+        if (cancelled) return;
+        setStaffPdfTemplateIds(presentStaffPdfSet);
+
+        const refreshedCandidates = resolveTaskBatchCandidates({
+          task,
+          templates,
+          taskChecklists,
+          visaTypes,
+          staffPdfTemplateIds: presentStaffPdfSet,
+        });
+        const keysToLoad = Array.from(
+          new Set([
+            ...initCustomKeys,
+            ...refreshedCandidates
+              .filter((c) => c.templateKey)
+              .map((c) => c.templateKey as string),
+          ])
+        );
+        if (!presetKeys) {
+          setSelectedKeys(
+            refreshedCandidates
+              .filter((c) => c.defaultSelected && c.templateKey)
+              .map((c) => c.templateKey as string)
+          );
+        }
+
+        const loaded = await loadMappingsForTemplates(keysToLoad);
         if (!cancelled) {
           setMappingsByKey(loaded);
         }
-      })
-      .catch((err) => {
+
+        const staffPdfEntries = await Promise.all(
+          keysToLoad.map(async (key) => {
+            const map = await listStaffTemplatePdfs(key);
+            return [key, new Set(Object.keys(map || {}))] as const;
+          })
+        );
+        if (!cancelled) {
+          const next: Partial<Record<string, Set<string>>> = {};
+          for (const [k, set] of staffPdfEntries) {
+            next[k] = set;
+          }
+          setStaffPdfUidsByKey(next);
+        }
+      } catch (err: any) {
         if (!cancelled) {
           setMappingError(err?.message || '서식 좌표 매핑을 불러오지 못했습니다.');
         }
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingMappings(false);
-      });
+      } finally {
+        if (!cancelled) {
+          setIsLoadingMappings(false);
+          setIsLoadingStaffPdfs(false);
+        }
+      }
+    })();
 
     setIsLoadingStamps(true);
     loadAccessibleStaffStamps(profile)
@@ -379,35 +445,13 @@ export default function BatchDocumentModal({
         if (!cancelled) setIsLoadingStamps(false);
       });
 
-    setIsLoadingStaffPdfs(true);
-    Promise.all(
-      CANONICAL_TEMPLATE_KEYS.map(async (key) => {
-        const map = await listStaffTemplatePdfs(key);
-        return [key, new Set(Object.keys(map || {}))] as const;
-      })
-    )
-      .then((entries) => {
-        if (cancelled) return;
-        const next: Partial<Record<CanonicalTemplateKey, Set<string>>> = {};
-        for (const [k, set] of entries) {
-          next[k] = set;
-        }
-        setStaffPdfUidsByKey(next);
-      })
-      .catch((err) => {
-        console.warn('[BatchDocumentModal] Failed to load staff template PDFs:', err);
-      })
-      .finally(() => {
-        if (!cancelled) setIsLoadingStaffPdfs(false);
-      });
-
     return () => {
       cancelled = true;
     };
   }, [isOpen, task?.id]);
 
   const [staffPdfUidsByKey, setStaffPdfUidsByKey] = useState<
-    Partial<Record<CanonicalTemplateKey, Set<string>>>
+    Partial<Record<string, Set<string>>>
   >({});
   const [isLoadingStaffPdfs, setIsLoadingStaffPdfs] = useState(false);
 
@@ -474,9 +518,9 @@ export default function BatchDocumentModal({
     };
   }, [isOpen, selectedKeys, mappingsByKey, workingTask?.customerId, customers]);
 
-  // Missing field counts per canonical template for Step 1 badges
+  // Missing field counts per template for Step 1 badges
   const missingCountByTemplate = useMemo(() => {
-    const counts: Partial<Record<CanonicalTemplateKey, number>> = {};
+    const counts: Partial<Record<string, number>> = {};
     for (const c of candidates) {
       if (!c.templateKey || !c.hasWritablePdf) continue;
       const resolved = mappingsByKey[c.templateKey];
@@ -499,12 +543,13 @@ export default function BatchDocumentModal({
     return aggregateMissingFieldsForSelection({
       selectedTemplateKeys: selectedKeys,
       mappingsByKey,
+      templates,
       task: workingTask,
       customer: linkedCustomer,
       users,
       profile,
     });
-  }, [selectedKeys, mappingsByKey, workingTask, linkedCustomer, users, profile]);
+  }, [selectedKeys, mappingsByKey, templates, workingTask, linkedCustomer, users, profile]);
 
   const groupedMissingFields = useMemo(() => {
     const groups: Array<{
@@ -527,7 +572,7 @@ export default function BatchDocumentModal({
     return groups;
   }, [aggregatedMissingFields]);
 
-  const toggleSelectKey = (key: CanonicalTemplateKey) => {
+  const toggleSelectKey = (key: string) => {
     setSelectedKeys((prev) =>
       prev.includes(key) ? prev.filter((k) => k !== key) : [...prev, key]
     );
@@ -540,7 +585,7 @@ export default function BatchDocumentModal({
     preserveConfirmations?: boolean;
     stampOwnerUidOverride?: string;
     keepDocOverrides?: boolean;
-    docOverridesSnapshot?: Partial<Record<CanonicalTemplateKey, BatchEnteredValues>>;
+    docOverridesSnapshot?: Partial<Record<string, BatchEnteredValues>>;
   }) => {
     const {
       taskForGen,
@@ -567,6 +612,7 @@ export default function BatchDocumentModal({
       const docs = await generateBatchPreviewPdfs({
         templateKeys: selectedKeys,
         mappingsByKey,
+        templates,
         task: taskForGen,
         customer: linkedCustomer,
         customers,
@@ -621,8 +667,8 @@ export default function BatchDocumentModal({
       setEnteredValues(cleanedEntered);
     }
 
-    const cleanedDocOverrides: Partial<Record<CanonicalTemplateKey, BatchEnteredValues>> = {};
-    for (const key of Object.keys(docOverridesRef.current) as CanonicalTemplateKey[]) {
+    const cleanedDocOverrides: Partial<Record<string, BatchEnteredValues>> = {};
+    for (const key of Object.keys(docOverridesRef.current) as string[]) {
       const existing = docOverridesRef.current[key];
       if (!existing) continue;
       const copy = { ...existing };
@@ -717,7 +763,7 @@ export default function BatchDocumentModal({
 
   const regenerateSingleDoc = useCallback(
     async (
-      docKey: CanonicalTemplateKey,
+      docKey: string,
       nextDocOverrides: BatchEnteredValues,
       taskOverride?: Task
     ) => {
@@ -726,6 +772,7 @@ export default function BatchDocumentModal({
         const updatedDoc = await regenerateSingleBatchPreviewPdf({
           templateKey: docKey,
           mappingsByKey,
+          templates,
           task: taskOverride || workingTask,
           customer: linkedCustomer,
           customers,
@@ -773,7 +820,7 @@ export default function BatchDocumentModal({
 
   // Editing a field in Step 3 right panel applies ONLY to that document & reverts confirmation
   const handleRightPanelFieldChange = (
-    docKey: CanonicalTemplateKey,
+    docKey: string,
     fieldKey: string,
     nextVal: any
   ) => {
@@ -1093,7 +1140,7 @@ export default function BatchDocumentModal({
         <div className="shrink-0">
           {!isWritable ? (
             <span className="inline-flex items-center text-xs font-medium px-2.5 py-1 rounded-lg bg-neutral-100 dark:bg-neutral-800 text-neutral-500 dark:text-neutral-400">
-              서식 없음(작성용 PDF 없음)
+              {item.unwritableReason || '서식 없음(작성용 PDF 없음)'}
             </span>
           ) : isLoadingMappings || missingCount === undefined ? (
             <span className="inline-flex items-center gap-1 text-xs text-neutral-400">
@@ -1135,6 +1182,23 @@ export default function BatchDocumentModal({
       'w-full bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all dark:text-white text-sm',
       extras?.compact ? 'px-3 py-2 text-xs' : 'px-3.5 py-2.5 text-sm'
     );
+
+    if (def.inputType === 'checkbox') {
+      const checked = val === true || val === 'true';
+      return (
+        <label className="inline-flex items-center gap-2 px-3 py-2 rounded-xl border border-neutral-200 dark:border-neutral-700 bg-white dark:bg-neutral-800 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={checked}
+            onChange={(e) => setField(e.target.checked)}
+            className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+          />
+          <span className="text-xs font-medium text-neutral-700 dark:text-neutral-200">
+            {checked ? '체크함 (표시)' : '체크 안 함'}
+          </span>
+        </label>
+      );
+    }
 
     if (def.inputType === 'date') {
       return (

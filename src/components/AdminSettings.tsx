@@ -9,6 +9,11 @@ import { AdminCustomerMergePanel } from "./AdminCustomerMergePanel";
 import { AdminCustomerNameSyncModal } from "./AdminCustomerNameSyncModal";
 import { StaffTemplatePdfManager } from "./StaffTemplatePdfManager";
 import {
+  getTemplateAutoFillStatus,
+  invalidateStaffPdfPresenceCache,
+  loadStaffPdfTemplateIdSet,
+} from "../utils/templateAutoFillUtils";
+import {
   extractExcelDocId,
   lookupExistingCustomerInFirestore,
   lookupTaskBySerialNumberInFirestore,
@@ -941,6 +946,8 @@ const SortableTemplateItem = ({
   setDeleteTemplateConfirmId,
   downloadTemplate,
   onOpenCoordinateEditor,
+  hasStaffPdf,
+  onToast,
 }: any) => {
   const { attributes, listeners, setNodeRef, transform, transition } =
     useSortable({ id: template.id });
@@ -962,10 +969,18 @@ const SortableTemplateItem = ({
     template.files?.find((f: any) => f.fileCategory === "write_pdf") ||
     template.files?.find((f: any) => f.fileCategory === "pdf");
   const pdfPath = registryEntry?.pdfPath || template.fileName || `${effectiveKey}.pdf`;
+  const autoFillStatus = getTemplateAutoFillStatus(template, {
+    isCanonical: !!registryEntry,
+    hasStaffPdf: !!hasStaffPdf,
+  });
 
   const handleOpenCoords = (e: React.MouseEvent) => {
     e.stopPropagation();
     e.preventDefault();
+    if (autoFillStatus === "needs_pdf") {
+      onToast?.("PDF를 올려주세요", "error");
+      return;
+    }
     onOpenCoordinateEditor({
       templateKey: effectiveKey,
       displayName: template.name || registryEntry?.displayName || "서식",
@@ -1102,6 +1117,18 @@ const SortableTemplateItem = ({
       {template.needsCoordinateReview && (
         <div className="mb-3 relative z-10 px-3 py-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl text-[11px] font-semibold text-amber-800 dark:text-amber-200">
           서식이 교체되었습니다. 좌표를 확인해주세요
+        </div>
+      )}
+
+      {autoFillStatus === "needs_pdf" && (
+        <div className="mb-3 relative z-10 px-3 py-2 bg-neutral-100 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl text-[11px] font-semibold text-neutral-600 dark:text-neutral-300">
+          PDF를 올려주세요
+        </div>
+      )}
+
+      {autoFillStatus === "needs_coords" && !template.needsCoordinateReview && (
+        <div className="mb-3 relative z-10 px-3 py-2 bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-800/60 rounded-xl text-[11px] font-semibold text-amber-800 dark:text-amber-200">
+          좌표 설정 필요
         </div>
       )}
 
@@ -1387,6 +1414,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
     content: string;
   } | null>(null);
   const [editorTemplateEntry, setEditorTemplateEntry] = useState<any | null>(null);
+  const [staffPdfTemplateIds, setStaffPdfTemplateIds] = useState<Set<string>>(new Set());
+  const [staffPdfPresenceVersion, setStaffPdfPresenceVersion] = useState(0);
 
   useEffect(() => {
     if (contextVisaTaskContents)
@@ -2421,6 +2450,19 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       loadDriveTemplates();
     }
   }, [activeTab]);
+
+  useEffect(() => {
+    if (activeTab !== "templates") return;
+    const ids = (templates || []).map((t: any) => t?.id).filter(Boolean) as string[];
+    if (ids.length === 0) return;
+    let cancelled = false;
+    loadStaffPdfTemplateIdSet(ids, { forceRefresh: staffPdfPresenceVersion > 0 }).then((set) => {
+      if (!cancelled) setStaffPdfTemplateIds(set);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, templates, staffPdfPresenceVersion]);
 
   const allTemplatesList = useMemo(() => {
     const canonicalKeys = [
@@ -5223,6 +5265,12 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
       } catch (e) {}
     }
     setUploadedDriveFileIds([]);
+    if (selectedTemplate?.id) {
+      invalidateStaffPdfPresenceCache(selectedTemplate.id);
+    } else {
+      invalidateStaffPdfPresenceCache();
+    }
+    setStaffPdfPresenceVersion((v) => v + 1);
   };
 
   const handleRemoveTemplateFileItem = async (index: number) => {
@@ -7070,6 +7118,10 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
                                         setDeleteTemplateConfirmId
                                       }
                                       downloadTemplate={downloadTemplate}
+                                      hasStaffPdf={staffPdfTemplateIds.has(template.id)}
+                                      onToast={(message: string, type?: any) =>
+                                        setToast({ message, type: type || "info" })
+                                      }
                                       onOpenCoordinateEditor={(entry: any) => {
                                         setEditorTemplateEntry(entry);
                                       }}

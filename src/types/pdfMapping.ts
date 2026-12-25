@@ -39,6 +39,11 @@ export type PdfFieldMapping = {
   checkStyle?: "check" | "circle" | "cross" | "box";
   isCustom?: boolean;
   isDuplicate?: boolean;
+  labelKo?: string;
+  isCustomInput?: boolean;
+  aiSuggested?: boolean;
+  aiConfidence?: "high" | "medium" | "low";
+  aiReason?: string;
 };
 
 export interface PdfSignatureUsage {

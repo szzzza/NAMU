@@ -58,6 +58,13 @@ import {
   invalidateProductionPdfMappingCache,
 } from "../../services/pdfTemplateMappingService";
 import { resolveProductionPdfSource } from "../../services/productionPdfTemplateService";
+import {
+  renderBlankPdfPageToPngBase64,
+  buildAvailableBindingPayload,
+  detectPdfPageFieldsWithAI,
+  convertAiSuggestionsToMappings,
+} from "../../services/pdfAiAutoPlaceService";
+import { isCanonicalTemplateKey } from "../../utils/templateAutoFillUtils";
 import { auth } from "../../firebase";
 import PdfSimpleFieldList from "./PdfSimpleFieldList";
 import PdfCompletionModal from "./PdfCompletionModal";
@@ -177,8 +184,17 @@ export default function PdfCoordinateEditorModal({
   const [selectedMappingType, setSelectedMappingType] = useState<string | null>(null);
   const [isPlacing, setIsPlacing] = useState<boolean>(false);
 
+  const [isAiAutoPlacing, setIsAiAutoPlacing] = useState<boolean>(false);
+  const [aiAutoPlaceProgress, setAiAutoPlaceProgress] = useState<{ current: number; total: number } | null>(null);
+  const [aiAutoPlaceSummary, setAiAutoPlaceSummary] = useState<string | null>(null);
+  const aiAutoPlaceAbortRef = useRef<boolean>(false);
+
   const hasCustomFields = useMemo(() => {
     return !!draftMapping?.fields?.some((f) => f.isCustom);
+  }, [draftMapping]);
+
+  const lowConfidenceAiFields = useMemo(() => {
+    return (draftMapping?.fields || []).filter((f) => f.aiConfidence === "low");
   }, [draftMapping]);
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
@@ -211,6 +227,9 @@ export default function PdfCoordinateEditorModal({
 
   useEffect(() => {
     if (!isOpen) {
+      aiAutoPlaceAbortRef.current = true;
+      setIsAiAutoPlacing(false);
+      setAiAutoPlaceProgress(null);
       cleanupTestObjectUrl();
     }
   }, [isOpen]);
@@ -264,6 +283,10 @@ export default function PdfCoordinateEditorModal({
       setSaveErrorMsg(null);
       setStatusInfo(null);
       setNeedsCoordinateReview(false);
+      aiAutoPlaceAbortRef.current = false;
+      setIsAiAutoPlacing(false);
+      setAiAutoPlaceProgress(null);
+      setAiAutoPlaceSummary(null);
 
       setPdfSource("builtin");
       setPdfSourceFileName(null);
@@ -426,8 +449,12 @@ export default function PdfCoordinateEditorModal({
 
         if (field.isCustom) {
           const binding = getPdfFormDataBinding(entry.templateKey, field.bindingKey || "");
-          if (binding) {
+          if (field.labelKo) {
+            labelKo = field.labelKo;
+          } else if (binding) {
             labelKo = binding.labelKo;
+          }
+          if (binding) {
             descriptionKo = binding.descriptionKo || "";
             sourcePathKo = binding.sourcePathKo || "";
             categoryKo = binding.categoryKo || "";
@@ -507,6 +534,10 @@ export default function PdfCoordinateEditorModal({
       rawF.labelKo?.includes("국적")
     ) {
       return "베트남";
+    }
+
+    if (field.labelKo) {
+      return field.type === "check" ? "✓" : field.labelKo;
     }
 
     return meta.shortLabelKo || meta.labelKo || field.fieldKey;
@@ -966,6 +997,9 @@ export default function PdfCoordinateEditorModal({
       type: isImage ? "IMAGE" : isCheck ? "check" : ((activePlacingBinding.defaultMappingType || "text") as any),
       bindingKey: activePlacingBinding.key,
       isCustom: true,
+      ...(activePlacingBinding.key.startsWith("custom_input_") || activePlacingBinding.key.startsWith("custom_check_")
+        ? { labelKo: activePlacingBinding.labelKo, isCustomInput: true }
+        : {}),
     };
 
     pushHistoryState(draftMapping);
@@ -1259,7 +1293,7 @@ export default function PdfCoordinateEditorModal({
     let labelKo = "한글명 미등록";
     if (selectedField.isCustom) {
       const binding = getPdfFormDataBinding(entry.templateKey, selectedField.bindingKey || "");
-      labelKo = binding ? binding.labelKo : (selectedField.bindingKey || "사용자 추가 필드");
+      labelKo = selectedField.labelKo || (binding ? binding.labelKo : (selectedField.bindingKey || "사용자 추가 필드"));
     } else {
       const meta = getPdfFieldMetadata(entry.templateKey, selectedField.fieldKey);
       labelKo = meta.labelKo;
@@ -1633,6 +1667,135 @@ ${warningText}`;
     onClose();
   };
 
+  // AI Auto-Place: sends ONLY blank template PDF pages + field catalog (never customer data).
+  // Never overwrites existing fields and never auto-completes/publishes setup.
+  const handleAiAutoPlace = async () => {
+    const pdfDoc = pdfDocumentRef.current;
+    if (!pdfDoc || !draftMapping || isAiAutoPlacing || loading || isLoadingDraft || isSaving) {
+      return;
+    }
+
+    const totalPdfPages = Number(pdfDoc.numPages) || totalPages || 1;
+    const availableBindings = getPdfFormDataBindings(entry.templateKey);
+    const bindingPayload = buildAvailableBindingPayload(availableBindings);
+    const allowCustomInputs = !isCanonicalTemplateKey(entry.templateKey);
+
+    aiAutoPlaceAbortRef.current = false;
+    setIsAiAutoPlacing(true);
+    setAiAutoPlaceProgress({ current: 1, total: totalPdfPages });
+    setAiAutoPlaceSummary(null);
+    setSaveErrorMsg(null);
+    setSaveSuccessMsg(null);
+
+    try {
+      const snapshotBeforeAi: PdfTemplateMapping = JSON.parse(JSON.stringify(draftMapping));
+      let workingFields: PdfFieldMapping[] = [...draftMapping.fields];
+      const allAddedFields: PdfFieldMapping[] = [];
+      let totalSkippedOverlap = 0;
+
+      for (let p = 0; p < totalPdfPages; p++) {
+        if (aiAutoPlaceAbortRef.current) return;
+        setAiAutoPlaceProgress({ current: p + 1, total: totalPdfPages });
+
+        const rendered = await renderBlankPdfPageToPngBase64(pdfDoc, p);
+        if (aiAutoPlaceAbortRef.current) return;
+
+        const suggestions = await detectPdfPageFieldsWithAI({
+          templateKey: entry.templateKey,
+          pageIndex: p,
+          totalPages: totalPdfPages,
+          pdfWidth: rendered.pdfWidth,
+          pdfHeight: rendered.pdfHeight,
+          imageBase64: rendered.base64,
+          mimeType: rendered.mimeType,
+          availableBindings: bindingPayload,
+          allowCustomInputs,
+        });
+        if (aiAutoPlaceAbortRef.current) return;
+
+        const { addedFields, skippedOverlapCount } = convertAiSuggestionsToMappings({
+          suggestions,
+          pageIndex: p,
+          pdfWidth: rendered.pdfWidth,
+          pdfHeight: rendered.pdfHeight,
+          existingFields: workingFields,
+          availableBindings,
+          allowCustomInputs,
+        });
+
+        totalSkippedOverlap += skippedOverlapCount;
+        if (addedFields.length > 0) {
+          workingFields = [...workingFields, ...addedFields];
+          allAddedFields.push(...addedFields);
+        }
+      }
+
+      if (aiAutoPlaceAbortRef.current) return;
+
+      if (allAddedFields.length === 0) {
+        const msg =
+          totalSkippedOverlap > 0
+            ? `기존 칸(${totalSkippedOverlap}곳)과 겹치는 제안만 있어 새 칸을 추가하지 않았습니다.`
+            : "AI가 새로 배치할 빈칸을 찾지 못했습니다. 수동으로 항목을 배치해주세요.";
+        setAiAutoPlaceSummary(msg);
+        return;
+      }
+
+      pushHistoryState(snapshotBeforeAi);
+      setDraftMapping({
+        ...draftMapping,
+        fields: workingFields,
+      });
+
+      // Make newly added AI check fields visible in live preview immediately
+      const newCheckPreviews: Record<string, string> = {};
+      for (const f of allAddedFields) {
+        if (f.type === "check") {
+          newCheckPreviews[f.id] = "true";
+        }
+      }
+      if (Object.keys(newCheckPreviews).length > 0) {
+        setEditorPreviewValues((prev) => ({ ...prev, ...newCheckPreviews }));
+      }
+
+      const lowCount = allAddedFields.filter((f) => f.aiConfidence === "low").length;
+      const focusTarget = allAddedFields.find((f) => f.aiConfidence === "low") || allAddedFields[0];
+      if (focusTarget) {
+        setPageIndex(focusTarget.pageIndex);
+        setSelectedFieldId(focusTarget.id);
+      }
+
+      const parts: string[] = [`AI 자동 배치 초안 ${allAddedFields.length}개가 추가되었습니다.`];
+      if (lowCount > 0) {
+        parts.push(`확신이 낮은 항목 ${lowCount}개는 주황색으로 표시됩니다.`);
+      }
+      if (totalSkippedOverlap > 0) {
+        parts.push(`기존 칸과 겹치는 ${totalSkippedOverlap}개는 덮어쓰지 않았습니다.`);
+      }
+      parts.push("내용을 확인한 뒤 '설정 완료'를 눌러주세요.");
+      setAiAutoPlaceSummary(parts.join(" "));
+    } catch (err: any) {
+      if (!aiAutoPlaceAbortRef.current) {
+        setSaveErrorMsg(err?.message || "AI 자동 배치 중 오류가 발생했습니다.");
+      }
+    } finally {
+      if (!aiAutoPlaceAbortRef.current) {
+        setIsAiAutoPlacing(false);
+        setAiAutoPlaceProgress(null);
+      }
+    }
+  };
+
+  const handleJumpToNextLowConfidenceField = () => {
+    if (lowConfidenceAiFields.length === 0) return;
+    const currentIdx = lowConfidenceAiFields.findIndex((f) => f.id === selectedFieldId);
+    const nextField = lowConfidenceAiFields[(currentIdx + 1) % lowConfidenceAiFields.length];
+    if (nextField) {
+      setPageIndex(nextField.pageIndex);
+      setSelectedFieldId(nextField.id);
+    }
+  };
+
   if (!isOpen) return null;
 
   return (
@@ -1665,6 +1828,14 @@ ${warningText}`;
             <div className="flex items-center gap-1.5 text-xs text-neutral-500">
               <RefreshCw size={14} className="animate-spin text-blue-500" />
               <span>처리 중...</span>
+            </div>
+          )}
+          {isAiAutoPlacing && (
+            <div className="flex items-center gap-1.5 px-3 py-1.5 bg-violet-50 dark:bg-violet-950/30 border border-violet-200 dark:border-violet-800 rounded-lg text-xs text-violet-700 dark:text-violet-300 font-semibold">
+              <RefreshCw size={14} className="animate-spin text-violet-600 dark:text-violet-400" />
+              <span>
+                AI 빈칸 분석 중{aiAutoPlaceProgress ? ` (${aiAutoPlaceProgress.current}/${aiAutoPlaceProgress.total}페이지)` : "..."}
+              </span>
             </div>
           )}
           {saveSuccessMsg && (
@@ -1761,13 +1932,38 @@ ${warningText}`;
             </>
           )}
 
+          {/* AI Auto-Place Action (빈 서식 페이지별 분석 → 초안 삽입, 설정 완료 자동 실행 안 함) */}
+          <button
+            type="button"
+            onClick={handleAiAutoPlace}
+            disabled={isLoadingDraft || isSaving || loading || isAiAutoPlacing || !draftMapping}
+            className={cn(
+              "flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl transition-all border shadow-sm cursor-pointer disabled:cursor-not-allowed",
+              isAiAutoPlacing
+                ? "bg-violet-600 text-white border-violet-600"
+                : "bg-violet-50 hover:bg-violet-100 dark:bg-violet-950/40 dark:hover:bg-violet-900/50 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-800 disabled:opacity-50"
+            )}
+            title="빈 서식 PDF를 페이지별로 분석해 빈칸 좌표 초안을 제안합니다. 기존 칸은 덮어쓰지 않으며 고객 정보는 전송하지 않습니다."
+          >
+            {isAiAutoPlacing ? (
+              <RefreshCw size={14} className="animate-spin" />
+            ) : (
+              <Sparkles size={14} />
+            )}
+            <span>
+              {isAiAutoPlacing
+                ? `AI 분석 중${aiAutoPlaceProgress ? ` (${aiAutoPlaceProgress.current}/${aiAutoPlaceProgress.total})` : "..."}`
+                : "AI 자동 배치"}
+            </span>
+          </button>
+
           {/* Primary Action 1: Temporary Save (임시 저장) */}
           <button
             onClick={handleSaveDraft}
-            disabled={isLoadingDraft || isSaving || !isDirty}
+            disabled={isLoadingDraft || isSaving || isAiAutoPlacing || !isDirty}
             className={cn(
               "flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl transition-all border",
-              isDirty
+              isDirty && !isAiAutoPlacing
                 ? "bg-neutral-100 hover:bg-neutral-200 dark:bg-neutral-800 dark:hover:bg-neutral-700 text-neutral-800 dark:text-neutral-200 border-neutral-300 dark:border-neutral-600"
                 : "bg-neutral-50 dark:bg-neutral-800/50 text-neutral-400 dark:text-neutral-500 border-neutral-200 dark:border-neutral-700/50 cursor-not-allowed"
             )}
@@ -1848,6 +2044,35 @@ ${warningText}`;
         <div className="flex items-center justify-center gap-2 px-4 py-2 bg-amber-50 dark:bg-amber-950/40 border-b border-amber-200 dark:border-amber-800/60 text-xs font-semibold text-amber-800 dark:text-amber-200 shrink-0">
           <AlertCircle size={15} className="text-amber-600 dark:text-amber-400 shrink-0" />
           <span>서식이 교체되었습니다. 좌표를 확인해주세요</span>
+        </div>
+      )}
+
+      {(aiAutoPlaceSummary || lowConfidenceAiFields.length > 0) && (
+        <div className="flex items-center justify-center flex-wrap gap-2.5 px-4 py-2 bg-amber-50/90 dark:bg-amber-950/35 border-b border-amber-200 dark:border-amber-800/60 text-xs font-medium text-amber-900 dark:text-amber-200 shrink-0">
+          <Sparkles size={14} className="text-amber-600 dark:text-amber-400 shrink-0" />
+          <span>
+            {aiAutoPlaceSummary ||
+              `AI 자동 배치 항목 중 확신이 낮은 ${lowConfidenceAiFields.length}개 칸이 주황색으로 표시되어 있습니다. 확인 후 '설정 완료'를 눌러주세요.`}
+          </span>
+          {lowConfidenceAiFields.length > 0 && (
+            <button
+              type="button"
+              onClick={handleJumpToNextLowConfidenceField}
+              className="px-2.5 py-0.5 rounded-md bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold transition-colors cursor-pointer"
+            >
+              확인 필요 항목 이동 ({lowConfidenceAiFields.length})
+            </button>
+          )}
+          {aiAutoPlaceSummary && (
+            <button
+              type="button"
+              onClick={() => setAiAutoPlaceSummary(null)}
+              className="p-0.5 text-amber-700 dark:text-amber-300 hover:bg-amber-200/60 dark:hover:bg-amber-900/50 rounded cursor-pointer"
+              aria-label="안내 닫기"
+            >
+              <X size={13} />
+            </button>
+          )}
         </div>
       )}
 
@@ -2092,7 +2317,10 @@ ${warningText}`;
                   let sourcePathKo = "";
                   if (field.isCustom) {
                     const binding = getPdfFormDataBinding(entry.templateKey, field.bindingKey || "");
-                    if (binding) {
+                    if (field.labelKo) {
+                      labelKo = field.labelKo;
+                      sourcePathKo = binding?.sourcePathKo || "서류 작성 시 직접 입력";
+                    } else if (binding) {
                       labelKo = binding.labelKo;
                       sourcePathKo = binding.sourcePathKo;
                     } else {
@@ -2104,6 +2332,8 @@ ${warningText}`;
                     sourcePathKo = meta.sourcePathKo || "";
                   }
 
+                  const isLowConfidenceAi = field.aiConfidence === "low";
+
                   return (
                     <button
                       key={field.id}
@@ -2114,16 +2344,29 @@ ${warningText}`;
                       className={cn(
                         "w-full text-left p-2.5 rounded-xl text-xs transition-all flex items-center justify-between border",
                         isSelected
-                          ? "bg-blue-50 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-400 font-bold"
+                          ? isLowConfidenceAi
+                            ? "bg-amber-50 dark:bg-amber-950/40 border-amber-400 dark:border-amber-700 text-amber-800 dark:text-amber-300 font-bold"
+                            : "bg-blue-50 dark:bg-blue-950/30 border-blue-200 dark:border-blue-900 text-blue-700 dark:text-blue-400 font-bold"
+                          : isLowConfidenceAi
+                          ? "bg-amber-50/50 dark:bg-amber-950/20 hover:bg-amber-50 dark:hover:bg-amber-950/35 border-amber-300/80 dark:border-amber-800/70 text-amber-900 dark:text-amber-200"
                           : "bg-transparent hover:bg-neutral-50 dark:hover:bg-neutral-800/50 border-transparent text-neutral-700 dark:text-neutral-300"
                       )}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <p className={cn("text-[12px] truncate max-w-[130px]", isSelected ? "text-blue-700 dark:text-blue-400 font-bold" : "text-neutral-900 dark:text-neutral-100 font-semibold")}>
+                          <p className={cn("text-[12px] truncate max-w-[130px]", isSelected ? (isLowConfidenceAi ? "text-amber-800 dark:text-amber-300 font-bold" : "text-blue-700 dark:text-blue-400 font-bold") : "text-neutral-900 dark:text-neutral-100 font-semibold")}>
                             {labelKo}
                           </p>
-                          {field.isCustom && (
+                          {isLowConfidenceAi ? (
+                            <span className="shrink-0 text-[8px] bg-amber-100 dark:bg-amber-900/60 text-amber-800 dark:text-amber-200 border border-amber-300 dark:border-amber-700 px-1 py-0.5 rounded font-bold">
+                              AI 확인 필요
+                            </span>
+                          ) : field.aiSuggested ? (
+                            <span className="shrink-0 text-[8px] bg-violet-50 dark:bg-violet-950/40 text-violet-600 dark:text-violet-300 border border-violet-200/70 dark:border-violet-800/60 px-1 py-0.5 rounded font-bold">
+                              AI 초안
+                            </span>
+                          ) : null}
+                          {field.isCustom && !field.aiSuggested && (
                             <span className="shrink-0 text-[8px] bg-blue-50 dark:bg-blue-950/40 text-blue-600 dark:text-blue-400 border border-blue-200/50 dark:border-blue-900/30 px-1 py-0.5 rounded font-bold">
                               사용자 추가
                             </span>
@@ -2465,6 +2708,7 @@ ${warningText}`;
                       isStampField;
                     const isCompatibleForWrap = (field.type === undefined || field.type === "text" || field.type === "text-array") && !isImageField;
                     const isWrapActive = field.maxWidth !== undefined && field.maxHeight !== undefined && field.maxHeight > 0 && isCompatibleForWrap;
+                    const isLowConfidenceAi = field.aiConfidence === "low";
 
                     const textVal = getFieldPreviewText(field);
                     const autoLayout = isWrapActive
@@ -2507,6 +2751,8 @@ ${warningText}`;
                             "border-2 border-dashed transition-colors cursor-move",
                             autoLayout.isOverflow
                               ? "border-red-500 bg-red-500/[0.04]"
+                              : isLowConfidenceAi
+                              ? "border-amber-500 bg-amber-500/[0.12] dark:border-amber-400 dark:bg-amber-400/[0.12]"
                               : "border-blue-500/60 bg-blue-500/[0.03] dark:border-blue-400/60 dark:bg-blue-400/[0.03]"
                           )}
                         >
@@ -2549,7 +2795,11 @@ ${warningText}`;
                                   : "flex-start",
                               fontSize: `${autoLayout.fontSize * zoom}px`,
                               lineHeight: `${autoLayout.lineHeight * zoom}px`,
-                              color: autoLayout.isOverflow ? "#dc2626" : "#2563eb",
+                              color: autoLayout.isOverflow
+                                ? "#dc2626"
+                                : isLowConfidenceAi
+                                ? "#b45309"
+                                : "#2563eb",
                               overflow: "hidden",
                               pointerEvents: "none",
                             }}
@@ -2580,20 +2830,39 @@ ${warningText}`;
                             </div>
                           )}
 
+                          {/* Low-Confidence AI Badge */}
+                          {isLowConfidenceAi && !autoLayout.isOverflow && (
+                            <div
+                              className="absolute -top-5 right-0 bg-amber-500 text-white text-[9px] px-1.5 py-0.5 rounded font-bold shadow pointer-events-none whitespace-nowrap"
+                              title={field.aiReason || "AI 확신도가 낮아 확인이 필요합니다."}
+                            >
+                              AI 확인 필요
+                            </div>
+                          )}
+
                           {/* Drag Handles */}
                           <div
                             onPointerDown={(e) => handleResizePointerDown(e, field.id, "right")}
-                            className="absolute right-[-4px] top-1/2 translate-y-[-50%] w-[8px] h-[16px] bg-blue-600 dark:bg-blue-400 rounded-sm cursor-col-resize z-50 shadow-sm"
+                            className={cn(
+                              "absolute right-[-4px] top-1/2 translate-y-[-50%] w-[8px] h-[16px] rounded-sm cursor-col-resize z-50 shadow-sm",
+                              isLowConfidenceAi ? "bg-amber-500 dark:bg-amber-400" : "bg-blue-600 dark:bg-blue-400"
+                            )}
                             title="너비 조절"
                           />
                           <div
                             onPointerDown={(e) => handleResizePointerDown(e, field.id, "bottom")}
-                            className="absolute bottom-[-4px] left-1/2 translate-x-[-50%] w-[16px] h-[8px] bg-blue-600 dark:bg-blue-400 rounded-sm cursor-row-resize z-50 shadow-sm"
+                            className={cn(
+                              "absolute bottom-[-4px] left-1/2 translate-x-[-50%] w-[16px] h-[8px] rounded-sm cursor-row-resize z-50 shadow-sm",
+                              isLowConfidenceAi ? "bg-amber-500 dark:bg-amber-400" : "bg-blue-600 dark:bg-blue-400"
+                            )}
                             title="높이 조절"
                           />
                           <div
                             onPointerDown={(e) => handleResizePointerDown(e, field.id, "corner")}
-                            className="absolute bottom-[-5px] right-[-5px] w-[10px] h-[10px] bg-blue-600 dark:bg-blue-400 rounded-full cursor-nwse-resize z-50 border-2 border-white shadow-sm"
+                            className={cn(
+                              "absolute bottom-[-5px] right-[-5px] w-[10px] h-[10px] rounded-full cursor-nwse-resize z-50 border-2 border-white shadow-sm",
+                              isLowConfidenceAi ? "bg-amber-500 dark:bg-amber-400" : "bg-blue-600 dark:bg-blue-400"
+                            )}
                             title="너비 및 높이 조절"
                           />
                         </div>
@@ -2635,8 +2904,12 @@ ${warningText}`;
                           }}
                           title={`${imgLabel} 영역\n위치: X=${field.x}, Y=${field.y}\n크기: 가로 ${Math.round(imgBoxWidth)}pt, 세로 ${Math.round(imgBoxHeight)}pt`}
                           className={cn(
-                            "border-2 border-dashed transition-all cursor-move flex flex-col items-center justify-center select-none rounded-sm",
-                            isStampField
+                            "border-2 border-dashed transition-all cursor-move flex flex-col items-center justify-center select-none rounded-sm relative",
+                            isLowConfidenceAi
+                              ? isSelected
+                                ? "border-amber-600 bg-amber-500/20 shadow-lg ring-2 ring-amber-500/30"
+                                : "border-amber-500 bg-amber-500/12 hover:border-amber-600 hover:bg-amber-500/20"
+                              : isStampField
                               ? isSelected
                                 ? "border-emerald-600 bg-emerald-500/15 shadow-lg ring-2 ring-emerald-500/20"
                                 : "border-emerald-400/80 bg-emerald-50/10 hover:border-emerald-500 hover:bg-emerald-50/20"
@@ -2645,6 +2918,14 @@ ${warningText}`;
                                 : "border-blue-400/80 bg-blue-50/10 hover:border-blue-500 hover:bg-blue-50/20"
                           )}
                         >
+                          {isLowConfidenceAi && (
+                            <div
+                              className="absolute -top-4 left-0 bg-amber-500 text-white text-[8px] px-1 py-0.2 rounded font-bold shadow pointer-events-none whitespace-nowrap"
+                              title={field.aiReason || "AI 확신도가 낮아 확인이 필요합니다."}
+                            >
+                              AI 확인 필요
+                            </div>
+                          )}
                           {isSelected && (
                             <PdfFloatingFieldToolbar
                               field={field}
@@ -2665,15 +2946,17 @@ ${warningText}`;
                           <div
                             className={cn(
                               "flex items-center gap-1 pointer-events-none font-bold text-center p-0.5 overflow-hidden",
-                              isStampField
+                              isLowConfidenceAi
+                                ? "text-amber-800 dark:text-amber-300"
+                                : isStampField
                                 ? "text-emerald-700 dark:text-emerald-300"
                                 : "text-blue-700 dark:text-blue-300"
                             )}
                           >
                             {isStampField ? (
-                              <Stamp size={13} className="shrink-0 text-emerald-600 dark:text-emerald-400" />
+                              <Stamp size={13} className={cn("shrink-0", isLowConfidenceAi ? "text-amber-600 dark:text-amber-400" : "text-emerald-600 dark:text-emerald-400")} />
                             ) : (
-                              <PenTool size={14} className="shrink-0 text-blue-600 dark:text-blue-400" />
+                              <PenTool size={14} className={cn("shrink-0", isLowConfidenceAi ? "text-amber-600 dark:text-amber-400" : "text-blue-600 dark:text-blue-400")} />
                             )}
                             <div className="flex flex-col text-left leading-tight">
                               <span className="text-[10px] leading-tight font-bold whitespace-nowrap">{imgLabel}</span>
@@ -2801,7 +3084,7 @@ ${warningText}`;
                             onPointerDown={(e) => handlePointerDown(e, field.id)}
                             className={cn(
                               "group/anchor cursor-move transition-opacity duration-150",
-                              isSelected
+                              isSelected || isLowConfidenceAi
                                 ? "opacity-100"
                                 : showLivePreview
                                 ? "opacity-0 hover:opacity-100 focus-within:opacity-100"
@@ -2810,20 +3093,27 @@ ${warningText}`;
                             title={[
                               `한글명: ${
                                 field.isCustom
-                                  ? (getPdfFormDataBinding(entry.templateKey, field.bindingKey || "")?.labelKo || field.bindingKey || "사용자 추가")
+                                  ? (field.labelKo || getPdfFormDataBinding(entry.templateKey, field.bindingKey || "")?.labelKo || field.bindingKey || "사용자 추가")
                                   : getPdfFieldMetadata(entry.templateKey, field.fieldKey).labelKo
                               }`,
                               `필드 키: ${field.fieldKey}`,
                               `좌표: X=${field.x}, Y=${field.y}`,
                               `정렬: ${field.align || "left"}`,
-                              `폰트 크기: ${field.fontSize || 11}pt`
+                              `폰트 크기: ${field.fontSize || 11}pt`,
+                              ...(isLowConfidenceAi ? [`AI 확신도: 낮음 (확인 필요)${field.aiReason ? ` - ${field.aiReason}` : ""}`] : []),
                             ].join("\n")}
                           >
                             {/* Circle Handle */}
                             <div
                               className={cn(
                                 "rounded-full border-2 bg-white flex items-center justify-center transition-all duration-150 shadow-md",
-                                isWrapActive
+                                isLowConfidenceAi
+                                  ? isWrapActive
+                                    ? (isSelected ? "w-2.5 h-2.5 border-amber-500 bg-amber-500 ring-2 ring-amber-200" : "w-2.5 h-2.5 border-amber-500 bg-amber-400")
+                                    : (isSelected
+                                        ? "w-4 h-4 border-amber-600 scale-125 ring-4 ring-amber-100 dark:ring-amber-900/40"
+                                        : "w-3.5 h-3.5 border-amber-500 bg-amber-50 hover:border-amber-600")
+                                  : isWrapActive
                                   ? (isSelected ? "w-2.5 h-2.5 border-blue-500 bg-blue-500 ring-2 ring-blue-200" : "w-2 h-2 border-neutral-400 bg-neutral-400")
                                   : (isSelected
                                       ? "w-4 h-4 border-blue-600 scale-125 ring-4 ring-blue-100 dark:ring-blue-900/30"
@@ -2835,7 +3125,7 @@ ${warningText}`;
                                 <div
                                   className={cn(
                                     "w-1 h-1 rounded-full",
-                                    isSelected ? "bg-blue-600" : "bg-neutral-500",
+                                    isLowConfidenceAi ? "bg-amber-600" : isSelected ? "bg-blue-600" : "bg-neutral-500",
                                     !field.enabled && "bg-red-500"
                                   )}
                                 />
@@ -2859,6 +3149,7 @@ ${warningText}`;
                                 <span>
                                   {(() => {
                                     if (field.isCustom) {
+                                      if (field.labelKo) return field.labelKo;
                                       const binding = getPdfFormDataBinding(entry.templateKey, field.bindingKey || "");
                                       return binding ? (binding.labelKo) : (field.bindingKey || "사용자 추가");
                                     }
@@ -2953,13 +3244,37 @@ ${warningText}`;
                                     ? "#dc2626"
                                     : !field.enabled
                                     ? "#dc2626"
+                                    : isLowConfidenceAi
+                                    ? "#b45309"
                                     : "#1e293b",
-                                  overflow: "hidden",
-                                  pointerEvents: "none",
-                                  zIndex: 18,
+                                  overflow: isLowConfidenceAi ? "visible" : "hidden",
+                                  pointerEvents: isLowConfidenceAi && !isPlacing ? "auto" : "none",
+                                  zIndex: isLowConfidenceAi ? 21 : 18,
                                 }}
-                                className="font-mono leading-none select-none font-medium"
+                                onPointerDown={
+                                  isLowConfidenceAi && !isPlacing
+                                    ? (e) => {
+                                        setSelectedFieldId(field.id);
+                                        handlePointerDown(e, field.id);
+                                      }
+                                    : undefined
+                                }
+                                title={
+                                  isLowConfidenceAi
+                                    ? `AI 확인 필요${field.aiReason ? ` (${field.aiReason})` : ""} — 클릭해 위치나 항목을 확인하세요.`
+                                    : undefined
+                                }
+                                className={cn(
+                                  "font-mono leading-none select-none font-medium",
+                                  isLowConfidenceAi &&
+                                    "border-2 border-dashed border-amber-500 bg-amber-500/12 rounded-[2px] cursor-move hover:bg-amber-500/20"
+                                )}
                               >
+                                {isLowConfidenceAi && (
+                                  <span className="absolute -top-3.5 left-0 bg-amber-500 text-white text-[8px] px-1 py-0.2 rounded font-sans font-bold shadow pointer-events-none whitespace-nowrap">
+                                    확인 필요
+                                  </span>
+                                )}
                                 {autoLayout.lines.map((line, idx) => (
                                   <div
                                     key={idx}
@@ -2968,6 +3283,7 @@ ${warningText}`;
                                       whiteSpace: "nowrap",
                                       textAlign: field.align || "left",
                                       width: "100%",
+                                      overflow: "hidden",
                                     }}
                                   >
                                     {line}
@@ -3011,7 +3327,9 @@ ${warningText}`;
                               ].join("\n")}
                               className={cn(
                                 "font-mono transition-all select-none flex items-center relative font-medium",
-                                isSelected
+                                isLowConfidenceAi
+                                  ? "text-amber-800 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/70 border border-dashed border-amber-500 px-1 rounded font-bold"
+                                  : isSelected
                                   ? (!field.enabled
                                       ? "text-red-600 dark:text-red-400 font-bold"
                                       : "text-blue-600 dark:text-blue-400 font-bold")
@@ -3021,7 +3339,10 @@ ${warningText}`;
                               {/* Text Start Indicator - Only shown when selected */}
                               {isSelected && (
                                 <div
-                                  className="absolute top-1/2 -translate-y-1/2 w-[2px] h-[1.2em] rounded-sm bg-blue-600 dark:bg-blue-400 animate-pulse"
+                                  className={cn(
+                                    "absolute top-1/2 -translate-y-1/2 w-[2px] h-[1.2em] rounded-sm animate-pulse",
+                                    isLowConfidenceAi ? "bg-amber-600 dark:bg-amber-400" : "bg-blue-600 dark:bg-blue-400"
+                                  )}
                                   style={{
                                     left: 0,
                                     transform: "translate(-50%, -50%)",
@@ -3047,11 +3368,14 @@ ${warningText}`;
                               pointerEvents: "none",
                             }}
                             className={cn(
-                              "font-bold select-none text-emerald-600 dark:text-emerald-400 z-20",
-                              isSelected ? "scale-125" : "opacity-70"
+                              "font-bold select-none z-20",
+                              isLowConfidenceAi
+                                ? "text-amber-600 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-950/70 border border-dashed border-amber-500 px-1 rounded"
+                                : "text-emerald-600 dark:text-emerald-400",
+                              isSelected ? "scale-125" : isLowConfidenceAi ? "opacity-100" : "opacity-70"
                             )}
                           >
-                            {editorPreviewValues[field.id] === "true" ? "✓" : ""}
+                            {editorPreviewValues[field.id] === "true" || isLowConfidenceAi ? "✓" : ""}
                           </div>
                         )}
                       </React.Fragment>
@@ -3077,13 +3401,50 @@ ${warningText}`;
             <div className="p-5 space-y-6 flex-1 flex flex-col">
               {/* Field Info Header */}
               <div className="space-y-1.5">
-                <span className="text-[10px] bg-blue-50 dark:bg-blue-950/40 border border-blue-200/50 dark:border-blue-900/30 text-blue-600 dark:text-blue-400 px-2 py-0.5 rounded-md font-mono font-bold inline-block">
-                  {selectedField.id}
-                </span>
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[10px] bg-blue-50 dark:bg-blue-950/40 border border-blue-200/50 dark:border-blue-900/30 text-blue-600 dark:text-blue-400 px-2 py-0.5 rounded-md font-mono font-bold inline-block">
+                    {selectedField.id}
+                  </span>
+                  {selectedField.aiSuggested && (
+                    <span
+                      className={cn(
+                        "text-[10px] px-2 py-0.5 rounded-md font-bold border inline-block",
+                        selectedField.aiConfidence === "low"
+                          ? "bg-amber-100 dark:bg-amber-950/50 text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-700"
+                          : "bg-violet-50 dark:bg-violet-950/40 text-violet-700 dark:text-violet-300 border-violet-200 dark:border-violet-800"
+                      )}
+                    >
+                      {selectedField.aiConfidence === "low"
+                        ? "AI 초안 · 확인 필요"
+                        : selectedField.aiConfidence === "medium"
+                        ? "AI 초안 · 보통"
+                        : "AI 초안 · 높음"}
+                    </span>
+                  )}
+                </div>
                 <h4 className="text-sm font-bold truncate font-mono">{selectedField.fieldKey}</h4>
                 <p className="text-[11px] text-neutral-400">
                   타입: <span className="font-bold font-mono">{selectedField.type || "text"}</span>
                 </p>
+                {selectedField.aiConfidence === "low" && (
+                  <div className="mt-2 p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/35 border border-amber-300 dark:border-amber-800 space-y-1.5 text-[11px] text-amber-900 dark:text-amber-200">
+                    <p className="font-semibold">
+                      AI 확신도가 낮아 위치와 연결 항목 확인이 필요합니다.
+                    </p>
+                    {selectedField.aiReason && (
+                      <p className="text-[10px] text-amber-800/80 dark:text-amber-300/80">
+                        사유: {selectedField.aiReason}
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => handleUpdateFieldPartial(selectedField.id, { aiConfidence: "high" })}
+                      className="px-2 py-1 rounded bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-bold transition-colors cursor-pointer"
+                    >
+                      확인 완료로 표시
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* 3. Connected Data (연결 데이터) Section */}
@@ -3097,7 +3458,13 @@ ${warningText}`;
 
                 if (selectedField.isCustom) {
                   const binding = getPdfFormDataBinding(entry.templateKey, selectedField.bindingKey || "");
-                  if (binding) {
+                  if (selectedField.labelKo) {
+                    labelKo = selectedField.labelKo;
+                    sourcePathKo = binding?.sourcePathKo || "서류 작성 시 직접 입력";
+                    descriptionKo = "서류 작성 화면의 빠진 정보 입력에 표시되고 업무에 저장되는 직접 입력 항목입니다.";
+                    sampleValue = selectedField.labelKo;
+                    hasSample = true;
+                  } else if (binding) {
                     labelKo = binding.labelKo;
                     sourcePathKo = binding.sourcePathKo;
                     descriptionKo = binding.descriptionKo || "사용자 정의 필드 데이터 바인딩입니다.";

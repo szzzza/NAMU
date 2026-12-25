@@ -1,7 +1,7 @@
 import { findTemplateDocument } from "./pdfTemplateMappingService";
 import { pdfTemplateRegistry } from "../config/pdfTemplateRegistry";
 import { fetchAuthenticatedApi, isProtectedDriveUrl } from "../utils/apiAuthClient";
-import { getStaffTemplatePdf } from "./staffTemplatePdfService";
+import { getStaffTemplatePdf, listStaffTemplatePdfs } from "./staffTemplatePdfService";
 import { STAMP_NONE_VALUE } from "./staffStampService";
 
 export type PdfSourceFileCategory = "staff_pdf" | "write_pdf" | "pdf" | "built_in";
@@ -211,6 +211,24 @@ export async function resolveProductionPdfSource(
       // 4. Legacy top-level single-file PDF fields only when no files array exists (never HWP/Word)
       if (files.length === 0 && hasFileSource(data) && isPdfMimeAndName(data)) {
         pushCandidate(data, "pdf", data.fileName || `${templateKey}.pdf`);
+      }
+
+      // 5. Non-canonical template with staff-only PDFs (e.g. coordinate editor without a specific staffUid)
+      if (!hasRequestedStaff && !isCanonical && sourcesToTry.length === 0) {
+        try {
+          const staffPdfMap = await listStaffTemplatePdfs(docInfo.id);
+          const firstStaffPdf = staffPdfMap ? Object.values(staffPdfMap)[0] : undefined;
+          if (firstStaffPdf) {
+            pushCandidate(
+              firstStaffPdf,
+              "staff_pdf",
+              firstStaffPdf.fileName || `${templateKey}.pdf`,
+              { staffUid: firstStaffPdf.staffUid, staffName: firstStaffPdf.staffName }
+            );
+          }
+        } catch {
+          // ignore
+        }
       }
 
       // Deduplicate candidate sources while preserving priority order

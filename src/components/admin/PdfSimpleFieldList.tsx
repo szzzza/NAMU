@@ -3,6 +3,7 @@ import { Search, CheckCircle2, Plus, Sparkles, Tag, HelpCircle } from "lucide-re
 import { cn } from "../../lib/utils";
 import { getPdfFormDataBindings, PdfFormDataBindingDefinition } from "../../config/pdfFormDataBindingCatalog";
 import { PdfFieldMapping } from "../../types/pdfMapping";
+import { isCanonicalTemplateKey, isCustomInputBindingKey } from "../../utils/templateAutoFillUtils";
 
 interface PdfSimpleFieldListProps {
   templateKey: string;
@@ -25,10 +26,65 @@ export default function PdfSimpleFieldList({
 }: PdfSimpleFieldListProps) {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedCategory, setSelectedCategory] = useState<string>("all");
+  const [customLabel, setCustomLabel] = useState("");
+  const [customKind, setCustomKind] = useState<"text" | "check">("text");
+
+  const isCanonical = useMemo(() => isCanonicalTemplateKey(templateKey), [templateKey]);
+
+  const placedCustomBindings = useMemo<PdfFormDataBindingDefinition[]>(() => {
+    if (isCanonical) return [];
+    const seen = new Set<string>();
+    const list: PdfFormDataBindingDefinition[] = [];
+    for (const f of placedFields) {
+      const k = f.bindingKey || "";
+      if (!isCustomInputBindingKey(k) && !f.isCustomInput) continue;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      const isCheck = k.startsWith("custom_check_") || f.type === "check";
+      list.push({
+        key: k,
+        labelKo: f.labelKo || (isCheck ? "체크 표시" : "직접 입력 항목"),
+        categoryKo: isCheck ? "체크 표시" : "직접 입력",
+        sourcePathKo: isCheck ? "서류 작성 시 체크 선택" : "서류 작성 시 직접 입력",
+        descriptionKo: isCheck ? "서류 작성 시 체크 여부를 선택하여 저장" : "서류 작성 시 직접 입력하여 저장",
+        valueType: isCheck ? "boolean" : "text",
+        sampleValue: isCheck ? "✓" : (f.labelKo || "직접 입력"),
+        supportedMappingTypes: isCheck ? ["check"] : ["text", "text-array"],
+        defaultMappingType: isCheck ? "check" : "text",
+      });
+    }
+    return list;
+  }, [isCanonical, placedFields]);
 
   const allBindings = useMemo(() => {
-    return getPdfFormDataBindings(templateKey);
-  }, [templateKey]);
+    const base = getPdfFormDataBindings(templateKey);
+    if (isCanonical || placedCustomBindings.length === 0) return base;
+    return [...placedCustomBindings, ...base];
+  }, [templateKey, isCanonical, placedCustomBindings]);
+
+  const handleStartCustomPlacement = () => {
+    const trimmed = customLabel.trim();
+    if (!trimmed) return;
+    const uid =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID().replace(/-/g, "").slice(0, 8)
+        : Math.random().toString(36).slice(2, 10);
+    const isCheck = customKind === "check";
+    const key = isCheck ? `custom_check_${uid}` : `custom_input_${uid}`;
+    const binding: PdfFormDataBindingDefinition = {
+      key,
+      labelKo: trimmed,
+      categoryKo: isCheck ? "체크 표시" : "직접 입력",
+      sourcePathKo: isCheck ? "서류 작성 시 체크 선택" : "서류 작성 시 직접 입력",
+      descriptionKo: isCheck ? "서류 작성 시 체크 여부를 선택하여 저장" : "서류 작성 시 직접 입력하여 저장",
+      valueType: isCheck ? "boolean" : "text",
+      sampleValue: isCheck ? "✓" : trimmed,
+      supportedMappingTypes: isCheck ? ["check"] : ["text", "text-array"],
+      defaultMappingType: isCheck ? "check" : "text",
+    };
+    setCustomLabel("");
+    onSelectBindingForPlacement(binding);
+  };
 
   // Extract unique categories
   const categories = useMemo(() => {
@@ -104,6 +160,68 @@ export default function PdfSimpleFieldList({
             className="w-full pl-8 pr-3 py-1.5 text-xs bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg outline-none focus:ring-2 focus:ring-blue-500 text-neutral-900 dark:text-white placeholder-neutral-400"
           />
         </div>
+
+        {/* Custom Direct-Input Field Creator (non-canonical templates only) */}
+        {!isCanonical && (
+          <div className="mt-2.5 p-2.5 bg-white dark:bg-neutral-800/80 border border-indigo-200 dark:border-indigo-900/60 rounded-lg space-y-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-bold text-indigo-700 dark:text-indigo-300 flex items-center gap-1">
+                <Tag size={12} />
+                직접 입력 항목 추가
+              </span>
+              <div className="flex items-center bg-neutral-100 dark:bg-neutral-900 p-0.5 rounded-md text-[10px] font-bold">
+                <button
+                  type="button"
+                  onClick={() => setCustomKind("text")}
+                  className={cn(
+                    "px-1.5 py-0.5 rounded transition-colors cursor-pointer",
+                    customKind === "text"
+                      ? "bg-white dark:bg-neutral-700 text-indigo-600 dark:text-indigo-300 shadow-2xs"
+                      : "text-neutral-500"
+                  )}
+                >
+                  글자
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustomKind("check")}
+                  className={cn(
+                    "px-1.5 py-0.5 rounded transition-colors cursor-pointer",
+                    customKind === "check"
+                      ? "bg-white dark:bg-neutral-700 text-indigo-600 dark:text-indigo-300 shadow-2xs"
+                      : "text-neutral-500"
+                  )}
+                >
+                  체크
+                </button>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5">
+              <input
+                type="text"
+                placeholder={customKind === "check" ? "항목 이름 (예: 동의함)" : "항목 이름 (예: 입국 목적)"}
+                value={customLabel}
+                onChange={(e) => setCustomLabel(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    handleStartCustomPlacement();
+                  }
+                }}
+                className="flex-1 min-w-0 px-2.5 py-1.5 text-xs bg-neutral-50 dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-md outline-none focus:ring-2 focus:ring-indigo-500 text-neutral-900 dark:text-white placeholder-neutral-400"
+              />
+              <button
+                type="button"
+                disabled={!customLabel.trim()}
+                onClick={handleStartCustomPlacement}
+                className="shrink-0 px-2.5 py-1.5 text-[11px] font-bold bg-indigo-600 hover:bg-indigo-700 disabled:bg-neutral-300 dark:disabled:bg-neutral-700 text-white rounded-md transition-colors flex items-center gap-0.5 cursor-pointer disabled:cursor-not-allowed"
+              >
+                <Plus size={12} />
+                배치
+              </button>
+            </div>
+          </div>
+        )}
       </div>
 
       {/* 2. Category Filter Pills */}
@@ -136,6 +254,7 @@ export default function PdfSimpleFieldList({
           const isPlaced = matchedFields.length > 0;
           const isCurrentPagePlaced = matchedFields.some((f) => f.pageIndex === currentPageIndex);
           const isSelectedFieldMatch = matchedFields.some((f) => f.id === selectedFieldId);
+          const hasLowConfidenceAi = matchedFields.some((f) => f.aiConfidence === "low");
 
           return (
             <div
@@ -154,7 +273,11 @@ export default function PdfSimpleFieldList({
                 isPlacingThis
                   ? "bg-blue-50 dark:bg-blue-950/60 border-blue-500 ring-2 ring-blue-500/30 shadow-md"
                   : isSelectedFieldMatch
-                  ? "bg-blue-50/50 dark:bg-blue-950/30 border-blue-300 dark:border-blue-800"
+                  ? hasLowConfidenceAi
+                    ? "bg-amber-50/70 dark:bg-amber-950/40 border-amber-400 dark:border-amber-700"
+                    : "bg-blue-50/50 dark:bg-blue-950/30 border-blue-300 dark:border-blue-800"
+                  : hasLowConfidenceAi
+                  ? "bg-amber-50/40 dark:bg-amber-950/20 hover:bg-amber-50/80 dark:hover:bg-amber-950/35 border-amber-300 dark:border-amber-800/70 shadow-xs"
                   : "bg-white dark:bg-neutral-850 hover:bg-neutral-50 dark:hover:bg-neutral-800 border-neutral-200/80 dark:border-neutral-800 shadow-xs"
               )}
             >
@@ -168,6 +291,11 @@ export default function PdfSimpleFieldList({
                     {binding.categoryKo && (
                       <span className="text-[10px] text-neutral-500 bg-neutral-100 dark:bg-neutral-800 px-1.5 py-0.2 rounded font-medium">
                         {binding.categoryKo}
+                      </span>
+                    )}
+                    {hasLowConfidenceAi && (
+                      <span className="text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-100 dark:bg-amber-900/50 border border-amber-300 dark:border-amber-700 px-1.5 py-0.2 rounded">
+                        AI 확인 필요
                       </span>
                     )}
                   </div>

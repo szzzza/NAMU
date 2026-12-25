@@ -80,7 +80,9 @@ export function stripOfficeAndAgentFieldsForStaffPdf(
   templateKey: string,
   fieldValues: Record<string, any>
 ): Record<string, any> {
-  const keys = OFFICE_AGENT_BINDING_KEYS_BY_TEMPLATE[templateKey];
+  const keys =
+    OFFICE_AGENT_BINDING_KEYS_BY_TEMPLATE[templateKey] ||
+    new Set(["delegateeName", "staffName", "staffEmail", "staffPhone"]);
   if (!keys || keys.size === 0) return fieldValues;
 
   const next: Record<string, any> = { ...fieldValues };

@@ -33,7 +33,7 @@ export function validatePdfTemplateMapping(
 
   const fieldIds = new Set<string>();
   const fieldKeys = new Set<string>();
-  const supportedTypes = ["text", "text-array", "table", "numbered-list", "erase", "check", undefined];
+  const supportedTypes = ["text", "text-array", "table", "numbered-list", "erase", "check", "image", "IMAGE", undefined];
 
   const templateBindings = getPdfFormDataBindings(expectedTemplateKey);
   const allBindings = getPdfFormDataBindings("");

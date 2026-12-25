@@ -62,6 +62,13 @@ import { addUnifiedFile } from './unifiedFileService';
 import { getTaskDriveFolderContent } from '../utils/taskContentUtils';
 import { wrapText } from '../utils/pdfTextLayout';
 import { calculateAutoTextLayout } from '../utils/pdfTextAutoLayout';
+import {
+  findMatchingTemplateDoc,
+  formatTodayParts,
+  getTemplateAutoFillStatus,
+  isCustomCheckBindingKey,
+  isCustomInputBindingKey,
+} from '../utils/templateAutoFillUtils';
 
 export type CanonicalTemplateKey =
   | 'integrated_application'
@@ -109,16 +116,18 @@ export const AGENCY_CONFIRMATION_TASKS = [
 
 export interface BatchTemplateCandidate {
   id: string;
-  templateKey: CanonicalTemplateKey | null;
+  templateKey: string | null;
   displayName: string;
   linked: boolean;
   hasWritablePdf: boolean;
+  unwritableReason?: 'PDF를 올려주세요' | '좌표 설정 필요';
   linkedSourceLabel?: string;
   defaultSelected: boolean;
 }
 
 export type BatchFieldInputType =
   | 'text'
+  | 'checkbox'
   | 'date'
   | 'gender'
   | 'nationality'
@@ -146,7 +155,7 @@ export interface BatchLogicalFieldDef {
 
 export interface BatchMissingFieldItem {
   def: BatchLogicalFieldDef;
-  neededBy: Array<{ templateKey: CanonicalTemplateKey; displayName: string }>;
+  neededBy: Array<{ templateKey: string; displayName: string }>;
 }
 
 export interface PreviewFieldHighlight {
@@ -166,7 +175,7 @@ export interface PageDimension {
 }
 
 export interface GeneratedBatchDocument {
-  templateKey: CanonicalTemplateKey;
+  templateKey: string;
   displayName: string;
   fileName: string;
   blob: Blob | null;
@@ -545,9 +554,17 @@ function isCanonicalTemplateKey(key: string | null | undefined): key is Canonica
   return !!key && (CANONICAL_TEMPLATE_KEYS as string[]).includes(key);
 }
 
-export function getCanonicalTemplateDisplayName(templateKey: CanonicalTemplateKey): string {
+export function getCanonicalTemplateDisplayName(templateKey: string): string {
   const entry = pdfTemplateRegistry.find((t) => t.templateKey === templateKey);
   return entry?.displayName || templateKey;
+}
+
+export function getTemplateDisplayName(templateKey: string, templates?: any[]): string {
+  if (isCanonicalTemplateKey(templateKey)) {
+    return getCanonicalTemplateDisplayName(templateKey);
+  }
+  const tpl = Array.isArray(templates) ? templates.find((t) => t?.id === templateKey) : undefined;
+  return tpl?.name || tpl?.fileName || templateKey;
 }
 
 function resolveItemTemplateId(
@@ -568,28 +585,16 @@ function resolveItemTemplateId(
     }
   }
 
-  if (resolvedId && !templates.find((t) => t.id === resolvedId)) {
-    const matchedTemplate = templates.find(
-      (t) => t.name === item.text || t.fileName === item.text
-    );
-    return matchedTemplate ? matchedTemplate.id : undefined;
-  }
-
-  if (!resolvedId) {
-    const matchedTemplate = templates.find(
-      (t) => t.name === item.text || t.fileName === item.text
-    );
-    if (matchedTemplate) return matchedTemplate.id;
-  }
-
-  return resolvedId;
+  const matched = findMatchingTemplateDoc(item, templates, resolvedId);
+  return matched ? matched.id : resolvedId;
 }
 
 /**
  * Resolves the batch document picker list for a task:
  * 1. Templates linked to this task's requirements & requiredDocuments (plus additionalTasks).
  *    - Canonical 6 forms: writable, defaultSelected = true
- *    - Non-canonical templates / written docs without writable PDF: hasWritablePdf = false, defaultSelected = false
+ *    - Non-canonical PDF templates with published coordinates ("설정 완료"): writable, defaultSelected = true
+ *    - Non-canonical templates missing PDF or coordinates: hasWritablePdf = false with reason, defaultSelected = false
  * 2. Remaining canonical 6 forms not linked to this task: linked = false, hasWritablePdf = true, defaultSelected = false
  */
 export function resolveTaskBatchCandidates(params: {
@@ -597,10 +602,12 @@ export function resolveTaskBatchCandidates(params: {
   templates: any[];
   taskChecklists: TaskChecklist[];
   visaTypes: any[];
+  staffPdfTemplateIds?: Set<string>;
 }): BatchTemplateCandidate[] {
-  const { task, templates, taskChecklists, visaTypes } = params;
+  const { task, templates, taskChecklists, visaTypes, staffPdfTemplateIds } = params;
   const linkedCandidates: BatchTemplateCandidate[] = [];
   const seenCanonical = new Set<CanonicalTemplateKey>();
+  const seenReadyCustom = new Set<string>();
   const seenUnwritable = new Set<string>();
 
   const processChecklistGroup = (
@@ -612,9 +619,7 @@ export function resolveTaskBatchCandidates(params: {
     for (const item of items) {
       if (!item || item.isHeader) continue;
       const resolvedTemplateId = resolveItemTemplateId(item, masterChecklist, templates);
-      const matchedTemplate = resolvedTemplateId
-        ? templates.find((t) => t.id === resolvedTemplateId)
-        : null;
+      const matchedTemplate = findMatchingTemplateDoc(item, templates, resolvedTemplateId);
       const rawCanonicalKey = resolveRequiredDocToTemplateKey(item, matchedTemplate);
       const canonicalKey = isCanonicalTemplateKey(rawCanonicalKey) ? rawCanonicalKey : null;
 
@@ -630,16 +635,48 @@ export function resolveTaskBatchCandidates(params: {
           linkedSourceLabel: sourceLabel,
           defaultSelected: true,
         });
-      } else if (matchedTemplate || item.isWrittenDoc) {
-        const dedupKey = matchedTemplate?.id || `text:${(item.text || '').trim().toLowerCase()}`;
+      } else if (matchedTemplate?.id) {
+        const status = getTemplateAutoFillStatus(matchedTemplate, {
+          isCanonical: false,
+          hasStaffPdf: !!staffPdfTemplateIds?.has(matchedTemplate.id),
+        });
+        if (status === 'ready') {
+          if (seenReadyCustom.has(matchedTemplate.id)) continue;
+          seenReadyCustom.add(matchedTemplate.id);
+          linkedCandidates.push({
+            id: matchedTemplate.id,
+            templateKey: matchedTemplate.id,
+            displayName: matchedTemplate.name || item.text || '연결된 서식',
+            linked: true,
+            hasWritablePdf: true,
+            linkedSourceLabel: sourceLabel,
+            defaultSelected: true,
+          });
+        } else {
+          if (seenUnwritable.has(matchedTemplate.id)) continue;
+          seenUnwritable.add(matchedTemplate.id);
+          linkedCandidates.push({
+            id: `unwritable_${matchedTemplate.id}`,
+            templateKey: null,
+            displayName: matchedTemplate.name || item.text || '연결된 서식',
+            linked: true,
+            hasWritablePdf: false,
+            unwritableReason: status === 'needs_coords' ? '좌표 설정 필요' : 'PDF를 올려주세요',
+            linkedSourceLabel: sourceLabel,
+            defaultSelected: false,
+          });
+        }
+      } else if (item.isWrittenDoc) {
+        const dedupKey = `text:${(item.text || '').trim().toLowerCase()}`;
         if (seenUnwritable.has(dedupKey)) continue;
         seenUnwritable.add(dedupKey);
         linkedCandidates.push({
           id: `unwritable_${dedupKey}`,
           templateKey: null,
-          displayName: matchedTemplate?.name || item.text || '연결된 서식',
+          displayName: item.text || '연결된 서식',
           linked: true,
           hasWritablePdf: false,
+          unwritableReason: 'PDF를 올려주세요',
           linkedSourceLabel: sourceLabel,
           defaultSelected: false,
         });
@@ -726,12 +763,45 @@ export async function loadAllCanonicalMappings(): Promise<
   return Object.fromEntries(results) as Record<CanonicalTemplateKey, ResolvedPdfMapping>;
 }
 
+export async function loadMappingsForTemplates(
+  templateKeys: string[]
+): Promise<Record<string, ResolvedPdfMapping>> {
+  const uniqueKeys = Array.from(new Set([...CANONICAL_TEMPLATE_KEYS, ...templateKeys.filter(Boolean)]));
+  const results = await Promise.all(
+    uniqueKeys.map(async (key) => {
+      try {
+        const resolved = await resolveProductionPdfMapping(key);
+        return [key, resolved] as const;
+      } catch (err: any) {
+        const registryEntry = pdfTemplateRegistry.find((t) => t.templateKey === key);
+        if (registryEntry) {
+          return [
+            key,
+            {
+              templateKey: key,
+              mapping: registryEntry.mapping,
+              sourceType: 'built_in' as const,
+              fallbackReason: err?.message || 'Fallback to built-in mapping',
+            } as ResolvedPdfMapping,
+          ] as const;
+        }
+        return [key, null] as const;
+      }
+    })
+  );
+  const out: Record<string, ResolvedPdfMapping> = {};
+  for (const [k, val] of results) {
+    if (val) out[k] = val;
+  }
+  return out;
+}
+
 /**
  * Filters a template's mapping fields to only those active for the specific variant
  * (e.g. warrantMapping contains both imm_* and std_* presets in built-in mode).
  */
 export function getEffectiveMappingFields(
-  templateKey: CanonicalTemplateKey,
+  templateKey: string,
   fields: PdfFieldMapping[]
 ): PdfFieldMapping[] {
   return (fields || []).filter((f) => {
@@ -1023,7 +1093,7 @@ function inferImmigrationMattersFromTask(task: Task): string[] {
  * reusing the exact field mapping conventions of the 5 existing form modals.
  */
 export function buildTemplateFieldValues(params: {
-  templateKey: CanonicalTemplateKey;
+  templateKey: string;
   task: Task;
   customer?: Customer | null;
   users: UserProfile[];
@@ -1047,7 +1117,14 @@ export function buildTemplateFieldValues(params: {
   const delegateeName = hasManualDelegateeOverride
     ? String(overrides!.delegateeName).trim()
     : stampOwnerName || resolveDefaultDelegateeName(eff, users, profile);
-  const customExtra = eff.batchCustomFieldValues || {};
+  const customExtra: Record<string, any> = { ...(eff.batchCustomFieldValues || {}) };
+  if (overrides) {
+    for (const [k, v] of Object.entries(overrides)) {
+      if (k.startsWith('custom_field:')) {
+        customExtra[k.slice('custom_field:'.length)] = v;
+      }
+    }
+  }
 
   // Always expose base custom fields & common alias values safely (overridden by template-specific values below)
   const baseCommon: Record<string, any> = {
@@ -1058,6 +1135,97 @@ export function buildTemplateFieldValues(params: {
     visaExpiryDate: eff.stayEndDate || '',
     stayEndDate: eff.stayEndDate || '',
   };
+
+  // Non-canonical custom PDF templates: strict zero-hallucination mapping from real data + custom inputs
+  if (!isCanonicalTemplateKey(templateKey)) {
+    const fd = eff.applicationFormData || {};
+    const birthParts = parseYmdParts(eff.customerBirthDate);
+    const fullName = (eff.customerName || '').trim();
+    let surname = '';
+    let givenNames = '';
+    if (eff.customerType === 'foreigner' && fullName.includes(' ')) {
+      const parts = fullName.split(/\s+/);
+      surname = parts[0] || '';
+      givenNames = parts.slice(1).join(' ');
+    } else if (fullName) {
+      surname = fullName;
+    }
+    const staffUser =
+      stampOwnerUid && stampOwnerUid !== STAMP_NONE_VALUE
+        ? users.find((u) => u.uid === stampOwnerUid) || (profile?.uid === stampOwnerUid ? profile : undefined)
+        : users.find((u) => u.uid === eff.assignedStaffId) || profile;
+    const resolvedStaffName =
+      stampOwnerUid === STAMP_NONE_VALUE
+        ? ''
+        : stampOwnerName || staffUser?.displayName || eff.assignedStaffName || '';
+    const todayParts = formatTodayParts(today);
+    const rawFee = eff.totalFee ? String(eff.totalFee).replace(/[^\d]/g, '') : '';
+    const cfData: any = eff.contractFormData || {};
+    const contractDateVal = String(
+      customExtra.contractDate ||
+        cfData.contractDate ||
+        (cfData.contractYear && cfData.contractMonth && cfData.contractDay
+          ? `${cfData.contractYear}-${String(cfData.contractMonth).padStart(2, '0')}-${String(cfData.contractDay).padStart(2, '0')}`
+          : '')
+    ).trim();
+
+    return {
+      ...baseCommon,
+      // 고객 정보
+      customerName: fullName,
+      fullName,
+      nameKor: eff.customerNameKor || '',
+      surname,
+      givenNames,
+      birthDate: eff.customerBirthDate || '',
+      birthYear: birthParts.year || '',
+      birthMonth: birthParts.month || '',
+      birthDay: birthParts.day || '',
+      gender_male: eff.customerGender === 'male',
+      gender_female: eff.customerGender === 'female',
+      nationality: eff.nationality || '',
+      registrationNumber: eff.registrationNumber || '',
+      passportNumber: eff.passportNumber || eff.personalDetails?.passportNumber || '',
+      passportIssueDate: eff.passportIssueDate || eff.personalDetails?.passportIssueDate || '',
+      passportExpiryDate: eff.passportExpiryDate || eff.personalDetails?.passportExpiryDate || '',
+      contact: formattedPhone,
+      mobilePhoneNumber: formattedPhone,
+      email: eff.customerEmail || '',
+      postalCode: eff.customerPostalCode || '',
+      address: fullAddress,
+      homeCountryAddress: fd.homeCountryAddress || eff.homeCountryAddress || '',
+      homeCountryPhone: fd.homeCountryPhoneNumber || eff.homeCountryPhoneNumber || '',
+      visaType: eff.visaType || '',
+      visaExpiryDate: eff.stayEndDate || '',
+      job: eff.job || '',
+      annualIncome:
+        eff.annualIncome !== undefined && eff.annualIncome !== null && String(eff.annualIncome).trim() !== ''
+          ? formatNumberKR(String(eff.annualIncome))
+          : '',
+      schoolName: eff.schoolName || fd.schoolName || '',
+      currentWorkplace: eff.workplace || '',
+      currentWorkplaceRegNum: fd.currentWorkplaceRegNum || eff.currentWorkplaceRegNum || '',
+      currentWorkplacePhone: fd.currentWorkplacePhone || eff.currentWorkplacePhone || '',
+      // 업무 정보
+      taskContent: isOtherTaskContent(eff.taskContent)
+        ? (eff.customTaskContent || '').trim()
+        : (eff.taskContent || eff.type || '').trim(),
+      targetVisaType: eff.targetVisaType || fd.targetVisaType || '',
+      totalFee: rawFee ? formatNumberKR(rawFee) : '',
+      contractDate: contractDateVal,
+      stayEndDate: eff.stayEndDate || '',
+      // 담당 행정사
+      delegateeName: stampOwnerUid === STAMP_NONE_VALUE ? '' : delegateeName,
+      staffName: resolvedStaffName,
+      staffEmail: stampOwnerUid === STAMP_NONE_VALUE ? '' : (staffUser?.email || ''),
+      staffPhone:
+        stampOwnerUid === STAMP_NONE_VALUE
+          ? ''
+          : ((staffUser as any)?.phoneNumber || (staffUser as any)?.contact || ''),
+      // 오늘 날짜
+      ...todayParts,
+    };
+  }
 
   if (templateKey === 'integrated_application') {
     const fd = eff.applicationFormData || {};
@@ -1741,7 +1909,7 @@ function isValueEmpty(val: any): boolean {
  * or returns null when the mapping field is decorative/erase/signature/conditionally inactive.
  */
 function resolveLogicalFieldForMapping(
-  templateKey: CanonicalTemplateKey,
+  templateKey: string,
   mapping: PdfFieldMapping,
   effTask: Task & { [key: string]: any }
 ): BatchLogicalFieldDef | null {
@@ -1753,6 +1921,66 @@ function resolveLogicalFieldForMapping(
   const rawKey = (mapping.bindingKey || mapping.fieldKey || mapping.id || '').trim();
   if (!rawKey) return null;
   if (rawKey === 'customerSignature' || rawKey === 'assigneeStamp') return null;
+
+  // For non-canonical templates, always auto-fill date/staff fields silently and map custom direct-input/check fields clearly
+  if (!isCanonicalTemplateKey(templateKey)) {
+    if (
+      rawKey === 'todayDate' ||
+      rawKey === 'todayDateDot' ||
+      rawKey === 'todayYear' ||
+      rawKey === 'todayMonth' ||
+      rawKey === 'todayDay' ||
+      rawKey === 'staffName' ||
+      rawKey === 'staffEmail' ||
+      rawKey === 'staffPhone'
+    ) {
+      return null;
+    }
+    if (rawKey === 'delegateeName') return LOGICAL_FIELD_DEFS.delegateeName;
+    if (rawKey === 'gender_male' || rawKey === 'gender_female') return LOGICAL_FIELD_DEFS.customerGender;
+    if (rawKey === 'birthYear' || rawKey === 'birthMonth' || rawKey === 'birthDay' || rawKey === 'birthDate') {
+      return LOGICAL_FIELD_DEFS.customerBirthDate;
+    }
+    if (rawKey === 'surname' || rawKey === 'givenNames' || rawKey === 'fullName' || rawKey === 'customerName') {
+      return LOGICAL_FIELD_DEFS.customerName;
+    }
+    if (rawKey === 'nameKor') return LOGICAL_FIELD_DEFS.customerNameKor;
+    if (rawKey === 'homeCountryPhone') return LOGICAL_FIELD_DEFS.homeCountryPhoneNumber;
+    if (rawKey === 'currentWorkplace') return LOGICAL_FIELD_DEFS.workplace;
+    if (rawKey === 'taskContent') return LOGICAL_FIELD_DEFS.applicationType;
+    if (rawKey === 'totalFee') return LOGICAL_FIELD_DEFS.totalFee;
+    if (rawKey === 'passportIssueDate') return LOGICAL_FIELD_DEFS.passportIssueDate;
+    if (rawKey === 'passportExpiryDate') return LOGICAL_FIELD_DEFS.passportExpiryDate;
+    if (rawKey === 'homeCountryAddress') return LOGICAL_FIELD_DEFS.homeCountryAddress;
+    if (rawKey === 'currentWorkplaceRegNum') return LOGICAL_FIELD_DEFS.currentWorkplaceRegNum;
+    if (rawKey === 'currentWorkplacePhone') return LOGICAL_FIELD_DEFS.currentWorkplacePhone;
+    if (rawKey === 'schoolName') return LOGICAL_FIELD_DEFS.schoolName;
+    if (rawKey === 'job') return LOGICAL_FIELD_DEFS.job;
+    if (rawKey === 'annualIncome') return LOGICAL_FIELD_DEFS.annualIncome;
+    if (rawKey === 'targetVisaType') return LOGICAL_FIELD_DEFS.targetVisaType;
+    if (rawKey === 'contractDate') {
+      return {
+        key: 'custom_field:contractDate',
+        label: '계약일',
+        placeholder: 'YYYY-MM-DD',
+        inputType: 'date',
+        section: 'document',
+        isCustomField: true,
+      };
+    }
+    if (isCustomInputBindingKey(rawKey) || mapping.isCustomInput) {
+      const isCheck = isCustomCheckBindingKey(rawKey) || mapping.type === 'check';
+      const label = mapping.labelKo || (isCheck ? '체크 표시' : '직접 입력 항목');
+      return {
+        key: `custom_field:${rawKey}`,
+        label,
+        placeholder: isCheck ? undefined : `${label} 입력`,
+        inputType: isCheck ? 'checkbox' : 'text',
+        section: 'document',
+        isCustomField: true,
+      };
+    }
+  }
 
   if (templateKey === 'integrated_application') {
     const fd = effTask.applicationFormData || {};
@@ -2024,11 +2252,16 @@ function resolveLogicalFieldForMapping(
 
 function isLogicalFieldFilledForTemplate(
   logicalKey: string,
-  templateKey: CanonicalTemplateKey,
+  templateKey: string,
   fieldValues: Record<string, any>,
   effTask: Task & { [key: string]: any },
   mapping?: PdfFieldMapping
 ): boolean {
+  // Custom checkbox: considered filled once user explicitly saved a boolean choice
+  if (logicalKey.startsWith('custom_field:') && (isCustomCheckBindingKey(logicalKey.slice('custom_field:'.length)) || mapping?.type === 'check')) {
+    const rawKey = logicalKey.slice('custom_field:'.length);
+    return fieldValues[rawKey] === true || fieldValues[rawKey] === false;
+  }
   switch (logicalKey) {
     case 'customerName':
       return !isValueEmpty(effTask.customerName);
@@ -2170,6 +2403,7 @@ function isLogicalFieldFilledForTemplate(
       return !isValueEmpty(fieldValues.reentryDate);
     case 'delegateeName':
       return (
+        !isValueEmpty(fieldValues.delegateeName) ||
         !isValueEmpty(fieldValues.imm_delegateeName1) ||
         !isValueEmpty(fieldValues.std_delegateeName) ||
         !isValueEmpty(fieldValues.eulRepresentative)
@@ -2214,7 +2448,7 @@ function isLogicalFieldFilledForTemplate(
  * Analyzes missing coordinate-mapped fields for a single canonical template.
  */
 export function getMissingLogicalFieldsForTemplate(params: {
-  templateKey: CanonicalTemplateKey;
+  templateKey: string;
   mapping: PdfTemplateMapping;
   task: Task;
   customer?: Customer | null;
@@ -2272,25 +2506,26 @@ export function getMissingLogicalFieldsForTemplate(params: {
 }
 
 /**
- * Aggregates and deduplicates missing fields across all selected canonical templates,
+ * Aggregates and deduplicates missing fields across all selected templates,
  * tagging each field with every selected document that requires it.
  */
 export function aggregateMissingFieldsForSelection(params: {
-  selectedTemplateKeys: CanonicalTemplateKey[];
-  mappingsByKey: Partial<Record<CanonicalTemplateKey, ResolvedPdfMapping>>;
+  selectedTemplateKeys: string[];
+  mappingsByKey: Partial<Record<string, ResolvedPdfMapping>>;
+  templates?: any[];
   task: Task;
   customer?: Customer | null;
   users: UserProfile[];
   profile?: UserProfile;
   overrides?: BatchEnteredValues;
 }): BatchMissingFieldItem[] {
-  const { selectedTemplateKeys, mappingsByKey, task, customer, users, profile, overrides } = params;
+  const { selectedTemplateKeys, mappingsByKey, templates, task, customer, users, profile, overrides } = params;
   const map = new Map<string, BatchMissingFieldItem>();
 
   for (const templateKey of selectedTemplateKeys) {
     const resolved = mappingsByKey[templateKey];
     if (!resolved?.mapping) continue;
-    const displayName = getCanonicalTemplateDisplayName(templateKey);
+    const displayName = getTemplateDisplayName(templateKey, templates);
     const missing = getMissingLogicalFieldsForTemplate({
       templateKey,
       mapping: resolved.mapping,
@@ -2380,6 +2615,12 @@ export function buildBatchSavePayload(params: {
       key === 'generalDelegatedMatterUsage'
     ) {
       continue; // handled together below
+    }
+
+    if (key.startsWith('custom_field:') && typeof rawVal === 'boolean') {
+      const realKey = key.slice('custom_field:'.length);
+      customFieldPatch[realKey] = rawVal;
+      continue;
     }
 
     const strVal = getCleanStr(rawVal);
@@ -2694,8 +2935,8 @@ export async function saveBatchEnteredValuesToTaskAndCustomer(params: {
  * and resolves the customer's active signature once.
  */
 export async function checkBatchSignatureStatus(params: {
-  templateKeys: CanonicalTemplateKey[];
-  mappingsByKey: Partial<Record<CanonicalTemplateKey, ResolvedPdfMapping>>;
+  templateKeys: string[];
+  mappingsByKey: Partial<Record<string, ResolvedPdfMapping>>;
   customerId?: string;
   customers?: Customer[];
 }): Promise<{
@@ -2720,7 +2961,7 @@ export async function checkBatchSignatureStatus(params: {
  * Extracts all editable logical fields mapped to a canonical template and their current values.
  */
 export function extractLogicalFieldsAndValuesForTemplate(params: {
-  templateKey: CanonicalTemplateKey;
+  templateKey: string;
   mapping: PdfTemplateMapping;
   task: Task;
   customer?: Customer | null;
@@ -2925,7 +3166,7 @@ export function extractLogicalFieldsAndValuesForTemplate(params: {
  * These highlights are NEVER drawn into the PDF bytes (clean for print/download/Drive save).
  */
 export function computePreviewFieldHighlights(params: {
-  templateKey: CanonicalTemplateKey;
+  templateKey: string;
   effectiveFields: PdfFieldMapping[];
   fieldValues: Record<string, any>;
   pageDimensions: PageDimension[];
@@ -3106,8 +3347,9 @@ export function computePreviewFieldHighlights(params: {
  * Generates a single preview PDF (and highlight overlay metadata) in memory.
  */
 export async function regenerateSingleBatchPreviewPdf(params: {
-  templateKey: CanonicalTemplateKey;
-  mappingsByKey: Partial<Record<CanonicalTemplateKey, ResolvedPdfMapping>>;
+  templateKey: string;
+  mappingsByKey: Partial<Record<string, ResolvedPdfMapping>>;
+  templates?: any[];
   task: Task;
   customer?: Customer | null;
   customers?: Customer[];
@@ -3121,6 +3363,7 @@ export async function regenerateSingleBatchPreviewPdf(params: {
   const {
     templateKey,
     mappingsByKey,
+    templates,
     task,
     customer,
     customers,
@@ -3132,7 +3375,7 @@ export async function regenerateSingleBatchPreviewPdf(params: {
     stampMap,
   } = params;
 
-  const displayName = getCanonicalTemplateDisplayName(templateKey);
+  const displayName = getTemplateDisplayName(templateKey, templates);
   const customerLabel = (
     overrides?.customerName ||
     task.customerName ||
@@ -3288,15 +3531,16 @@ export async function regenerateSingleBatchPreviewPdf(params: {
  * injectCustomerSignatureIfAvailable, and renderPdfMappings.
  */
 export async function generateBatchPreviewPdfs(params: {
-  templateKeys: CanonicalTemplateKey[];
-  mappingsByKey: Partial<Record<CanonicalTemplateKey, ResolvedPdfMapping>>;
+  templateKeys: string[];
+  mappingsByKey: Partial<Record<string, ResolvedPdfMapping>>;
+  templates?: any[];
   task: Task;
   customer?: Customer | null;
   customers?: Customer[];
   users: UserProfile[];
   profile?: UserProfile;
   overrides?: BatchEnteredValues;
-  docOverridesByKey?: Partial<Record<CanonicalTemplateKey, BatchEnteredValues>>;
+  docOverridesByKey?: Partial<Record<string, BatchEnteredValues>>;
   useSignature: boolean;
   stampOwnerUid?: string;
   stampMap?: StaffStampMap;
@@ -3304,6 +3548,7 @@ export async function generateBatchPreviewPdfs(params: {
   const {
     templateKeys,
     mappingsByKey,
+    templates,
     task,
     customer,
     customers,
@@ -3325,6 +3570,7 @@ export async function generateBatchPreviewPdfs(params: {
     const docItem = await regenerateSingleBatchPreviewPdf({
       templateKey,
       mappingsByKey,
+      templates,
       task,
       customer,
       customers,
@@ -3374,8 +3620,8 @@ export async function mergeBatchPdfsForPrint(
 }
 
 export interface BatchDriveSaveResult {
-  succeededKeys: CanonicalTemplateKey[];
-  failed: Array<{ templateKey: CanonicalTemplateKey; displayName: string; error: string }>;
+  succeededKeys: string[];
+  failed: Array<{ templateKey: string; displayName: string; error: string }>;
   folderId?: string;
   folderWebViewLink?: string;
 }
@@ -3391,8 +3637,8 @@ export async function saveBatchDocumentsToCustomerDrive(params: {
   profile: UserProfile;
 }): Promise<BatchDriveSaveResult> {
   const { docs, task, profile } = params;
-  const succeededKeys: CanonicalTemplateKey[] = [];
-  const failed: Array<{ templateKey: CanonicalTemplateKey; displayName: string; error: string }> =
+  const succeededKeys: string[] = [];
+  const failed: Array<{ templateKey: string; displayName: string; error: string }> =
     [];
 
   const validDocs = docs.filter((d) => d.blob);

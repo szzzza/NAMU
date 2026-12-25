@@ -506,7 +506,68 @@ export function getPdfFormDataBindings(templateKey?: string): PdfFormDataBinding
     }
   }
 
-  // Return all known unique bindings for custom or empty templates
+  // Return unified Korean-labeled generic bindings for custom/non-canonical PDF templates
+  if (normalizedKey) {
+    const genericKeys: PdfFormDataBindingDefinition[] = [
+      // 고객 정보
+      { key: "customerName", labelKo: "성명 (대표/영문)", categoryKo: "고객 정보", sourcePathKo: "고객 > 성명", descriptionKo: "고객의 대표 또는 영문 성명", valueType: "text", sampleValue: "HONG GILDONG", supportedMappingTypes: ["text", "text-array"], defaultMappingType: "text" },
+      { key: "nameKor", labelKo: "성명 (한글)", categoryKo: "고객 정보", sourcePathKo: "고객 > 한글성명", descriptionKo: "고객의 한글 성명", valueType: "text", sampleValue: "홍길동", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "surname", labelKo: "성 (영문)", categoryKo: "고객 정보", sourcePathKo: "고객 > 성", descriptionKo: "여권 영문 성", valueType: "text", sampleValue: "HONG", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "givenNames", labelKo: "이름 (영문)", categoryKo: "고객 정보", sourcePathKo: "고객 > 이름", descriptionKo: "여권 영문 이름", valueType: "text", sampleValue: "GILDONG", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "birthDate", labelKo: "생년월일", categoryKo: "고객 정보", sourcePathKo: "고객 > 생년월일", descriptionKo: "생년월일 (YYYY-MM-DD)", valueType: "text", sampleValue: "1990-01-01", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "birthYear", labelKo: "생년 (YYYY)", categoryKo: "고객 정보", sourcePathKo: "고객 > 생년월일 > 년", descriptionKo: "출생 연도 4자리", valueType: "text", sampleValue: "1990", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "birthMonth", labelKo: "생월 (MM)", categoryKo: "고객 정보", sourcePathKo: "고객 > 생년월일 > 월", descriptionKo: "출생 월 2자리", valueType: "text", sampleValue: "01", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "birthDay", labelKo: "생일 (DD)", categoryKo: "고객 정보", sourcePathKo: "고객 > 생년월일 > 일", descriptionKo: "출생 일 2자리", valueType: "text", sampleValue: "01", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "gender_male", labelKo: "성별 (남 체크)", categoryKo: "체크 표시", sourcePathKo: "고객 > 성별(남)", descriptionKo: "성별이 남성일 때 체크", valueType: "boolean", sampleValue: "✓", supportedMappingTypes: ["check"], defaultMappingType: "check" },
+      { key: "gender_female", labelKo: "성별 (여 체크)", categoryKo: "체크 표시", sourcePathKo: "고객 > 성별(여)", descriptionKo: "성별이 여성일 때 체크", valueType: "boolean", sampleValue: "✓", supportedMappingTypes: ["check"], defaultMappingType: "check" },
+      { key: "nationality", labelKo: "국적", categoryKo: "고객 정보", sourcePathKo: "고객 > 국적", descriptionKo: "고객 국적", valueType: "text", sampleValue: "베트남", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "registrationNumber", labelKo: "외국인등록번호", categoryKo: "고객 정보", sourcePathKo: "고객 > 외국인등록번호", descriptionKo: "외국인등록번호", valueType: "text", sampleValue: "900101-5123456", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "passportNumber", labelKo: "여권번호", categoryKo: "고객 정보", sourcePathKo: "고객 > 여권번호", descriptionKo: "여권번호", valueType: "text", sampleValue: "M12345678", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "passportIssueDate", labelKo: "여권 발급일", categoryKo: "고객 정보", sourcePathKo: "고객 > 여권발급일", descriptionKo: "여권 발급일", valueType: "text", sampleValue: "2020-01-01", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "passportExpiryDate", labelKo: "여권 만료일", categoryKo: "고객 정보", sourcePathKo: "고객 > 여권만료일", descriptionKo: "여권 만료일", valueType: "text", sampleValue: "2030-01-01", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "contact", labelKo: "연락처 (휴대전화)", categoryKo: "고객 정보", sourcePathKo: "고객 > 연락처", descriptionKo: "고객 휴대전화 번호", valueType: "text", sampleValue: "010-1234-5678", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "email", labelKo: "이메일", categoryKo: "고객 정보", sourcePathKo: "고객 > 이메일", descriptionKo: "고객 이메일 주소", valueType: "text", sampleValue: "user@example.com", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "postalCode", labelKo: "우편번호", categoryKo: "고객 정보", sourcePathKo: "고객 > 우편번호", descriptionKo: "고객 우편번호", valueType: "text", sampleValue: "03123", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "address", labelKo: "대한민국 주소", categoryKo: "고객 정보", sourcePathKo: "고객 > 주소", descriptionKo: "대한민국 체류지 주소", valueType: "text", sampleValue: "서울특별시 종로구 세종대로 1", supportedMappingTypes: ["text", "text-array"], defaultMappingType: "text" },
+      { key: "homeCountryAddress", labelKo: "본국 주소", categoryKo: "고객 정보", sourcePathKo: "고객 > 본국주소", descriptionKo: "본국 거주 주소", valueType: "text", sampleValue: "Hanoi, Vietnam", supportedMappingTypes: ["text", "text-array"], defaultMappingType: "text" },
+      { key: "homeCountryPhone", labelKo: "본국 전화번호", categoryKo: "고객 정보", sourcePathKo: "고객 > 본국전화번호", descriptionKo: "본국 전화번호", valueType: "text", sampleValue: "+84-12-345-6789", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "visaType", labelKo: "현재 체류자격 (비자)", categoryKo: "고객 정보", sourcePathKo: "고객 > 현재비자", descriptionKo: "현재 보유 비자 코드", valueType: "text", sampleValue: "E-7-1", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "visaExpiryDate", labelKo: "체류기간 만료일", categoryKo: "고객 정보", sourcePathKo: "고객 > 만료일", descriptionKo: "체류기간 만료일", valueType: "text", sampleValue: "2026-12-31", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "job", labelKo: "직업", categoryKo: "고객 정보", sourcePathKo: "고객 > 직업", descriptionKo: "고객 직업", valueType: "text", sampleValue: "회사원", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "annualIncome", labelKo: "연간 소득금액", categoryKo: "고객 정보", sourcePathKo: "고객 > 연소득", descriptionKo: "연간 소득금액", valueType: "text", sampleValue: "35,000,000", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "schoolName", labelKo: "학교명", categoryKo: "고객 정보", sourcePathKo: "업무 > 학교명", descriptionKo: "재학 중인 학교명", valueType: "text", sampleValue: "한국대학교", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "currentWorkplace", labelKo: "현 근무처 (상호)", categoryKo: "고객 정보", sourcePathKo: "고객 > 근무처", descriptionKo: "현재 근무처 상호", valueType: "text", sampleValue: "(주)나무", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "currentWorkplaceRegNum", labelKo: "현 근무처 사업자등록번호", categoryKo: "고객 정보", sourcePathKo: "업무 > 현 근무처 사업자번호", descriptionKo: "현 근무처 사업자등록번호", valueType: "text", sampleValue: "123-45-67890", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "currentWorkplacePhone", labelKo: "현 근무처 전화번호", categoryKo: "고객 정보", sourcePathKo: "업무 > 현 근무처 연락처", descriptionKo: "현 근무처 전화번호", valueType: "text", sampleValue: "02-1234-5678", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+
+      // 업무 정보
+      { key: "taskContent", labelKo: "업무 내용 (신청 구분)", categoryKo: "업무 정보", sourcePathKo: "업무 > 업무내용", descriptionKo: "업무 내용 또는 신청 구분", valueType: "text", sampleValue: "체류기간 연장허가", supportedMappingTypes: ["text", "text-array"], defaultMappingType: "text" },
+      { key: "targetVisaType", labelKo: "변경/신청 체류자격", categoryKo: "업무 정보", sourcePathKo: "업무 > 목표비자", descriptionKo: "변경 또는 신청 대상 비자", valueType: "text", sampleValue: "F-2-7", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "totalFee", labelKo: "총 수임료 (금액)", categoryKo: "업무 정보", sourcePathKo: "업무 > 총수임료", descriptionKo: "총 수임료", valueType: "text", sampleValue: "500,000", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "contractDate", labelKo: "계약일", categoryKo: "업무 정보", sourcePathKo: "업무 > 계약일", descriptionKo: "계약일", valueType: "text", sampleValue: "2026-01-15", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "stayEndDate", labelKo: "체류만료일 (업무)", categoryKo: "업무 정보", sourcePathKo: "업무 > 체류만료일", descriptionKo: "업무 기준 체류만료일", valueType: "text", sampleValue: "2026-12-31", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+
+      // 담당 행정사
+      { key: "delegateeName", labelKo: "담당 행정사 (수임인/대행자) 이름", categoryKo: "담당 행정사", sourcePathKo: "담당 행정사 > 이름", descriptionKo: "선택된 담당 행정사 이름", valueType: "text", sampleValue: "김행정", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "staffName", labelKo: "담당 행정사 성명", categoryKo: "담당 행정사", sourcePathKo: "담당 행정사 > 성명", descriptionKo: "선택된 담당 행정사 성명", valueType: "text", sampleValue: "김행정", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "staffEmail", labelKo: "담당 행정사 이메일", categoryKo: "담당 행정사", sourcePathKo: "담당 행정사 > 이메일", descriptionKo: "선택된 담당 행정사 이메일", valueType: "text", sampleValue: "staff@example.com", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "staffPhone", labelKo: "담당 행정사 연락처", categoryKo: "담당 행정사", sourcePathKo: "담당 행정사 > 연락처", descriptionKo: "선택된 담당 행정사 연락처", valueType: "text", sampleValue: "010-9876-5432", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+
+      // 오늘 날짜
+      { key: "todayDate", labelKo: "오늘 날짜 (YYYY-MM-DD)", categoryKo: "날짜", sourcePathKo: "시스템 > 오늘 날짜", descriptionKo: "오늘 날짜 (YYYY-MM-DD)", valueType: "text", sampleValue: "2026-01-15", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "todayDateDot", labelKo: "오늘 날짜 (YYYY. MM. DD.)", categoryKo: "날짜", sourcePathKo: "시스템 > 오늘 날짜", descriptionKo: "오늘 날짜 (YYYY. MM. DD.)", valueType: "text", sampleValue: "2026. 01. 15.", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "todayYear", labelKo: "오늘 연도 (YYYY)", categoryKo: "날짜", sourcePathKo: "시스템 > 오늘 연도", descriptionKo: "오늘 연도 4자리", valueType: "text", sampleValue: "2026", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "todayMonth", labelKo: "오늘 월 (MM)", categoryKo: "날짜", sourcePathKo: "시스템 > 오늘 월", descriptionKo: "오늘 월 2자리", valueType: "text", sampleValue: "01", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+      { key: "todayDay", labelKo: "오늘 일 (DD)", categoryKo: "날짜", sourcePathKo: "시스템 > 오늘 일", descriptionKo: "오늘 일 2자리", valueType: "text", sampleValue: "15", supportedMappingTypes: ["text"], defaultMappingType: "text" },
+
+      // 서명 · 도장 · 체크 표시
+      { key: "customerSignature", labelKo: "고객 전자서명", categoryKo: "서명·도장", sourcePathKo: "고객 > 전자서명 이미지", descriptionKo: "고객의 전자서명 이미지", valueType: "text", sampleValue: "[고객 서명]", supportedMappingTypes: ["IMAGE", "image"], defaultMappingType: "IMAGE" },
+      { key: "assigneeStamp", labelKo: "담당 행정사 도장", categoryKo: "서명·도장", sourcePathKo: "담당 행정사 > 도장 이미지", descriptionKo: "선택된 담당 행정사의 도장 이미지", valueType: "text", sampleValue: "[담당자 도장]", supportedMappingTypes: ["IMAGE", "image"], defaultMappingType: "IMAGE" },
+    ];
+    return genericKeys;
+  }
+
+  // Return all known unique bindings when templateKey is empty
   const allBindingsMap = new Map<string, PdfFormDataBindingDefinition>();
   Object.values(pdfFormDataBindingCatalog).forEach((bindings) => {
     bindings.forEach((b) => {
@@ -529,6 +590,32 @@ export function getPdfFormDataBinding(
   if (!bindingKey) return undefined;
   const trimmed = bindingKey.trim();
   const lower = trimmed.toLowerCase();
+  if (trimmed.startsWith("custom_input_")) {
+    return {
+      key: trimmed,
+      labelKo: "직접 입력 항목",
+      categoryKo: "직접 입력",
+      sourcePathKo: "서류 작성 시 직접 입력",
+      descriptionKo: "서류 작성 시 직접 입력하여 업무에 저장되는 항목",
+      valueType: "text",
+      sampleValue: "직접 입력",
+      supportedMappingTypes: ["text", "text-array"],
+      defaultMappingType: "text",
+    };
+  }
+  if (trimmed.startsWith("custom_check_")) {
+    return {
+      key: trimmed,
+      labelKo: "체크 표시",
+      categoryKo: "체크 표시",
+      sourcePathKo: "서류 작성 시 체크 선택",
+      descriptionKo: "서류 작성 시 체크 여부를 선택하여 업무에 저장되는 항목",
+      valueType: "boolean",
+      sampleValue: "✓",
+      supportedMappingTypes: ["check"],
+      defaultMappingType: "check",
+    };
+  }
   const bindings = getPdfFormDataBindings(templateKey || "");
   return (
     bindings.find(b => b.key === trimmed) ||
@@ -539,7 +626,7 @@ export function getPdfFormDataBinding(
 
 /**
  * Checks if a specific mapping type is compatible with a binding's value type.
- * Unknown templates or binding keys return false.
+ * Unknown templates or binding keys return false (except user-defined custom_input_/custom_check_ keys).
  */
 export function isBindingTypeCompatible(
   templateKey: string,
@@ -547,6 +634,12 @@ export function isBindingTypeCompatible(
   mappingType: string
 ): boolean {
   if (!templateKey || !bindingKey || !mappingType) return false;
+  if (bindingKey.startsWith("custom_input_")) {
+    return ["text", "text-array"].includes(mappingType.trim());
+  }
+  if (bindingKey.startsWith("custom_check_")) {
+    return mappingType.trim() === "check";
+  }
   const binding = getPdfFormDataBinding(templateKey, bindingKey);
   if (!binding) return false;
   return binding.supportedMappingTypes.includes(mappingType.trim());

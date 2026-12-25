@@ -129,6 +129,12 @@ import WarrantModal from "./WarrantModal";
 import AgencyConfirmationModal from "./AgencyConfirmationModal";
 import AgencyReceiptLedgerModal from "./AgencyReceiptLedgerModal";
 import BatchDocumentModal from "./BatchDocumentModal";
+import {
+  findMatchingTemplateDoc,
+  getTemplateAutoFillStatus,
+  isCanonicalTemplateKey,
+  loadStaffPdfTemplateIdSet,
+} from "../utils/templateAutoFillUtils";
 import DocumentViewerModal from "./DocumentViewerModal";
 import { openDocumentPreview } from "../utils/documentPreviewStore";
 import {
@@ -527,41 +533,47 @@ export default function TaskList({
   }, [subscribeTasks, subscribeJobSeekers]);
 
   const getWritableTemplateKey = (item: any, resolvedTemplateId?: string): string | null => {
-    const matchedTemplate = resolvedTemplateId
-      ? templates.find((t: any) => t.id === resolvedTemplateId)
-      : null;
+    const matchedTemplate = findMatchingTemplateDoc(item, templates, resolvedTemplateId);
 
     const canonicalKey = resolveRequiredDocToTemplateKey(item, matchedTemplate);
-    if (!canonicalKey) return null;
+    if (canonicalKey && isCanonicalTemplateKey(canonicalKey)) {
+      const canonicalTemplateDoc = templates.find((t: any) => {
+        return resolveRequiredDocToTemplateKey({}, t) === canonicalKey;
+      });
+      if (!canonicalTemplateDoc) return null;
+      return hasUsableTemplatePdf(canonicalTemplateDoc) ? canonicalKey : null;
+    }
 
-    const canonicalTemplateDoc = templates.find((t: any) => {
-      return resolveRequiredDocToTemplateKey({}, t) === canonicalKey;
+    if (!matchedTemplate?.id) return null;
+    const status = getTemplateAutoFillStatus(matchedTemplate, {
+      isCanonical: false,
+      hasStaffPdf: staffPdfTemplateIds.has(matchedTemplate.id),
     });
-
-    if (!canonicalTemplateDoc) return null;
-
-    return hasUsableTemplatePdf(canonicalTemplateDoc) ? canonicalKey : null;
+    return status === "ready" ? matchedTemplate.id : null;
   };
 
-  const handleOpenWritableForm = (canonicalKey: string) => {
+  const handleOpenWritableForm = (writableKey: string) => {
     if (!selectedTask) return;
     
     setCurrentApplicationTask(selectedTask);
 
-    if (canonicalKey === "warrant_general") {
+    if (writableKey === "warrant_general") {
       setWarrantType("normal");
       setIsWarrantModalOpen(true);
-    } else if (canonicalKey === "warrant_immigration") {
+    } else if (writableKey === "warrant_immigration") {
       setWarrantType("immigration");
       setIsWarrantModalOpen(true);
-    } else if (canonicalKey === "agency_confirmation") {
+    } else if (writableKey === "agency_confirmation") {
       setIsAgencyConfirmationModalOpen(true);
-    } else if (canonicalKey === "delegation_contract") {
+    } else if (writableKey === "delegation_contract") {
       setIsContractModalOpen(true);
-    } else if (canonicalKey === "residence_provider") {
+    } else if (writableKey === "residence_provider") {
       setIsResidenceProviderModalOpen(true);
-    } else if (canonicalKey === "integrated_application") {
+    } else if (writableKey === "integrated_application") {
       setIsIntegratedApplicationModalOpen(true);
+    } else {
+      setBatchInitialSelectedKeys([writableKey]);
+      setIsBatchDocumentModalOpen(true);
     }
   };
 
@@ -1375,6 +1387,23 @@ export default function TaskList({
     useState(false);
   const [isBatchDocumentModalOpen, setIsBatchDocumentModalOpen] =
     useState(false);
+  const [batchInitialSelectedKeys, setBatchInitialSelectedKeys] = useState<string[] | null>(null);
+  const [staffPdfTemplateIds, setStaffPdfTemplateIds] = useState<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!selectedTask?.id || !Array.isArray(templates) || templates.length === 0) return;
+    let cancelled = false;
+    const nonCanonicalIds = templates
+      .filter((t: any) => t?.id && !isCanonicalTemplateKey(resolveRequiredDocToTemplateKey({}, t)))
+      .map((t: any) => t.id as string);
+    if (nonCanonicalIds.length === 0) return;
+    loadStaffPdfTemplateIdSet(nonCanonicalIds).then((set) => {
+      if (!cancelled) setStaffPdfTemplateIds(set);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedTask?.id, templates]);
   const [warrantType, setWarrantType] = useState<"normal" | "immigration">(
     "normal",
   );
@@ -11794,7 +11823,10 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                     <>
                       <button
                         type="button"
-                        onClick={() => setIsBatchDocumentModalOpen(true)}
+                        onClick={() => {
+                          setBatchInitialSelectedKeys(null);
+                          setIsBatchDocumentModalOpen(true);
+                        }}
                         title="서류 작성"
                         aria-label="서류 작성"
                         className="w-10 h-10 flex items-center justify-center bg-blue-50 text-blue-600 dark:bg-blue-900/20 dark:text-blue-400 rounded-xl hover:bg-blue-100 dark:hover:bg-blue-900/40 transition-colors shrink-0 cursor-pointer"
@@ -16745,7 +16777,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
       {isBatchDocumentModalOpen && selectedTask && profile && (
         <BatchDocumentModal
           isOpen={isBatchDocumentModalOpen}
-          onClose={() => setIsBatchDocumentModalOpen(false)}
+          onClose={() => {
+            setIsBatchDocumentModalOpen(false);
+            setBatchInitialSelectedKeys(null);
+          }}
+          initialSelectedTemplateKeys={batchInitialSelectedKeys}
           task={selectedTask}
           profile={profile}
           templates={templates}
