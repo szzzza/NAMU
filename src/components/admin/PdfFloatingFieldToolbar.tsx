@@ -49,7 +49,7 @@ export default function PdfFloatingFieldToolbar({
   let currentLabelKo = "미지정 필드";
   if (field.isCustom) {
     const binding = getPdfFormDataBinding(templateKey, field.bindingKey || "");
-    currentLabelKo = binding?.labelKo || field.bindingKey || "사용자 추가 필드";
+    currentLabelKo = field.labelKo || binding?.labelKo || field.bindingKey || "사용자 추가 필드";
   } else {
     const meta = getPdfFieldMetadata(templateKey, field.fieldKey);
     currentLabelKo = meta.shortLabelKo || meta.labelKo || field.fieldKey;
@@ -146,6 +146,9 @@ export default function PdfFloatingFieldToolbar({
                       bindingKey: b.key,
                       type: b.defaultMappingType as any,
                       isCustom: true,
+                      labelKo: b.labelKo,
+                      isCustomInput: false,
+                      ...(field.aiConfidence === "low" ? { aiConfidence: "high" } : {}),
                     });
                     setIsBindingPickerOpen(false);
                   }}
@@ -219,6 +222,21 @@ export default function PdfFloatingFieldToolbar({
             <AlignVerticalJustifyCenter size={12} />
           )}
         </button>
+      )}
+
+      {field.aiConfidence === "low" && (
+        <>
+          <div className="w-[1px] h-3 bg-neutral-700 mx-0.5" />
+          <button
+            type="button"
+            onClick={() => onUpdateField({ aiConfidence: "high" })}
+            className="flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-amber-500 hover:bg-amber-400 text-neutral-950 font-bold text-[10px] transition-colors cursor-pointer"
+            title="위치와 연결 항목을 확인 완료로 표시합니다"
+          >
+            <Check size={11} />
+            확인
+          </button>
+        </>
       )}
 
       <div className="w-[1px] h-3 bg-neutral-700 mx-0.5" />

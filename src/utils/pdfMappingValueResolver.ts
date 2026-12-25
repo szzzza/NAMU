@@ -40,6 +40,107 @@ export function normalizeCanonicalNationality(raw: any): string {
 }
 
 /**
+ * Formats combined birth date strings (e.g. "1990-01-01", "1990.01.01", "19900101", "1990. 01. 01.", "1990년 1월 1일")
+ * into the standard PDF display format "1990. 01. 01".
+ * Leaves incomplete or non-date strings unchanged.
+ */
+export function formatBirthDateForPdf(raw: unknown): string {
+  if (raw === undefined || raw === null) return "";
+  const str = String(raw).trim();
+  if (!str) return "";
+
+  // Match YYYY[-./년] M[M][-./월] D[D][./일] with optional whitespace
+  const sepMatch = str.match(
+    /^(\d{4})\s*[-./년]\s*(\d{1,2})\s*[-./월]\s*(\d{1,2})\s*[.일]?\s*$/
+  );
+  if (sepMatch) {
+    const [, y, m, d] = sepMatch;
+    const monthNum = Number(m);
+    const dayNum = Number(d);
+    if (monthNum >= 1 && monthNum <= 12 && dayNum >= 1 && dayNum <= 31) {
+      return `${y}. ${String(monthNum).padStart(2, "0")}. ${String(dayNum).padStart(2, "0")}`;
+    }
+  }
+
+  // Match compact 8-digit YYYYMMDD
+  const compactMatch = str.match(/^(\d{4})(\d{2})(\d{2})$/);
+  if (compactMatch) {
+    const [, y, m, d] = compactMatch;
+    const monthNum = Number(m);
+    const dayNum = Number(d);
+    if (monthNum >= 1 && monthNum <= 12 && dayNum >= 1 && dayNum <= 31) {
+      return `${y}. ${String(monthNum).padStart(2, "0")}. ${String(dayNum).padStart(2, "0")}`;
+    }
+  }
+
+  return str;
+}
+
+/**
+ * Returns true if the mapping represents a single combined birth date field
+ * (and NOT separate year/month/day boxes or alien registration number front digits).
+ */
+export function isCombinedBirthDateMapping(mapping: PdfFieldMapping): boolean {
+  if (!mapping) return false;
+  const rawMapping = mapping as any;
+  const directKeys = [
+    mapping.bindingKey,
+    mapping.fieldKey,
+    rawMapping.sourceField,
+    rawMapping.sourcePath,
+    mapping.id,
+  ]
+    .filter(Boolean)
+    .map((k) => String(k).trim());
+
+  const labels = [
+    rawMapping.label,
+    rawMapping.labelKo,
+    rawMapping.shortLabelKo,
+  ]
+    .filter(Boolean)
+    .map((l) => String(l).trim());
+
+  // Never treat split year/month/day fields or registration number fields as combined birth dates
+  const isSplitOrReg = directKeys.some((k) => {
+    const lower = k.toLowerCase();
+    return (
+      lower.endsWith("year") ||
+      lower.endsWith("month") ||
+      lower.endsWith("day") ||
+      lower.includes("birth_year") ||
+      lower.includes("birth_month") ||
+      lower.includes("birth_day") ||
+      lower.includes("alienreg") ||
+      lower.includes("registration") ||
+      lower.startsWith("rrn") ||
+      lower.startsWith("arc")
+    );
+  });
+  if (isSplitOrReg) return false;
+
+  if (
+    directKeys.some((k) => {
+      const lower = k.toLowerCase();
+      return lower.includes("birthdate") || lower.includes("birth_date");
+    })
+  ) {
+    return true;
+  }
+
+  if (
+    labels.some((l) => {
+      const compact = l.replace(/\s+/g, "");
+      return compact === "생년월일" || compact.endsWith("생년월일");
+    })
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
  * Known aliases for form data bindings
  */
 const BINDING_ALIASES: Record<string, string[]> = {
@@ -327,7 +428,10 @@ export function resolvePdfMappingValue(
 
   if (mapping.type === "text" || !mapping.type) {
     if (Array.isArray(rawVal)) {
-      return rawVal.filter((v) => v !== undefined && v !== null).map((v) => String(v)).join("\n");
+      rawVal = rawVal.filter((v) => v !== undefined && v !== null).map((v) => String(v)).join("\n");
+    }
+    if (typeof rawVal === "string" && isCombinedBirthDateMapping(mapping)) {
+      rawVal = formatBirthDateForPdf(rawVal);
     }
   }
 

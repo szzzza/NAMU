@@ -1199,9 +1199,9 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
                 </div>
               </div>
             ) : (
-              <div className="flex-1 overflow-x-auto overflow-y-auto flex flex-col items-center w-full h-full bg-neutral-200 custom-scrollbar relative">
+              <div className="flex-1 overflow-x-auto overflow-y-auto flex flex-col w-full h-full bg-neutral-200 custom-scrollbar relative">
                 {pdfSourceType && (
-                  <div className="w-full max-w-[800px] mt-4 px-4 shrink-0 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="w-full max-w-[800px] mx-auto mt-4 px-4 shrink-0 grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Base PDF Source Indicator */}
                     <div className={`flex flex-col p-3 rounded-xl border text-xs gap-1 ${
                       pdfSourceType === "writable_pdf" 
@@ -1232,7 +1232,7 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
                 )}
 
                 {/* Unified Staff (Individual PDF + Stamp) Option Banner */}
-                <div className="w-full max-w-[800px] mt-3 px-4 shrink-0">
+                <div className="w-full max-w-[800px] mx-auto mt-3 px-4 shrink-0">
                   <StaffStampSelectorBanner
                     hasStampField={hasStampField}
                     profile={profile}
@@ -1253,7 +1253,7 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
 
                 {/* Electronic Signature Option Banner */}
                 {sigInfo.hasSignatureField && (
-                  <div className="w-full max-w-[800px] mt-3 px-4 shrink-0">
+                  <div className="w-full max-w-[800px] mx-auto mt-3 px-4 shrink-0">
                     <PdfSignatureOptionBanner
                       hasSignatureField={sigInfo.hasSignatureField}
                       activeSignature={sigInfo.activeSignature}
@@ -1266,7 +1266,7 @@ export default function IntegratedApplicationModal({ isOpen, onClose, task, prof
                   </div>
                 )}
                 {pdfBlob ? (
-                  <div className="p-8 pb-32 flex flex-col items-center max-w-full">
+                  <div className="p-8 pb-32 m-auto shrink-0 flex flex-col items-center">
                     <Document
                       file={pdfBlob}
                       onLoadSuccess={onDocumentLoadSuccess}

@@ -1273,13 +1273,13 @@ export const UnifiedDocumentPreviewModal: React.FC<UnifiedDocumentPreviewModalPr
 
           {kind === "image" && imageSrc && (
             <div
-              className="min-w-full min-h-full flex items-center justify-center p-6"
+              className="w-fit min-w-full min-h-full flex p-6"
               onClick={(e) => {
                 if (e.target === e.currentTarget) onClose();
               }}
             >
               <div
-                className="relative flex items-center justify-center shrink-0"
+                className="relative m-auto flex items-center justify-center shrink-0"
                 style={
                   imageNaturalSize
                     ? { width: imageLayout.wrapperW, height: imageLayout.wrapperH }
@@ -1326,21 +1326,23 @@ export const UnifiedDocumentPreviewModal: React.FC<UnifiedDocumentPreviewModalPr
 
           {kind === "pdf" && pdfDoc && pdfNumPages > 0 && (
             <div
-              className="min-w-full min-h-full flex flex-col items-center gap-5 py-6 px-4 sm:px-8"
+              className="w-fit min-w-full min-h-full flex py-6 px-4 sm:px-8"
               onClick={(e) => {
                 if (e.target === e.currentTarget) onClose();
               }}
             >
-              {Array.from({ length: pdfNumPages }, (_, idx) => (
-                <PdfPageCanvas
-                  key={`${activeIndex}-${idx + 1}`}
-                  pdfDoc={pdfDoc}
-                  pageNumber={idx + 1}
-                  totalPages={pdfNumPages}
-                  targetWidth={pdfTargetWidth}
-                  rotation={rotation}
-                />
-              ))}
+              <div className="m-auto flex flex-col items-center gap-5 shrink-0">
+                {Array.from({ length: pdfNumPages }, (_, idx) => (
+                  <PdfPageCanvas
+                    key={`${activeIndex}-${idx + 1}`}
+                    pdfDoc={pdfDoc}
+                    pageNumber={idx + 1}
+                    totalPages={pdfNumPages}
+                    targetWidth={pdfTargetWidth}
+                    rotation={rotation}
+                  />
+                ))}
+              </div>
             </div>
           )}
         </div>

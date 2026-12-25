@@ -159,9 +159,9 @@ export default function PdfCompletionModal({
             </div>
 
             {/* Document Canvas Container */}
-            <div className="flex-1 overflow-auto p-4 flex items-center justify-center bg-neutral-200/60 dark:bg-neutral-950">
+            <div className="flex-1 overflow-auto p-4 flex bg-neutral-200/60 dark:bg-neutral-950">
               {pdfBlobUrl ? (
-                <div className="shadow-2xl rounded-sm overflow-hidden bg-white border border-neutral-300 dark:border-neutral-800">
+                <div className="m-auto shrink-0 shadow-2xl rounded-sm overflow-hidden bg-white border border-neutral-300 dark:border-neutral-800">
                   <Document
                     file={pdfBlobUrl}
                     onLoadSuccess={({ numPages }) => setNumPages(numPages)}
@@ -181,7 +181,7 @@ export default function PdfCompletionModal({
                   </Document>
                 </div>
               ) : (
-                <div className="p-12 text-center text-xs text-neutral-400">
+                <div className="m-auto p-12 text-center text-xs text-neutral-400">
                   출력용 미리보기 PDF를 생성하는 중입니다...
                 </div>
               )}
@@ -211,6 +211,19 @@ export default function PdfCompletionModal({
                   </span>
                 </div>
               </div>
+
+              {/* Low-Confidence AI Review Reminder */}
+              {placedFields.some((f) => f.aiConfidence === "low") && (
+                <div className="p-3 bg-amber-50 dark:bg-amber-950/40 border border-amber-300 dark:border-amber-800 rounded-xl text-xs text-amber-900 dark:text-amber-200 leading-relaxed space-y-1">
+                  <div className="flex items-center gap-1.5 font-bold text-amber-700 dark:text-amber-300">
+                    <AlertCircle size={15} />
+                    AI 확인 필요 항목 ({placedFields.filter((f) => f.aiConfidence === "low").length}개)
+                  </div>
+                  <p className="text-[11px] text-amber-800/90 dark:text-amber-300/90">
+                    확신이 낮게 표시된 AI 제안 칸이 남아 있습니다. 미리보기에서 위치와 항목이 올바른지 확인한 뒤 활성화해 주세요.
+                  </p>
+                </div>
+              )}
 
               {/* Security & Activation Notice */}
               <div className="p-3 bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-900/60 rounded-xl text-xs text-blue-900 dark:text-blue-200 leading-relaxed space-y-1.5">

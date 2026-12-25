@@ -39,7 +39,16 @@ import { wrapText, FontInterface } from "../../utils/pdfTextLayout";
 import { calculateAutoTextLayout, getFieldBoundingBox } from "../../utils/pdfTextAutoLayout";
 import { PDFDocument } from "pdf-lib";
 import fontkit from "@pdf-lib/fontkit";
-import { embedKoreanFont, getKoreanFontMeasurer, getCachedKoreanFontMeasurer } from "../../utils/pdfFontLoader";
+import {
+  embedKoreanFont,
+  getKoreanFontMeasurer,
+  getCachedKoreanFontMeasurer,
+  ensureBrowserKoreanFontLoaded,
+} from "../../utils/pdfFontLoader";
+import {
+  formatBirthDateForPdf,
+  isCombinedBirthDateMapping,
+} from "../../utils/pdfMappingValueResolver";
 import { PanelLeftClose, PanelLeftOpen, PanelRightClose, PanelRightOpen, AlignLeft, AlignCenter, AlignRight } from "lucide-react";
 import { Document, Page, pdfjs } from "react-pdf";
 
@@ -147,6 +156,9 @@ export default function PdfCoordinateEditorModal({
   const [testPdfMode, setTestPdfMode] = useState<"selected" | "all">("selected");
 
   const [fontMeasurer, setFontMeasurer] = useState<FontInterface>(() => getCachedKoreanFontMeasurer());
+  const [browserKoreanFontFamily, setBrowserKoreanFontFamily] = useState<string>(`"Batang", "NanumMyeongjo", serif`);
+  const [draggingFieldId, setDraggingFieldId] = useState<string | null>(null);
+  const [previewPdfRevision, setPreviewPdfRevision] = useState<number>(0);
 
   useEffect(() => {
     let isMounted = true;
@@ -159,6 +171,13 @@ export default function PdfCoordinateEditorModal({
       .catch((err) => {
         console.warn("[PdfCoordinateEditorModal] Failed to load Korean font measurer:", err);
       });
+    ensureBrowserKoreanFontLoaded()
+      .then((family) => {
+        if (isMounted) {
+          setBrowserKoreanFontFamily(family);
+        }
+      })
+      .catch(() => {});
     return () => {
       isMounted = false;
     };
@@ -199,7 +218,11 @@ export default function PdfCoordinateEditorModal({
 
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
-  const pdfDocumentRef = useRef<any>(null);
+  const pdfDocumentRef = useRef<any>(null); // Blank template PDF (also used by AI auto-place)
+  const rawTemplateBytesRef = useRef<Uint8Array | null>(null); // Pristine copy of blank template PDF bytes
+  const previewPdfDocumentRef = useRef<any>(null); // Live rendered PDF via renderPdfMappings + embedKoreanFont
+  const renderTaskRef = useRef<any>(null);
+  const lastInteractionWasDragRef = useRef<boolean>(false);
 
   const [pdfSource, setPdfSource] = useState<"write_pdf" | "pdf" | "builtin">("builtin");
   const [pdfSourceFileName, setPdfSourceFileName] = useState<string | null>(null);
@@ -230,6 +253,14 @@ export default function PdfCoordinateEditorModal({
       aiAutoPlaceAbortRef.current = true;
       setIsAiAutoPlacing(false);
       setAiAutoPlaceProgress(null);
+      setDraggingFieldId(null);
+      if (previewPdfDocumentRef.current) {
+        try {
+          previewPdfDocumentRef.current.destroy?.();
+        } catch {}
+        previewPdfDocumentRef.current = null;
+      }
+      rawTemplateBytesRef.current = null;
       cleanupTestObjectUrl();
     }
   }, [isOpen]);
@@ -309,13 +340,15 @@ export default function PdfCoordinateEditorModal({
       cleanupObjectUrl();
 
       let pdf: any = null;
+      let rawBytesCopy: Uint8Array | null = null;
       let displaySource: "write_pdf" | "pdf" | "builtin" = "builtin";
       let displayFileName: string | null = null;
 
       try {
         const sourceResult = await resolveProductionPdfSource(entry.templateKey);
         if (sourceResult && sourceResult.bytes) {
-          const loadingTask = pdfjsLib.getDocument({ data: sourceResult.bytes });
+          rawBytesCopy = new Uint8Array(sourceResult.bytes);
+          const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(rawBytesCopy) });
           pdf = await loadingTask.promise;
           displaySource =
             sourceResult.fileCategory === "write_pdf"
@@ -349,10 +382,18 @@ export default function PdfCoordinateEditorModal({
 
       if (pdf) {
         pdfDocumentRef.current = pdf;
+        rawTemplateBytesRef.current = rawBytesCopy;
+        if (previewPdfDocumentRef.current) {
+          try {
+            previewPdfDocumentRef.current.destroy?.();
+          } catch {}
+          previewPdfDocumentRef.current = null;
+        }
         setTotalPages(pdf.numPages);
         setPdfSource(displaySource);
         setPdfSourceFileName(displayFileName);
         setUploadedPdfError(null);
+        setPreviewPdfRevision((v) => v + 1);
         setLoading(false);
       } else {
         setLoading(false);
@@ -373,47 +414,159 @@ export default function PdfCoordinateEditorModal({
     };
   }, []);
 
-  // Render current PDF page
+  // Build live WYSIWYG preview PDF using the exact renderPdfMappings + embedKoreanFont pipeline
   useEffect(() => {
-    if (!pdfDocumentRef.current || loading) return;
+    if (!isOpen || loading || !draftMapping || !rawTemplateBytesRef.current) return;
+    if (!showLivePreview) {
+      if (previewPdfDocumentRef.current) {
+        try {
+          previewPdfDocumentRef.current.destroy?.();
+        } catch {}
+        previewPdfDocumentRef.current = null;
+        setPreviewPdfRevision((v) => v + 1);
+      }
+      return;
+    }
+    // Pause PDF regeneration while actively dragging/resizing a field
+    if (draggingFieldId) return;
+
+    let cancelled = false;
+    const delayMs = lastInteractionWasDragRef.current ? 60 : 250;
+    lastInteractionWasDragRef.current = false;
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const baseBytes = rawTemplateBytesRef.current;
+        if (!baseBytes || cancelled) return;
+
+        const pdfDoc = await PDFDocument.load(new Uint8Array(baseBytes));
+        const customFont = await embedKoreanFont(pdfDoc);
+        if (cancelled) return;
+
+        const pages = pdfDoc.getPages();
+        const variant = entry.variant;
+        const variantFields = draftMapping.fields.filter((f) => {
+          if (variant === "general" && !f.id.startsWith("std_")) return false;
+          if (variant === "immigration" && !f.id.startsWith("imm_")) return false;
+          return true;
+        });
+
+        const fieldsToRender =
+          displayMode === "selected"
+            ? variantFields.filter((f) => f.id === selectedFieldId)
+            : variantFields;
+
+        const fieldValues = buildEditorFieldValues(fieldsToRender);
+        renderPdfMappings(pages, fieldsToRender, fieldValues, customFont);
+
+        const renderedBytes = await pdfDoc.save();
+        if (cancelled) return;
+
+        const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(renderedBytes) });
+        const nextPreviewPdf = await loadingTask.promise;
+        if (cancelled) {
+          try {
+            nextPreviewPdf.destroy?.();
+          } catch {}
+          return;
+        }
+
+        const oldPreviewPdf = previewPdfDocumentRef.current;
+        previewPdfDocumentRef.current = nextPreviewPdf;
+        setPreviewPdfRevision((v) => v + 1);
+
+        if (oldPreviewPdf && oldPreviewPdf !== nextPreviewPdf) {
+          window.setTimeout(() => {
+            try {
+              oldPreviewPdf.destroy?.();
+            } catch {}
+          }, 500);
+        }
+      } catch (err) {
+        console.warn("[Coordinate Editor] Live WYSIWYG PDF preview render failed:", err);
+      }
+    }, delayMs);
+
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [
+    isOpen,
+    loading,
+    draftMapping,
+    editorPreviewValues,
+    showLivePreview,
+    displayMode,
+    selectedFieldId,
+    draggingFieldId,
+    entry.templateKey,
+    entry.variant,
+  ]);
+
+  // Render current PDF page onto canvasRef (exact 1:1 coordinate invariance at any zoom & DPR)
+  useEffect(() => {
+    const activePdf =
+      showLivePreview && previewPdfDocumentRef.current
+        ? previewPdfDocumentRef.current
+        : pdfDocumentRef.current;
+    if (!activePdf || loading) return;
 
     let active = true;
 
     const renderPage = async () => {
       try {
-        const pdf = pdfDocumentRef.current;
-        // pageIndex is 0-based, pdfjs pages are 1-based
-        const page = await pdf.getPage(pageIndex + 1);
+        if (renderTaskRef.current) {
+          try {
+            renderTaskRef.current.cancel();
+          } catch {}
+          renderTaskRef.current = null;
+        }
+
+        const safePageNum = Math.min(Math.max(1, pageIndex + 1), activePdf.numPages || 1);
+        const page = await activePdf.getPage(safePageNum);
         if (!active) return;
 
-        // Extract PDF dimensions in points
-        const view = page.view || [0, 0, 595.28, 841.89];
-        const width = view[2] - view[0];
-        const height = view[3] - view[1];
+        // Use pdf.js unscaled viewport (scale 1.0) for exact PDF point dimensions
+        const unscaledViewport = page.getViewport({ scale: 1.0 });
+        const width = unscaledViewport.width || 595.28;
+        const height = unscaledViewport.height || 841.89;
         setPdfWidth(width);
         setPdfHeight(height);
 
-        const viewport = page.getViewport({ scale: zoom * 1.5 }); // base scale factor for crisp rendering
+        const displayScale = zoom * 1.5;
+        const cssWidth = width * displayScale;
+        const cssHeight = height * displayScale;
+        const dpr = Math.min(typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1, 2);
+        const viewport = page.getViewport({ scale: displayScale * dpr });
+
         const canvas = canvasRef.current;
         if (!canvas) return;
 
         const context = canvas.getContext("2d");
         if (!context) return;
 
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
+        canvas.width = Math.max(1, Math.round(viewport.width));
+        canvas.height = Math.max(1, Math.round(viewport.height));
+        canvas.style.width = `${cssWidth}px`;
+        canvas.style.height = `${cssHeight}px`;
 
-        setRenderedWidth(viewport.width);
-        setRenderedHeight(viewport.height);
+        setRenderedWidth(cssWidth);
+        setRenderedHeight(cssHeight);
 
-        const renderContext = {
+        const renderTask = page.render({
           canvasContext: context,
-          viewport: viewport,
-        };
-
-        await page.render(renderContext).promise;
-      } catch (err) {
-        console.error("Error rendering PDF page:", err);
+          viewport,
+        });
+        renderTaskRef.current = renderTask;
+        await renderTask.promise;
+        if (renderTaskRef.current === renderTask) {
+          renderTaskRef.current = null;
+        }
+      } catch (err: any) {
+        if (err?.name !== "RenderingCancelledException") {
+          console.error("Error rendering PDF page:", err);
+        }
       }
     };
 
@@ -421,8 +574,14 @@ export default function PdfCoordinateEditorModal({
 
     return () => {
       active = false;
+      if (renderTaskRef.current) {
+        try {
+          renderTaskRef.current.cancel();
+        } catch {}
+        renderTaskRef.current = null;
+      }
     };
-  }, [pageIndex, totalPages, zoom, loading]);
+  }, [pageIndex, totalPages, zoom, loading, showLivePreview, previewPdfRevision]);
 
   // Filter fields based on the selected variant (for standard/immigration warrant) and search query
   const filteredFields = useMemo(() => {
@@ -502,8 +661,11 @@ export default function PdfCoordinateEditorModal({
   }, [selectedFieldId, draftMapping]);
 
   const getFieldPreviewText = (field: PdfFieldMapping) => {
+    const finalize = (text: string) =>
+      isCombinedBirthDateMapping(field) ? formatBirthDateForPdf(text) : text;
+
     if (editorPreviewValues[field.id] !== undefined && editorPreviewValues[field.id] !== "") {
-      return editorPreviewValues[field.id];
+      return finalize(editorPreviewValues[field.id]);
     }
     const rawF = field as any;
     const effectiveBindingKey =
@@ -518,12 +680,12 @@ export default function PdfCoordinateEditorModal({
         getPdfFormDataBinding(entry.templateKey, effectiveBindingKey) ||
         getPdfFormDataBinding("", effectiveBindingKey);
       if (binding && binding.sampleValue) {
-        return binding.sampleValue;
+        return finalize(binding.sampleValue);
       }
     }
     const meta = getPdfFieldMetadata(entry.templateKey, field.fieldKey);
     if (meta && meta.sampleValue) {
-      return meta.sampleValue;
+      return finalize(meta.sampleValue);
     }
 
     const keyLower = (effectiveBindingKey || field.fieldKey || field.id || "").toLowerCase();
@@ -537,10 +699,76 @@ export default function PdfCoordinateEditorModal({
     }
 
     if (field.labelKo) {
-      return field.type === "check" ? "✓" : field.labelKo;
+      return field.type === "check" ? "✓" : finalize(field.labelKo);
     }
 
-    return meta.shortLabelKo || meta.labelKo || field.fieldKey;
+    return finalize(meta.shortLabelKo || meta.labelKo || field.fieldKey);
+  };
+
+  const buildEditorFieldValues = (fields: PdfFieldMapping[]): Record<string, any> => {
+    const fieldValues: Record<string, any> = {};
+    const customizedBindingValues: Record<string, any> = {};
+
+    fields.forEach((f) => {
+      let val: any;
+      if (f.type === "check") {
+        val = editorPreviewValues[f.id] === "false" ? false : true;
+      } else if (f.type === "erase") {
+        val = true;
+      } else if (f.type === "table" && f.tableColumns && f.tableColumns.length > 0) {
+        const sampleRow: Record<string, string> = {};
+        f.tableColumns.forEach((col, idx) => {
+          sampleRow[col.key] = idx === 0 ? "1." : col.key === "quantity" ? "1 통" : "샘플 항목";
+        });
+        val = [sampleRow];
+      } else {
+        val = getFieldPreviewText(f) || "";
+      }
+
+      fieldValues[f.fieldKey] = val;
+      fieldValues[f.id] = val;
+      if (f.bindingKey) {
+        if (editorPreviewValues[f.id] !== undefined && editorPreviewValues[f.id] !== "") {
+          customizedBindingValues[f.bindingKey] = val;
+        } else if (fieldValues[f.bindingKey] === undefined) {
+          fieldValues[f.bindingKey] = val;
+        }
+      }
+      const rawF = f as any;
+      if (rawF.sourceField) {
+        fieldValues[rawF.sourceField] = val;
+      }
+
+      const keyLower = (f.bindingKey || f.fieldKey || f.id || rawF.sourceField || "").toLowerCase();
+      const isNation =
+        keyLower.includes("nation") ||
+        keyLower.includes("country") ||
+        rawF.label?.includes("국적") ||
+        rawF.labelKo?.includes("국적");
+      if (isNation) {
+        const natVal = (typeof val === "string" && val) || "베트남";
+        fieldValues["nationality"] = natVal;
+        fieldValues["nationalityName"] = natVal;
+        fieldValues["nationality_multiline"] = natVal;
+        fieldValues["country"] = natVal;
+        fieldValues["countryName"] = natVal;
+        fieldValues["nation"] = natVal;
+        fieldValues["nationName"] = natVal;
+        fieldValues["applicantNationality"] = natVal;
+        fieldValues["jobSeekerNationality"] = natVal;
+        fieldValues["customerNationality"] = natVal;
+        fieldValues["foreignerNationality"] = natVal;
+        fieldValues["imm_nationality"] = natVal;
+        fieldValues["std_nationality"] = natVal;
+        fieldValues["providerNationality"] = natVal;
+      }
+    });
+
+    Object.entries(customizedBindingValues).forEach(([k, v]) => {
+      fieldValues[k] = v;
+    });
+
+    return fieldValues;
   };
 
   const pushHistoryState = (mapping: PdfTemplateMapping) => {
@@ -634,11 +862,17 @@ export default function PdfCoordinateEditorModal({
     const startY = e.clientY;
     const originalX = field.x;
     const originalY = field.y;
+    let hasMoved = false;
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       moveEvent.preventDefault();
       const deltaX = moveEvent.clientX - startX;
       const deltaY = moveEvent.clientY - startY;
+
+      if (!hasMoved && Math.hypot(deltaX, deltaY) > 1) {
+        hasMoved = true;
+        setDraggingFieldId(fieldId);
+      }
 
       // Convert screen coordinate delta to PDF point delta
       // Note: Y is inverted between screen (top-down) and pdf-lib (bottom-up)
@@ -656,6 +890,10 @@ export default function PdfCoordinateEditorModal({
     };
 
     const handlePointerUp = () => {
+      if (hasMoved) {
+        lastInteractionWasDragRef.current = true;
+        setDraggingFieldId(null);
+      }
       hasJustDraggedRef.current = true;
       setTimeout(() => {
         hasJustDraggedRef.current = false;
@@ -690,11 +928,17 @@ export default function PdfCoordinateEditorModal({
     const startY = e.clientY;
     const initialMaxWidth = field.maxWidth !== undefined ? field.maxWidth : 100;
     const initialMaxHeight = field.maxHeight !== undefined ? field.maxHeight : 50;
+    let hasResized = false;
 
     const handlePointerMove = (moveEvent: PointerEvent) => {
       moveEvent.preventDefault();
       const deltaX = moveEvent.clientX - startX;
       const deltaY = moveEvent.clientY - startY;
+
+      if (!hasResized && Math.hypot(deltaX, deltaY) > 1) {
+        hasResized = true;
+        setDraggingFieldId(fieldId);
+      }
 
       // Convert screen delta to PDF point delta
       const deltaPdfX = (deltaX / renderedWidth) * pdfWidth;
@@ -742,6 +986,10 @@ export default function PdfCoordinateEditorModal({
     };
 
     const handlePointerUp = () => {
+      if (hasResized) {
+        lastInteractionWasDragRef.current = true;
+        setDraggingFieldId(null);
+      }
       hasJustDraggedRef.current = true;
       setTimeout(() => {
         hasJustDraggedRef.current = false;
@@ -1032,6 +1280,9 @@ export default function PdfCoordinateEditorModal({
       const mappingToSave = {
         ...draftMapping,
         templateKey: entry.templateKey,
+        fields: draftMapping.fields.map((f) =>
+          f.aiConfidence === "low" ? { ...f, aiConfidence: "high" as const } : f
+        ),
       };
 
       const saveRes = await saveMappingDraft(entry.templateKey, mappingToSave);
@@ -1046,6 +1297,7 @@ export default function PdfCoordinateEditorModal({
 
       invalidateProductionPdfMappingCache(entry.templateKey);
       setNeedsCoordinateReview(false);
+      setAiAutoPlaceSummary(null);
       setSavedMapping(JSON.parse(JSON.stringify(mappingToSave)));
       setDraftMapping(JSON.parse(JSON.stringify(mappingToSave)));
       await fetchStatusInfo();
@@ -1452,45 +1704,7 @@ ${warningText}`;
       const customFont = await embedKoreanFont(pdfDoc);
 
       const pages = pdfDoc.getPages();
-      const fieldValues: Record<string, any> = {};
-      
-      // Populate field values from preview or fallback
-      draftMapping.fields.forEach(f => {
-         const previewVal = getFieldPreviewText(f);
-         const val = previewVal || "";
-         fieldValues[f.fieldKey] = val;
-         fieldValues[f.id] = val;
-         if (f.bindingKey) {
-           fieldValues[f.bindingKey] = val;
-         }
-         const rawF = f as any;
-         if (rawF.sourceField) {
-           fieldValues[rawF.sourceField] = val;
-         }
-         const keyLower = (f.bindingKey || f.fieldKey || f.id || rawF.sourceField || "").toLowerCase();
-         const isNation =
-           keyLower.includes("nation") ||
-           keyLower.includes("country") ||
-           rawF.label?.includes("국적") ||
-           rawF.labelKo?.includes("국적");
-         if (isNation) {
-           const natVal = val || "베트남";
-           fieldValues["nationality"] = natVal;
-           fieldValues["nationalityName"] = natVal;
-           fieldValues["nationality_multiline"] = natVal;
-           fieldValues["country"] = natVal;
-           fieldValues["countryName"] = natVal;
-           fieldValues["nation"] = natVal;
-           fieldValues["nationName"] = natVal;
-           fieldValues["applicantNationality"] = natVal;
-           fieldValues["jobSeekerNationality"] = natVal;
-           fieldValues["customerNationality"] = natVal;
-           fieldValues["foreignerNationality"] = natVal;
-           fieldValues["imm_nationality"] = natVal;
-           fieldValues["std_nationality"] = natVal;
-           fieldValues["providerNationality"] = natVal;
-         }
-      });
+      const fieldValues = buildEditorFieldValues(draftMapping.fields);
 
       renderPdfMappings(pages, draftMapping.fields, fieldValues, customFont);
       const savedBytes = await pdfDoc.save();
@@ -2612,15 +2826,15 @@ ${warningText}`;
             </div>
           )}
 
-          {/* PDF Viewer Box */}
-          <div className="flex-1 overflow-auto p-8 flex items-start justify-center" ref={containerRef}>
+          {/* PDF Viewer Box: centers when small, scrolls cleanly from top-left when larger */}
+          <div className="flex-1 overflow-auto p-8 flex" ref={containerRef}>
             {loading ? (
-              <div className="flex flex-col items-center justify-center p-20 space-y-4">
+              <div className="m-auto flex flex-col items-center justify-center p-20 space-y-4">
                 <div className="w-10 h-10 border-4 border-blue-500 border-t-transparent rounded-full animate-spin" />
                 <p className="text-xs text-neutral-500 dark:text-neutral-400">PDF 문서를 렌더링하는 중입니다...</p>
               </div>
             ) : errorMsg ? (
-              <div className="flex flex-col items-center justify-center p-8 text-red-500 max-w-md text-center bg-red-50 dark:bg-red-950/20 rounded-xl border border-red-200/50 dark:border-red-900/30">
+              <div className="m-auto flex flex-col items-center justify-center p-8 text-red-500 max-w-md text-center bg-red-50 dark:bg-red-950/20 rounded-xl border border-red-200/50 dark:border-red-900/30">
                 <AlertCircle size={32} className="mb-3 text-red-600 dark:text-red-400 animate-pulse" />
                 <h4 className="text-sm font-bold text-red-800 dark:text-red-200 mb-2">PDF 로드 실패</h4>
                 <div className="text-xs text-red-600/90 dark:text-red-400/90 space-y-1.5 text-left bg-white dark:bg-neutral-900 p-4 rounded-lg border border-red-100 dark:border-neutral-800 w-full max-w-sm">
@@ -2632,7 +2846,7 @@ ${warningText}`;
             ) : (
               /* The Canvas Frame */
               <div
-                className="relative bg-white shadow-xl select-none"
+                className="relative m-auto shrink-0 bg-white shadow-xl select-none"
                 style={{ width: renderedWidth, height: renderedHeight }}
                 onClick={handleCanvasContainerClick}
                 onPointerDown={handleCanvasPointerDown}
@@ -2728,8 +2942,6 @@ ${warningText}`;
 
                       const sWidth = (autoLayout.box.boxWidth / pdfWidth) * renderedWidth;
                       const sHeight = (autoLayout.box.boxHeight / pdfHeight) * renderedHeight;
-                      const sPadX = (autoLayout.paddingX / pdfWidth) * renderedWidth;
-                      const sPadY = (autoLayout.paddingY / pdfHeight) * renderedHeight;
 
                       outputAreaRect = (
                         <div
@@ -2752,8 +2964,8 @@ ${warningText}`;
                             autoLayout.isOverflow
                               ? "border-red-500 bg-red-500/[0.04]"
                               : isLowConfidenceAi
-                              ? "border-amber-500 bg-amber-500/[0.12] dark:border-amber-400 dark:bg-amber-400/[0.12]"
-                              : "border-blue-500/60 bg-blue-500/[0.03] dark:border-blue-400/60 dark:bg-blue-400/[0.03]"
+                              ? "border-amber-500 bg-amber-500/[0.10] dark:border-amber-400 dark:bg-amber-400/[0.10]"
+                              : "border-blue-500/70 bg-transparent dark:border-blue-400/70"
                           )}
                         >
                           {/* Floating Field Toolbar rendered comfortably above the top of the box */}
@@ -2772,53 +2984,7 @@ ${warningText}`;
                             }}
                           />
 
-                          {/* Wrapped and Vertically Centered Text Content */}
-                          <div
-                            style={{
-                              width: "100%",
-                              height: "100%",
-                              boxSizing: "border-box",
-                              padding: `${sPadY}px ${sPadX}px`,
-                              display: "flex",
-                              flexDirection: "column",
-                              justifyContent:
-                                field.verticalAlign === "top"
-                                  ? "flex-start"
-                                  : field.verticalAlign === "bottom"
-                                  ? "flex-end"
-                                  : "center",
-                              alignItems:
-                                field.align === "center"
-                                  ? "center"
-                                  : field.align === "right"
-                                  ? "flex-end"
-                                  : "flex-start",
-                              fontSize: `${autoLayout.fontSize * zoom}px`,
-                              lineHeight: `${autoLayout.lineHeight * zoom}px`,
-                              color: autoLayout.isOverflow
-                                ? "#dc2626"
-                                : isLowConfidenceAi
-                                ? "#b45309"
-                                : "#2563eb",
-                              overflow: "hidden",
-                              pointerEvents: "none",
-                            }}
-                            className="font-mono leading-none font-medium"
-                          >
-                            {autoLayout.lines.map((line, idx) => (
-                              <div
-                                key={idx}
-                                style={{
-                                  height: `${autoLayout.lineHeight * zoom}px`,
-                                  whiteSpace: "nowrap",
-                                  textAlign: field.align || "left",
-                                  width: "100%",
-                                }}
-                              >
-                                {line}
-                              </div>
-                            ))}
-                          </div>
+                          {/* Transparent box only: actual text is rendered into the PDF backdrop via renderPdfMappings */}
 
                           {/* Overflow Warning Badge */}
                           {autoLayout.isOverflow && (
@@ -3199,8 +3365,8 @@ ${warningText}`;
                           />
                         )}
 
-                        {/* 5. Live Preview for Wrapped / Auto-Layout Fields (Unselected) */}
-                        {showLivePreview && !isSelected && isWrapActive && autoLayout && (
+                        {/* 5. Transparent Hit-Box for Unselected Wrapped / Auto-Layout Fields (no duplicate HTML text) */}
+                        {!isSelected && isWrapActive && autoLayout && (
                           (() => {
                             const { x: sLeft, y: sTop } = pdfToScreen(
                               autoLayout.box.boxLeft,
@@ -3212,8 +3378,6 @@ ${warningText}`;
                             );
                             const sWidth = (autoLayout.box.boxWidth / pdfWidth) * renderedWidth;
                             const sHeight = (autoLayout.box.boxHeight / pdfHeight) * renderedHeight;
-                            const sPadX = (autoLayout.paddingX / pdfWidth) * renderedWidth;
-                            const sPadY = (autoLayout.paddingY / pdfHeight) * renderedHeight;
 
                             return (
                               <div
@@ -3223,51 +3387,23 @@ ${warningText}`;
                                   top: sTop,
                                   width: sWidth,
                                   height: sHeight,
-                                  padding: `${sPadY}px ${sPadX}px`,
-                                  display: "flex",
-                                  flexDirection: "column",
-                                  justifyContent:
-                                    field.verticalAlign === "top"
-                                      ? "flex-start"
-                                      : field.verticalAlign === "bottom"
-                                      ? "flex-end"
-                                      : "center",
-                                  alignItems:
-                                    field.align === "center"
-                                      ? "center"
-                                      : field.align === "right"
-                                      ? "flex-end"
-                                      : "flex-start",
-                                  fontSize: `${autoLayout.fontSize * zoom}px`,
-                                  lineHeight: `${autoLayout.lineHeight * zoom}px`,
-                                  color: autoLayout.isOverflow
-                                    ? "#dc2626"
-                                    : !field.enabled
-                                    ? "#dc2626"
-                                    : isLowConfidenceAi
-                                    ? "#b45309"
-                                    : "#1e293b",
-                                  overflow: isLowConfidenceAi ? "visible" : "hidden",
-                                  pointerEvents: isLowConfidenceAi && !isPlacing ? "auto" : "none",
+                                  pointerEvents: isPlacing || activePlacingBinding ? "none" : "auto",
                                   zIndex: isLowConfidenceAi ? 21 : 18,
                                 }}
-                                onPointerDown={
-                                  isLowConfidenceAi && !isPlacing
-                                    ? (e) => {
-                                        setSelectedFieldId(field.id);
-                                        handlePointerDown(e, field.id);
-                                      }
-                                    : undefined
-                                }
+                                onPointerDown={(e) => {
+                                  setSelectedFieldId(field.id);
+                                  handlePointerDown(e, field.id);
+                                }}
                                 title={
                                   isLowConfidenceAi
                                     ? `AI 확인 필요${field.aiReason ? ` (${field.aiReason})` : ""} — 클릭해 위치나 항목을 확인하세요.`
-                                    : undefined
+                                    : `${field.labelKo || getPdfFieldMetadata(entry.templateKey, field.fieldKey).labelKo} — 클릭하거나 드래그하여 이동`
                                 }
                                 className={cn(
-                                  "font-mono leading-none select-none font-medium",
-                                  isLowConfidenceAi &&
-                                    "border-2 border-dashed border-amber-500 bg-amber-500/12 rounded-[2px] cursor-move hover:bg-amber-500/20"
+                                  "select-none rounded-[2px] cursor-move transition-colors",
+                                  isLowConfidenceAi
+                                    ? "border-2 border-dashed border-amber-500 bg-amber-500/10 hover:bg-amber-500/20"
+                                    : "border border-dashed border-transparent hover:border-blue-400/80 hover:bg-blue-500/[0.04]"
                                 )}
                               >
                                 {isLowConfidenceAi && (
@@ -3275,112 +3411,216 @@ ${warningText}`;
                                     확인 필요
                                   </span>
                                 )}
-                                {autoLayout.lines.map((line, idx) => (
-                                  <div
-                                    key={idx}
-                                    style={{
-                                      height: `${autoLayout.lineHeight * zoom}px`,
-                                      whiteSpace: "nowrap",
-                                      textAlign: field.align || "left",
-                                      width: "100%",
-                                      overflow: "hidden",
-                                    }}
-                                  >
-                                    {line}
-                                  </div>
-                                ))}
                               </div>
                             );
                           })()
                         )}
-
-                        {/* 5.1. Live Sample Preview for Unconstrained Fields */}
-                        {showLivePreview &&
-                          !isWrapActive &&
-                          (field.type === undefined ||
-                            field.type === "text" ||
-                            field.type === "text-array" ||
-                            field.type === "numbered-list" ||
-                            field.type === "table") && (
-                            <div
-                              style={{
-                                position: "absolute",
-                                left: screenX,
-                                top: screenY,
-                                transform: (() => {
-                                  const align = field.align || "left";
-                                  if (align === "center") return "translate(-50%, -50%)";
-                                  if (align === "right") return "translate(-100%, -50%)";
-                                  return "translate(0%, -50%)";
-                                })(),
-                                fontSize: `${(field.fontSize || 11) * zoom}px`,
-                                pointerEvents: "none",
-                                whiteSpace: "nowrap",
-                                zIndex: isSelected ? 25 : 15,
-                              }}
-                              title={[
-                                `한글명: ${getPdfFieldMetadata(entry.templateKey, field.fieldKey).labelKo}`,
-                                `필드 키: ${field.fieldKey}`,
-                                `좌표: X=${field.x}, Y=${field.y}`,
-                                `정렬: ${field.align || "left"}`,
-                                `폰트 크기: ${field.fontSize || 11}pt`
-                              ].join("\n")}
-                              className={cn(
-                                "font-mono transition-all select-none flex items-center relative font-medium",
-                                isLowConfidenceAi
-                                  ? "text-amber-800 dark:text-amber-300 bg-amber-100/80 dark:bg-amber-950/70 border border-dashed border-amber-500 px-1 rounded font-bold"
-                                  : isSelected
-                                  ? (!field.enabled
-                                      ? "text-red-600 dark:text-red-400 font-bold"
-                                      : "text-blue-600 dark:text-blue-400 font-bold")
-                                  : "text-neutral-800 dark:text-neutral-200"
-                              )}
-                            >
-                              {/* Text Start Indicator - Only shown when selected */}
-                              {isSelected && (
-                                <div
-                                  className={cn(
-                                    "absolute top-1/2 -translate-y-1/2 w-[2px] h-[1.2em] rounded-sm animate-pulse",
-                                    isLowConfidenceAi ? "bg-amber-600 dark:bg-amber-400" : "bg-blue-600 dark:bg-blue-400"
-                                  )}
-                                  style={{
-                                    left: 0,
-                                    transform: "translate(-50%, -50%)",
-                                  }}
-                                  title="글자 시작점 (Text Start)"
-                                />
-                              )}
-                              <span>
-                                {getFieldPreviewText(field)}
-                              </span>
-                            </div>
-                          )}
-
-                        {/* 6. Live Check Preview */}
-                        {showLivePreview && field.type === "check" && (
-                          <div
-                            style={{
-                              position: "absolute",
-                              left: screenX,
-                              top: screenY,
-                              transform: "translate(0, -50%)",
-                              fontSize: `${Math.max(12, (field.fontSize || 12) * zoom)}px`,
-                              pointerEvents: "none",
-                            }}
-                            className={cn(
-                              "font-bold select-none z-20",
-                              isLowConfidenceAi
-                                ? "text-amber-600 dark:text-amber-400 bg-amber-100/80 dark:bg-amber-950/70 border border-dashed border-amber-500 px-1 rounded"
-                                : "text-emerald-600 dark:text-emerald-400",
-                              isSelected ? "scale-125" : isLowConfidenceAi ? "opacity-100" : "opacity-70"
-                            )}
-                          >
-                            {editorPreviewValues[field.id] === "true" || isLowConfidenceAi ? "✓" : ""}
-                          </div>
-                        )}
                       </React.Fragment>
                     );
                   })}
+
+                  {/* Temporary Drag/Resize Text Preview Layer (ONLY while actively dragging/resizing a field, exact Korean TTF & PDF baseline) */}
+                  {draggingFieldId && renderedWidth > 0 && renderedHeight > 0 && pdfWidth > 0 && pdfHeight > 0 && (() => {
+                    const dragField = currentPageFields.find((f) => f.id === draggingFieldId);
+                    if (!dragField) return null;
+                    const isStamp =
+                      dragField.bindingKey === "assigneeStamp" ||
+                      dragField.fieldKey === "assigneeStamp";
+                    const isImg =
+                      dragField.type === "IMAGE" ||
+                      dragField.type === "image" ||
+                      dragField.bindingKey === "customerSignature" ||
+                      dragField.fieldKey === "customerSignature" ||
+                      isStamp;
+                    if (isImg || dragField.type === "erase") return null;
+
+                    const pxPerPt = renderedWidth / pdfWidth;
+                    const isLowConf = dragField.aiConfidence === "low";
+                    const fillColor = isLowConf ? "#b45309" : "#2563eb";
+
+                    if (dragField.type === "check") {
+                      const checkStyle = dragField.checkStyle || "check";
+                      const checkSize = dragField.fontSize || 10;
+                      if (checkStyle === "circle") {
+                        const center = pdfToScreen(
+                          dragField.x + checkSize / 2,
+                          dragField.y + checkSize / 2,
+                          renderedWidth,
+                          renderedHeight,
+                          pdfWidth,
+                          pdfHeight
+                        );
+                        return (
+                          <svg
+                            width={renderedWidth}
+                            height={renderedHeight}
+                            className="absolute inset-0 pointer-events-none z-45 overflow-visible"
+                          >
+                            <circle
+                              cx={center.x}
+                              cy={center.y}
+                              r={(checkSize / 2) * pxPerPt}
+                              fill="none"
+                              stroke={fillColor}
+                              strokeWidth={1.5 * pxPerPt}
+                            />
+                          </svg>
+                        );
+                      }
+                      if (checkStyle === "cross") {
+                        const p1 = pdfToScreen(dragField.x, dragField.y, renderedWidth, renderedHeight, pdfWidth, pdfHeight);
+                        const p2 = pdfToScreen(dragField.x + checkSize, dragField.y + checkSize, renderedWidth, renderedHeight, pdfWidth, pdfHeight);
+                        const p3 = pdfToScreen(dragField.x, dragField.y + checkSize, renderedWidth, renderedHeight, pdfWidth, pdfHeight);
+                        const p4 = pdfToScreen(dragField.x + checkSize, dragField.y, renderedWidth, renderedHeight, pdfWidth, pdfHeight);
+                        return (
+                          <svg
+                            width={renderedWidth}
+                            height={renderedHeight}
+                            className="absolute inset-0 pointer-events-none z-45 overflow-visible"
+                          >
+                            <line x1={p1.x} y1={p1.y} x2={p2.x} y2={p2.y} stroke={fillColor} strokeWidth={1.5 * pxPerPt} />
+                            <line x1={p3.x} y1={p3.y} x2={p4.x} y2={p4.y} stroke={fillColor} strokeWidth={1.5 * pxPerPt} />
+                          </svg>
+                        );
+                      }
+                      if (checkStyle === "box") {
+                        const topLeft = pdfToScreen(dragField.x, dragField.y + checkSize, renderedWidth, renderedHeight, pdfWidth, pdfHeight);
+                        return (
+                          <svg
+                            width={renderedWidth}
+                            height={renderedHeight}
+                            className="absolute inset-0 pointer-events-none z-45 overflow-visible"
+                          >
+                            <rect
+                              x={topLeft.x}
+                              y={topLeft.y}
+                              width={checkSize * pxPerPt}
+                              height={checkSize * pxPerPt}
+                              fill={fillColor}
+                            />
+                          </svg>
+                        );
+                      }
+                      const scale = checkSize / 10;
+                      const a = pdfToScreen(dragField.x, dragField.y + 4 * scale, renderedWidth, renderedHeight, pdfWidth, pdfHeight);
+                      const b = pdfToScreen(dragField.x + 3 * scale, dragField.y + 1 * scale, renderedWidth, renderedHeight, pdfWidth, pdfHeight);
+                      const c = pdfToScreen(dragField.x + 8 * scale, dragField.y + 8 * scale, renderedWidth, renderedHeight, pdfWidth, pdfHeight);
+                      return (
+                        <svg
+                          width={renderedWidth}
+                          height={renderedHeight}
+                          className="absolute inset-0 pointer-events-none z-45 overflow-visible"
+                        >
+                          <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke={fillColor} strokeWidth={1.5 * pxPerPt} strokeLinecap="round" />
+                          <line x1={b.x} y1={b.y} x2={c.x} y2={c.y} stroke={fillColor} strokeWidth={1.5 * pxPerPt} strokeLinecap="round" />
+                        </svg>
+                      );
+                    }
+
+                    const dragText = getFieldPreviewText(dragField);
+                    if (!dragText) return null;
+
+                    const isWrapCompatible =
+                      dragField.type === undefined ||
+                      dragField.type === "text" ||
+                      dragField.type === "text-array";
+                    const isWrap =
+                      dragField.autoWrap === true &&
+                      dragField.maxWidth !== undefined &&
+                      dragField.maxWidth > 0 &&
+                      dragField.maxHeight !== undefined &&
+                      dragField.maxHeight > 0 &&
+                      isWrapCompatible;
+
+                    if (isWrap) {
+                      const layout = calculateAutoTextLayout(dragText, dragField, fontMeasurer);
+                      return (
+                        <svg
+                          width={renderedWidth}
+                          height={renderedHeight}
+                          className="absolute inset-0 pointer-events-none z-45 overflow-visible"
+                        >
+                          {layout.linePlacements.map((placement) => {
+                            if (!placement.isWithinBox && placement.lineIndex > 0) return null;
+                            const pos = pdfToScreen(
+                              placement.x,
+                              placement.y,
+                              renderedWidth,
+                              renderedHeight,
+                              pdfWidth,
+                              pdfHeight
+                            );
+                            return (
+                              <text
+                                key={placement.lineIndex}
+                                x={pos.x}
+                                y={pos.y}
+                                fontSize={layout.fontSize * pxPerPt}
+                                fontFamily={browserKoreanFontFamily}
+                                fill={layout.isOverflow ? "#dc2626" : fillColor}
+                                textAnchor="start"
+                                dominantBaseline="alphabetic"
+                              >
+                                {placement.text}
+                              </text>
+                            );
+                          })}
+                        </svg>
+                      );
+                    }
+
+                    const fontSize = dragField.fontSize || 11;
+                    const lineHeight = dragField.lineHeight || 14;
+                    const lines =
+                      dragField.autoWrap === true && dragField.maxWidth && dragField.maxWidth > 0
+                        ? wrapText(dragText, dragField.maxWidth, fontSize, fontMeasurer)
+                        : dragText.split("\n");
+                    const textAnchor =
+                      dragField.align === "center"
+                        ? "middle"
+                        : dragField.align === "right"
+                        ? "end"
+                        : "start";
+
+                    let startY = dragField.y;
+                    if (dragField.type === "text-array" && dragField.verticalAlign === "middle") {
+                      const validLines = lines.filter((l) => l !== "").length;
+                      startY = dragField.y + ((validLines - 1) * lineHeight) / 2;
+                    }
+
+                    return (
+                      <svg
+                        width={renderedWidth}
+                        height={renderedHeight}
+                        className="absolute inset-0 pointer-events-none z-45 overflow-visible"
+                      >
+                        {lines.map((line, idx) => {
+                          const pos = pdfToScreen(
+                            dragField.x,
+                            startY - idx * lineHeight,
+                            renderedWidth,
+                            renderedHeight,
+                            pdfWidth,
+                            pdfHeight
+                          );
+                          return (
+                            <text
+                              key={idx}
+                              x={pos.x}
+                              y={pos.y}
+                              fontSize={fontSize * pxPerPt}
+                              fontFamily={browserKoreanFontFamily}
+                              fill={fillColor}
+                              textAnchor={textAnchor}
+                              dominantBaseline="alphabetic"
+                            >
+                              {line}
+                            </text>
+                          );
+                        })}
+                      </svg>
+                    );
+                  })()}
                 </div>
               </div>
             )}
@@ -4420,10 +4660,10 @@ ${warningText}`;
                   </div>
                 </div>
 
-                {/* PDF Canvas View area */}
-                <div className="flex-1 overflow-auto bg-neutral-200 dark:bg-neutral-800 p-6 flex justify-center items-start animate-fade-in">
+                {/* PDF Canvas View area: centers when small, scrolls from top-left when larger */}
+                <div className="flex-1 overflow-auto bg-neutral-200 dark:bg-neutral-800 p-6 flex animate-fade-in">
                   {testPdfBlob && (
-                    <div className="relative inline-block transition-transform duration-100">
+                    <div className="relative m-auto shrink-0 inline-block transition-transform duration-100">
                       <Document
                         file={testPdfBlob}
                         onLoadSuccess={({ numPages }) => {

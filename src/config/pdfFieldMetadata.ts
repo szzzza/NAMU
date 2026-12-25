@@ -212,10 +212,10 @@ export const commonFieldMetadata: Record<string, PdfFieldMetadata> = {
   foreignerBirthDate: {
     labelKo: "외국인 생년월일",
     shortLabelKo: "생년월일",
-    descriptionKo: "대상 외국인의 생년월일 (YYYY.MM.DD)",
+    descriptionKo: "대상 외국인의 생년월일 (YYYY. MM. DD)",
     sourcePathKo: "고객정보 > 기본 정보 > 생년월일",
     categoryKo: "기본 인적사항",
-    sampleValue: "1991.03.25",
+    sampleValue: "1990. 01. 01",
   },
   // Job Seeker Checklist & Registration specific fields
   fillDate: {
@@ -917,10 +917,10 @@ export const templateFieldMetadata: Record<string, Record<string, PdfFieldMetada
     std_delegatorBirthDate: {
       labelKo: "위임인 생년월일",
       shortLabelKo: "위임인 생일",
-      descriptionKo: "위임인의 생년월일 (YYYY년 MM월 DD일)",
+      descriptionKo: "위임인의 생년월일 (YYYY. MM. DD)",
       sourcePathKo: "고객정보 > 기본 정보 > 생년월일",
       categoryKo: "기본 인적사항",
-      sampleValue: "1988년 12월 05일",
+      sampleValue: "1990. 01. 01",
     },
     std_delegatorAddress_single: {
       labelKo: "위임인 주소 (단행)",
@@ -957,10 +957,10 @@ export const templateFieldMetadata: Record<string, Record<string, PdfFieldMetada
     std_delegateeBirthDate: {
       labelKo: "수임인 생년월일",
       shortLabelKo: "수임인 생일",
-      descriptionKo: "대리인(수임인)의 생년월일",
+      descriptionKo: "대리인(수임인)의 생년월일 (YYYY. MM. DD)",
       sourcePathKo: "대행사정보 > 대리인 생년월일",
       categoryKo: "대리인정보",
-      sampleValue: "1975년 04월 18일",
+      sampleValue: "1990. 01. 01",
     },
     std_relationToDelegator: {
       labelKo: "위임인과의 관계",
@@ -1096,10 +1096,10 @@ export const templateFieldMetadata: Record<string, Record<string, PdfFieldMetada
     imm_delegateeBirthDate: {
       labelKo: "수임인 생년월일",
       shortLabelKo: "수임인 생일",
-      descriptionKo: "대리인의 생년월일 (YYYY.MM.DD)",
+      descriptionKo: "대리인의 생년월일 (YYYY. MM. DD)",
       sourcePathKo: "대행사정보 > 대리인 생년월일",
       categoryKo: "대리인정보",
-      sampleValue: "1980.12.30",
+      sampleValue: "1990. 01. 01",
     },
     imm_delegateePhone: {
       labelKo: "수임인 연락처",
@@ -1179,10 +1179,10 @@ export const templateFieldMetadata: Record<string, Record<string, PdfFieldMetada
     foreignerBirthDate: {
       labelKo: "외국인 생년월일",
       shortLabelKo: "생년월일",
-      descriptionKo: "의뢰한 외국인 고객의 생년월일 (YYYY.MM.DD)",
+      descriptionKo: "의뢰한 외국인 고객의 생년월일 (YYYY. MM. DD)",
       sourcePathKo: "고객정보 > 기본 정보 > 생년월일",
       categoryKo: "기본 인적사항",
-      sampleValue: "1995.05.21",
+      sampleValue: "1990. 01. 01",
     },
     foreignerPassportNo: {
       labelKo: "외국인 여권번호",

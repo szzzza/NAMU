@@ -133,3 +133,32 @@ export function getCachedKoreanFontMeasurer(): FontMeasurer {
   return cachedFontMeasurer || getFallbackFontMeasurer();
 }
 
+export const PDF_EDITOR_KOREAN_FONT_FAMILY = "PdfEditorKoreanFont";
+
+let browserFontLoadedPromise: Promise<string> | null = null;
+
+/**
+ * Registers the exact same Korean TTF font bytes used by embedKoreanFont()
+ * into browser document.fonts so temporary drag previews match PDF glyphs 1:1.
+ */
+export async function ensureBrowserKoreanFontLoaded(): Promise<string> {
+  if (typeof document === "undefined" || typeof FontFace === "undefined") {
+    return `"Batang", "NanumMyeongjo", serif`;
+  }
+  if (!browserFontLoadedPromise) {
+    browserFontLoadedPromise = (async () => {
+      try {
+        const bytes = await loadKoreanFontBytes();
+        const fontFace = new FontFace(PDF_EDITOR_KOREAN_FONT_FAMILY, bytes.slice(0));
+        const loaded = await fontFace.load();
+        document.fonts.add(loaded);
+        return `"${PDF_EDITOR_KOREAN_FONT_FAMILY}", "Batang", "NanumMyeongjo", serif`;
+      } catch (err) {
+        console.warn("[pdfFontLoader] Failed to register browser FontFace:", err);
+        browserFontLoadedPromise = null;
+        return `"Batang", "NanumMyeongjo", serif`;
+      }
+    })();
+  }
+  return browserFontLoadedPromise;
+}

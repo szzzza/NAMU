@@ -1435,7 +1435,7 @@ export default function JobSeekerPdfAutoFillModal({
             )}
 
             {/* Canvas Stage Area */}
-            <div className="flex-1 overflow-auto p-4 sm:p-8 flex items-start justify-center relative">
+            <div className="flex-1 overflow-auto p-4 sm:p-8 flex relative">
               {/* 1. Loading State */}
               {generating && (
                 <div className="absolute inset-0 z-20 bg-white/70 dark:bg-neutral-900/70 backdrop-blur-[2px] flex flex-col items-center justify-center gap-3">
@@ -1455,7 +1455,7 @@ export default function JobSeekerPdfAutoFillModal({
 
               {/* 2. Error State (STRICT: Report error clearly without falling back to unrelated templates) */}
               {(generationError || errorInfo) && (
-                <div className="max-w-md my-auto p-6 bg-white dark:bg-neutral-900 rounded-2xl shadow-xl border border-red-200 dark:border-red-900/60 text-center animate-in fade-in zoom-in-95 duration-200">
+                <div className="max-w-md m-auto p-6 bg-white dark:bg-neutral-900 rounded-2xl shadow-xl border border-red-200 dark:border-red-900/60 text-center animate-in fade-in zoom-in-95 duration-200">
                   <div className="w-12 h-12 rounded-full bg-red-100 dark:bg-red-950/60 text-red-600 dark:text-red-400 flex items-center justify-center mx-auto mb-3.5">
                     <AlertTriangle size={24} />
                   </div>
@@ -1515,7 +1515,7 @@ export default function JobSeekerPdfAutoFillModal({
 
               {/* 3. Canvas for crisp PDF Page Rendering */}
               {!generationError && !errorInfo && (
-                <div className="bg-white shadow-2xl rounded-lg overflow-hidden border border-neutral-300 dark:border-neutral-700 max-w-full">
+                <div className="m-auto shrink-0 bg-white shadow-2xl rounded-lg overflow-hidden border border-neutral-300 dark:border-neutral-700 max-w-full">
                   <canvas ref={canvasRef} className="block mx-auto max-w-full h-auto" />
                 </div>
               )}

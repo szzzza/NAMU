@@ -1668,13 +1668,13 @@ export default function BatchDocumentModal({
   const renderPdfPageWithHighlights = (forFullscreen: boolean) => {
     if (!activeDoc) {
       return (
-        <div className="text-sm text-neutral-500 my-12">표시할 서류가 없습니다.</div>
+        <div className="text-sm text-neutral-500 m-auto my-12">표시할 서류가 없습니다.</div>
       );
     }
 
     if (isSavingAndGenerating) {
       return (
-        <div className="flex flex-col items-center justify-center py-16 text-neutral-500 dark:text-neutral-400 gap-2">
+        <div className="m-auto flex flex-col items-center justify-center py-16 text-neutral-500 dark:text-neutral-400 gap-2">
           <Loader2 size={24} className="animate-spin text-blue-600" />
           <p className="text-sm font-medium">PDF를 생성하는 중입니다...</p>
         </div>
@@ -1683,7 +1683,7 @@ export default function BatchDocumentModal({
 
     if (activeDoc.error) {
       return (
-        <div className="w-full max-w-md my-10 p-5 rounded-2xl bg-white dark:bg-neutral-900 border border-red-200 dark:border-red-900/40 text-center space-y-2">
+        <div className="w-full max-w-md m-auto my-10 p-5 rounded-2xl bg-white dark:bg-neutral-900 border border-red-200 dark:border-red-900/40 text-center space-y-2">
           <AlertCircle size={28} className="text-red-500 mx-auto" />
           <p className="text-sm font-bold text-neutral-900 dark:text-white">
             서류를 생성하지 못했습니다
@@ -1702,7 +1702,7 @@ export default function BatchDocumentModal({
     const scaledWidth = Math.round(containerWidth * zoom);
 
     return (
-      <div className="inline-block mx-auto">
+      <div className="inline-block m-auto shrink-0">
         <Document
           key={`${forFullscreen ? 'fs' : 'std'}_${activeDoc.templateKey}_${activeDoc.url || ''}`}
           file={activeDoc.blob}
@@ -2086,9 +2086,9 @@ export default function BatchDocumentModal({
                     onTouchStart={handleTouchStart}
                     onTouchMove={handleTouchMove}
                     onTouchEnd={handleTouchEnd}
-                    className="flex-1 overflow-auto p-3 sm:p-5 flex flex-col items-center touch-pan-x touch-pan-y"
+                    className="flex-1 overflow-auto p-3 sm:p-5 flex flex-col touch-pan-x touch-pan-y"
                   >
-                    <div className="w-full max-w-[680px] mb-3 shrink-0">
+                    <div className="w-full max-w-[680px] mx-auto mb-3 shrink-0">
                       <StaffStampSelectorBanner
                         hasStampField={hasAnyStampField}
                         profile={profile}
@@ -2117,7 +2117,7 @@ export default function BatchDocumentModal({
                     </div>
 
                     {sigStatus.hasAnySignatureField && (
-                      <div className="w-full max-w-[680px] mb-3 shrink-0">
+                      <div className="w-full max-w-[680px] mx-auto mb-3 shrink-0">
                         <PdfSignatureOptionBanner
                           hasSignatureField={sigStatus.hasAnySignatureField}
                           activeSignature={sigStatus.activeSignature}
@@ -2130,7 +2130,7 @@ export default function BatchDocumentModal({
                     {renderPdfPageWithHighlights(false)}
 
                     {activeDoc && !activeDoc.error && (
-                      <p className="mt-3 text-[11px] text-neutral-500 dark:text-neutral-400 flex items-center gap-1.5 shrink-0">
+                      <p className="mt-3 mx-auto text-[11px] text-neutral-500 dark:text-neutral-400 flex items-center gap-1.5 shrink-0">
                         <span className="inline-block w-3 h-2.5 rounded-[2px] bg-yellow-300/60 border border-yellow-400/70" />
                         연노랑 표시는 자동 입력된 항목으로, 화면 미리보기에서만 보이며 인쇄·저장 PDF에는 포함되지 않습니다.
                       </p>
@@ -2472,7 +2472,7 @@ export default function BatchDocumentModal({
                   onTouchStart={handleTouchStart}
                   onTouchMove={handleTouchMove}
                   onTouchEnd={handleTouchEnd}
-                  className="w-full h-full overflow-auto p-4 sm:p-8 flex flex-col items-center touch-pan-x touch-pan-y"
+                  className="w-full h-full overflow-auto p-4 sm:p-8 flex touch-pan-x touch-pan-y"
                 >
                   {renderPdfPageWithHighlights(true)}
                 </div>

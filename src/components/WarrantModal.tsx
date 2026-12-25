@@ -886,9 +886,9 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
                 </div>
               </div>
             ) : (
-              <div className="flex-1 overflow-x-auto overflow-y-auto flex flex-col items-center w-full h-full bg-neutral-200 custom-scrollbar relative">
+              <div className="flex-1 overflow-x-auto overflow-y-auto flex flex-col w-full h-full bg-neutral-200 custom-scrollbar relative">
                 {pdfSourceType && (
-                  <div className="w-full max-w-[600px] mt-4 px-4 shrink-0 grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="w-full max-w-[600px] mx-auto mt-4 px-4 shrink-0 grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {/* Base PDF Source Indicator */}
                     <div className={`flex flex-col p-3 rounded-xl border text-xs gap-1 ${
                       pdfSourceType === "writable_pdf" 
@@ -919,7 +919,7 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
                 )}
 
                 {/* Unified Staff (Individual PDF + Stamp) Option Banner */}
-                <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
+                <div className="w-full max-w-[600px] mx-auto mt-3 px-4 shrink-0">
                   <StaffStampSelectorBanner
                     hasStampField={hasStampField}
                     profile={profile}
@@ -940,7 +940,7 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
 
                 {/* Electronic Signature Option Banner */}
                 {sigInfo.hasSignatureField && (
-                  <div className="w-full max-w-[600px] mt-3 px-4 shrink-0">
+                  <div className="w-full max-w-[600px] mx-auto mt-3 px-4 shrink-0">
                     <PdfSignatureOptionBanner
                       hasSignatureField={sigInfo.hasSignatureField}
                       activeSignature={sigInfo.activeSignature}
@@ -953,7 +953,7 @@ export default function WarrantModal({ isOpen, onClose, task, profile, isImmigra
                   </div>
                 )}
                 {pdfBlob ? (
-                  <div className="p-8">
+                  <div className="p-8 m-auto shrink-0">
                     <Document
                       file={pdfBlob}
                       loading={<div className="text-neutral-500 my-10">PDF 렌더링 중...</div>}
