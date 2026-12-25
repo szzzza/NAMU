@@ -1,4 +1,4 @@
-import React, { useEffect, useState, useMemo } from 'react';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { fetchAuthenticatedApi } from '../utils/apiAuthClient';
 import { 
   collection, 
@@ -608,13 +608,11 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
   const [hikoreaNotices, setHikoreaNotices] = useState<any[]>([]);
   const [hikoreaManuals, setHikoreaManuals] = useState<any[]>([]);
   const [hikoreaLastFetchTime, setHikoreaLastFetchTime] = useState<number | null>(null);
-  const [hikoreaLastCheckedAt, setHikoreaLastCheckedAt] = useState<number | null>(null);
-  const [hikoreaError, setHikoreaError] = useState<string | null>(null);
-  const [hikoreaManualsError, setHikoreaManualsError] = useState<string | null>(null);
   const [isHikoreaOpen, setIsHikoreaOpen] = useState(true);
   const [isManualsDropdownOpen, setIsManualsDropdownOpen] = useState(false);
   const [isShortcutsDropdownOpen, setIsShortcutsDropdownOpen] = useState(false);
   const [isRefreshingHikorea, setIsRefreshingHikorea] = useState(false);
+  const isFetchingHikoreaRef = useRef(false);
 
   // 출입국·외국인정책본부 보도자료 State
   const [immigrationPressItems, setImmigrationPressItems] = useState<{
@@ -671,15 +669,14 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
   };
 
   const fetchHikorea = async (force: boolean = false) => {
+    if (isFetchingHikoreaRef.current) return;
+    isFetchingHikoreaRef.current = true;
+    setIsRefreshingHikorea(true);
     try {
-      if (force) {
-        setIsRefreshingHikorea(true);
-      }
-
       let hasCachedData = false;
-      let cachedLocalManuals: any[] = [];
-      let cachedLocalNotices: any[] = [];
-      let currentCacheCheckedAt = 0;
+      let cachedLocalManuals: any[] = hikoreaManuals;
+      let cachedLocalNotices: any[] = hikoreaNotices;
+      let cachedLocalLastFetchTime: number | null = hikoreaLastFetchTime;
 
       if (!force) {
         try {
@@ -700,23 +697,10 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
               }
               if (typeof data.lastFetchTime === 'number') {
                 setHikoreaLastFetchTime(data.lastFetchTime);
-              }
-              if (typeof data.lastCheckedAt === 'number') {
-                setHikoreaLastCheckedAt(data.lastCheckedAt);
-                currentCacheCheckedAt = data.lastCheckedAt;
-              } else if (typeof data.lastFetchTime === 'number') {
-                setHikoreaLastCheckedAt(data.lastFetchTime);
-                currentCacheCheckedAt = data.lastFetchTime;
-              }
-              if (typeof data.lastError === 'string' && data.lastError.trim()) {
-                setHikoreaError(data.lastError.trim());
-              } else {
-                setHikoreaError(null);
-              }
-              if (typeof data.manualsError === 'string' && data.manualsError.trim()) {
-                setHikoreaManualsError(data.manualsError.trim());
-              } else {
-                setHikoreaManualsError(null);
+                cachedLocalLastFetchTime = data.lastFetchTime;
+              } else if (hasCachedData && typeof data.timestamp === 'number') {
+                setHikoreaLastFetchTime(data.timestamp);
+                cachedLocalLastFetchTime = data.timestamp;
               }
             }
           }
@@ -740,16 +724,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
             }
             if (typeof cached?.lastFetchTime === 'number') {
               setHikoreaLastFetchTime(cached.lastFetchTime);
-            }
-            if (typeof cached?.lastCheckedAt === 'number' && cached.lastCheckedAt > currentCacheCheckedAt) {
-              setHikoreaLastCheckedAt(cached.lastCheckedAt);
-              currentCacheCheckedAt = cached.lastCheckedAt;
-            }
-            if (typeof cached?.lastError === 'string' && cached.lastError.trim()) {
-              setHikoreaError(cached.lastError.trim());
-            }
-            if (typeof cached?.manualsError === 'string' && cached.manualsError.trim()) {
-              setHikoreaManualsError(cached.manualsError.trim());
+              cachedLocalLastFetchTime = cached.lastFetchTime;
             }
           } catch {}
         }
@@ -769,27 +744,22 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
           const notices = Array.isArray(data.notices) ? data.notices : [];
           const manuals = Array.isArray(data.manuals) ? data.manuals : [];
           const fetchTime = typeof data.lastFetchTime === 'number' ? data.lastFetchTime : null;
-          const checkedAt = typeof data.lastCheckedAt === 'number' ? data.lastCheckedAt : Date.now();
-          const lastError = typeof data.lastError === 'string' && data.lastError.trim() ? data.lastError.trim() : null;
-          const manualsErr = typeof data.manualsError === 'string' && data.manualsError.trim() ? data.manualsError.trim() : null;
           const noticesUpdated = Boolean(data.noticesUpdated);
           const manualsUpdated = Boolean(data.manualsUpdated);
 
-          setHikoreaLastCheckedAt(checkedAt);
-          if (fetchTime !== null) {
-            setHikoreaLastFetchTime(fetchTime);
-          }
-          setHikoreaError(lastError);
-          setHikoreaManualsError(manualsErr);
-
           const nextNotices = notices.length > 0 ? notices.slice(0, 5) : cachedLocalNotices;
           const nextManuals = manuals.length > 0 ? manuals : cachedLocalManuals;
+          const nextLastFetchTime =
+            fetchTime !== null ? fetchTime : cachedLocalLastFetchTime;
 
           if (notices.length > 0) {
             setHikoreaNotices(nextNotices);
           }
           if (manuals.length > 0) {
             setHikoreaManuals(nextManuals);
+          }
+          if (nextLastFetchTime !== null) {
+            setHikoreaLastFetchTime(nextLastFetchTime);
           }
 
           try {
@@ -798,10 +768,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
               JSON.stringify({
                 notices: nextNotices,
                 manuals: nextManuals,
-                lastFetchTime: fetchTime,
-                lastCheckedAt: checkedAt,
-                lastError,
-                manualsError: manualsErr,
+                lastFetchTime: nextLastFetchTime,
               })
             );
           } catch {}
@@ -809,11 +776,9 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
           // Persist fresh updates to Firestore only when server actually fetched new data (never overwrite with empty/stale fallback)
           if (noticesUpdated || manualsUpdated) {
             try {
+              const checkedAt = typeof data.lastCheckedAt === 'number' ? data.lastCheckedAt : Date.now();
               const cacheWrite: Record<string, any> = {
                 lastCheckedAt: checkedAt,
-                lastError,
-                manualsError: manualsErr,
-                timestamp: checkedAt,
               };
               if (noticesUpdated) {
                 cacheWrite.notices = nextNotices;
@@ -821,30 +786,22 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
               if (manualsUpdated) {
                 cacheWrite.manuals = nextManuals;
               }
-              if (fetchTime !== null) {
-                cacheWrite.lastFetchTime = fetchTime;
+              if (nextLastFetchTime !== null) {
+                cacheWrite.lastFetchTime = nextLastFetchTime;
+                cacheWrite.timestamp = nextLastFetchTime;
               }
               await setDoc(doc(db, 'system_cache', 'hikorea'), cacheWrite, { merge: true });
             } catch (e) {
               handleFirestoreError(e, OperationType.WRITE, 'system_cache/hikorea');
             }
           }
-        } else {
-          setHikoreaLastCheckedAt(Date.now());
-          setHikoreaError('서버 응답 형식을 확인하지 못했습니다.');
         }
-      } else {
-        setHikoreaLastCheckedAt(Date.now());
-        setHikoreaError(`하이코리아 조회 요청 실패 (HTTP ${res.status})`);
       }
     } catch (err: any) {
       console.warn('Failed to fetch HiKorea notices:', err);
-      setHikoreaLastCheckedAt(Date.now());
-      setHikoreaError(err?.message || '하이코리아 조회 중 오류가 발생했습니다.');
     } finally {
-      if (force) {
-        setIsRefreshingHikorea(false);
-      }
+      isFetchingHikoreaRef.current = false;
+      setIsRefreshingHikorea(false);
     }
   };
 
@@ -2056,7 +2013,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
           )}
         </div>
         <div className="p-6">
-          {(hikoreaNotices.length > 0 || hikoreaManuals.length > 0 || Boolean(hikoreaError) || Boolean(hikoreaLastCheckedAt)) && (
+          {(hikoreaNotices.length > 0 || hikoreaManuals.length > 0 || Boolean(hikoreaLastFetchTime)) && (
             <div className="mb-6 p-4 rounded-xl border border-blue-100 dark:border-blue-900/30 bg-blue-50/50 dark:bg-blue-900/10 shadow-sm">
               <div 
                 className="w-full flex items-center justify-between cursor-pointer group"
@@ -2066,22 +2023,27 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                   <span className="w-2 h-2 rounded-full bg-blue-500"></span>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-sm font-bold text-black dark:text-white">하이코리아 공지사항</span>
-                    {(hikoreaLastCheckedAt || hikoreaLastFetchTime) && (
+                    {hikoreaLastFetchTime && (
                       <span className="text-[11px] text-neutral-400 dark:text-neutral-500 font-normal">
-                        마지막 확인 {formatHikoreaTimestamp(hikoreaLastCheckedAt || hikoreaLastFetchTime)}
+                        마지막 확인 {formatHikoreaTimestamp(hikoreaLastFetchTime)}
                       </span>
                     )}
-                    <button 
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        fetchHikorea(true);
-                      }}
-                      disabled={isRefreshingHikorea}
-                      className="flex items-center justify-center p-1 text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-300 transition-colors disabled:opacity-50 hover:bg-neutral-200/50 dark:hover:bg-neutral-800 rounded-md -ml-0.5"
-                      title="새로고침"
-                    >
-                      <RefreshCw size={12} className={cn(isRefreshingHikorea && "animate-spin")} />
-                    </button>
+                    <span onClick={(e) => e.stopPropagation()} className="inline-flex">
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          if (isRefreshingHikorea || isFetchingHikoreaRef.current) return;
+                          fetchHikorea(true);
+                        }}
+                        disabled={isRefreshingHikorea}
+                        aria-busy={isRefreshingHikorea}
+                        className="flex items-center justify-center p-1 text-neutral-400 hover:text-neutral-700 dark:text-neutral-500 dark:hover:text-neutral-300 transition-colors disabled:opacity-50 disabled:cursor-not-allowed hover:bg-neutral-200/50 dark:hover:bg-neutral-800 rounded-md -ml-0.5"
+                        title="새로고침"
+                      >
+                        <RefreshCw size={12} className={cn(isRefreshingHikorea && "animate-spin")} />
+                      </button>
+                    </span>
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 flex-wrap md:flex-nowrap justify-end">
@@ -2131,7 +2093,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                     </div>
                   )}
 
-                  {(hikoreaManuals.length > 0 || Boolean(hikoreaManualsError)) && (
+                  {hikoreaManuals.length > 0 && (
                     <div className="relative" onClick={(e) => e.stopPropagation()}>
                       <button
                         onClick={() => {
@@ -2152,13 +2114,6 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                             className="absolute right-0 mt-1 z-50 w-[240px] sm:w-[320px] max-h-[300px] overflow-y-auto bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg shadow-xl"
                           >
                             <div className="p-1">
-                              {hikoreaManualsError && (
-                                <div className="px-3 py-2 mb-1 text-[11px] leading-snug text-amber-700 dark:text-amber-300 bg-amber-50 dark:bg-amber-950/40 rounded-md border border-amber-200/70 dark:border-amber-800/50">
-                                  {hikoreaManuals.length > 0
-                                    ? `최신 확인 실패 (이전 목록 유지): ${hikoreaManualsError}`
-                                    : `불러오기 실패: ${hikoreaManualsError}`}
-                                </div>
-                              )}
                               {hikoreaManuals.map((manual, idx) => (
                                 <a
                                   key={`manual-${idx}-${encodeURIComponent(manual.title || '')}`}
@@ -2194,13 +2149,6 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                   </div>
                 </div>
               </div>
-              
-              {hikoreaError && (
-                <div className="mt-3 px-3 py-2 rounded-lg bg-amber-50 dark:bg-amber-950/30 border border-amber-200/80 dark:border-amber-800/60 text-xs text-amber-800 dark:text-amber-200 leading-relaxed">
-                  <span className="font-semibold">최신 확인 실패</span>
-                  {hikoreaNotices.length > 0 || hikoreaManuals.length > 0 ? ' (마지막 성공값 유지 중)' : ''}: {hikoreaError}
-                </div>
-              )}
 
               <AnimatePresence>
                 {isHikoreaOpen && hikoreaNotices.length > 0 && (

@@ -188,6 +188,20 @@ const BROWSER_HEADERS = {
   Pragma: "no-cache",
 };
 
+// Global server-side queue so notices, manuals, and press outbound requests run one at a time
+let outboundRequestQueue: Promise<void> = Promise.resolve();
+
+function runSerializedOutboundRequest<T>(task: () => Promise<T>): Promise<T> {
+  const run = outboundRequestQueue.then(task, task);
+  outboundRequestQueue = run.then(
+    () => undefined,
+    () => undefined
+  );
+  return run;
+}
+
+const SCRAPINGANT_409_RETRY_DELAYS_MS = [3000, 6000];
+
 async function fetchViaScrapingAnt(
   url: string,
   options: {
@@ -205,49 +219,64 @@ async function fetchViaScrapingAnt(
   }
 
   const timeoutMs = options.timeoutMs ?? 45000;
-  try {
-    const response = await axios.get("https://api.scrapingant.com/v2/general", {
-      params: {
-        url,
-        "x-api-key": apiKey,
-        proxy_country: "KR",
-      },
-      timeout: timeoutMs,
-      responseType: "text",
-      validateStatus: () => true,
-    });
+  for (let attempt = 0; attempt <= SCRAPINGANT_409_RETRY_DELAYS_MS.length; attempt++) {
+    try {
+      const response = await axios.get("https://api.scrapingant.com/v2/general", {
+        params: {
+          url,
+          "x-api-key": apiKey,
+          proxy_country: "KR",
+        },
+        timeout: timeoutMs,
+        responseType: "text",
+        validateStatus: () => true,
+      });
 
-    if (response.status !== 200) {
-      let detail = `HTTP ${response.status}`;
-      if (response.status === 401 || response.status === 403) {
-        detail = `API 키 인증 실패 (HTTP ${response.status})`;
-      } else if (response.status === 402 || response.status === 429) {
-        detail = `호출 한도 초과 또는 요청 제한 (HTTP ${response.status})`;
+      if (response.status === 409 && attempt < SCRAPINGANT_409_RETRY_DELAYS_MS.length) {
+        const waitMs = SCRAPINGANT_409_RETRY_DELAYS_MS[attempt];
+        console.warn(
+          `[${options.label}] ScrapingAnt returned 409, retrying in ${waitMs}ms (retry ${attempt + 1}/${SCRAPINGANT_409_RETRY_DELAYS_MS.length})`
+        );
+        await new Promise((resolve) => setTimeout(resolve, waitMs));
+        continue;
       }
-      console.warn(`[${options.label}] ScrapingAnt returned ${response.status}`);
-      return { html: null, error: detail };
-    }
 
-    const html = typeof response.data === "string" ? response.data : "";
-    if (!html) {
-      return { html: null, error: "빈 응답을 받았습니다." };
-    }
+      if (response.status !== 200) {
+        let detail = `HTTP ${response.status}`;
+        if (response.status === 401 || response.status === 403) {
+          detail = `API 키 인증 실패 (HTTP ${response.status})`;
+        } else if (response.status === 402 || response.status === 429) {
+          detail = `호출 한도 초과 또는 요청 제한 (HTTP ${response.status})`;
+        } else if (response.status === 409) {
+          detail = "동시 요청 제한 (HTTP 409)";
+        }
+        console.warn(`[${options.label}] ScrapingAnt returned ${response.status}`);
+        return { html: null, error: detail };
+      }
 
-    if (options.validate && !options.validate(html)) {
-      console.warn(`[${options.label}] ScrapingAnt returned unexpected HTML`);
-      return { html: null, error: "예상한 페이지 내용을 찾지 못했습니다." };
-    }
+      const html = typeof response.data === "string" ? response.data : "";
+      if (!html) {
+        return { html: null, error: "빈 응답을 받았습니다." };
+      }
 
-    return { html, error: null };
-  } catch (err: any) {
-    const isTimeout =
-      err?.code === "ECONNABORTED" || /timeout/i.test(String(err?.message || ""));
-    const reason = isTimeout
-      ? "응답 시간 초과"
-      : err?.message || "네트워크 오류";
-    console.warn(`[${options.label}] ScrapingAnt failed:`, reason);
-    return { html: null, error: reason };
+      if (options.validate && !options.validate(html)) {
+        console.warn(`[${options.label}] ScrapingAnt returned unexpected HTML`);
+        return { html: null, error: "예상한 페이지 내용을 찾지 못했습니다." };
+      }
+
+      return { html, error: null };
+    } catch (err: any) {
+      const isTimeout =
+        err?.code === "ECONNABORTED" || /timeout/i.test(String(err?.message || ""));
+      const reason = isTimeout
+        ? "응답 시간 초과"
+        : err?.message || "네트워크 오류";
+      console.warn(`[${options.label}] ScrapingAnt failed:`, reason);
+      return { html: null, error: reason };
+    }
   }
+
+  return { html: null, error: "동시 요청 제한 (HTTP 409)" };
 }
 
 async function fetchHtmlWithRetry(
@@ -412,6 +441,30 @@ const DEFAULT_FALLBACK_PRESS_RELEASES: ImmigrationPressItem[] = [
   },
 ];
 
+async function readImmigrationPressCache(adminDb: any): Promise<{
+  items: ImmigrationPressItem[];
+  lastFetchTime: number;
+  sourceUrl: string;
+} | null> {
+  if (!adminDb) return null;
+  try {
+    const cacheSnap = await adminDb.collection("system_cache").doc("immigration_press").get();
+    if (cacheSnap.exists) {
+      const cacheData = cacheSnap.data();
+      if (cacheData && Array.isArray(cacheData.items) && cacheData.items.length > 0) {
+        return {
+          items: cacheData.items,
+          lastFetchTime: cacheData.fetchedAt || cacheData.lastFetchTime || 0,
+          sourceUrl: cacheData.sourceUrl || IMMIGRATION_PRESS_URL,
+        };
+      }
+    }
+  } catch (e: any) {
+    console.warn("[Immigration Press API] Error reading Firestore cache:", e.message);
+  }
+  return null;
+}
+
 async function handleImmigrationPress(
   req: IncomingMessage,
   res: ServerResponse,
@@ -421,159 +474,223 @@ async function handleImmigrationPress(
   const cacheTtlMs = 60 * 60 * 1000; // 1 hour TTL
 
   // 1. Check Firestore cache first if not forced
-  if (!isForce && adminDb) {
-    try {
-      const cacheSnap = await adminDb.collection("system_cache").doc("immigration_press").get();
-      if (cacheSnap.exists) {
-        const cacheData = cacheSnap.data();
-        if (cacheData && Array.isArray(cacheData.items) && cacheData.items.length > 0) {
-          const lastFetch = cacheData.fetchedAt || cacheData.lastFetchTime || 0;
-          const age = Date.now() - lastFetch;
-          if (age < cacheTtlMs) {
-            res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=1800");
-            res.statusCode = 200;
-            res.end(
-              JSON.stringify({
-                items: cacheData.items.slice(0, 5),
-                lastFetchTime: lastFetch,
-                sourceUrl: cacheData.sourceUrl || "https://www.immigration.go.kr/immigration/1502/subview.do",
-                fromCache: true,
-              })
-            );
-            return;
-          }
-        }
-      }
-    } catch (e: any) {
-      console.warn("[Immigration Press API] Error reading Firestore cache:", e.message);
+  if (!isForce) {
+    const cached = await readImmigrationPressCache(adminDb);
+    if (cached && cached.lastFetchTime > 0 && Date.now() - cached.lastFetchTime < cacheTtlMs) {
+      res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=1800");
+      res.statusCode = 200;
+      res.end(
+        JSON.stringify({
+          items: cached.items.slice(0, 5),
+          lastFetchTime: cached.lastFetchTime,
+          sourceUrl: cached.sourceUrl,
+          fromCache: true,
+        })
+      );
+      return;
     }
   }
 
-  // 2. Scrape live immigration.go.kr press releases directly (1 retry on failure)
-  const targetUrl = `${IMMIGRATION_PRESS_URL}?_=${Date.now()}`;
-  const htmlData = await fetchHtmlWithRetry(targetUrl, {
-    timeoutMs: 12000,
-    validate: (html) => html.includes("table"),
-    label: "Immigration Press API",
+  // 2. Serialize outbound scrape with notices & manuals so requests run one at a time on server
+  const result = await runSerializedOutboundRequest(async () => {
+    if (!isForce) {
+      const cached = await readImmigrationPressCache(adminDb);
+      if (cached && cached.lastFetchTime > 0 && Date.now() - cached.lastFetchTime < cacheTtlMs) {
+        return {
+          cacheControl: "public, s-maxage=300, stale-while-revalidate=1800",
+          payload: {
+            items: cached.items.slice(0, 5),
+            lastFetchTime: cached.lastFetchTime,
+            sourceUrl: cached.sourceUrl,
+            fromCache: true,
+          },
+        };
+      }
+    }
+
+    const targetUrl = `${IMMIGRATION_PRESS_URL}?_=${Date.now()}`;
+    const htmlData = await fetchHtmlWithRetry(targetUrl, {
+      timeoutMs: 12000,
+      validate: (html) => html.includes("table"),
+      label: "Immigration Press API",
+    });
+
+    const items: ImmigrationPressItem[] = [];
+    if (htmlData) {
+      try {
+        const $ = cheerio.load(htmlData);
+        $("table tbody tr").each((_, el) => {
+          if (items.length >= 10) return;
+          const row = $(el);
+          const cells = row.find("td");
+          if (cells.length < 3) return;
+
+          const idText = $(cells[0]).text().trim();
+          const linkEl = $(cells[1]).find("a");
+          if (!linkEl.length) return;
+
+          let href = linkEl.attr("href") || "";
+          if (href && !href.startsWith("http")) {
+            href = "https://www.immigration.go.kr" + (href.startsWith("/") ? "" : "/") + href;
+          }
+
+          linkEl.find("span.sound_only, span.sr-only, .sound_only, .sr-only").remove();
+          let title = linkEl.text().trim();
+          title = title.replace(/새글작성|NEW|첨부파일|파일/gi, "").replace(/\s+/g, " ").trim();
+
+          const department = cells.length >= 4 ? $(cells[3]).text().trim() : "출입국·외국인정책본부";
+
+          let date = cells.length >= 6 ? $(cells[5]).text().trim() : "";
+          if (!/^\d{4}[\.-]\d{2}[\.-]\d{2}$/.test(date)) {
+            cells.each((_, cel) => {
+              const txt = $(cel).text().trim();
+              if (/^\d{4}[\.-]\d{2}[\.-]\d{2}$/.test(txt)) {
+                date = txt.replace(/-/g, ".");
+              }
+            });
+          } else {
+            date = date.replace(/-/g, ".");
+          }
+
+          if (title && href && !title.includes("등록된 게시물이 없습니다")) {
+            items.push({
+              id: idText || String(items.length + 1),
+              title,
+              department: department || "출입국·외국인정책본부",
+              date: date || new Date().toISOString().split("T")[0].replace(/-/g, "."),
+              detailUrl: href,
+            });
+          }
+        });
+      } catch (e: any) {
+        console.warn("[Immigration Press API] Cheerio parsing failed:", e.message);
+      }
+    }
+
+    // 3. Save to cache if succeeded
+    if (items.length > 0) {
+      const fetchTime = Date.now();
+      if (adminDb) {
+        try {
+          await adminDb.collection("system_cache").doc("immigration_press").set(
+            {
+              items: items.slice(0, 10),
+              fetchedAt: fetchTime,
+              lastFetchTime: fetchTime,
+              sourceUrl: IMMIGRATION_PRESS_URL,
+            },
+            { merge: true }
+          );
+        } catch (err: any) {
+          console.warn("[Immigration Press API] Failed to save cache in Firestore:", err.message);
+        }
+      }
+
+      return {
+        cacheControl: "public, s-maxage=300, stale-while-revalidate=1800",
+        payload: {
+          items: items.slice(0, 5),
+          lastFetchTime: fetchTime,
+          sourceUrl: IMMIGRATION_PRESS_URL,
+        },
+      };
+    }
+
+    // 4. If scraping failed, try stale cache
+    const fallback = await readImmigrationPressCache(adminDb);
+    if (fallback && fallback.items.length > 0) {
+      return {
+        cacheControl: null,
+        payload: {
+          items: fallback.items.slice(0, 5),
+          lastFetchTime: fallback.lastFetchTime || Date.now(),
+          sourceUrl: IMMIGRATION_PRESS_URL,
+          stale: true,
+        },
+      };
+    }
+
+    // 5. Default fallback
+    return {
+      cacheControl: null,
+      payload: {
+        items: DEFAULT_FALLBACK_PRESS_RELEASES,
+        lastFetchTime: Date.now(),
+        sourceUrl: IMMIGRATION_PRESS_URL,
+        fallback: true,
+      },
+    };
   });
 
-  const items: ImmigrationPressItem[] = [];
-  if (htmlData) {
-    try {
-      const $ = cheerio.load(htmlData);
-      $("table tbody tr").each((_, el) => {
-        if (items.length >= 10) return;
-        const row = $(el);
-        const cells = row.find("td");
-        if (cells.length < 3) return;
-
-        const idText = $(cells[0]).text().trim();
-        const linkEl = $(cells[1]).find("a");
-        if (!linkEl.length) return;
-
-        let href = linkEl.attr("href") || "";
-        if (href && !href.startsWith("http")) {
-          href = "https://www.immigration.go.kr" + (href.startsWith("/") ? "" : "/") + href;
-        }
-
-        linkEl.find("span.sound_only, span.sr-only, .sound_only, .sr-only").remove();
-        let title = linkEl.text().trim();
-        title = title.replace(/새글작성|NEW|첨부파일|파일/gi, "").replace(/\s+/g, " ").trim();
-
-        const department = cells.length >= 4 ? $(cells[3]).text().trim() : "출입국·외국인정책본부";
-
-        let date = cells.length >= 6 ? $(cells[5]).text().trim() : "";
-        if (!/^\d{4}[\.-]\d{2}[\.-]\d{2}$/.test(date)) {
-          cells.each((_, cel) => {
-            const txt = $(cel).text().trim();
-            if (/^\d{4}[\.-]\d{2}[\.-]\d{2}$/.test(txt)) {
-              date = txt.replace(/-/g, ".");
-            }
-          });
-        } else {
-          date = date.replace(/-/g, ".");
-        }
-
-        if (title && href && !title.includes("등록된 게시물이 없습니다")) {
-          items.push({
-            id: idText || String(items.length + 1),
-            title,
-            department: department || "출입국·외국인정책본부",
-            date: date || new Date().toISOString().split("T")[0].replace(/-/g, "."),
-            detailUrl: href,
-          });
-        }
-      });
-    } catch (e: any) {
-      console.warn("[Immigration Press API] Cheerio parsing failed:", e.message);
-    }
+  if (result.cacheControl) {
+    res.setHeader("Cache-Control", result.cacheControl);
   }
-
-  // 3. Save to cache if succeeded
-  if (items.length > 0) {
-    const fetchTime = Date.now();
-    if (adminDb) {
-      try {
-        await adminDb.collection("system_cache").doc("immigration_press").set(
-          {
-            items: items.slice(0, 10),
-            fetchedAt: fetchTime,
-            lastFetchTime: fetchTime,
-            sourceUrl: "https://www.immigration.go.kr/immigration/1502/subview.do",
-          },
-          { merge: true }
-        );
-      } catch (err: any) {
-        console.warn("[Immigration Press API] Failed to save cache in Firestore:", err.message);
-      }
-    }
-
-    res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=1800");
-    res.statusCode = 200;
-    res.end(
-      JSON.stringify({
-        items: items.slice(0, 5),
-        lastFetchTime: fetchTime,
-        sourceUrl: "https://www.immigration.go.kr/immigration/1502/subview.do",
-      })
-    );
-    return;
-  }
-
-  // 4. If scraping failed, try stale cache
-  if (adminDb) {
-    try {
-      const fallbackSnap = await adminDb.collection("system_cache").doc("immigration_press").get();
-      if (fallbackSnap.exists) {
-        const fbData = fallbackSnap.data();
-        if (fbData && Array.isArray(fbData.items) && fbData.items.length > 0) {
-          res.statusCode = 200;
-          res.end(
-            JSON.stringify({
-              items: fbData.items.slice(0, 5),
-              lastFetchTime: fbData.fetchedAt || fbData.lastFetchTime || Date.now(),
-              sourceUrl: "https://www.immigration.go.kr/immigration/1502/subview.do",
-              stale: true,
-            })
-          );
-          return;
-        }
-      }
-    } catch (e: any) {
-      console.warn("[Immigration Press API] Failed to retrieve fallback cache:", e.message);
-    }
-  }
-
-  // 5. Default fallback
   res.statusCode = 200;
-  res.end(
-    JSON.stringify({
-      items: DEFAULT_FALLBACK_PRESS_RELEASES,
-      lastFetchTime: Date.now(),
-      sourceUrl: "https://www.immigration.go.kr/immigration/1502/subview.do",
-      fallback: true,
-    })
-  );
+  res.end(JSON.stringify(result.payload));
+}
+
+interface HikoreaCacheState {
+  notices: HiKoreaNotice[];
+  manuals: HiKoreaManual[];
+  lastFetchTime: number | null;
+  lastCheckedAt: number | null;
+  lastError: string | null;
+  noticesError: string | null;
+  manualsError: string | null;
+}
+
+async function readHikoreaCache(adminDb: any): Promise<HikoreaCacheState> {
+  const state: HikoreaCacheState = {
+    notices: [],
+    manuals: [],
+    lastFetchTime: null,
+    lastCheckedAt: null,
+    lastError: null,
+    noticesError: null,
+    manualsError: null,
+  };
+  if (!adminDb) return state;
+
+  try {
+    const cacheSnap = await adminDb.collection("system_cache").doc("hikorea").get();
+    if (cacheSnap.exists) {
+      const cacheData = cacheSnap.data();
+      if (cacheData) {
+        if (Array.isArray(cacheData.notices) && cacheData.notices.length > 0) {
+          state.notices = cacheData.notices;
+        }
+        if (Array.isArray(cacheData.manuals) && cacheData.manuals.length > 0) {
+          state.manuals = cacheData.manuals;
+        }
+        if (typeof cacheData.lastFetchTime === "number") {
+          state.lastFetchTime = cacheData.lastFetchTime;
+        } else if (
+          (state.notices.length > 0 || state.manuals.length > 0) &&
+          typeof cacheData.timestamp === "number"
+        ) {
+          state.lastFetchTime = cacheData.timestamp;
+        }
+        if (typeof cacheData.lastCheckedAt === "number") {
+          state.lastCheckedAt = cacheData.lastCheckedAt;
+        } else if (state.lastFetchTime !== null) {
+          state.lastCheckedAt = state.lastFetchTime;
+        }
+        if (typeof cacheData.lastError === "string" && cacheData.lastError.trim()) {
+          state.lastError = cacheData.lastError.trim();
+        }
+        if (typeof cacheData.noticesError === "string" && cacheData.noticesError.trim()) {
+          state.noticesError = cacheData.noticesError.trim();
+        }
+        if (typeof cacheData.manualsError === "string" && cacheData.manualsError.trim()) {
+          state.manualsError = cacheData.manualsError.trim();
+        }
+      }
+    }
+  } catch (e: any) {
+    console.warn("[HiKorea API] Error reading Firestore cache:", e.message);
+  }
+
+  return state;
 }
 
 export default async function handler(req: IncomingMessage, res: ServerResponse) {
@@ -640,220 +757,210 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     }
 
     // Branch 2: HiKorea Notices & Manuals (via ScrapingAnt KR proxy, 1-hour cache)
-    let cachedNotices: HiKoreaNotice[] = [];
-    let cachedManuals: HiKoreaManual[] = [];
-    let cachedLastFetchTime: number | null = null;
-    let cachedLastCheckedAt: number | null = null;
-    let cachedLastError: string | null = null;
-    let cachedNoticesError: string | null = null;
-    let cachedManualsError: string | null = null;
-
-    if (adminDb) {
-      try {
-        const cacheSnap = await adminDb.collection("system_cache").doc("hikorea").get();
-        if (cacheSnap.exists) {
-          const cacheData = cacheSnap.data();
-          if (cacheData) {
-            if (Array.isArray(cacheData.notices) && cacheData.notices.length > 0) {
-              cachedNotices = cacheData.notices;
-            }
-            if (Array.isArray(cacheData.manuals) && cacheData.manuals.length > 0) {
-              cachedManuals = cacheData.manuals;
-            }
-            if (typeof cacheData.lastFetchTime === "number") {
-              cachedLastFetchTime = cacheData.lastFetchTime;
-            } else if (typeof cacheData.timestamp === "number") {
-              cachedLastFetchTime = cacheData.timestamp;
-            }
-            if (typeof cacheData.lastCheckedAt === "number") {
-              cachedLastCheckedAt = cacheData.lastCheckedAt;
-            } else if (cachedLastFetchTime !== null) {
-              cachedLastCheckedAt = cachedLastFetchTime;
-            }
-            if (typeof cacheData.lastError === "string" && cacheData.lastError.trim()) {
-              cachedLastError = cacheData.lastError.trim();
-            }
-            if (typeof cacheData.noticesError === "string" && cacheData.noticesError.trim()) {
-              cachedNoticesError = cacheData.noticesError.trim();
-            }
-            if (typeof cacheData.manualsError === "string" && cacheData.manualsError.trim()) {
-              cachedManualsError = cacheData.manualsError.trim();
-            }
-
-            // Keep 1-hour cache to save ScrapingAnt calls (both success & failure cached for 1h unless forced)
-            const hasCacheEntry = cachedNotices.length > 0 || cachedManuals.length > 0 || cachedLastCheckedAt !== null;
-            if (
-              !isForce &&
-              hasCacheEntry &&
-              cachedLastCheckedAt !== null &&
-              Date.now() - cachedLastCheckedAt < HIKOREA_CACHE_TTL_MS
-            ) {
-              res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=1800");
-              res.statusCode = 200;
-              res.end(
-                JSON.stringify({
-                  notices: cachedNotices.slice(0, 5),
-                  manuals: cachedManuals,
-                  noticesUpdated: false,
-                  manualsUpdated: false,
-                  lastFetchTime: cachedLastFetchTime,
-                  lastCheckedAt: cachedLastCheckedAt,
-                  lastError: cachedLastError,
-                  noticesError: cachedNoticesError,
-                  manualsError: cachedManualsError,
-                  fromCache: true,
-                  stale: Boolean(cachedLastError),
-                })
-              );
-              return;
-            }
-          }
-        }
-      } catch (e: any) {
-        console.warn("[HiKorea API] Error reading Firestore cache:", e.message);
-      }
-    }
-
-    const checkedAt = Date.now();
-
-    // 1. Scrape HiKorea notices via ScrapingAnt KR proxy
-    const noticesTargetUrl = `${HIKOREA_NOTICES_LIST_URL}&_=${checkedAt}`;
-    const noticesRes = await fetchViaScrapingAnt(noticesTargetUrl, {
-      timeoutMs: 45000,
-      validate: (html) => html.includes("table"),
-      label: "HiKorea Notices API",
-    });
-
-    const notices: HiKoreaNotice[] = [];
-    let noticesError: string | null = noticesRes.error;
-    if (noticesRes.html) {
-      try {
-        const $ = cheerio.load(noticesRes.html);
-        $("table tbody tr").each((_, el) => {
-          const isNoticeCell = $(el).find("td").eq(0).text().trim();
-          const isNotice =
-            isNoticeCell === "Notice" || isNoticeCell === "공지" || isNoticeCell === "";
-          const title = $(el).find("a").text().trim().replace(/\s+/g, " ");
-          const date =
-            $(el).find("td").eq(4).text().trim() ||
-            $(el).find("td:last-child").text().trim();
-          let link = $(el).find("a").attr("onclick") || "";
-          if (link && link.includes("'")) {
-            const matches = link.match(/'([^']+)'/g);
-            if (matches && matches.length >= 1) {
-              const seq = matches[matches.length - 1].replace(/'/g, "");
-              link = `https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ_GB_CD=&BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=${seq}&page=1`;
-            }
-          } else {
-            link = $(el).find("a").attr("href") || "";
-            if (link && !link.includes("http")) {
-              link = `https://www.hikorea.go.kr${link}`;
-            }
-          }
-          if (title && !title.includes("등록된") && title.length > 2) {
-            notices.push({ isNotice, title, date, link });
-          }
-        });
-        if (notices.length === 0) {
-          noticesError = "공지사항 목록이 비어 있습니다.";
-        }
-      } catch (e: any) {
-        console.warn("[HiKorea Notices API] Cheerio parsing failed:", e.message);
-        noticesError = "공지사항 페이지 분석 실패";
-      }
-    }
-
-    // 2. Scrape HiKorea manuals detail page via ScrapingAnt KR proxy (sequential to avoid concurrency limit)
-    const manualsRes = await fetchViaScrapingAnt(HIKOREA_MANUALS_URL, {
-      timeoutMs: 45000,
-      validate: (html) => html.length > 500,
-      label: "HiKorea Manuals API",
-    });
-
-    const manuals: HiKoreaManual[] = [];
-    let manualsError: string | null = manualsRes.error;
-    if (manualsRes.html) {
-      try {
-        const parsedManuals = parseHikoreaManualsFromHtml(
-          manualsRes.html,
-          HIKOREA_MANUALS_URL
+    if (!isForce) {
+      const initialCache = await readHikoreaCache(adminDb);
+      const hasCacheEntry =
+        initialCache.notices.length > 0 ||
+        initialCache.manuals.length > 0 ||
+        initialCache.lastCheckedAt !== null;
+      if (
+        hasCacheEntry &&
+        initialCache.lastCheckedAt !== null &&
+        Date.now() - initialCache.lastCheckedAt < HIKOREA_CACHE_TTL_MS
+      ) {
+        res.setHeader("Cache-Control", "public, s-maxage=300, stale-while-revalidate=1800");
+        res.statusCode = 200;
+        res.end(
+          JSON.stringify({
+            notices: initialCache.notices.slice(0, 5),
+            manuals: initialCache.manuals,
+            noticesUpdated: false,
+            manualsUpdated: false,
+            lastFetchTime: initialCache.lastFetchTime,
+            lastCheckedAt: initialCache.lastCheckedAt,
+            lastError: initialCache.lastError,
+            noticesError: initialCache.noticesError,
+            manualsError: initialCache.manualsError,
+            fromCache: true,
+            stale: Boolean(initialCache.lastError),
+          })
         );
-        if (parsedManuals.length > 0) {
-          manuals.push(...parsedManuals);
-        } else {
-          manualsError = "매뉴얼 상세 페이지에서 첨부파일을 찾지 못했습니다.";
-        }
-      } catch (err: any) {
-        console.warn("[HiKorea Manuals API] Cheerio parsing failed:", err.message);
-        manualsError = "매뉴얼 상세 페이지 분석 실패";
+        return;
       }
     }
 
-    const noticesUpdated = notices.length > 0;
-    const manualsUpdated = manuals.length > 0;
+    // Serialize outbound requests across notices, manuals, and press releases
+    const hikoreaResult = await runSerializedOutboundRequest(async () => {
+      const cached = await readHikoreaCache(adminDb);
+      const hasCacheEntry =
+        cached.notices.length > 0 ||
+        cached.manuals.length > 0 ||
+        cached.lastCheckedAt !== null;
 
-    const finalNotices = noticesUpdated ? notices.slice(0, 10) : cachedNotices;
-    const finalManuals = manualsUpdated ? manuals : cachedManuals;
+      if (
+        !isForce &&
+        hasCacheEntry &&
+        cached.lastCheckedAt !== null &&
+        Date.now() - cached.lastCheckedAt < HIKOREA_CACHE_TTL_MS
+      ) {
+        return {
+          cacheControl: "public, s-maxage=300, stale-while-revalidate=1800",
+          payload: {
+            notices: cached.notices.slice(0, 5),
+            manuals: cached.manuals,
+            noticesUpdated: false,
+            manualsUpdated: false,
+            lastFetchTime: cached.lastFetchTime,
+            lastCheckedAt: cached.lastCheckedAt,
+            lastError: cached.lastError,
+            noticesError: cached.noticesError,
+            manualsError: cached.manualsError,
+            fromCache: true,
+            stale: Boolean(cached.lastError),
+          },
+        };
+      }
 
-    const errorParts: string[] = [];
-    if (!noticesUpdated && noticesError) {
-      errorParts.push(`공지사항: ${noticesError}`);
-    }
-    if (!manualsUpdated && manualsError) {
-      errorParts.push(`매뉴얼: ${manualsError}`);
-    }
-    const lastError = errorParts.length > 0 ? errorParts.join(" / ") : null;
+      const checkedAt = Date.now();
 
-    const nextLastFetchTime =
-      noticesUpdated && manualsUpdated
-        ? checkedAt
-        : noticesUpdated && cachedLastFetchTime === null
-          ? checkedAt
-          : cachedLastFetchTime;
+      // 1. Scrape HiKorea notices via ScrapingAnt KR proxy
+      const noticesTargetUrl = `${HIKOREA_NOTICES_LIST_URL}&_=${checkedAt}`;
+      const noticesRes = await fetchViaScrapingAnt(noticesTargetUrl, {
+        timeoutMs: 45000,
+        validate: (html) => html.includes("table"),
+        label: "HiKorea Notices API",
+      });
 
-    if (adminDb) {
-      try {
-        const cachePayload: Record<string, any> = {
+      const notices: HiKoreaNotice[] = [];
+      let noticesError: string | null = noticesRes.error;
+      if (noticesRes.html) {
+        try {
+          const $ = cheerio.load(noticesRes.html);
+          $("table tbody tr").each((_, el) => {
+            const isNoticeCell = $(el).find("td").eq(0).text().trim();
+            const isNotice =
+              isNoticeCell === "Notice" || isNoticeCell === "공지" || isNoticeCell === "";
+            const title = $(el).find("a").text().trim().replace(/\s+/g, " ");
+            const date =
+              $(el).find("td").eq(4).text().trim() ||
+              $(el).find("td:last-child").text().trim();
+            let link = $(el).find("a").attr("onclick") || "";
+            if (link && link.includes("'")) {
+              const matches = link.match(/'([^']+)'/g);
+              if (matches && matches.length >= 1) {
+                const seq = matches[matches.length - 1].replace(/'/g, "");
+                link = `https://www.hikorea.go.kr/board/BoardNtcDetailR.pt?BBS_SEQ_GB_CD=&BBS_SEQ=1&BBS_GB_CD=BS10&NTCCTT_SEQ=${seq}&page=1`;
+              }
+            } else {
+              link = $(el).find("a").attr("href") || "";
+              if (link && !link.includes("http")) {
+                link = `https://www.hikorea.go.kr${link}`;
+              }
+            }
+            if (title && !title.includes("등록된") && title.length > 2) {
+              notices.push({ isNotice, title, date, link });
+            }
+          });
+          if (notices.length === 0) {
+            noticesError = "공지사항 목록이 비어 있습니다.";
+          }
+        } catch (e: any) {
+          console.warn("[HiKorea Notices API] Cheerio parsing failed:", e.message);
+          noticesError = "공지사항 페이지 분석 실패";
+        }
+      }
+
+      // 2. Scrape HiKorea manuals detail page via ScrapingAnt KR proxy (sequential, one at a time)
+      const manualsRes = await fetchViaScrapingAnt(HIKOREA_MANUALS_URL, {
+        timeoutMs: 45000,
+        validate: (html) => html.length > 500,
+        label: "HiKorea Manuals API",
+      });
+
+      const manuals: HiKoreaManual[] = [];
+      let manualsError: string | null = manualsRes.error;
+      if (manualsRes.html) {
+        try {
+          const parsedManuals = parseHikoreaManualsFromHtml(
+            manualsRes.html,
+            HIKOREA_MANUALS_URL
+          );
+          if (parsedManuals.length > 0) {
+            manuals.push(...parsedManuals);
+          } else {
+            manualsError = "매뉴얼 상세 페이지에서 첨부파일을 찾지 못했습니다.";
+          }
+        } catch (err: any) {
+          console.warn("[HiKorea Manuals API] Cheerio parsing failed:", err.message);
+          manualsError = "매뉴얼 상세 페이지 분석 실패";
+        }
+      }
+
+      const noticesUpdated = notices.length > 0;
+      const manualsUpdated = manuals.length > 0;
+
+      const finalNotices = noticesUpdated ? notices.slice(0, 10) : cached.notices;
+      const finalManuals = manualsUpdated ? manuals : cached.manuals;
+
+      const errorParts: string[] = [];
+      if (!noticesUpdated && noticesError) {
+        errorParts.push(`공지사항: ${noticesError}`);
+      }
+      if (!manualsUpdated && manualsError) {
+        errorParts.push(`매뉴얼: ${manualsError}`);
+      }
+      const lastError = errorParts.length > 0 ? errorParts.join(" / ") : null;
+
+      // Update lastFetchTime strictly when at least one fetch succeeded; preserve previous success timestamp otherwise
+      const nextLastFetchTime =
+        noticesUpdated || manualsUpdated ? checkedAt : cached.lastFetchTime;
+
+      if (adminDb) {
+        try {
+          const cachePayload: Record<string, any> = {
+            lastCheckedAt: checkedAt,
+            lastError,
+            noticesError: noticesUpdated ? null : noticesError,
+            manualsError: manualsUpdated ? null : manualsError,
+          };
+          if (noticesUpdated) {
+            cachePayload.notices = finalNotices;
+          }
+          if (manualsUpdated) {
+            cachePayload.manuals = finalManuals;
+          }
+          if (nextLastFetchTime !== null) {
+            cachePayload.lastFetchTime = nextLastFetchTime;
+            cachePayload.timestamp = nextLastFetchTime;
+          }
+          await adminDb.collection("system_cache").doc("hikorea").set(cachePayload, { merge: true });
+        } catch (err: any) {
+          console.warn("[HiKorea API] Failed to save cache in Firestore:", err.message);
+        }
+      }
+
+      return {
+        cacheControl: lastError
+          ? "no-store"
+          : "public, s-maxage=300, stale-while-revalidate=1800",
+        payload: {
+          notices: finalNotices.slice(0, 5),
+          manuals: finalManuals,
+          noticesUpdated,
+          manualsUpdated,
+          lastFetchTime: nextLastFetchTime,
           lastCheckedAt: checkedAt,
           lastError,
           noticesError: noticesUpdated ? null : noticesError,
           manualsError: manualsUpdated ? null : manualsError,
-          timestamp: checkedAt,
-        };
-        if (noticesUpdated) {
-          cachePayload.notices = finalNotices;
-        }
-        if (manualsUpdated) {
-          cachePayload.manuals = finalManuals;
-        }
-        if (nextLastFetchTime !== null) {
-          cachePayload.lastFetchTime = nextLastFetchTime;
-        }
-        await adminDb.collection("system_cache").doc("hikorea").set(cachePayload, { merge: true });
-      } catch (err: any) {
-        console.warn("[HiKorea API] Failed to save cache in Firestore:", err.message);
-      }
-    }
+          stale: Boolean(lastError),
+        },
+      };
+    });
 
-    res.setHeader(
-      "Cache-Control",
-      lastError ? "no-store" : "public, s-maxage=300, stale-while-revalidate=1800"
-    );
+    res.setHeader("Cache-Control", hikoreaResult.cacheControl);
     res.statusCode = 200;
-    res.end(
-      JSON.stringify({
-        notices: finalNotices.slice(0, 5),
-        manuals: finalManuals,
-        noticesUpdated,
-        manualsUpdated,
-        lastFetchTime: nextLastFetchTime,
-        lastCheckedAt: checkedAt,
-        lastError,
-        noticesError: noticesUpdated ? null : noticesError,
-        manualsError: manualsUpdated ? null : manualsError,
-        stale: Boolean(lastError),
-      })
-    );
+    res.end(JSON.stringify(hikoreaResult.payload));
     return;
   } catch (topErr: any) {
     console.error("[HiKorea API] Top-level handler error:", topErr);
