@@ -1132,19 +1132,6 @@ const SortableTemplateItem = ({
         </div>
       )}
 
-      {/* Always Visible Coordinate & Field Binding Button */}
-      <div className="mb-3 relative z-10 w-full">
-        <button
-          type="button"
-          onClick={handleOpenCoords}
-          className="w-full flex items-center justify-center gap-2 py-2 px-3.5 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 text-xs font-bold rounded-xl border border-blue-200/80 dark:border-blue-800 transition-all shadow-xs cursor-pointer"
-          title="서식 필드 연동 및 PDF 좌표 설정"
-        >
-          <Sliders size={14} className="shrink-0" />
-          <span>필드 연동 / 좌표 설정</span>
-        </button>
-      </div>
-
       <div className="mt-auto relative z-10 flex flex-col gap-2 w-full">
         {(() => {
           const sortedTemplateFiles = (template.files || [])

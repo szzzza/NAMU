@@ -223,6 +223,8 @@ export default function PdfCoordinateEditorModal({
   const previewPdfDocumentRef = useRef<any>(null); // Live rendered PDF via renderPdfMappings + embedKoreanFont
   const renderTaskRef = useRef<any>(null);
   const lastInteractionWasDragRef = useRef<boolean>(false);
+  const lastRenderedPreviewKeyRef = useRef<string>("");
+  const templateBytesVersionRef = useRef<number>(0);
 
   const [pdfSource, setPdfSource] = useState<"write_pdf" | "pdf" | "builtin">("builtin");
   const [pdfSourceFileName, setPdfSourceFileName] = useState<string | null>(null);
@@ -261,6 +263,7 @@ export default function PdfCoordinateEditorModal({
         previewPdfDocumentRef.current = null;
       }
       rawTemplateBytesRef.current = null;
+      lastRenderedPreviewKeyRef.current = "";
       cleanupTestObjectUrl();
     }
   }, [isOpen]);
@@ -385,6 +388,8 @@ export default function PdfCoordinateEditorModal({
       if (pdf) {
         pdfDocumentRef.current = pdf;
         rawTemplateBytesRef.current = rawBytesCopy;
+        templateBytesVersionRef.current += 1;
+        lastRenderedPreviewKeyRef.current = "";
         if (previewPdfDocumentRef.current) {
           try {
             previewPdfDocumentRef.current.destroy?.();
@@ -416,10 +421,14 @@ export default function PdfCoordinateEditorModal({
     };
   }, []);
 
+  const effectiveSelectedFieldIdForPreview =
+    displayMode === "selected" ? selectedFieldId : null;
+
   // Build live WYSIWYG preview PDF using the exact renderPdfMappings + embedKoreanFont pipeline
   useEffect(() => {
     if (!isOpen || loading || !draftMapping || !rawTemplateBytesRef.current) return;
     if (!showLivePreview) {
+      lastRenderedPreviewKeyRef.current = "";
       if (previewPdfDocumentRef.current) {
         try {
           previewPdfDocumentRef.current.destroy?.();
@@ -431,6 +440,36 @@ export default function PdfCoordinateEditorModal({
     }
     // Pause PDF regeneration while actively dragging/resizing a field
     if (draggingFieldId) return;
+
+    const variant = entry.variant;
+    const variantFields = draftMapping.fields.filter((f) => {
+      if (variant === "general" && !f.id.startsWith("std_")) return false;
+      if (variant === "immigration" && !f.id.startsWith("imm_")) return false;
+      return true;
+    });
+
+    const fieldsToRender =
+      displayMode === "selected"
+        ? variantFields.filter((f) => f.id === effectiveSelectedFieldIdForPreview)
+        : variantFields;
+
+    const fieldValues = buildEditorFieldValues(fieldsToRender);
+    const previewRenderKey = JSON.stringify({
+      v: templateBytesVersionRef.current,
+      t: entry.templateKey,
+      var: variant ?? null,
+      mode: displayMode,
+      sel: effectiveSelectedFieldIdForPreview,
+      fields: fieldsToRender,
+      values: fieldValues,
+    });
+
+    if (
+      previewRenderKey === lastRenderedPreviewKeyRef.current &&
+      previewPdfDocumentRef.current
+    ) {
+      return;
+    }
 
     let cancelled = false;
     const delayMs = lastInteractionWasDragRef.current ? 60 : 250;
@@ -446,19 +485,6 @@ export default function PdfCoordinateEditorModal({
         if (cancelled) return;
 
         const pages = pdfDoc.getPages();
-        const variant = entry.variant;
-        const variantFields = draftMapping.fields.filter((f) => {
-          if (variant === "general" && !f.id.startsWith("std_")) return false;
-          if (variant === "immigration" && !f.id.startsWith("imm_")) return false;
-          return true;
-        });
-
-        const fieldsToRender =
-          displayMode === "selected"
-            ? variantFields.filter((f) => f.id === selectedFieldId)
-            : variantFields;
-
-        const fieldValues = buildEditorFieldValues(fieldsToRender);
         renderPdfMappings(pages, fieldsToRender, fieldValues, customFont);
 
         const renderedBytes = await pdfDoc.save();
@@ -475,6 +501,7 @@ export default function PdfCoordinateEditorModal({
 
         const oldPreviewPdf = previewPdfDocumentRef.current;
         previewPdfDocumentRef.current = nextPreviewPdf;
+        lastRenderedPreviewKeyRef.current = previewRenderKey;
         setPreviewPdfRevision((v) => v + 1);
 
         if (oldPreviewPdf && oldPreviewPdf !== nextPreviewPdf) {
@@ -500,13 +527,13 @@ export default function PdfCoordinateEditorModal({
     editorPreviewValues,
     showLivePreview,
     displayMode,
-    selectedFieldId,
+    effectiveSelectedFieldIdForPreview,
     draggingFieldId,
     entry.templateKey,
     entry.variant,
   ]);
 
-  // Render current PDF page onto canvasRef (exact 1:1 coordinate invariance at any zoom & DPR)
+  // Render current PDF page onto an offscreen canvas first, then copy in one drawImage call to prevent flicker
   useEffect(() => {
     const activePdf =
       showLivePreview && previewPdfDocumentRef.current
@@ -517,6 +544,7 @@ export default function PdfCoordinateEditorModal({
     let active = true;
 
     const renderPage = async () => {
+      let offscreenCanvas: HTMLCanvasElement | null = null;
       try {
         if (renderTaskRef.current) {
           try {
@@ -533,8 +561,6 @@ export default function PdfCoordinateEditorModal({
         const unscaledViewport = page.getViewport({ scale: 1.0 });
         const width = unscaledViewport.width || 595.28;
         const height = unscaledViewport.height || 841.89;
-        setPdfWidth(width);
-        setPdfHeight(height);
 
         const displayScale = zoom * 1.5;
         const cssWidth = width * displayScale;
@@ -542,22 +568,17 @@ export default function PdfCoordinateEditorModal({
         const dpr = Math.min(typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1, 2);
         const viewport = page.getViewport({ scale: displayScale * dpr });
 
-        const canvas = canvasRef.current;
-        if (!canvas) return;
+        const targetWidth = Math.max(1, Math.round(viewport.width));
+        const targetHeight = Math.max(1, Math.round(viewport.height));
 
-        const context = canvas.getContext("2d");
-        if (!context) return;
-
-        canvas.width = Math.max(1, Math.round(viewport.width));
-        canvas.height = Math.max(1, Math.round(viewport.height));
-        canvas.style.width = `${cssWidth}px`;
-        canvas.style.height = `${cssHeight}px`;
-
-        setRenderedWidth(cssWidth);
-        setRenderedHeight(cssHeight);
+        offscreenCanvas = document.createElement("canvas");
+        offscreenCanvas.width = targetWidth;
+        offscreenCanvas.height = targetHeight;
+        const offscreenContext = offscreenCanvas.getContext("2d");
+        if (!offscreenContext) return;
 
         const renderTask = page.render({
-          canvasContext: context,
+          canvasContext: offscreenContext,
           viewport,
         });
         renderTaskRef.current = renderTask;
@@ -565,9 +586,37 @@ export default function PdfCoordinateEditorModal({
         if (renderTaskRef.current === renderTask) {
           renderTaskRef.current = null;
         }
+        if (!active) return;
+
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const context = canvas.getContext("2d");
+        if (!context) return;
+
+        if (canvas.width !== targetWidth) {
+          canvas.width = targetWidth;
+        }
+        if (canvas.height !== targetHeight) {
+          canvas.height = targetHeight;
+        }
+        canvas.style.width = `${cssWidth}px`;
+        canvas.style.height = `${cssHeight}px`;
+
+        context.clearRect(0, 0, targetWidth, targetHeight);
+        context.drawImage(offscreenCanvas, 0, 0);
+
+        setPdfWidth(width);
+        setPdfHeight(height);
+        setRenderedWidth(cssWidth);
+        setRenderedHeight(cssHeight);
       } catch (err: any) {
         if (err?.name !== "RenderingCancelledException") {
           console.error("Error rendering PDF page:", err);
+        }
+      } finally {
+        if (offscreenCanvas) {
+          offscreenCanvas.width = 0;
+          offscreenCanvas.height = 0;
         }
       }
     };
@@ -800,6 +849,10 @@ export default function PdfCoordinateEditorModal({
 
     setDraftMapping((prev) => {
       if (!prev) return null;
+      const target = prev.fields.find((f) => f.id === fieldId);
+      if (!target || (target.x === x && target.y === y)) {
+        return prev;
+      }
       return {
         ...prev,
         fields: prev.fields.map((f) => {
@@ -871,7 +924,10 @@ export default function PdfCoordinateEditorModal({
       const deltaX = moveEvent.clientX - startX;
       const deltaY = moveEvent.clientY - startY;
 
-      if (!hasMoved && Math.hypot(deltaX, deltaY) > 1) {
+      if (!hasMoved) {
+        if (Math.hypot(deltaX, deltaY) <= 1) {
+          return;
+        }
         hasMoved = true;
         setDraggingFieldId(fieldId);
       }
@@ -937,7 +993,10 @@ export default function PdfCoordinateEditorModal({
       const deltaX = moveEvent.clientX - startX;
       const deltaY = moveEvent.clientY - startY;
 
-      if (!hasResized && Math.hypot(deltaX, deltaY) > 1) {
+      if (!hasResized) {
+        if (Math.hypot(deltaX, deltaY) <= 1) {
+          return;
+        }
         hasResized = true;
         setDraggingFieldId(fieldId);
       }
@@ -948,34 +1007,55 @@ export default function PdfCoordinateEditorModal({
 
       setDraftMapping((prev) => {
         if (!prev) return null;
+        const targetField = prev.fields.find((f) => f.id === fieldId);
+        if (!targetField) return prev;
+
+        let nextWidth = targetField.maxWidth;
+        let nextHeight = targetField.maxHeight;
+
+        if (handleType === "right" || handleType === "corner") {
+          let newWidth = initialMaxWidth;
+          if (targetField.align === "center" && targetField.type !== "IMAGE" && targetField.type !== "image") {
+            newWidth = initialMaxWidth + 2 * deltaPdfX;
+          } else {
+            newWidth = initialMaxWidth + deltaPdfX;
+          }
+          nextWidth = Number(Math.max(10, newWidth).toFixed(2));
+        }
+
+        if (handleType === "bottom" || handleType === "corner") {
+          const newHeight = initialMaxHeight + deltaPdfY;
+          nextHeight = Number(Math.max(10, newHeight).toFixed(2));
+        }
+
+        if (
+          nextWidth === targetField.maxWidth &&
+          nextHeight === targetField.maxHeight &&
+          (handleType === "bottom" || nextWidth === targetField.width) &&
+          (handleType === "right" || nextHeight === targetField.height)
+        ) {
+          return prev;
+        }
+
         return {
           ...prev,
           fields: prev.fields.map((f) => {
             if (f.id === fieldId) {
               const updated = { ...f };
-              
+
               if (handleType === "right" || handleType === "corner") {
-                let newWidth = initialMaxWidth;
-                if (f.align === "center" && f.type !== "IMAGE" && f.type !== "image") {
-                  newWidth = initialMaxWidth + 2 * deltaPdfX;
-                } else {
-                  newWidth = initialMaxWidth + deltaPdfX;
-                }
-                const roundedWidth = Number(Math.max(10, newWidth).toFixed(2));
-                updated.maxWidth = roundedWidth;
-                updated.width = roundedWidth;
-                if (updated.imageRect) {
-                  updated.imageRect = { ...updated.imageRect, width: roundedWidth };
+                updated.maxWidth = nextWidth;
+                updated.width = nextWidth;
+                if (updated.imageRect && nextWidth !== undefined) {
+                  updated.imageRect = { ...updated.imageRect, width: nextWidth };
                 }
               }
 
               if (handleType === "bottom" || handleType === "corner") {
-                let newHeight = initialMaxHeight + deltaPdfY;
-                const roundedHeight = Number(Math.max(10, newHeight).toFixed(2));
-                updated.maxHeight = roundedHeight;
-                updated.height = roundedHeight;
-                if (updated.imageRect) {
-                  updated.imageRect = { ...updated.imageRect, height: roundedHeight };
+                updated.maxHeight = nextHeight;
+                updated.height = nextHeight;
+                if (updated.imageRect && nextHeight !== undefined) {
+                  updated.imageRect = { ...updated.imageRect, height: nextHeight };
                 }
               }
 
