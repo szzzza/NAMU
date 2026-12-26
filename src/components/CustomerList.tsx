@@ -41,7 +41,10 @@ import {
   Upload,
   Eye,
   RefreshCw,
-  Paperclip
+  Paperclip,
+  ArrowUpDown,
+  ChevronDown,
+  Check
 } from 'lucide-react';
 import DaumPostcodeEmbed from 'react-daum-postcode';
 import { motion, AnimatePresence } from 'motion/react';
@@ -193,6 +196,118 @@ interface CustomerListProps {
   onCustomerOpened?: () => void;
 }
 
+type CustomerSortOption = 'newest' | 'oldest' | 'name' | 'visaExpiry';
+
+const CUSTOMER_SORT_STORAGE_KEY = 'customer_list_sort_option';
+
+const CUSTOMER_SORT_OPTIONS: { value: CustomerSortOption; label: string }[] = [
+  { value: 'newest', label: '최신 등록순' },
+  { value: 'oldest', label: '오래된 등록순' },
+  { value: 'name', label: '가나다순' },
+  { value: 'visaExpiry', label: '체류만료 임박순' },
+];
+
+const isValidCustomerSortOption = (val: unknown): val is CustomerSortOption =>
+  val === 'newest' || val === 'oldest' || val === 'name' || val === 'visaExpiry';
+
+const loadSavedCustomerSortOption = (): CustomerSortOption => {
+  try {
+    const saved = localStorage.getItem(CUSTOMER_SORT_STORAGE_KEY);
+    if (isValidCustomerSortOption(saved)) return saved;
+  } catch {
+    // Ignore storage read errors
+  }
+  return 'newest';
+};
+
+const parseCustomerDateTimestamp = (val: unknown): number | null => {
+  if (val === null || val === undefined || val === '') return null;
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null;
+  if (typeof val === 'object') {
+    const obj = val as { toDate?: () => Date; seconds?: number; _seconds?: number };
+    if (typeof obj.toDate === 'function') {
+      const t = obj.toDate().getTime();
+      return Number.isFinite(t) ? t : null;
+    }
+    const secs = typeof obj.seconds === 'number' ? obj.seconds : typeof obj._seconds === 'number' ? obj._seconds : null;
+    if (secs !== null && Number.isFinite(secs)) return secs * 1000;
+  }
+  const str = String(val).trim();
+  if (!str) return null;
+  const dateOnlyMatch = str.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$/);
+  if (dateOnlyMatch) {
+    const y = Number(dateOnlyMatch[1]);
+    const m = Number(dateOnlyMatch[2]);
+    const d = Number(dateOnlyMatch[3]);
+    const t = Date.UTC(y, m - 1, d);
+    return Number.isFinite(t) ? t : null;
+  }
+  const parsed = Date.parse(str);
+  if (Number.isFinite(parsed)) return parsed;
+  const fallback = parseDate(str);
+  return fallback && Number.isFinite(fallback.getTime()) ? fallback.getTime() : null;
+};
+
+const getCardDisplayName = (c: Customer): string =>
+  (getCustomerDisplayName(c) || c.name || '').trim();
+
+const getNameSortBucket = (name: string): number => {
+  if (!name) return 3;
+  const firstChar = name[0];
+  if (/[\uAC00-\uD7A3\u1100-\u11FF\u3130-\u318F]/.test(firstChar)) return 0; // 한글 먼저
+  const normalizedBase = firstChar.normalize('NFD');
+  if (/^[A-Za-z\u0110\u0111]/.test(normalizedBase)) return 1; // 그다음 영문/라틴
+  return 2; // 숫자·기호·기타
+};
+
+const compareCustomersByCardName = (a: Customer, b: Customer): number => {
+  const nameA = getCardDisplayName(a);
+  const nameB = getCardDisplayName(b);
+  const bucketA = getNameSortBucket(nameA);
+  const bucketB = getNameSortBucket(nameB);
+  if (bucketA !== bucketB) return bucketA - bucketB;
+  if (bucketA === 1) {
+    const cmp = nameA.localeCompare(nameB, 'en', { sensitivity: 'base', numeric: true });
+    if (cmp !== 0) return cmp;
+  } else {
+    const cmp = nameA.localeCompare(nameB, 'ko', { sensitivity: 'base', numeric: true });
+    if (cmp !== 0) return cmp;
+  }
+  return (a.id || '').localeCompare(b.id || '');
+};
+
+const compareCustomersByCreatedAt = (a: Customer, b: Customer, order: 'desc' | 'asc'): number => {
+  const timeA = parseCustomerDateTimestamp(a.createdAt);
+  const timeB = parseCustomerDateTimestamp(b.createdAt);
+  if (timeA === null && timeB === null) return compareCustomersByCardName(a, b);
+  if (timeA === null) return 1;
+  if (timeB === null) return -1;
+  if (timeA !== timeB) return order === 'desc' ? timeB - timeA : timeA - timeB;
+  return compareCustomersByCardName(a, b);
+};
+
+const compareCustomers = (a: Customer, b: Customer, sortOption: CustomerSortOption): number => {
+  if (sortOption === 'newest') {
+    return compareCustomersByCreatedAt(a, b, 'desc');
+  }
+  if (sortOption === 'oldest') {
+    return compareCustomersByCreatedAt(a, b, 'asc');
+  }
+  if (sortOption === 'name') {
+    const nameCmp = compareCustomersByCardName(a, b);
+    if (nameCmp !== 0) return nameCmp;
+    return compareCustomersByCreatedAt(a, b, 'desc');
+  }
+  // visaExpiry: 만료일이 빠른 순서(이미 지난 것 먼저), 만료일 없는 고객은 맨 뒤
+  const expiryA = parseCustomerDateTimestamp(a.visaExpiryDate);
+  const expiryB = parseCustomerDateTimestamp(b.visaExpiryDate);
+  if (expiryA === null && expiryB === null) return compareCustomersByCreatedAt(a, b, 'desc');
+  if (expiryA === null) return 1;
+  if (expiryB === null) return -1;
+  if (expiryA !== expiryB) return expiryA - expiryB;
+  return compareCustomersByCardName(a, b);
+};
+
 export default function CustomerList({ profile, onNavigateToTask, initialSelectedCustomerId, onCustomerOpened }: CustomerListProps) {
   const { customers, visaTypes, tasks, loading, customersIsFull, jobSeekers, subscribeCustomers } = useData();
   const canCreateCustomer = can(profile, 'customer-list', 'create');
@@ -211,6 +326,37 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
     };
   }, [subscribeCustomers]);
   const [searchTerm, setSearchTerm] = useState('');
+  const [sortOption, setSortOption] = useState<CustomerSortOption>(() => loadSavedCustomerSortOption());
+  const [isSortOpen, setIsSortOpen] = useState(false);
+  const sortDropdownRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CUSTOMER_SORT_STORAGE_KEY, sortOption);
+    } catch {
+      // Ignore storage write errors
+    }
+  }, [sortOption]);
+
+  useEffect(() => {
+    if (!isSortOpen) return;
+    const handleClickOutside = (event: MouseEvent) => {
+      if (sortDropdownRef.current && !sortDropdownRef.current.contains(event.target as Node)) {
+        setIsSortOpen(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setIsSortOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handleClickOutside);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isSortOpen]);
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isViewMode, setIsViewMode] = useState(false);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
@@ -1355,20 +1501,25 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   const trimmedSearchTerm = (searchTerm || '').toLowerCase().trim();
 
   const filteredCustomers = useMemo(() => {
-    if (!trimmedSearchTerm) return visibleCustomers;
+    const matched = !trimmedSearchTerm
+      ? visibleCustomers
+      : visibleCustomers.filter(c => {
+          const name = (c.name || '').toLowerCase();
+          const nameKor = (c.nameKor || '').toLowerCase();
+          const contact = (c.contact || '');
+          const regNo = (c.registrationNumber || '');
 
-    return visibleCustomers.filter(c => {
-      const name = (c.name || '').toLowerCase();
-      const nameKor = (c.nameKor || '').toLowerCase();
-      const contact = (c.contact || '');
-      const regNo = (c.registrationNumber || '');
+          return name.includes(trimmedSearchTerm) || 
+            nameKor.includes(trimmedSearchTerm) ||
+            contact.includes(trimmedSearchTerm) ||
+            regNo.includes(trimmedSearchTerm);
+        });
 
-      return name.includes(trimmedSearchTerm) || 
-        nameKor.includes(trimmedSearchTerm) ||
-        contact.includes(trimmedSearchTerm) ||
-        regNo.includes(trimmedSearchTerm);
-    });
-  }, [visibleCustomers, trimmedSearchTerm]);
+    return [...matched].sort((a, b) => compareCustomers(a, b, sortOption));
+  }, [visibleCustomers, trimmedSearchTerm, sortOption]);
+
+  const currentSortLabel =
+    CUSTOMER_SORT_OPTIONS.find((opt) => opt.value === sortOption)?.label || '최신 등록순';
 
   const isCustomersLoading = loading || (!customersIsFull && customers.length === 0);
 
@@ -1402,50 +1553,125 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   return (
     <div className="space-y-6">
       {/* Header Actions */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-        <div className="flex items-center gap-3 flex-1 min-w-0">
-          <div className="relative flex-1 max-w-md">
-            <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" size={18} />
-            <input 
-              type="text" 
-              placeholder="이름, 고객 연락처로 검색..." 
-              className="w-full pl-10 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-sm dark:text-white"
-              value={searchTerm}
-              onChange={(e) => setSearchTerm(e.target.value)}
-            />
+      <div className="space-y-2 md:space-y-0">
+        <div className="flex items-center justify-between gap-2 md:gap-4">
+          <div className="flex items-center gap-3 flex-1 min-w-0">
+            <div className="relative flex-1 min-w-0 max-w-md">
+              <Search className="absolute left-3 top-1/2 -translate-y-1/2 text-neutral-400" size={18} />
+              <input 
+                type="text" 
+                placeholder="이름, 고객 연락처로 검색..." 
+                className="w-full pl-10 pr-4 py-2 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-800 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none transition-all shadow-sm dark:text-white"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+              />
+            </div>
+            {!isCustomersLoading && (
+              <span className="hidden md:inline text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap shrink-0">
+                {trimmedSearchTerm
+                  ? `검색 ${filteredCustomers.length.toLocaleString()}명 / 총 ${visibleCustomers.length.toLocaleString()}명`
+                  : `총 ${visibleCustomers.length.toLocaleString()}명`}
+              </span>
+            )}
           </div>
-          {!isCustomersLoading && (
-            <span className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-nowrap shrink-0">
-              {trimmedSearchTerm
-                ? `검색 ${filteredCustomers.length.toLocaleString()}명 / 총 ${visibleCustomers.length.toLocaleString()}명`
-                : `총 ${visibleCustomers.length.toLocaleString()}명`}
-            </span>
-          )}
+          <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
+            <div className="relative" ref={sortDropdownRef}>
+              <button
+                type="button"
+                onClick={() => setIsSortOpen((prev) => !prev)}
+                title={`정렬: ${currentSortLabel}`}
+                aria-label={`정렬: ${currentSortLabel}`}
+                aria-haspopup="listbox"
+                aria-expanded={isSortOpen}
+                className={cn(
+                  "flex items-center justify-center sm:justify-between gap-1.5 p-2.5 sm:px-3.5 sm:py-2 bg-white dark:bg-neutral-900 border rounded-xl transition-colors shadow-sm cursor-pointer text-sm whitespace-nowrap",
+                  isSortOpen || sortOption !== 'newest'
+                    ? "border-blue-300 dark:border-blue-700 text-blue-600 dark:text-blue-400 bg-blue-50/50 dark:bg-blue-900/20"
+                    : "border-neutral-200 dark:border-neutral-800 text-neutral-700 dark:text-neutral-200 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                )}
+              >
+                <ArrowUpDown size={20} className="shrink-0 sm:w-4 sm:h-4" />
+                <span className="hidden sm:inline font-medium">{currentSortLabel}</span>
+                <ChevronDown
+                  size={14}
+                  className={cn(
+                    "hidden sm:inline shrink-0 text-neutral-400 transition-transform",
+                    isSortOpen && "rotate-180"
+                  )}
+                />
+              </button>
+              <AnimatePresence>
+                {isSortOpen && (
+                  <motion.div
+                    role="listbox"
+                    aria-label="고객 정렬 기준"
+                    initial={{ opacity: 0, y: 5 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    exit={{ opacity: 0, y: 5 }}
+                    transition={{ duration: 0.15 }}
+                    className="absolute top-full right-0 mt-2 w-44 bg-white dark:bg-neutral-900 border border-neutral-200 dark:border-neutral-700 rounded-xl shadow-lg overflow-hidden z-50"
+                  >
+                    <div className="p-1">
+                      {CUSTOMER_SORT_OPTIONS.map((opt) => {
+                        const isSelected = sortOption === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="option"
+                            aria-selected={isSelected}
+                            onClick={() => {
+                              setSortOption(opt.value);
+                              setIsSortOpen(false);
+                            }}
+                            className={cn(
+                              "w-full flex items-center justify-between px-3 py-2 text-sm rounded-lg transition-colors cursor-pointer text-left",
+                              isSelected
+                                ? "text-blue-600 dark:text-blue-400 font-bold bg-blue-50 dark:bg-blue-900/20"
+                                : "text-neutral-700 dark:text-neutral-300 hover:bg-neutral-50 dark:hover:bg-neutral-800"
+                            )}
+                          >
+                            <span>{opt.label}</span>
+                            {isSelected && <Check size={15} className="shrink-0" />}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </motion.div>
+                )}
+              </AnimatePresence>
+            </div>
+            {canExportCustomer && (
+              <button 
+                type="button"
+                onClick={exportToExcel}
+                title="엑셀 다운로드"
+                aria-label="엑셀 다운로드"
+                className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
+              >
+                <Download size={20} />
+              </button>
+            )}
+            {canCreateCustomer && (
+              <button 
+                type="button"
+                onClick={() => handleOpenModal()}
+                title="신규 고객 등록"
+                aria-label="신규 고객 등록"
+                className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
+              >
+                <Plus size={20} />
+              </button>
+            )}
+          </div>
         </div>
-        <div className="flex items-center gap-2 shrink-0">
-          {canExportCustomer && (
-            <button 
-              type="button"
-              onClick={exportToExcel}
-              title="엑셀 다운로드"
-              aria-label="엑셀 다운로드"
-              className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
-            >
-              <Download size={20} />
-            </button>
-          )}
-          {canCreateCustomer && (
-            <button 
-              type="button"
-              onClick={() => handleOpenModal()}
-              title="신규 고객 등록"
-              aria-label="신규 고객 등록"
-              className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
-            >
-              <Plus size={20} />
-            </button>
-          )}
-        </div>
+        {!isCustomersLoading && (
+          <div className="md:hidden text-xs font-medium text-neutral-500 dark:text-neutral-400 px-0.5">
+            {trimmedSearchTerm
+              ? `검색 ${filteredCustomers.length.toLocaleString()}명 / 총 ${visibleCustomers.length.toLocaleString()}명`
+              : `총 ${visibleCustomers.length.toLocaleString()}명`}
+          </div>
+        )}
       </div>
 
       {/* Customer Grid */}
