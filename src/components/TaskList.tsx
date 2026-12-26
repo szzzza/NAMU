@@ -11193,11 +11193,6 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                       >
                         {STATUS_LABELS[normalizedStatus]}
                       </span>
-                      {task.customerType === "foreigner" && (
-                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
-                          외국인 {task.visaType && `(${task.visaType})`}
-                        </span>
-                      )}
                       {task.isJobSeeker &&
                         (() => {
                           const linkedSeeker = findLinkedJobSeekerForTask(task);
@@ -11217,6 +11212,11 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                             </span>
                           );
                         })()}
+                      {task.customerType === "foreigner" && (
+                        <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400">
+                          외국인 {task.visaType && `(${task.visaType})`}
+                        </span>
+                      )}
                       <span className="text-xs text-neutral-400 dark:text-neutral-500 font-medium">
                         {normalizedStatus === "contract" ? "계약일" : "접수일"}:{" "}
                         {formatDate(
