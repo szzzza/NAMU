@@ -3,7 +3,7 @@ import path from "path";
 import fs from "fs";
 import { Readable } from "stream";
 import crypto from "crypto";
-import { verifyStaffRequest, sendStaffAuthError, type StaffAuthSuccess } from "../server/auth/verifyStaffRequest.js";
+import { verifyStaffRequest, requireStaffRole, sendStaffAuthError, type StaffAuthSuccess } from "../server/auth/verifyStaffRequest.js";
 import { loadServerPermissionContext, requireAnyPermission, type ServerPermissionContext } from "../server/auth/permissionEvaluator.js";
 
 const cleanEnv = (val?: string) =>
@@ -410,23 +410,23 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       body = await parseBody(req);
     }
 
-    const isFileStreamReq =
-      req.url?.includes("drive-image") ||
-      req.url?.includes("drive-file") ||
-      req.url?.includes("drive-download") ||
-      ["GET_IMAGE", "GET_FILE", "VIEW_FILE", "DOWNLOAD"].includes(
-        (urlObj.searchParams.get("action") || body.action || "").toUpperCase()
-      );
+    const rawPathname = String((req as any).originalUrl || req.url || "").split("?")[0];
+    const explicitAction = String(body.action || urlObj.searchParams.get("action") || "").trim().toUpperCase();
 
-    const action = (
-      body.action ||
-      urlObj.searchParams.get("action") ||
+    const isFileStreamReq =
+      (req.method === "GET" &&
+        (rawPathname.startsWith("/api/drive-image") ||
+          rawPathname.startsWith("/api/drive-file") ||
+          rawPathname.startsWith("/api/drive-download"))) ||
+      ["GET_IMAGE", "GET_FILE", "VIEW_FILE", "DOWNLOAD"].includes(explicitAction);
+
+    const action =
+      explicitAction ||
       (isFileStreamReq
-        ? "GET_FILE"
-        : req.method === "GET" && !urlObj.searchParams.get("folderId")
-        ? "STATUS"
-        : "")
-    ).toUpperCase();
+        ? rawPathname.startsWith("/api/drive-download")
+          ? "DOWNLOAD"
+          : "GET_FILE"
+        : "");
 
     const { google } = await import("googleapis");
     const client = getOAuth2Client(google);
@@ -434,20 +434,30 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     // Legacy URL-based or query-based action fallback ONLY if action is not provided
     const resolvedAction = action || (
       isFileStreamReq
-        ? "GET_FILE"
-        : req.url?.includes("move-drive-file")
+        ? rawPathname.startsWith("/api/drive-download")
+          ? "DOWNLOAD"
+          : "GET_FILE"
+        : rawPathname.includes("/api/drive-root-folder") && req.method === "DELETE"
+        ? "DELETE_ROOT_FOLDER"
+        : rawPathname.includes("/api/rename-drive-folder")
+        ? "RENAME_FOLDER"
+        : rawPathname.includes("/api/rename-drive-file")
+        ? "RENAME_FILE"
+        : rawPathname.includes("/api/cleanup-markdown-images")
+        ? "CLEANUP_MARKDOWN_IMAGES"
+        : rawPathname.includes("move-drive-file")
         ? "MOVE_FILE"
-        : req.url?.includes("drive-upload-session") || req.url?.includes("drive-upload")
+        : rawPathname.includes("drive-upload-session") || rawPathname.includes("drive-upload")
         ? "UPLOAD_SESSION"
-        : req.url?.includes("templates")
+        : rawPathname.includes("templates")
         ? "GET_TEMPLATES"
-        : req.method === "DELETE" && req.url?.includes("/api/drive-file/")
+        : req.method === "DELETE" && rawPathname.includes("/api/drive-file/")
         ? "DELETE_FILE"
-        : req.method === "DELETE" && req.url?.includes("/api/drive-folder/")
+        : req.method === "DELETE" && rawPathname.includes("/api/drive-folder/")
         ? "DELETE_FOLDER"
-        : (req.method === "GET" || req.method === "POST") && (urlObj.searchParams.get("folderId") || req.url?.includes("/api/drive-list-folder"))
+        : (req.method === "GET" || req.method === "POST") && (urlObj.searchParams.get("folderId") || rawPathname.includes("/api/drive-list-folder"))
         ? "LIST_FOLDER"
-        : req.url?.includes("/api/drive-trash")
+        : rawPathname.includes("/api/drive-trash")
         ? "TRASH"
         : req.method === "GET"
         ? "STATUS"
@@ -461,7 +471,8 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     let staffAuth: StaffAuthSuccess | null = null;
     let staffPermCtx: ServerPermissionContext | null = null;
     if (!isPublicSignatureAction) {
-      const authResult = await verifyStaffRequest(req);
+      const existingAuth = (req as any).staffAuth as StaffAuthSuccess | undefined;
+      const authResult = existingAuth?.ok ? existingAuth : await verifyStaffRequest(req);
       if (!authResult.ok) {
         sendStaffAuthError(res, authResult);
         return;
@@ -476,6 +487,9 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         "UPLOAD_SESSION",
         "SHARE_FILE",
         "ENSURE_PERMISSIONS",
+        "RENAME_FILE",
+        "RENAME_FOLDER",
+        "CLEANUP_MARKDOWN_IMAGES",
       ].includes(resolvedAction);
       if (needsGranularPerm) {
         staffPermCtx = await loadServerPermissionContext(req, staffAuth);
@@ -755,12 +769,12 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
       const fileId =
         body.fileId ||
         urlObj.searchParams.get("fileId") ||
-        (req.url?.match(/\/api\/drive-(?:image|file|download)\/([^?]+)/)?.[1] ?? "");
+        (rawPathname.match(/\/api\/drive-(?:image|file|download)\/([^?]+)/)?.[1] ?? "");
 
-      if (!fileId) {
+      if (!fileId || typeof fileId !== "string" || !fileId.trim() || fileId.includes("/")) {
         res.statusCode = 400;
         res.setHeader("Content-Type", "application/json; charset=utf-8");
-        res.end(JSON.stringify({ error: "Missing fileId" }));
+        res.end(JSON.stringify({ error: "Missing or invalid fileId" }));
         return;
       }
 
@@ -1540,6 +1554,245 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
           activeSignature,
         })
       );
+      return;
+    }
+
+    // 7. DELETE_ROOT_FOLDER (Admin only - mirrors DELETE /api/drive-root-folder)
+    else if (resolvedAction === "DELETE_ROOT_FOLDER") {
+      if (req.method !== "DELETE") {
+        res.statusCode = 405;
+        res.end(JSON.stringify({ error: "Method not allowed. Use DELETE." }));
+        return;
+      }
+      if (!staffAuth || !requireStaffRole(res, staffAuth, ["admin"])) {
+        return;
+      }
+      const rootRes = await drive.files.list({
+        q: "name = 'NAMU_Uploads' and mimeType = 'application/vnd.google-apps.folder' and trashed = false",
+        fields: "files(id)",
+        includeItemsFromAllDrives: true,
+        supportsAllDrives: true,
+        corpora: "allDrives",
+      });
+      const rootId = rootRes.data.files?.[0]?.id;
+      if (rootId) {
+        try {
+          await drive.files.delete({ fileId: rootId, supportsAllDrives: true });
+        } catch (deleteError: any) {
+          if (deleteError.response?.status !== 404 && deleteError.status !== 404) {
+            throw deleteError;
+          }
+        }
+      }
+      res.statusCode = 200;
+      res.end(JSON.stringify({ success: true, deleted: !!rootId }));
+      return;
+    }
+
+    // 8. RENAME_FILE (mirrors POST /api/rename-drive-file)
+    else if (resolvedAction === "RENAME_FILE") {
+      if (req.method !== "POST") {
+        res.statusCode = 405;
+        res.end(JSON.stringify({ error: "Method not allowed. Use POST." }));
+        return;
+      }
+      if (
+        staffPermCtx &&
+        !requireAnyPermission(
+          res,
+          staffPermCtx,
+          [
+            { menu: "task-list", action: "edit" },
+            { menu: "customer-list", action: "edit" },
+            { menu: "task-guide", action: "edit" },
+            { menu: "immigration-tasks", action: "edit" },
+          ],
+          "파일 이름 변경 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
+      const fileId = typeof body.fileId === "string" ? body.fileId.trim() : "";
+      const newName = typeof body.newName === "string" ? body.newName.trim() : "";
+      if (!fileId || !newName || fileId.includes("/")) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "fileId and newName are required" }));
+        return;
+      }
+      const driveRes = await drive.files.update({
+        fileId,
+        requestBody: { name: newName },
+        fields: "id, name",
+        supportsAllDrives: true,
+      });
+      res.statusCode = 200;
+      res.end(JSON.stringify({ success: true, file: driveRes.data }));
+      return;
+    }
+
+    // 9. RENAME_FOLDER (mirrors POST /api/rename-drive-folder)
+    else if (resolvedAction === "RENAME_FOLDER") {
+      if (req.method !== "POST") {
+        res.statusCode = 405;
+        res.end(JSON.stringify({ error: "Method not allowed. Use POST." }));
+        return;
+      }
+      if (
+        staffPermCtx &&
+        !requireAnyPermission(
+          res,
+          staffPermCtx,
+          [
+            { menu: "task-list", action: "edit" },
+            { menu: "customer-list", action: "edit" },
+            { menu: "task-guide", action: "edit" },
+            { menu: "immigration-tasks", action: "edit" },
+          ],
+          "폴더 이름 변경 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
+      const folderId =
+        typeof body.folderId === "string"
+          ? body.folderId.trim()
+          : typeof body.fileId === "string"
+            ? body.fileId.trim()
+            : "";
+      const newName = typeof body.newName === "string" ? body.newName.trim() : "";
+      const protectedIds = new Set(["namu_uploads", "root", "mydrive", "appdata"]);
+      if (
+        !folderId ||
+        !newName ||
+        folderId.includes("/") ||
+        protectedIds.has(folderId.toLowerCase())
+      ) {
+        res.statusCode = 400;
+        res.end(JSON.stringify({ error: "Valid folderId and newName are required" }));
+        return;
+      }
+      const driveRes = await drive.files.update({
+        fileId: folderId,
+        requestBody: { name: newName },
+        fields: "id, name",
+        supportsAllDrives: true,
+      });
+      res.statusCode = 200;
+      res.end(JSON.stringify({ success: true, folder: driveRes.data, file: driveRes.data }));
+      return;
+    }
+
+    // 10. CLEANUP_MARKDOWN_IMAGES (mirrors POST /api/cleanup-markdown-images)
+    else if (resolvedAction === "CLEANUP_MARKDOWN_IMAGES") {
+      if (req.method !== "POST") {
+        res.statusCode = 405;
+        res.end(JSON.stringify({ error: "Method not allowed. Use POST." }));
+        return;
+      }
+      if (
+        staffPermCtx &&
+        !requireAnyPermission(
+          res,
+          staffPermCtx,
+          [
+            { menu: "task-guide", action: "edit" },
+            { menu: "task-guide", action: "delete" },
+            { menu: "sns", action: "edit" },
+            { menu: "sns", action: "delete" },
+            { menu: "adminSettings", action: "edit" },
+            { menu: "adminSettings", action: "delete" },
+          ],
+          "이미지 정리 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
+      const { deletedFileIds, title, paths } = body;
+
+      if (Array.isArray(deletedFileIds)) {
+        for (const rawFileId of deletedFileIds) {
+          const fileId = typeof rawFileId === "string" ? rawFileId.trim() : "";
+          if (!fileId || fileId.includes("/")) continue;
+          try {
+            await drive.files.delete({ fileId, supportsAllDrives: true });
+          } catch (e: any) {
+            if (e?.response?.status !== 404 && e?.status !== 404) {
+              console.warn(`[drive-action] Failed to delete markdown image ${fileId}:`, e?.message);
+            }
+          }
+        }
+      }
+
+      if (Array.isArray(paths) && paths.length > 0) {
+        const cleanPaths = paths
+          .filter((p: any): p is string => typeof p === "string" && p.trim().length > 0)
+          .map((p: string) => p.trim());
+        if (cleanPaths.length > 0) {
+          let parentFolder = await getOrCreateFolder(drive, null, "NAMU_Uploads");
+          for (let i = 0; i < cleanPaths.length - 1; i++) {
+            parentFolder = await getOrCreateFolder(drive, parentFolder, cleanPaths[i]);
+          }
+          const leafTarget = cleanPaths[cleanPaths.length - 1];
+          const titleRes = await drive.files.list({
+            q: `name = '${leafTarget.replace(/'/g, "\\'")}' and '${parentFolder}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+            fields: "files(id)",
+            includeItemsFromAllDrives: true,
+            supportsAllDrives: true,
+            corpora: "allDrives",
+          });
+
+          if (titleRes.data.files && titleRes.data.files.length > 0) {
+            const folderId = titleRes.data.files[0].id;
+            if (folderId) {
+              const contentsRes = await drive.files.list({
+                q: `'${folderId}' in parents and trashed = false`,
+                fields: "files(id)",
+                pageSize: 1,
+                includeItemsFromAllDrives: true,
+                supportsAllDrives: true,
+                corpora: "allDrives",
+              });
+
+              if (!contentsRes.data.files || contentsRes.data.files.length === 0) {
+                await drive.files.delete({ fileId: folderId, supportsAllDrives: true });
+              }
+            }
+          }
+        }
+      } else if (typeof title === "string" && title.trim()) {
+        const cleanTitle = title.trim();
+        const rootFolder = await getOrCreateFolder(drive, null, "NAMU_Uploads");
+        const imagesFolder = await getOrCreateFolder(drive, rootFolder, "MarkdownImages");
+
+        const titleRes = await drive.files.list({
+          q: `name = '${cleanTitle.replace(/'/g, "\\'")}' and '${imagesFolder}' in parents and mimeType = 'application/vnd.google-apps.folder' and trashed = false`,
+          fields: "files(id)",
+          includeItemsFromAllDrives: true,
+          supportsAllDrives: true,
+          corpora: "allDrives",
+        });
+
+        if (titleRes.data.files && titleRes.data.files.length > 0) {
+          const folderId = titleRes.data.files[0].id;
+          if (folderId) {
+            const contentsRes = await drive.files.list({
+              q: `'${folderId}' in parents and trashed = false`,
+              fields: "files(id)",
+              pageSize: 1,
+              includeItemsFromAllDrives: true,
+              supportsAllDrives: true,
+              corpora: "allDrives",
+            });
+
+            if (!contentsRes.data.files || contentsRes.data.files.length === 0) {
+              await drive.files.delete({ fileId: folderId, supportsAllDrives: true });
+            }
+          }
+        }
+      }
+
+      res.statusCode = 200;
+      res.end(JSON.stringify({ success: true }));
       return;
     }
 

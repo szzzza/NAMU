@@ -576,8 +576,64 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const body = await parseBody(req);
     const { customerId, userEmail, managementNo, category, userName, taskFolder, postTitle, postDate, title } = body;
 
+    const urlObj = new URL(req.url || "", "http://localhost");
+    const rawPathname = String((req as any).originalUrl || req.url || "").split("?")[0];
+    const queryType = String(urlObj.searchParams.get("type") || "").trim().toUpperCase();
+    const isMarkdownImagesReq =
+      body.type === "MARKDOWN_IMAGES" ||
+      queryType === "MARKDOWN_IMAGES" ||
+      rawPathname.includes("ensure-markdown-images-folder");
+
+    if (isMarkdownImagesReq) {
+      if (
+        !requireAnyPermission(
+          res,
+          permCtx,
+          [
+            { menu: "task-guide", action: "create" },
+            { menu: "task-guide", action: "edit" },
+            { menu: "sns", action: "create" },
+            { menu: "sns", action: "edit" },
+            { menu: "immigration-tasks", action: "create" },
+            { menu: "immigration-tasks", action: "edit" },
+            { menu: "adminSettings", action: "create" },
+            { menu: "adminSettings", action: "edit" },
+          ],
+          "이미지 폴더 생성 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
+
+      const { subFolder, paths } = body;
+      const { google } = await import("googleapis");
+      const client = getOAuth2Client(google);
+      const drive = google.drive({ version: "v3", auth: client });
+
+      let imagesFolder = await getFolderId(drive, null, "NAMU_Uploads", userEmail);
+      if (Array.isArray(paths) && paths.length > 0) {
+        for (const seg of paths) {
+          if (typeof seg === "string" && seg.trim()) {
+            imagesFolder = await getFolderId(drive, imagesFolder, seg.trim(), userEmail);
+          }
+        }
+      } else {
+        imagesFolder = await getFolderId(drive, imagesFolder, "MarkdownImages", userEmail);
+        if (typeof subFolder === "string" && subFolder.trim()) {
+          imagesFolder = await getFolderId(drive, imagesFolder, subFolder.trim(), userEmail);
+        }
+      }
+
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json; charset=utf-8");
+      res.end(JSON.stringify({ folderId: imagesFolder }));
+      return;
+    }
+
     const isTemplateFolderReq =
-      body.type === "TEMPLATE" || req.url?.includes("ensure-template-folder");
+      body.type === "TEMPLATE" ||
+      queryType === "TEMPLATE" ||
+      rawPathname.includes("ensure-template-folder");
 
     // Handle TEMPLATE (서식관리: NAMU_Uploads -> 서식관리 -> {카테고리} -> {서식명})
     if (isTemplateFolderReq) {

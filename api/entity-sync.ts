@@ -12,6 +12,11 @@ import {
   requireAnyPermission,
   type ServerPermissionContext,
 } from "../server/auth/permissionEvaluator.js";
+import {
+  executeAdminClearTestData,
+  executeCustomerHardDelete,
+  executeTaskHardDelete,
+} from "../server/handlers/hardDeleteAndReset.js";
 
 // ---------------------------------------------------------------------------
 // Constants & Shared Helpers
@@ -1945,6 +1950,58 @@ export async function executeEntitySyncAction(params: {
 // HTTP Handler (Express & Vercel compatible)
 // ---------------------------------------------------------------------------
 
+async function parseRequestJsonBody(req: any): Promise<Record<string, any>> {
+  if (req?.body && typeof req.body === "object") {
+    return req.body;
+  }
+  if (typeof req?.body === "string" && req.body.trim()) {
+    try {
+      const parsed = JSON.parse(req.body);
+      return parsed && typeof parsed === "object" ? parsed : {};
+    } catch {
+      return {};
+    }
+  }
+  return new Promise((resolve) => {
+    let raw = "";
+    req.on("data", (chunk: any) => {
+      raw += chunk;
+    });
+    req.on("end", () => {
+      if (!raw.trim()) {
+        resolve({});
+        return;
+      }
+      try {
+        const parsed = JSON.parse(raw);
+        resolve(parsed && typeof parsed === "object" ? parsed : {});
+      } catch {
+        resolve({});
+      }
+    });
+    req.on("error", () => resolve({}));
+  });
+}
+
+function resolveEntitySyncAction(req: any, body: Record<string, any>): string {
+  const fromBody = cleanStr(body?.action, 64).toUpperCase();
+  if (fromBody) return fromBody;
+
+  try {
+    const urlObj = new URL(req?.url || "", "http://localhost");
+    const fromQuery = cleanStr(urlObj.searchParams.get("action"), 64).toUpperCase();
+    if (fromQuery) return fromQuery;
+  } catch {
+    // Ignore URL parse issues
+  }
+
+  const rawPath = String(req?.originalUrl || req?.url || "").split("?")[0];
+  if (rawPath.endsWith("/customer-hard-delete")) return "CUSTOMER_HARD_DELETE";
+  if (rawPath.endsWith("/task-hard-delete")) return "TASK_HARD_DELETE";
+  if (rawPath.endsWith("/admin/clear-test-data")) return "ADMIN_CLEAR_TEST_DATA";
+  return "";
+}
+
 export default async function entitySyncHandler(
   req: IncomingMessage | any,
   res: ServerResponse | any
@@ -1981,15 +2038,34 @@ export default async function entitySyncHandler(
     return;
   }
 
-  const body = req.body && typeof req.body === "object" ? req.body : {};
-  const action = cleanStr(body.action, 64).toUpperCase();
+  const body = await parseRequestJsonBody(req);
+  const action = resolveEntitySyncAction(req, body);
   if (!action) {
     sendJson(res, 400, { ok: false, error: "action 파라미터가 필요합니다." });
     return;
   }
 
   try {
+    if (action === "ADMIN_CLEAR_TEST_DATA") {
+      const result = await executeAdminClearTestData({ authResult, db });
+      sendJson(res, result.status, result.payload);
+      return;
+    }
+
     const ctx = await loadServerPermissionContext(req, authResult);
+
+    if (action === "TASK_HARD_DELETE") {
+      const result = await executeTaskHardDelete({ body, authResult, ctx, db });
+      sendJson(res, result.status, result.payload);
+      return;
+    }
+
+    if (action === "CUSTOMER_HARD_DELETE") {
+      const result = await executeCustomerHardDelete({ body, authResult, ctx, db });
+      sendJson(res, result.status, result.payload);
+      return;
+    }
+
     const result = await executeEntitySyncAction({ action, body, ctx, db });
     sendJson(res, result.status, result.payload);
   } catch (err: any) {

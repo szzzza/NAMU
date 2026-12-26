@@ -865,7 +865,8 @@ export default async function handler(req: any, res: any) {
   }
 
   // Enforce Firebase login & Firestore staff approval before touching AI
-  const authResult = await verifyStaffRequest(req);
+  const existingAuth = (req as any).staffAuth;
+  const authResult = existingAuth?.ok ? existingAuth : await verifyStaffRequest(req);
   if (!authResult.ok) {
     return sendStaffAuthError(res, authResult);
   }
@@ -881,6 +882,7 @@ export default async function handler(req: any, res: any) {
         { menu: "customer-list", action: "edit" },
         { menu: "immigration-tasks", action: "create" },
         { menu: "immigration-tasks", action: "edit" },
+        { menu: "adminSettings", action: "edit" },
       ],
       "문서 인식(OCR) 실행 권한이 없습니다."
     )
@@ -890,17 +892,37 @@ export default async function handler(req: any, res: any) {
 
   try {
     const body = await parseJsonBody(req);
+    const urlObj = new URL(req.url || "", "http://localhost");
+    const rawPathname = String((req as any).originalUrl || req.url || "").split("?")[0];
+    const queryAction = String(urlObj.searchParams.get("action") || "").trim().toUpperCase();
     const action = (
       body.action ||
-      (req.url?.includes("card") ? "CARD" : req.url?.includes("checklist") ? "CHECKLIST" : "") ||
+      queryAction ||
+      (rawPathname.includes("recognize-region")
+        ? "RECOGNIZE_REGION"
+        : rawPathname.includes("stream-checklist-full")
+          ? "STREAM_CHECKLIST_FULL"
+          : rawPathname.includes("card")
+            ? "CARD"
+            : rawPathname.includes("checklist")
+              ? "CHECKLIST"
+              : "") ||
       (body.items || body.cardType || body.frontDataUrl || body.backDataUrl ? "CARD" : "CHECKLIST")
     ).toUpperCase();
 
     const apiKey = process.env.GEMINI_API_KEY?.trim();
     if (!apiKey) {
-      return sendJson(res, 500, {
+      if (action === "STREAM_CHECKLIST_FULL") {
+        res.setHeader("Content-Type", "text/event-stream");
+        res.setHeader("Cache-Control", "no-cache");
+        res.setHeader("Connection", "keep-alive");
+        res.write(`data: ${JSON.stringify({ error: "GEMINI_API_KEY is not configured on server." })}\n\n`);
+        res.end();
+        return;
+      }
+      return sendJson(res, 503, {
         success: false,
-        error: "GEMINI_API_KEY is not configured",
+        error: "GEMINI_API_KEY is not configured on server.",
         message: "서버 환경변수에 GEMINI_API_KEY가 설정되어 있지 않습니다.",
       });
     }
@@ -914,6 +936,181 @@ export default async function handler(req: any, res: any) {
         },
       },
     });
+
+    // --- Action: RECOGNIZE_REGION (mirrors POST /api/ocr/recognize-region) ---
+    if (action === "RECOGNIZE_REGION") {
+      const { imageBase64, fieldKey, fieldLabel, fieldType, recognitionMode, choiceOptions } = body;
+      if (!imageBase64 || typeof imageBase64 !== "string") {
+        return sendJson(res, 400, { error: "Missing imageBase64" });
+      }
+
+      const cleanBase64 = imageBase64.replace(/^data:image\/[a-zA-Z0-9\+\-\.]+;base64,/, "");
+      const isChoiceMode =
+        recognitionMode === "choice" || fieldType === "choice" || fieldType === "checkbox";
+      const optionsText =
+        Array.isArray(choiceOptions) && choiceOptions.length > 0 ? choiceOptions.join(", ") : "";
+
+      const prompt = isChoiceMode
+        ? `이 이미지는 한국 행정/비자 서식 및 구직자 체크리스트의 [${fieldLabel || fieldKey}] 항목에서 크롭한 영역 이미지입니다.
+이 항목은 [선택/체크/마킹 인식] 모드입니다.
+${optionsText ? `선택 가능한 옵션 목록: [${optionsText}]` : ""}
+
+[인식 지침]
+1. 이미지 내의 체크박스(V, X 마킹, 색칠, 칠해진 네모), 동그라미(O), 밑줄, 펜 마킹을 정밀하게 분석하세요.
+2. 선택/체크/동그라미 표시된 옵션의 정확한 텍스트를 반환하세요.
+3. 여러 개가 선택/체크되어 있는 경우(예: 휴일에서 '일요일'과 '공휴일 (유급)' 등): 선택된 항목들을 쉼표(,)나 괄호 형식으로 연결하여 모두 반환하세요 (예: '일요일, 공휴일(유급)').
+4. 예시:
+   - '남' / '여' 중 동그라미나 체크된 항목 -> '남' 또는 '여'
+   - '결혼' / '미혼' 앞 체크박스 중 체크된 항목 -> '결혼' 또는 '미혼' (동반가족 추가 손글씨 메모가 있다면 '결혼 (배우자 1, 자녀 1)' 형태로 포함)
+   - '휴일' 항목 -> '일요일, 공휴일 (유급)' 또는 체크된 요일/항목들
+   - '기타'에 손글씨 메모가 있으면 -> '기타 (메모내용)'
+   - '유' / '무' 앞 체크박스 -> '유' 또는 '무'
+   - '상' / '중' / '하' -> 체크된 등급
+5. 아무런 표시나 마킹이 없는 완전한 공란일 경우 빈 문자열 "" 만 반환하세요.
+6. 설명, 따옴표, 주석 없이 판별된 결과 텍스트만 한 줄로 출력하세요.`
+        : `이 이미지는 한국 행정/비자 서식 및 구직자 체크리스트의 [${fieldLabel || fieldKey}] 항목에서 크롭한 영역 이미지입니다.
+이 항목은 [텍스트 / 손글씨 판독] 모드입니다.
+이미지 내의 텍스트(손글씨, 볼펜 자국, 숫자, 인쇄체)를 정확히 판독하여 다른 설명 없이 오직 판독된 텍스트만 한 줄로 반환해주세요.
+- 항목명: ${fieldLabel || fieldKey} (필드 유형: ${fieldType || "text"})
+- 신장/키 항목: '164 cm' 또는 '164' 처럼 손글씨 3자리 숫자를 빠짐없이 정확히 판독하세요.
+- 체중/몸무게 항목: '76 kg' 또는 '76' 처럼 손글씨 2~3자리 숫자를 정확히 판독하세요.
+- 날짜 항목인 경우: 손글씨 숫자(예: 2026.08.19 또는 2026-08-19 등)를 읽고 YYYY-MM-DD 또는 YYYY.MM.DD 형식으로 반환하세요.
+- 손글씨 숫자 필드(주민번호, 전화번호, 금액 등): 손글씨 숫자를 정확하게 판독하세요.
+- 글씨가 전혀 없는 빈칸이면 빈 문자열 "" 만 반환하세요.
+- 마크다운 따옴표(\`\`\`), 주석, 접두사 없이 인식된 값만 출력하세요.`;
+
+      let extractedText = "";
+      let lastErr: any = null;
+      let callSucceeded = false;
+      const regionRetryDelays = [2000, 5000, 10000];
+      const maxRegionRetries = 3;
+
+      let attempt = 0;
+      while (attempt <= maxRegionRetries) {
+        attempt++;
+        try {
+          const response = await ai.models.generateContent({
+            model: GEMINI_OCR_MODEL,
+            contents: [
+              {
+                role: "user",
+                parts: [
+                  {
+                    inlineData: {
+                      mimeType: "image/png",
+                      data: cleanBase64,
+                    },
+                  },
+                  { text: prompt },
+                ],
+              },
+            ],
+          });
+          extractedText = (response.text || "").trim().replace(/^["'`]|["'`]$/g, "");
+          callSucceeded = true;
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          const status = extractHttpStatus(err);
+          if (status >= 400 && status < 500 && status !== 429) {
+            break;
+          }
+          const isRetryable = status === 503 || status === 429;
+          if (!isRetryable) {
+            break;
+          }
+          if (attempt <= maxRegionRetries) {
+            const waitMs = regionRetryDelays[attempt - 1] ?? 10000;
+            await delay(waitMs);
+            continue;
+          }
+          break;
+        }
+      }
+
+      if (!callSucceeded && lastErr) {
+        const msg = formatGeminiFailureMessage(lastErr, "정밀 인식에 실패했습니다.");
+        return sendJson(res, 500, { error: msg });
+      }
+
+      return sendJson(res, 200, {
+        status: "ok",
+        text: extractedText,
+        engine: "정밀 인식",
+      });
+    }
+
+    // --- Action: STREAM_CHECKLIST_FULL (SSE stream, mirrors POST /api/ocr/stream-checklist-full) ---
+    if (action === "STREAM_CHECKLIST_FULL") {
+      res.setHeader("Content-Type", "text/event-stream");
+      res.setHeader("Cache-Control", "no-cache");
+      res.setHeader("Connection", "keep-alive");
+
+      const { imageBase64 } = body;
+      if (!imageBase64 || typeof imageBase64 !== "string") {
+        res.write(`data: ${JSON.stringify({ error: "Missing imageBase64 parameter" })}\n\n`);
+        res.end();
+        return;
+      }
+
+      const imgPart = toInlineImagePart(imageBase64);
+      if (!imgPart) {
+        res.write(`data: ${JSON.stringify({ error: "Invalid imageBase64 parameter" })}\n\n`);
+        res.end();
+        return;
+      }
+
+      const streamPrompt = `이 이미지는 한국 행정/비자 업무용 '구직자 체크리스트' 서식 스캔본/사진입니다.
+서식에 기재된 인적사항, 체류정보, 학력, 직전/이전 근무처 경력, 근무 희망조건, 특이사항 등 모든 항목(46개 항목)을 판독하여 아래 지정된 JSON 키 구조에 맞춰 한꺼번에 추출해주세요.
+
+[구조화 판독 지침]
+1. 텍스트 및 손글씨: 한글, 영어, 숫자, 서명, 볼펜 자국을 정확하게 정밀 인식하세요.
+2. 체크박스 / 동그라미(O) 선택: 체크표시(V, X, O 동그라미 마킹)된 옵션 텍스트를 인식하세요 (예: 성별 -> "남" 또는 "여", 결혼여부 -> "결혼" 또는 "미혼", 운전면허 -> "유" 또는 "무").
+3. 작성된 내용이 전혀 없거나 공란인 필드는 빈 문자열 ""로 설정하세요.
+4. 설명이나 마크다운 문법 없이 오직 순수한 JSON 객체 하나만 출력하세요.
+
+[JSON 출력 키 목록]
+${CHECKLIST_PROMPT_KEYS}`;
+
+      let streamStarted = false;
+      try {
+        const responseStream = await ai.models.generateContentStream({
+          model: GEMINI_OCR_MODEL,
+          contents: [
+            {
+              role: "user",
+              parts: [imgPart, { text: streamPrompt }],
+            },
+          ],
+          config: {
+            responseMimeType: "application/json",
+          },
+        });
+
+        streamStarted = true;
+        res.write(`data: ${JSON.stringify({ event: "start", model: GEMINI_OCR_MODEL })}\n\n`);
+
+        for await (const chunk of responseStream) {
+          if (chunk.text) {
+            res.write(`data: ${JSON.stringify({ event: "chunk", text: chunk.text })}\n\n`);
+          }
+        }
+
+        res.write(`data: ${JSON.stringify({ event: "done" })}\n\n`);
+        res.end();
+        return;
+      } catch (err: any) {
+        console.warn(`[Unified OCR: STREAM_CHECKLIST_FULL] Model ${GEMINI_OCR_MODEL} failed:`, err?.message || err);
+        const msg = formatGeminiFailureMessage(err, "정밀 인식에 실패했습니다.");
+        if (!streamStarted) {
+          res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+        } else {
+          res.write(`data: ${JSON.stringify({ error: msg })}\n\n`);
+        }
+        res.end();
+        return;
+      }
+    }
 
     // --- Action: CARD (Auto CardType & Side Detection + Consistency Retry) ---
     if (action === "CARD") {

@@ -110,7 +110,7 @@ export const MENU_PERMISSION_TREE: readonly MenuPermissionNode[] = [
     label: '업무관리',
     subItems: [
       { id: 'task-list', label: '업무목록' },
-      { id: 'immigration-tasks', label: '출입국 업무' },
+      { id: 'immigration-tasks', label: '출입국(VISA)·구인구직' },
       { id: 'task-transfer', label: '업무이관' },
       { id: 'task-guide', label: '업무톡톡' },
       { id: 'work-contacts', label: '업무연락처' },

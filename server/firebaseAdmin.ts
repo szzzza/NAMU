@@ -22,6 +22,25 @@ function getLoadedConfig() {
   return appletConfig;
 }
 
+function parseServiceAccountJson(raw: string): any {
+  let text = raw.trim();
+  if (!text.startsWith("{") && text.length > 50) {
+    try {
+      const decoded = Buffer.from(text, "base64").toString("utf8");
+      if (decoded.trim().startsWith("{")) {
+        text = decoded.trim();
+      }
+    } catch {
+      // Fall through to JSON.parse
+    }
+  }
+  const sa = JSON.parse(text);
+  if (sa?.private_key && typeof sa.private_key === "string") {
+    sa.private_key = sa.private_key.replace(/\\n/g, "\n");
+  }
+  return sa;
+}
+
 export function getAdminApp() {
   if (!getApps().length) {
     try {
@@ -33,21 +52,21 @@ export function getAdminApp() {
 
       if (saKeyEnv) {
         console.log("[Firebase Admin] Initializing with Service Account JSON from Environment Variable.");
-        const serviceAccount = JSON.parse(saKeyEnv.trim());
+        const serviceAccount = parseServiceAccountJson(saKeyEnv);
         return initializeApp({
           credential: cert(serviceAccount),
           projectId: backendProjectId || serviceAccount.project_id
         });
       } else if (saPath && fs.existsSync(saPath)) {
         console.log(`[Firebase Admin] Initializing with Service Account file from path: ${saPath}`);
-        const serviceAccount = JSON.parse(fs.readFileSync(saPath, "utf8"));
+        const serviceAccount = parseServiceAccountJson(fs.readFileSync(saPath, "utf8"));
         return initializeApp({
           credential: cert(serviceAccount),
           projectId: backendProjectId || serviceAccount.project_id
         });
       } else if (fs.existsSync(localSaPath)) {
         console.log("[Firebase Admin] Initializing with local service-account.json file.");
-        const serviceAccount = JSON.parse(fs.readFileSync(localSaPath, "utf8"));
+        const serviceAccount = parseServiceAccountJson(fs.readFileSync(localSaPath, "utf8"));
         return initializeApp({
           credential: cert(serviceAccount),
           projectId: backendProjectId || serviceAccount.project_id

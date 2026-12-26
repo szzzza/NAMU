@@ -17,7 +17,7 @@
     },
     {
       "source": "/api/auth/google",
-      "destination": "/api/auth/google.ts"
+      "destination": "/api/auth/google/callback.ts?mode=start"
     },
     {
       "source": "/api/drive-upload-session",
@@ -84,20 +84,44 @@
       "destination": "/api/drive-action.ts"
     },
     {
+      "source": "/api/drive-download/:fileId",
+      "destination": "/api/drive-action.ts?action=DOWNLOAD&fileId=:fileId"
+    },
+    {
+      "source": "/api/drive-download",
+      "destination": "/api/drive-action.ts?action=DOWNLOAD"
+    },
+    {
+      "source": "/api/drive-root-folder",
+      "destination": "/api/drive-action.ts?action=DELETE_ROOT_FOLDER"
+    },
+    {
+      "source": "/api/rename-drive-file",
+      "destination": "/api/drive-action.ts?action=RENAME_FILE"
+    },
+    {
+      "source": "/api/rename-drive-folder",
+      "destination": "/api/drive-action.ts?action=RENAME_FOLDER"
+    },
+    {
+      "source": "/api/cleanup-markdown-images",
+      "destination": "/api/drive-action.ts?action=CLEANUP_MARKDOWN_IMAGES"
+    },
+    {
       "source": "/api/drive-changes-tools",
       "destination": "/api/drive-changes-tools.ts"
     },
     {
       "source": "/api/drive-changes-start-token",
-      "destination": "/api/drive-changes-tools.ts"
+      "destination": "/api/drive-changes-tools.ts?action=START_TOKEN"
     },
     {
       "source": "/api/drive-changes-preview",
-      "destination": "/api/drive-changes-tools.ts"
+      "destination": "/api/drive-changes-tools.ts?action=PREVIEW"
     },
     {
       "source": "/api/drive-changes-sync",
-      "destination": "/api/drive-changes-sync.ts"
+      "destination": "/api/drive-changes-tools.ts?action=SYNC"
     },
     {
       "source": "/api/ensure-folder",
@@ -120,6 +144,10 @@
       "destination": "/api/ensure-folder.ts"
     },
     {
+      "source": "/api/ensure-markdown-images-folder",
+      "destination": "/api/ensure-folder.ts?type=MARKDOWN_IMAGES"
+    },
+    {
       "source": "/api/ocr",
       "destination": "/api/ocr.ts"
     },
@@ -132,6 +160,14 @@
       "destination": "/api/ocr.ts"
     },
     {
+      "source": "/api/ocr/recognize-region",
+      "destination": "/api/ocr.ts?action=RECOGNIZE_REGION"
+    },
+    {
+      "source": "/api/ocr/stream-checklist-full",
+      "destination": "/api/ocr.ts?action=STREAM_CHECKLIST_FULL"
+    },
+    {
       "source": "/api/hikorea-notices",
       "destination": "/api/hikorea-notices.ts"
     },
@@ -142,6 +178,26 @@
     {
       "source": "/api/entity-sync",
       "destination": "/api/entity-sync.ts"
+    },
+    {
+      "source": "/api/customer-hard-delete",
+      "destination": "/api/entity-sync.ts?action=CUSTOMER_HARD_DELETE"
+    },
+    {
+      "source": "/api/task-hard-delete",
+      "destination": "/api/entity-sync.ts?action=TASK_HARD_DELETE"
+    },
+    {
+      "source": "/api/admin/clear-test-data",
+      "destination": "/api/entity-sync.ts?action=ADMIN_CLEAR_TEST_DATA"
+    },
+    {
+      "source": "/api/config",
+      "destination": "/api/index.ts"
+    },
+    {
+      "source": "/api/health",
+      "destination": "/api/index.ts"
     },
     {
       "source": "/api/(.*)",
