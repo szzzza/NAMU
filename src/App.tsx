@@ -95,6 +95,7 @@ import Dashboard from './components/Dashboard';
 import type { FinanceTab } from './types/finance';
 import Toast from './components/Toast';
 import WorkFieldFloatingSubmenu from './components/WorkFieldFloatingSubmenu';
+import MobileMenuSheet from './components/MobileMenuSheet';
 import {
   WORK_FIELDS,
   WorkField,
@@ -276,8 +277,6 @@ export default function App() {
   const [isAdminSettingsOpen, setIsAdminSettingsOpen] = useState(false);
   const [isSidebarOpen, setIsSidebarOpen] = useState(true);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
-  const [isCalendarShortcutActive, setIsCalendarShortcutActive] = useState(false);
-  const pendingScrollToCalendarRef = useRef(false);
   const mainScrollRef = useRef<HTMLElement | null>(null);
   const appHeaderRef = useRef<HTMLElement | null>(null);
 
@@ -403,8 +402,6 @@ export default function App() {
     setIsProfileSettingsOpen(false);
     setIsNotificationsOpen(false);
     setIsMobileMenuOpen(false);
-    setIsCalendarShortcutActive(false);
-    pendingScrollToCalendarRef.current = false;
     setTaskToOpen(null);
     setLogTaskIdToOpen(null);
     setSelectedCustomerId(null);
@@ -515,29 +512,8 @@ export default function App() {
     }
     setActiveNav(resolvedTarget as NavItem);
     setIsMobileMenuOpen(false);
-    if (!pendingScrollToCalendarRef.current) {
-      setIsCalendarShortcutActive(false);
-    }
     return true;
   };
-
-  // Scroll smoothly to Dashboard monthly calendar when triggered from mobile bottom shortcut bar
-  useEffect(() => {
-    if (activeNav !== 'dashboard' || !pendingScrollToCalendarRef.current) return;
-    let attempts = 0;
-    const timer = setInterval(() => {
-      const target = document.getElementById('dashboard-monthly-calendar');
-      if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        pendingScrollToCalendarRef.current = false;
-        clearInterval(timer);
-      } else if (++attempts > 25) {
-        pendingScrollToCalendarRef.current = false;
-        clearInterval(timer);
-      }
-    }, 80);
-    return () => clearInterval(timer);
-  }, [activeNav]);
 
   // Automatically redirect if active screen becomes unauthorized (e.g., live permission revocation)
   useEffect(() => {
@@ -1240,32 +1216,12 @@ export default function App() {
     }] : [])
   ];
 
-  const showSidebarExpanded = isMobileMenuOpen || isSidebarOpen;
   const canAccessDashboardNav = canAccessNavItem(profile, 'dashboard', rolePermissionsMap);
   const canAccessCustomersNav = canAccessNavItem(profile, 'customer-list', rolePermissionsMap);
   const canAccessTasksNav = canAccessNavItem(profile, 'task-list', rolePermissionsMap);
 
-  const handleMobileCalendarShortcut = () => {
-    if (!canAccessDashboardNav) return;
-    setIsMobileMenuOpen(false);
-    setIsCalendarShortcutActive(true);
-    if (activeNav === 'dashboard') {
-      const target = document.getElementById('dashboard-monthly-calendar');
-      if (target) {
-        target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-      } else {
-        pendingScrollToCalendarRef.current = true;
-      }
-    } else {
-      pendingScrollToCalendarRef.current = true;
-      handleNavigate('dashboard');
-    }
-  };
-
   const handleMobileDashboardShortcut = () => {
     if (!canAccessDashboardNav) return;
-    pendingScrollToCalendarRef.current = false;
-    setIsCalendarShortcutActive(false);
     setIsMobileMenuOpen(false);
     if (activeNav === 'dashboard') {
       mainScrollRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
@@ -1275,26 +1231,20 @@ export default function App() {
   };
 
   const mobileNavShortcuts = [
+    {
+      id: 'mobile-menu',
+      label: '메뉴',
+      icon: Menu,
+      isActive: isMobileMenuOpen,
+      onClick: () => setIsMobileMenuOpen((prev) => !prev),
+    },
     ...(canAccessDashboardNav
       ? [{
           id: 'mobile-dashboard',
           label: '대시보드',
           icon: LayoutDashboard,
-          isActive: activeNav === 'dashboard' && !isCalendarShortcutActive && !isMobileMenuOpen,
+          isActive: activeNav === 'dashboard' && !isMobileMenuOpen,
           onClick: handleMobileDashboardShortcut,
-        }]
-      : []),
-    ...(canAccessCustomersNav
-      ? [{
-          id: 'mobile-customers',
-          label: '고객',
-          icon: Users,
-          isActive: (activeNav === 'customers' || activeNav === 'customer-list') && !isMobileMenuOpen,
-          onClick: () => {
-            pendingScrollToCalendarRef.current = false;
-            setIsCalendarShortcutActive(false);
-            handleNavigate('customer-list');
-          },
         }]
       : []),
     ...(canAccessTasksNav
@@ -1304,57 +1254,40 @@ export default function App() {
           icon: Briefcase,
           isActive: (activeNav === 'tasks' || activeNav === 'task-list') && !isMobileMenuOpen,
           onClick: () => {
-            pendingScrollToCalendarRef.current = false;
-            setIsCalendarShortcutActive(false);
+            setIsMobileMenuOpen(false);
             handleNavigate('task-list', { field: null });
           },
         }]
       : []),
-    ...(canAccessDashboardNav
+    ...(canAccessCustomersNav
       ? [{
-          id: 'mobile-calendar',
-          label: '일정',
-          icon: Calendar,
-          isActive: activeNav === 'dashboard' && isCalendarShortcutActive && !isMobileMenuOpen,
-          onClick: handleMobileCalendarShortcut,
+          id: 'mobile-customers',
+          label: '고객',
+          icon: Users,
+          isActive: (activeNav === 'customers' || activeNav === 'customer-list') && !isMobileMenuOpen,
+          onClick: () => {
+            setIsMobileMenuOpen(false);
+            handleNavigate('customer-list');
+          },
         }]
       : []),
-    {
-      id: 'mobile-all',
-      label: '전체',
-      icon: Menu,
-      isActive: isMobileMenuOpen,
-      onClick: () => setIsMobileMenuOpen((prev) => !prev),
-    },
   ];
 
   return (
-    <div className={cn("flex h-screen overflow-hidden bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 font-sans transition-colors duration-300")}>
-      {/* Mobile Sidebar Backdrop */}
-      {isMobileMenuOpen && (
-        <div
-          className="fixed inset-0 bg-black/50 backdrop-blur-[1px] z-50 sm:hidden"
-          onClick={() => setIsMobileMenuOpen(false)}
-          aria-hidden="true"
-        />
-      )}
-
+    <div className={cn("flex h-screen w-full max-w-full overflow-hidden bg-neutral-50 dark:bg-neutral-950 text-neutral-900 dark:text-neutral-100 font-sans transition-colors duration-300")}>
       {/* Sidebar */}
       <aside 
         className={cn(
-          "bg-white dark:bg-neutral-900 border-r border-neutral-200 dark:border-neutral-800 flex-col z-50 h-full shrink-0 sm:transition-[width] sm:duration-200",
-          isSidebarOpen ? "sm:w-[280px]" : "sm:w-[80px]",
-          isMobileMenuOpen
-            ? "fixed inset-y-0 left-0 flex w-[280px] max-w-[85vw] shadow-2xl pb-[env(safe-area-inset-bottom)] sm:static sm:shadow-none sm:max-w-none sm:pb-0"
-            : "hidden sm:flex"
+          "hidden sm:flex bg-white dark:bg-neutral-900 border-r border-neutral-200 dark:border-neutral-800 flex-col z-50 h-full shrink-0 sm:transition-[width] sm:duration-200",
+          isSidebarOpen ? "sm:w-[280px]" : "sm:w-[80px]"
         )}
       >
         {/* Sidebar Header (Fixed) */}
         <div className={cn(
           "flex items-center shrink-0 transition-all duration-300 border-b border-transparent w-full",
-          showSidebarExpanded ? "p-6 justify-between h-20" : "h-16 justify-center px-0"
+          isSidebarOpen ? "p-6 justify-between h-20" : "h-16 justify-center px-0"
         )}>
-          {showSidebarExpanded && (
+          {isSidebarOpen && (
             <motion.div 
               initial={{ opacity: 0 }}
               animate={{ opacity: 1 }}
@@ -1368,20 +1301,16 @@ export default function App() {
           )}
           <button 
             onClick={() => {
-              if (window.innerWidth < 640) {
-                setIsMobileMenuOpen(false);
-                return;
-              }
               if (isSidebarOpen) setOpenWorkFieldId(null);
               setIsSidebarOpen(!isSidebarOpen);
             }}
-            title={showSidebarExpanded ? "사이드바 접기" : "사이드바 펼치기"}
+            title={isSidebarOpen ? "사이드바 접기" : "사이드바 펼치기"}
             className={cn(
               "flex items-center justify-center hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-all dark:text-neutral-400 cursor-pointer shrink-0",
-              showSidebarExpanded ? "w-10 h-10" : "w-12 h-12 mx-auto"
+              isSidebarOpen ? "w-10 h-10" : "w-12 h-12 mx-auto"
             )}
           >
-            {showSidebarExpanded ? <X size={24} /> : <Menu size={24} />}
+            {isSidebarOpen ? <X size={24} /> : <Menu size={24} />}
           </button>
         </div>
 
@@ -1389,10 +1318,10 @@ export default function App() {
         <div 
           className={cn(
             "flex-1 min-h-0 py-2 space-y-2 sidebar-scroll-container",
-            showSidebarExpanded ? "px-4 is-expanded" : "px-0 flex flex-col items-center w-full"
+            isSidebarOpen ? "px-4 is-expanded" : "px-0 flex flex-col items-center w-full"
           )}
         >
-          <nav className={cn("space-y-2", !showSidebarExpanded && "w-full flex flex-col items-center")}>
+          <nav className={cn("space-y-2", !isSidebarOpen && "w-full flex flex-col items-center")}>
             {navItems.map((item) => {
               const Icon = item.icon;
               const hasSubItems = !!item.subItems;
@@ -1611,11 +1540,11 @@ export default function App() {
               
               if (hasSubItems) {
                 return (
-                  <div key={item.id} className={cn("space-y-1", !showSidebarExpanded && "w-full flex flex-col items-center")}>
+                  <div key={item.id} className={cn("space-y-1", !isSidebarOpen && "w-full flex flex-col items-center")}>
                     <button
                       onClick={() => {
                         toggleOpen();
-                        if (!showSidebarExpanded) setIsSidebarOpen(true);
+                        if (!isSidebarOpen) setIsSidebarOpen(true);
                         if (!isOpen && !isActive && item.subItems && item.subItems.length > 0) {
                           const firstSub: any = item.subItems[0];
                           if (firstSub.id === 'task-list') {
@@ -1639,14 +1568,14 @@ export default function App() {
                       title={item.label}
                       className={cn(
                         "transition-all group cursor-pointer flex items-center justify-center rounded-xl shrink-0",
-                        showSidebarExpanded ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto",
+                        isSidebarOpen ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto",
                         isActive 
                           ? "bg-blue-50 dark:bg-blue-900/20 text-neutral-900 dark:text-white font-bold" 
                           : "text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-100"
                       )}
                     >
                       <Icon size={24} className={cn("shrink-0", isActive ? "text-blue-600 dark:text-blue-400" : "text-neutral-400 dark:text-neutral-500 group-hover:text-neutral-900 dark:group-hover:text-neutral-100")} />
-                      {showSidebarExpanded && (
+                      {isSidebarOpen && (
                         <>
                           <span className="truncate flex-1 text-left">{item.label}</span>
                           {item.subItems && item.subItems.length > 0 && (
@@ -1657,7 +1586,7 @@ export default function App() {
                     </button>
                     
                     <AnimatePresence>
-                      {isOpen && showSidebarExpanded && item.subItems && item.subItems.length > 0 && (
+                      {isOpen && isSidebarOpen && item.subItems && item.subItems.length > 0 && (
                         <motion.div 
                           initial={{ height: 0, opacity: 0 }}
                           animate={{ height: 'auto', opacity: 1, transitionEnd: { overflow: 'visible' } }}
@@ -1679,15 +1608,15 @@ export default function App() {
                   title={item.label}
                   className={cn(
                     "transition-all group cursor-pointer flex items-center justify-center rounded-xl shrink-0",
-                    showSidebarExpanded ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto",
+                    isSidebarOpen ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto",
                     isActive 
                       ? "bg-blue-50 dark:bg-blue-900/20 text-neutral-900 dark:text-white font-bold shadow-xs" 
                       : "text-neutral-500 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 hover:text-neutral-900 dark:hover:text-neutral-100"
                   )}
                 >
                   <Icon size={24} className={cn("shrink-0", isActive ? "text-blue-600 dark:text-blue-400" : "text-neutral-400 dark:text-neutral-500 group-hover:text-neutral-900 dark:group-hover:text-neutral-100")} />
-                  {showSidebarExpanded && <span className="truncate flex-1 text-left">{item.label}</span>}
-                  {isActive && showSidebarExpanded && (
+                  {isSidebarOpen && <span className="truncate flex-1 text-left">{item.label}</span>}
+                  {isActive && isSidebarOpen && (
                     <motion.div layoutId="activeNav" className="ml-auto w-1.5 h-1.5 bg-blue-600 dark:bg-blue-400 rounded-full" />
                   )}
                 </button>
@@ -1699,17 +1628,14 @@ export default function App() {
         {/* Sidebar Footer (Fixed) */}
         <div className={cn(
           "border-t border-neutral-100 dark:border-neutral-800 shrink-0 bg-white dark:bg-neutral-900 transition-all w-full flex flex-col items-center",
-          showSidebarExpanded ? "p-4 space-y-2 items-stretch" : "py-4 px-0 space-y-2"
+          isSidebarOpen ? "p-4 space-y-2 items-stretch" : "py-4 px-0 space-y-2"
         )}>
           <button 
-            onClick={() => {
-              setIsMobileMenuOpen(false);
-              setIsProfileSettingsOpen(true);
-            }}
+            onClick={() => setIsProfileSettingsOpen(true)}
             title={profile?.displayName || "프로필 설정"}
             className={cn(
               "flex items-center justify-center hover:bg-neutral-50 dark:hover:bg-neutral-800 rounded-xl transition-all cursor-pointer shrink-0",
-              showSidebarExpanded ? "w-full gap-3 p-2 justify-start" : "w-12 h-12 mx-auto p-0"
+              isSidebarOpen ? "w-full gap-3 p-2 justify-start" : "w-12 h-12 mx-auto p-0"
             )}
           >
             <div className="w-10 h-10 rounded-full bg-blue-100 dark:bg-blue-900/30 flex items-center justify-center text-blue-600 dark:text-blue-400 font-bold shrink-0 overflow-hidden">
@@ -1719,25 +1645,22 @@ export default function App() {
                 profile?.displayName?.[0] || 'U'
               )}
             </div>
-            {showSidebarExpanded && (
+            {isSidebarOpen && (
               <div className="flex-1 min-w-0 text-left">
                 <p className="text-sm font-bold truncate dark:text-white">{profile?.displayName}</p>
               </div>
             )}
           </button>
           <button 
-            onClick={() => {
-              setIsMobileMenuOpen(false);
-              setLogoutConfirm(true);
-            }}
+            onClick={() => setLogoutConfirm(true)}
             title="로그아웃"
             className={cn(
               "flex items-center justify-center text-neutral-500 dark:text-neutral-400 hover:bg-red-50 dark:hover:bg-red-900/10 hover:text-red-600 dark:hover:text-red-400 rounded-xl transition-all cursor-pointer shrink-0",
-              showSidebarExpanded ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto"
+              isSidebarOpen ? "w-full gap-4 p-3 justify-start" : "w-12 h-12 mx-auto"
             )}
           >
             <LogOut size={24} className="shrink-0" />
-            {showSidebarExpanded && <span className="text-sm">로그아웃</span>}
+            {isSidebarOpen && <span className="text-sm">로그아웃</span>}
           </button>
         </div>
       </aside>
@@ -1767,13 +1690,13 @@ export default function App() {
 
       {/* Main Content */}
       <main ref={mainScrollRef} className="flex-1 min-w-0 overflow-y-auto overflow-x-clip relative bg-neutral-50 dark:bg-neutral-950">
-        <header ref={appHeaderRef} className="sticky top-0 bg-white/80 dark:bg-neutral-900/80 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 px-4 sm:px-8 py-2.5 sm:py-4 flex items-center justify-between gap-2 z-40">
+        <header ref={appHeaderRef} className="sticky top-0 min-w-0 w-full bg-white/80 dark:bg-neutral-900/80 backdrop-blur-md border-b border-neutral-200 dark:border-neutral-800 px-3.5 sm:px-8 py-2.5 sm:py-4 flex items-center justify-between gap-2 z-40">
           {(() => {
             const breadcrumbs = getNavBreadcrumbs(navItems, activeNav, taskListField);
             const mainTitle = breadcrumbs[0] || '';
             const subPath = breadcrumbs.slice(1).join(' / ');
             return (
-              <h2 className="text-base sm:text-xl font-bold dark:text-white truncate min-w-0">
+              <h2 className="text-base sm:text-xl font-bold dark:text-white truncate min-w-0 flex-1">
                 {mainTitle}
                 {subPath && (
                   <span className="text-neutral-400 dark:text-neutral-500 font-normal ml-2">
@@ -1783,21 +1706,21 @@ export default function App() {
               </h2>
             );
           })()}
-          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+          <div className="flex items-center gap-0.5 sm:gap-2 shrink-0">
             <button 
               onClick={toggleTheme}
-              className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400 cursor-pointer"
+              className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400 cursor-pointer shrink-0"
             >
               {theme === 'light' ? <Moon size={20} /> : <Sun size={20} />}
             </button>
-            <div className="relative">
+            <div className="relative shrink-0">
               <button 
                 onClick={() => setIsNotificationsOpen(!isNotificationsOpen)}
                 className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full relative dark:text-neutral-400 cursor-pointer"
               >
                 <Bell size={20} />
                 {notifications.some(n => !n.isRead) && (
-                  <span className="absolute top-1 right-1 w-2 h-2 bg-red-500 rounded-full border-2 border-white dark:border-neutral-900" />
+                  <span className="absolute top-1.5 right-1.5 w-2 h-2 bg-red-500 rounded-full border-2 border-white dark:border-neutral-900" />
                 )}
               </button>
 
@@ -1809,7 +1732,7 @@ export default function App() {
                       initial={{ opacity: 0, y: 10, scale: 0.95 }}
                       animate={{ opacity: 1, y: 0, scale: 1 }}
                       exit={{ opacity: 0, y: 10, scale: 0.95 }}
-                      className="absolute right-0 mt-2 w-80 bg-white dark:bg-neutral-900 rounded-2xl shadow-2xl border border-neutral-100 dark:border-neutral-800 z-50 overflow-hidden"
+                      className="fixed right-3 top-[calc(var(--app-header-h,3.5rem)+0.5rem)] w-[min(20rem,calc(100vw-1.5rem))] sm:absolute sm:right-0 sm:top-full sm:mt-2 sm:w-80 bg-white dark:bg-neutral-900 rounded-2xl shadow-2xl border border-neutral-100 dark:border-neutral-800 z-50 overflow-hidden"
                     >
                       <div className="p-4 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
                         <div className="flex items-center gap-2">
@@ -2244,10 +2167,27 @@ export default function App() {
           setOpenWorkFieldId(null);
         }}
       />
-      {/* Mobile Bottom Shortcut Bar (<640px only) */}
+      {/* Mobile Bottom Sheet Menu (<640px only) */}
+      <MobileMenuSheet
+        isOpen={isMobileMenuOpen}
+        onClose={() => setIsMobileMenuOpen(false)}
+        companyName={companyName}
+        navItems={navItems}
+        activeNav={activeNav}
+        taskListField={taskListField}
+        visibleMenuWorkFields={visibleMenuWorkFields}
+        canAccessTaskList={canAccessTaskList}
+        canAccessTool={(navId) => canAccessNavItem(profile, navId, rolePermissionsMap)}
+        onSelectNav={(navId, options) => handleNavigate(navId, options)}
+        onOpenProfile={() => setIsProfileSettingsOpen(true)}
+        onRequestLogout={() => setLogoutConfirm(true)}
+        profile={profile}
+      />
+
+      {/* Mobile Bottom Shortcut Bar (<640px only, stays visible above sheet) */}
       <nav
         aria-label="하단 바로가기"
-        className="fixed bottom-0 left-0 right-0 z-40 sm:hidden bg-white/95 dark:bg-neutral-900/95 backdrop-blur-md border-t border-neutral-200 dark:border-neutral-800 pb-[env(safe-area-inset-bottom)]"
+        className="fixed bottom-0 left-0 right-0 z-50 sm:hidden bg-white/95 dark:bg-neutral-900/95 backdrop-blur-md border-t border-neutral-200 dark:border-neutral-800 pb-[env(safe-area-inset-bottom)]"
       >
         <div className="flex items-stretch h-14 px-1">
           {mobileNavShortcuts.map((item) => {
@@ -2258,6 +2198,7 @@ export default function App() {
                 type="button"
                 onClick={item.onClick}
                 aria-current={item.isActive ? 'page' : undefined}
+                aria-expanded={item.id === 'mobile-menu' ? isMobileMenuOpen : undefined}
                 className={cn(
                   "flex-1 min-w-0 min-h-[44px] flex flex-col items-center justify-center gap-0.5 rounded-lg transition-colors cursor-pointer",
                   item.isActive

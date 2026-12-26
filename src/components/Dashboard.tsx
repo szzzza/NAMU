@@ -1254,13 +1254,13 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
             if (lastVal === 0) {
               if (currentVal > 0) {
                 return (
-                  <span className="inline-flex items-center text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                  <span className="inline-flex items-center text-[10px] sm:text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 px-1.5 sm:px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
                     ▲ 100%
                   </span>
                 );
               }
               return (
-                <span className="inline-flex items-center text-[11px] font-semibold text-neutral-400 dark:text-neutral-500 bg-neutral-100/80 dark:bg-neutral-800/60 border border-neutral-200/60 dark:border-neutral-700/60 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                <span className="inline-flex items-center text-[10px] sm:text-[11px] font-semibold text-neutral-400 dark:text-neutral-500 bg-neutral-100/80 dark:bg-neutral-800/60 border border-neutral-200/60 dark:border-neutral-700/60 px-1.5 sm:px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
                   -
                 </span>
               );
@@ -1270,20 +1270,20 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
             const formattedPct = pct % 1 === 0 ? pct.toFixed(0) : pct.toFixed(1);
             if (diff > 0) {
               return (
-                <span className="inline-flex items-center text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                <span className="inline-flex items-center text-[10px] sm:text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 px-1.5 sm:px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
                   ▲ {formattedPct}%
                 </span>
               );
             } else if (diff < 0) {
               const absPctStr = Math.abs(pct) % 1 === 0 ? Math.abs(pct).toFixed(0) : Math.abs(pct).toFixed(1);
               return (
-                <span className="inline-flex items-center text-[11px] font-semibold text-blue-600 dark:text-blue-400 bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200/70 dark:border-blue-900/50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+                <span className="inline-flex items-center text-[10px] sm:text-[11px] font-semibold text-blue-600 dark:text-blue-400 bg-blue-50/90 dark:bg-blue-950/40 border border-blue-200/70 dark:border-blue-900/50 px-1.5 sm:px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
                   ▼ {absPctStr}%
                 </span>
               );
             }
             return (
-              <span className="inline-flex items-center text-[11px] font-semibold text-neutral-400 dark:text-neutral-500 bg-neutral-100/80 dark:bg-neutral-800/60 border border-neutral-200/60 dark:border-neutral-700/60 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
+              <span className="inline-flex items-center text-[10px] sm:text-[11px] font-semibold text-neutral-400 dark:text-neutral-500 bg-neutral-100/80 dark:bg-neutral-800/60 border border-neutral-200/60 dark:border-neutral-700/60 px-1.5 sm:px-2 py-0.5 rounded-full whitespace-nowrap shrink-0">
                 -
               </span>
             );
@@ -1446,7 +1446,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                       <div className="flex flex-col min-w-0" title={isCardReady ? `당월 매출: ${formatCurrency(stats.revenue)}` : undefined}>
                         <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 매출</p>
                         {isCardReady ? (
-                          <h3 className="text-[17px] font-bold mt-0.5 dark:text-white leading-snug tabular-nums break-words">
+                          <h3 className="text-[15px] tracking-tight font-bold mt-0.5 dark:text-white leading-snug tabular-nums break-words">
                             {formatCurrency(stats.revenue)}
                           </h3>
                         ) : (
@@ -1457,7 +1457,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                         <p className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 순이익</p>
                         {isCardReady ? (
                           <h3 className={cn(
-                            "text-[15px] font-bold mt-0.5 leading-snug tabular-nums break-words",
+                            "text-[14px] tracking-tight font-bold mt-0.5 leading-snug tabular-nums break-words",
                             netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
                           )}>
                             {formatCurrency(netProfit)}
@@ -1529,7 +1529,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                   <card.icon className={card.color} size={20} />
                 </div>
                 {card.label !== '월간 예상 급여액' && isCardReady && (
-                  <div className="flex items-center justify-end min-w-0">
+                  <div className="flex flex-wrap items-center justify-end min-w-0">
                     {(() => {
                       let currentVal = 0;
                       let lastVal = 0;
@@ -1553,7 +1553,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
               <div className="min-w-0 pt-0.5 sm:pt-1">
                 <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">{card.label}</p>
                 {isCardReady ? (
-                  <h3 className="text-2xl font-bold mt-1 dark:text-white leading-tight sm:leading-snug tabular-nums break-words">{card.value}</h3>
+                  <h3 className="text-xl sm:text-2xl tracking-tight font-bold mt-1 dark:text-white leading-tight sm:leading-snug tabular-nums break-words">{card.value}</h3>
                 ) : hasCardError ? (
                   renderCardRetryButton()
                 ) : (
@@ -1935,19 +1935,19 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
         >
           <button 
             onClick={() => setIsContactReminderExpanded(!isContactReminderExpanded)}
-            className="w-full p-6 flex items-center justify-between text-left hover:bg-amber-100/50 dark:hover:bg-amber-900/30 transition-colors"
+            className="w-full p-4 sm:p-6 flex items-center justify-between gap-2 text-left hover:bg-amber-100/50 dark:hover:bg-amber-900/30 transition-colors"
           >
-            <div className="flex items-center gap-2.5 text-amber-700 dark:text-amber-400">
-              <PhoneCall size={20} className="animate-pulse" />
-              <h3 className="font-bold">연락 요망 알림 (예정일 1일 전 / 당일 / 경과) - {contactReminders.length}건</h3>
+            <div className="flex items-center gap-2 sm:gap-2.5 text-amber-700 dark:text-amber-400 min-w-0">
+              <PhoneCall size={20} className="animate-pulse shrink-0" />
+              <h3 className="font-bold text-sm sm:text-base break-keep">연락 요망 알림 (예정일 1일 전 / 당일 / 경과) - {contactReminders.length}건</h3>
             </div>
-            <div className="text-amber-700 dark:text-amber-400">
+            <div className="text-amber-700 dark:text-amber-400 shrink-0">
               {isContactReminderExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
             </div>
           </button>
           
           {isContactReminderExpanded && (
-            <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="px-4 pb-4 sm:px-6 sm:pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
               {contactReminders.map((item, idx) => {
                 const isOverdue = item.dDay < 0;
                 const isToday = item.dDay === 0;
@@ -1975,8 +1975,8 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                     )}
                   >
                     <div className="space-y-1.5">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5 min-w-0">
+                      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-1.5 sm:gap-2 min-w-0">
+                        <div className="flex items-center gap-1.5 min-w-0 flex-1">
                           <span className={cn(
                             "text-[10px] font-bold px-1.5 py-0.5 rounded shrink-0",
                             isCompleted
@@ -2039,8 +2039,8 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                         </div>
                       </div>
 
-                      <div className="flex items-center justify-between text-xs text-neutral-500 dark:text-neutral-400">
-                        <span className="truncate max-w-[170px]">{item.typeOrContent}</span>
+                      <div className="flex items-center justify-between gap-2 text-xs text-neutral-500 dark:text-neutral-400 min-w-0">
+                        <span className="truncate min-w-0 flex-1">{item.typeOrContent}</span>
                         {item.contact && (
                           <span className="font-mono text-neutral-600 dark:text-neutral-300 shrink-0">{item.contact}</span>
                         )}
@@ -2077,19 +2077,19 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
         >
           <button 
             onClick={() => setIsSubmissionDeadlineExpanded(!isSubmissionDeadlineExpanded)}
-            className="w-full p-6 flex items-center justify-between text-left hover:bg-purple-100/50 dark:hover:bg-purple-900/20 transition-colors"
+            className="w-full p-4 sm:p-6 flex items-center justify-between gap-2 text-left hover:bg-purple-100/50 dark:hover:bg-purple-900/20 transition-colors"
           >
-            <div className="flex items-center gap-2 text-purple-600 dark:text-purple-400">
-              <Clock size={20} />
-              <h3 className="font-bold">제출마감 예정 알림 ({dashboardSettings.deadlineDays}일 이내) - {upcomingSubmissionDeadlines.length}건</h3>
+            <div className="flex items-center gap-2 text-purple-600 dark:text-purple-400 min-w-0">
+              <Clock size={20} className="shrink-0" />
+              <h3 className="font-bold text-sm sm:text-base break-keep">제출마감 예정 알림 ({dashboardSettings.deadlineDays}일 이내) - {upcomingSubmissionDeadlines.length}건</h3>
             </div>
-            <div className="text-purple-600 dark:text-purple-400">
+            <div className="text-purple-600 dark:text-purple-400 shrink-0">
               {isSubmissionDeadlineExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
             </div>
           </button>
           
           {isSubmissionDeadlineExpanded && (
-            <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="px-4 pb-4 sm:px-6 sm:pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
               {upcomingSubmissionDeadlines.map((task, idx) => {
                 const deadlineInfo = (() => {
                   const items: { date: Date, isAllDay: boolean }[] = [];
@@ -2150,32 +2150,32 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
         >
           <button 
             onClick={() => setIsVisaExpanded(!isVisaExpanded)}
-            className="w-full p-6 flex items-center justify-between text-left hover:bg-rose-100/50 dark:hover:bg-rose-900/20 transition-colors"
+            className="w-full p-4 sm:p-6 flex items-center justify-between gap-2 text-left hover:bg-rose-100/50 dark:hover:bg-rose-900/20 transition-colors"
           >
-            <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400">
-              <AlertCircle size={20} />
-              <h3 className="font-bold">체류자격 만료 예정 알림 ({dashboardSettings.visaExpiryMonths}개월 이내) - {expiringVisas.length}명</h3>
+            <div className="flex items-center gap-2 text-rose-600 dark:text-rose-400 min-w-0">
+              <AlertCircle size={20} className="shrink-0" />
+              <h3 className="font-bold text-sm sm:text-base break-keep">체류자격 만료 예정 알림 ({dashboardSettings.visaExpiryMonths}개월 이내) - {expiringVisas.length}명</h3>
             </div>
-            <div className="text-rose-600 dark:text-rose-400">
+            <div className="text-rose-600 dark:text-rose-400 shrink-0">
               {isVisaExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
             </div>
           </button>
           
           {isVisaExpanded && (
-            <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="px-4 pb-4 sm:px-6 sm:pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
               {expiringVisas.map((customer, idx) => (
                 <div 
                   key={customer.id ? `visa-${customer.id}-${idx}` : `visa-${idx}`} 
                   onClick={() => {
                     onCustomerClick(customer.id);
                   }}
-                  className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-rose-100 dark:border-rose-900/20 shadow-sm flex items-center justify-between cursor-pointer hover:border-rose-400 dark:hover:border-rose-500 transition-all"
+                  className="bg-white dark:bg-neutral-900 p-4 rounded-xl border border-rose-100 dark:border-rose-900/20 shadow-sm flex items-center justify-between gap-2 min-w-0 cursor-pointer hover:border-rose-400 dark:hover:border-rose-500 transition-all"
                 >
-                  <div>
-                    <p className="font-bold text-sm dark:text-white">{customer.name}</p>
-                    <p className="text-xs text-neutral-500 dark:text-neutral-400">{customer.visaType} | {customer.contact}</p>
+                  <div className="min-w-0 flex-1">
+                    <p className="font-bold text-sm dark:text-white truncate">{customer.name}</p>
+                    <p className="text-xs text-neutral-500 dark:text-neutral-400 truncate">{customer.visaType} | {customer.contact}</p>
                   </div>
-                  <div className="text-right">
+                  <div className="text-right shrink-0">
                     <p className="text-xs font-bold text-rose-600 dark:text-rose-400">만료: {formatDate(customer.visaExpiryDate!)}</p>
                     <p className="text-[10px] text-neutral-400 dark:text-neutral-500">D-{Math.ceil((new Date(customer.visaExpiryDate!).getTime() - new Date().getTime()) / (1000 * 60 * 60 * 24))}</p>
                   </div>
@@ -2197,7 +2197,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Task Status Chart */}
-        <div className="lg:col-span-2 bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex flex-col justify-between">
+        <div className="lg:col-span-2 bg-white dark:bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex flex-col justify-between min-w-0">
           <div>
             <div className="flex items-center justify-between mb-4">
               <div className="flex items-center gap-2 flex-wrap">
@@ -2345,7 +2345,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
         </div>
 
         {/* Recent Tasks / Filtered Tasks List */}
-        <div className="bg-white dark:bg-neutral-900 p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex flex-col">
+        <div className="bg-white dark:bg-neutral-900 p-4 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm flex flex-col min-w-0">
           <div className="flex items-center justify-between mb-4 pb-2 border-b border-neutral-100 dark:border-neutral-800">
             <div className="flex items-center gap-2 min-w-0">
               <h3 className="text-lg font-bold dark:text-white truncate">
@@ -2434,19 +2434,19 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
         >
           <button 
             onClick={() => setIsSNSExpanded(!isSNSExpanded)}
-            className="w-full p-6 flex items-center justify-between text-left hover:bg-indigo-100/50 dark:hover:bg-indigo-900/20 transition-colors"
+            className="w-full p-4 sm:p-6 flex items-center justify-between gap-2 text-left hover:bg-indigo-100/50 dark:hover:bg-indigo-900/20 transition-colors"
           >
-            <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400">
-              <Share2 size={20} />
-              <h3 className="font-bold">업로드 예정 콘텐츠 ({dashboardSettings.snsDays}일 이내) - {upcomingSNS.length}건</h3>
+            <div className="flex items-center gap-2 text-indigo-600 dark:text-indigo-400 min-w-0">
+              <Share2 size={20} className="shrink-0" />
+              <h3 className="font-bold text-sm sm:text-base break-keep">업로드 예정 콘텐츠 ({dashboardSettings.snsDays}일 이내) - {upcomingSNS.length}건</h3>
             </div>
-            <div className="text-indigo-600 dark:text-indigo-400">
+            <div className="text-indigo-600 dark:text-indigo-400 shrink-0">
               {isSNSExpanded ? <ChevronUp size={20} /> : <ChevronDown size={20} />}
             </div>
           </button>
           
           {isSNSExpanded && (
-            <div className="px-6 pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+            <div className="px-4 pb-4 sm:px-6 sm:pb-6 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 sm:gap-4">
               {upcomingSNS.map((post, idx) => (
                 <div 
                   key={post.id ? `sns-${post.id}-${idx}` : `sns-${idx}`} 
