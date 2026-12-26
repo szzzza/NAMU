@@ -57,6 +57,7 @@ import MarkdownInput from './MarkdownInput';
 import Markdown from 'react-markdown';
 import remarkBreaks from 'remark-breaks';
 import remarkGfm from 'remark-gfm';
+import { can } from '../utils/menuPermissionUtils';
 
 interface TaskGuideProps {
   profile: UserProfile;
@@ -80,6 +81,10 @@ const CATEGORY_COLORS: Record<string, string> = {
 };
 
 export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuideProps) {
+  const canCreateGuide = can(profile, 'task-guide', 'create');
+  const canEditGuide = can(profile, 'task-guide', 'edit');
+  const canDeleteGuide = can(profile, 'task-guide', 'delete');
+  const canExportGuide = can(profile, 'task-guide', 'export');
   const [posts, setPosts] = useState<GuidePost[]>([]);
   const [searchTerm, setSearchTerm] = useState('');
   const [filterCategory, setFilterCategory] = useState<string>(initialCategory);
@@ -147,6 +152,10 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
       setFormData(post);
       setIsEditMode(false);
     } else {
+      if (!canCreateGuide) {
+        setToast({ message: '게시글 등록 권한이 없습니다.', type: 'error' });
+        return;
+      }
       setSelectedPost(null);
       setFormData({
         category: 'visa',
@@ -284,6 +293,11 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
       }
     }
     
+    if (forceDownload && !canExportGuide) {
+      setToast({ message: '파일 다운로드 권한이 없습니다.', type: 'error' });
+      return;
+    }
+
     if (file.driveFileId) {
       await downloadAuthenticatedDriveFile(file.driveFileId, file.name, file.webViewLink);
       return;
@@ -301,6 +315,10 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (selectedPost ? !canEdit(selectedPost) : !canCreateGuide) {
+      setToast({ message: selectedPost ? '게시글 수정 권한이 없습니다.' : '게시글 등록 권한이 없습니다.', type: 'error' });
+      return;
+    }
     if (isSaving) return;
 
     if (isUploading) {
@@ -383,6 +401,12 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
 
   const handleDelete = async () => {
     if (!deleteConfirmId || isDeleting) return;
+    const targetPost = posts.find(p => p.id === deleteConfirmId);
+    if (!targetPost || !canDelete(targetPost)) {
+      setToast({ message: '게시글 삭제 권한이 없습니다.', type: 'error' });
+      setDeleteConfirmId(null);
+      return;
+    }
     setIsDeleting(true);
     try {
       const postToDel = posts.find(p => p.id === deleteConfirmId);
@@ -426,6 +450,10 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
 
   const handleAddComment = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!canCreateGuide) {
+      setToast({ message: '댓글 등록 권한이 없습니다.', type: 'error' });
+      return;
+    }
     if (!selectedPost || !newComment.trim()) return;
 
     const comment: GuideComment = {
@@ -451,6 +479,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
   };
 
   const handleUpdateComment = async (commentId: string) => {
+    if (!canEditGuide) return;
     if (!selectedPost || !editingCommentText.trim()) return;
 
     const updatedComments = (selectedPost.comments || []).map(c => 
@@ -469,6 +498,10 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
   };
 
   const handleDeleteComment = async () => {
+    if (!canDeleteGuide) {
+      setCommentDeleteId(null);
+      return;
+    }
     if (!commentDeleteId) return;
     const { postId, commentId } = commentDeleteId;
     const post = posts.find(p => p.id === postId);
@@ -490,7 +523,11 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
   };
 
   const canEdit = (post: GuidePost) => {
-    return profile.role === 'admin' || profile.role === 'manager' || profile.uid === post.createdById;
+    return canEditGuide && (profile.role === 'admin' || profile.role === 'manager' || profile.uid === post.createdById);
+  };
+
+  const canDelete = (post: GuidePost) => {
+    return canDeleteGuide && (profile.role === 'admin' || profile.role === 'manager' || profile.uid === post.createdById);
   };
 
   const stripMarkdown = (text: string) => {
@@ -520,15 +557,17 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
             <p className="text-sm text-neutral-500 dark:text-neutral-400">전체 업무 가이드와 정보를 공유하는 통합 게시판입니다.</p>
           </div>
         </div>
-        <button
-          type="button"
-          onClick={() => handleOpenModal()}
-          title="글쓰기"
-          aria-label="글쓰기"
-          className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
-        >
-          <Plus size={20} />
-        </button>
+        {canCreateGuide && (
+          <button
+            type="button"
+            onClick={() => handleOpenModal()}
+            title="글쓰기"
+            aria-label="글쓰기"
+            className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
+          >
+            <Plus size={20} />
+          </button>
+        )}
       </div>
 
       <div className="flex flex-col md:flex-row gap-3">
@@ -653,22 +692,26 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                   </h3>
                 </div>
                 <div className="flex items-center gap-2">
-                  {!isEditMode && selectedPost && canEdit(selectedPost) && (
+                  {!isEditMode && selectedPost && (canEdit(selectedPost) || canDelete(selectedPost)) && (
                     <>
-                      <button 
-                        onClick={() => setIsEditMode(true)}
-                        className="p-2 hover:bg-blue-50 dark:hover:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-xl transition-colors"
-                        title="수정"
-                      >
-                        <Edit3 size={20} />
-                      </button>
-                      <button 
-                        onClick={() => setDeleteConfirmId(selectedPost.id)}
-                        className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 text-red-600 dark:text-red-400 rounded-xl transition-colors"
-                        title="삭제"
-                      >
-                        <Trash2 size={20} />
-                      </button>
+                      {canEdit(selectedPost) && (
+                        <button 
+                          onClick={() => setIsEditMode(true)}
+                          className="p-2 hover:bg-blue-50 dark:hover:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-xl transition-colors"
+                          title="수정"
+                        >
+                          <Edit3 size={20} />
+                        </button>
+                      )}
+                      {canDelete(selectedPost) && (
+                        <button 
+                          onClick={() => setDeleteConfirmId(selectedPost.id)}
+                          className="p-2 hover:bg-red-50 dark:hover:bg-red-900/20 text-red-600 dark:text-red-400 rounded-xl transition-colors"
+                          title="삭제"
+                        >
+                          <Trash2 size={20} />
+                        </button>
+                      )}
                     </>
                   )}
                   <button onClick={() => setIsModalOpen(false)} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors">
@@ -783,9 +826,11 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                               <span className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors" onClick={() => handleFileDownload(file, false, formData.attachments, index)}>{file.name}</span>
                             </div>
                             <div className="flex items-center gap-1">
-                              <button type="button" onClick={() => handleFileDownload(file, true)} className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all">
-                                <Download size={14} />
-                              </button>
+                              {canExportGuide && (
+                                <button type="button" onClick={() => handleFileDownload(file, true)} className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all">
+                                  <Download size={14} />
+                                </button>
+                              )}
                               <button type="button" onClick={() => handleFileDelete(index)} className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-red-500 transition-all">
                                 <Trash2 size={14} />
                               </button>
@@ -923,9 +968,11 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                                   <FileText size={16} className="text-neutral-400 shrink-0" />
                                   <span className="text-sm font-medium truncate dark:text-white cursor-pointer hover:text-blue-500 transition-colors" onClick={() => handleFileDownload(file, false, selectedPost.attachments, index)}>{file.name}</span>
                                 </div>
-                                <button type="button" onClick={() => handleFileDownload(file, true)} className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all">
-                                  <Download size={14} />
-                                </button>
+                                {canExportGuide && (
+                                  <button type="button" onClick={() => handleFileDownload(file, true)} className="p-1 hover:bg-white dark:hover:bg-neutral-700 rounded-lg text-neutral-400 hover:text-blue-500 transition-all">
+                                    <Download size={14} />
+                                  </button>
+                                )}
                               </div>
                             ))}
                           </div>
@@ -943,22 +990,24 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                         </div>
                       </div>
 
-                      <form onSubmit={handleAddComment} className="flex gap-3">
-                        <input 
-                          type="text" 
-                          placeholder="댓글을 입력하세요..." 
-                          className="flex-1 p-4 bg-neutral-50 dark:bg-neutral-800 border-none rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
-                          value={newComment}
-                          onChange={(e) => setNewComment(e.target.value)}
-                        />
-                        <button 
-                          type="submit"
-                          disabled={!newComment.trim()}
-                          className="px-6 bg-blue-600 text-white font-bold rounded-2xl hover:bg-blue-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-                        >
-                          등록
-                        </button>
-                      </form>
+                      {canCreateGuide && (
+                        <form onSubmit={handleAddComment} className="flex gap-3">
+                          <input 
+                            type="text" 
+                            placeholder="댓글을 입력하세요..." 
+                            className="flex-1 p-4 bg-neutral-50 dark:bg-neutral-800 border-none rounded-2xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
+                            value={newComment}
+                            onChange={(e) => setNewComment(e.target.value)}
+                          />
+                          <button 
+                            type="submit"
+                            disabled={!newComment.trim()}
+                            className="px-6 bg-blue-600 text-white font-bold rounded-2xl hover:bg-blue-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                          >
+                            등록
+                          </button>
+                        </form>
+                      )}
 
                       <div className="space-y-4">
                         {selectedPost?.comments?.map((comment, cIdx) => (
@@ -986,7 +1035,7 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                                 <div className="flex items-center gap-3">
                                   {(profile.role === 'admin' || profile.role === 'manager' || profile.uid === comment.authorId) && (
                                     <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
-                                      {profile.uid === comment.authorId && (
+                                      {profile.uid === comment.authorId && canEditGuide && (
                                         <button 
                                           onClick={() => {
                                             setEditingCommentId(comment.id);
@@ -997,12 +1046,14 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
                                           <Edit3 size={14} />
                                         </button>
                                       )}
-                                      <button 
-                                        onClick={() => setCommentDeleteId({ postId: selectedPost.id, commentId: comment.id })}
-                                        className="p-1 hover:bg-red-50 dark:hover:bg-red-900/20 text-red-600 dark:text-red-400 rounded transition-colors"
-                                      >
-                                        <Trash2 size={14} />
-                                      </button>
+                                      {canDeleteGuide && (
+                                        <button 
+                                          onClick={() => setCommentDeleteId({ postId: selectedPost.id, commentId: comment.id })}
+                                          className="p-1 hover:bg-red-50 dark:hover:bg-red-900/20 text-red-600 dark:text-red-400 rounded transition-colors"
+                                        >
+                                          <Trash2 size={14} />
+                                        </button>
+                                      )}
                                     </div>
                                   )}
                                 </div>

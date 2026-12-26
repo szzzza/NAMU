@@ -12,6 +12,7 @@ import { TaskProcessingLog, UserProfile, Task, Customer } from '../types';
 import { getTestAccountUids, canSeeTestRecord, isTestRecord } from '../utils/testAccount';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
+import { can, getMenuScope } from '../utils/menuPermissionUtils';
 
 registerLocale('ko', ko);
 
@@ -23,6 +24,11 @@ interface TaskProcessingLogListProps {
 
 export default function TaskProcessingLogList({ profile, initialTaskId, onLogCreated }: TaskProcessingLogListProps) {
   const { tasks, customers, allUsers, subscribeTasks, subscribeCustomers } = useData();
+  const canCreate = can(profile, 'task-processing-log', 'create');
+  const canEdit = can(profile, 'task-processing-log', 'edit');
+  const canDelete = can(profile, 'task-processing-log', 'delete');
+  const canExport = can(profile, 'task-processing-log', 'export');
+  const scope = getMenuScope(profile, 'task-processing-log');
   const testAccountUids = useMemo(() => getTestAccountUids(allUsers), [allUsers]);
   const visibleTasks = useMemo(
     () => tasks.filter(t => canSeeTestRecord(t as any, testAccountUids, profile)),
@@ -58,8 +64,12 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
   });
 
   const handleExportExcel = () => {
+    if (!canExport) {
+      setToast({ message: '엑셀 내보내기 권한이 없습니다.', type: 'error' });
+      return;
+    }
     const monthStr = `${exportMonth.getFullYear()}-${String(exportMonth.getMonth() + 1).padStart(2, '0')}`;
-    const viewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const viewMode = scope;
     const filteredForExport = logs.filter(log => {
       if (!log.date.startsWith(monthStr)) return false;
       if (isTestRecord(log, testAccountUids)) return false;
@@ -122,7 +132,7 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
     if (!task) return false;
 
     // Check permission
-    const viewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const viewMode = scope;
     if (viewMode === 'own' && task.assignedStaffId !== profile.uid) {
       return false;
     }
@@ -133,9 +143,15 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
 
   const handleOpenModal = (log?: TaskProcessingLog) => {
     if (log) {
+      const task = visibleTasks.find(t => t.id === log.taskId);
+      if (scope === 'own' && task && task.assignedStaffId !== profile.uid) return;
       setSelectedLog(log);
       setFormData(log);
     } else {
+      if (!canCreate) {
+        setToast({ message: '업무처리부 등록 권한이 없습니다.', type: 'error' });
+        return;
+      }
       setSelectedLog(null);
       setFormData({
         taskId: '',
@@ -168,6 +184,10 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (selectedLog ? !canEdit : !canCreate) {
+      setToast({ message: selectedLog ? '업무처리부 수정 권한이 없습니다.' : '업무처리부 등록 권한이 없습니다.', type: 'error' });
+      return;
+    }
     if (!formData.taskId) {
       setToast({ message: '업무를 선택해주세요.', type: 'error' });
       return;
@@ -203,6 +223,10 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
   };
 
   const handleDelete = async (id: string) => {
+    if (!canDelete) {
+      setToast({ message: '업무처리부 삭제 권한이 없습니다.', type: 'error' });
+      return;
+    }
     if (isDeleting) return;
     setIsDeleting(true);
     try {
@@ -226,34 +250,40 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
           <p className="text-neutral-500 dark:text-neutral-400 mt-2">업무 진행 상황과 처리 내역을 기록합니다.</p>
         </div>
         <div className="flex items-center gap-2">
-          <div className="w-32">
-            <DatePicker
-              selected={exportMonth}
-              onChange={(date) => date && setExportMonth(date)}
-              dateFormat="yyyy-MM"
-              showMonthYearPicker
-              locale="ko"
-              className="w-full p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            title="엑셀 다운로드"
-            aria-label="엑셀 다운로드"
-            className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
-          >
-            <Download size={20} />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleOpenModal()}
-            title="업무처리부 작성"
-            aria-label="업무처리부 작성"
-            className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
-          >
-            <Plus size={20} />
-          </button>
+          {canExport && (
+            <>
+              <div className="w-32">
+                <DatePicker
+                  selected={exportMonth}
+                  onChange={(date) => date && setExportMonth(date)}
+                  dateFormat="yyyy-MM"
+                  showMonthYearPicker
+                  locale="ko"
+                  className="w-full p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                title="엑셀 다운로드"
+                aria-label="엑셀 다운로드"
+                className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
+              >
+                <Download size={20} />
+              </button>
+            </>
+          )}
+          {canCreate && (
+            <button
+              type="button"
+              onClick={() => handleOpenModal()}
+              title="업무처리부 작성"
+              aria-label="업무처리부 작성"
+              className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
+            >
+              <Plus size={20} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -377,7 +407,7 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
                 </div>
 
                 <div className="pt-4 flex gap-3">
-                  {selectedLog && (
+                  {selectedLog && canDelete && (
                     <button 
                       type="button"
                       onClick={() => setDeleteConfirmId(selectedLog.id)}
@@ -391,20 +421,22 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
                     onClick={() => setIsModalOpen(false)}
                     className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
                   >
-                    취소
+                    {(selectedLog ? canEdit : canCreate) ? '취소' : '닫기'}
                   </button>
-                  <button 
-                    type="submit"
-                    disabled={isSaving}
-                    className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-50"
-                  >
-                    {isSaving ? '저장 중...' : (
-                      <>
-                        <Save size={20} />
-                        저장
-                      </>
-                    )}
-                  </button>
+                  {(selectedLog ? canEdit : canCreate) && (
+                    <button 
+                      type="submit"
+                      disabled={isSaving}
+                      className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-50"
+                    >
+                      {isSaving ? '저장 중...' : (
+                        <>
+                          <Save size={20} />
+                          저장
+                        </>
+                      )}
+                    </button>
+                  )}
                 </div>
               </form>
             </motion.div>

@@ -17,6 +17,7 @@ import {
 } from './taskStatusRules';
 import { getTaskContentLabel } from './taskContentUtils';
 import { getTestAccountUids, isTestRecord } from './testAccount';
+import { getMenuScope, RolePermissionsMap } from './menuPermissionUtils';
 
 export interface DashboardCardSummaryInput {
   customers: Customer[];
@@ -29,6 +30,7 @@ export interface DashboardCardSummaryInput {
   selectedMonth: string; // YYYY-MM
   taskStatuses?: TaskStatusItem[];
   statusConfig?: FullStatusConfig | null;
+  rolePermissionsMap?: RolePermissionsMap | null;
 }
 
 /**
@@ -298,6 +300,7 @@ export function calculateDashboardCardSummary(
     selectedMonth,
     taskStatuses,
     statusConfig = null,
+    rolePermissionsMap = null,
   } = input;
 
   const previousMonth = getPreviousMonthStr(selectedMonth);
@@ -307,9 +310,8 @@ export function calculateDashboardCardSummary(
   const nonTestTasks = (tasks || []).filter((t) => !isTestRecord(t as any, testAccountUids));
   const nonTestJobSeekers = (jobSeekers || []).filter((s) => !isTestRecord(s as any, testAccountUids));
 
-  // 1. Customer card stats (respects customersViewMode)
-  const customersViewMode =
-    profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
+  // 1. Customer card stats (respects customer-list scope)
+  const customersViewMode = getMenuScope(profile, 'customer-list', { rolePermissionsMap });
   let viewableCustomers = nonTestCustomers;
   if (customersViewMode === 'own') {
     const ownCustomerKeys = new Set(
@@ -328,9 +330,8 @@ export function calculateDashboardCardSummary(
     (c) => c.createdAt && isDateInMonth(c.createdAt, previousMonth)
   ).length;
 
-  // 2. Task card stats (respects tasksViewMode & statusConfig)
-  const tasksViewMode =
-    profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+  // 2. Task card stats (respects task-list scope & statusConfig)
+  const tasksViewMode = getMenuScope(profile, 'task-list', { rolePermissionsMap });
   const viewableTasks =
     tasksViewMode === 'all'
       ? nonTestTasks

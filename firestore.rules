@@ -1,67 +1,160 @@
 rules_version = '2';
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Super Admin Bypass
+    // Global default-deny safety net
     match /{document=**} {
-      allow read, write: if request.auth != null && 
-        "token" in request.auth && 
-        "email" in request.auth.token && 
-        (request.auth.token.email.lower() == "sangyeon.kor@gmail.com" || request.auth.token.email.lower() == "mp.sangyeon@gmail.com");
+      allow read, write: if false;
     }
 
-    // Helper Functions
+    // -------------------------------------------------------------------------
+    // Core Identity & Approval Helpers
+    // -------------------------------------------------------------------------
     function isAuthenticated() {
       return request.auth != null;
     }
-    
+
+    function isEmailVerified() {
+      return isAuthenticated() &&
+        ('token' in request.auth) &&
+        ('email_verified' in request.auth.token) &&
+        request.auth.token.email_verified == true;
+    }
+
+    function isVerifiedAuth() {
+      return isAuthenticated() && isEmailVerified();
+    }
+
     function isSuperAdmin() {
-      return isAuthenticated() && 
-        "token" in request.auth && 
-        "email" in request.auth.token && 
-        (request.auth.token.email.lower() == "sangyeon.kor@gmail.com" || request.auth.token.email.lower() == "mp.sangyeon@gmail.com");
+      return isVerifiedAuth() &&
+        ('email' in request.auth.token) &&
+        (
+          request.auth.token.email.lower() == 'sangyeon.kor@gmail.com' ||
+          request.auth.token.email.lower() == 'mp.sangyeon@gmail.com'
+        );
+    }
+
+    function hasUserDoc() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function currentUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isActiveApprovedUserData(data) {
+      return data.get('approved', false) == true &&
+        !(data.get('status', '') in ['disabled', 'pending', 'rejected', 'inactive']) &&
+        data.get('role', '') in ['admin', 'manager', 'employee'];
+    }
+
+    function isApprovedStaff() {
+      return isSuperAdmin() || (
+        isVerifiedAuth() &&
+        hasUserDoc() &&
+        isActiveApprovedUserData(currentUserData())
+      );
+    }
+
+    function isStaff() {
+      return isApprovedStaff();
     }
 
     function isAdmin() {
       return isSuperAdmin() || (
-        isAuthenticated() && 
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+        isVerifiedAuth() &&
+        hasUserDoc() &&
+        isActiveApprovedUserData(currentUserData()) &&
+        currentUserData().get('role', '') == 'admin'
       );
     }
 
     function isManager() {
       return isAdmin() || (
-        isAuthenticated() && 
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) && 
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager'
-      );
-    }
-
-    function isValidString(val, maxLen) {
-      return val is string && val.size() <= maxLen;
-    }
-
-    function isValidTask(data) {
-      return true; // Partially relax for debugging/fixing the immediate permission error
-    }
-
-    function isStaff() {
-      return isAuthenticated() && (
-        isSuperAdmin() || 
-        exists(/databases/$(database)/documents/users/$(request.auth.uid))
+        isVerifiedAuth() &&
+        hasUserDoc() &&
+        isActiveApprovedUserData(currentUserData()) &&
+        currentUserData().get('role', '') == 'manager'
       );
     }
 
     function isRoleAdmin() {
-      return isAuthenticated() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+      return isAdmin();
     }
 
     function isRoleManager() {
-      return isAuthenticated() &&
-        exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
-        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'manager';
+      return isVerifiedAuth() &&
+        hasUserDoc() &&
+        isActiveApprovedUserData(currentUserData()) &&
+        currentUserData().get('role', '') == 'manager';
+    }
+
+    // -------------------------------------------------------------------------
+    // Field & Entity Validators
+    // -------------------------------------------------------------------------
+    function isValidString(val, maxLen) {
+      return val is string && val.size() <= maxLen;
+    }
+
+    function isNullableValidString(data, key, maxLen) {
+      return !(key in data) ||
+        data[key] == null ||
+        isValidString(data[key], maxLen);
+    }
+
+    function isValidUserAdminCreate(uid, data) {
+      return data.keys().hasAll(['uid', 'email', 'displayName', 'role', 'approved']) &&
+        data.uid is string && data.uid == uid &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 200 &&
+        isValidString(data.displayName, 100) &&
+        data.role in ['admin', 'manager', 'employee'] &&
+        data.approved is bool &&
+        (!('status' in data) || data.status in ['approved', 'pending', 'disabled']) &&
+        (!('permissions' in data) || data.permissions is map) &&
+        (!('isTestAccount' in data) || data.isTestAccount is bool);
+    }
+
+    function isValidUserAdminUpdate(data) {
+      return (!('role' in data) || data.role in ['admin', 'manager', 'employee']) &&
+        (!('approved' in data) || data.approved is bool) &&
+        (!('status' in data) || data.status in ['approved', 'pending', 'disabled']) &&
+        (!('permissions' in data) || data.permissions is map) &&
+        (!('isTestAccount' in data) || data.isTestAccount is bool) &&
+        (!('displayName' in data) || isValidString(data.displayName, 100)) &&
+        (!('email' in data) || (data.email is string && data.email.size() >= 3 && data.email.size() <= 200));
+    }
+
+    function isValidUserSelfUpdate(existingData, incomingData) {
+      return incomingData.diff(existingData).affectedKeys().hasOnly([
+          'displayName',
+          'photoURL',
+          'contact',
+          'bankName',
+          'accountNumber',
+          'theme',
+          'notificationSound',
+          'taskNotificationSound',
+          'messageNotificationSound',
+          'taskNotificationVolume',
+          'messageNotificationVolume'
+        ]) &&
+        incomingData.get('role', null) == existingData.get('role', null) &&
+        incomingData.get('permissions', null) == existingData.get('permissions', null) &&
+        incomingData.get('approved', null) == existingData.get('approved', null) &&
+        incomingData.get('status', null) == existingData.get('status', null) &&
+        incomingData.get('isTestAccount', false) == existingData.get('isTestAccount', false) &&
+        incomingData.get('email', null) == existingData.get('email', null) &&
+        incomingData.get('uid', null) == existingData.get('uid', null) &&
+        isNullableValidString(incomingData, 'displayName', 100) &&
+        isNullableValidString(incomingData, 'photoURL', 500000) &&
+        isNullableValidString(incomingData, 'contact', 100) &&
+        isNullableValidString(incomingData, 'bankName', 100) &&
+        isNullableValidString(incomingData, 'accountNumber', 100) &&
+        (!('theme' in incomingData) || incomingData.theme in ['light', 'dark']) &&
+        (!('notificationSound' in incomingData) || incomingData.notificationSound is bool) &&
+        (!('taskNotificationSound' in incomingData) || incomingData.taskNotificationSound is bool) &&
+        (!('messageNotificationSound' in incomingData) || incomingData.messageNotificationSound is bool) &&
+        (!('taskNotificationVolume' in incomingData) || (incomingData.taskNotificationVolume is number && incomingData.taskNotificationVolume >= 0 && incomingData.taskNotificationVolume <= 100)) &&
+        (!('messageNotificationVolume' in incomingData) || (incomingData.messageNotificationVolume is number && incomingData.messageNotificationVolume >= 0 && incomingData.messageNotificationVolume <= 100));
     }
 
     function isValidStaffStampId(id) {
@@ -192,385 +285,376 @@ service cloud.firestore {
         (!('updatedById' in data) || isValidString(data.updatedById, 128));
     }
 
-    // Connection test path
+    // -------------------------------------------------------------------------
+    // Connection test path (no sensitive data)
+    // -------------------------------------------------------------------------
     match /test/connection {
-      allow read: if true;
+      allow get: if true;
     }
 
+    // -------------------------------------------------------------------------
     // User profiles
+    // - Self-creation by non-admins is strictly forbidden; pre-registered staff
+    //   first Google login is claimed atomically via /api/auth/claim-staff-profile.
+    // - Non-admin self-updates cannot alter role, permissions, approved, status,
+    //   isTestAccount, email, uid, or compensation fields.
+    // -------------------------------------------------------------------------
     match /users {
-      allow read, list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{uid} {
         match /jobFavorites/{favId} {
-          allow read, write: if isAuthenticated() && request.auth.uid == uid;
+          allow read, write: if isApprovedStaff() && request.auth.uid == uid;
         }
 
-        allow read: if isAuthenticated();
-        allow create: if isSuperAdmin() || isAdmin() || (
-          isAuthenticated() && request.auth.uid == uid && isValidString(request.resource.data.displayName, 100) &&
-          request.resource.data.get('isTestAccount', false) == false
+        allow get: if isApprovedStaff() || (isVerifiedAuth() && request.auth.uid == uid);
+        allow create: if isAdmin() && isValidUserAdminCreate(uid, request.resource.data);
+        allow update: if (isAdmin() && isValidUserAdminUpdate(request.resource.data)) || (
+          isApprovedStaff() &&
+          request.auth.uid == uid &&
+          isValidUserSelfUpdate(resource.data, request.resource.data)
         );
-        allow update: if isAdmin() || (
-          request.auth.uid == uid && 
-          request.resource.data.role == resource.data.role &&
-          (request.resource.data.get('permissions', null) == resource.data.get('permissions', null)) &&
-          (request.resource.data.get('isTestAccount', false) == resource.data.get('isTestAccount', false)) &&
-          isValidString(request.resource.data.get('displayName', ''), 100) &&
-          (request.resource.data.get('photoURL', null) is string || request.resource.data.get('photoURL', null) == null) &&
-          (request.resource.data.get('contact', null) is string || request.resource.data.get('contact', null) == null) &&
-          (request.resource.data.get('bankName', null) is string || request.resource.data.get('bankName', null) == null) &&
-          (request.resource.data.get('accountNumber', null) is string || request.resource.data.get('accountNumber', null) == null)
-        );
-        allow delete: if isAdmin() || (
-          isAuthenticated() && resource.data.get('email', '') == request.auth.token.email
-        );
+        allow delete: if isAdmin();
       }
     }
 
     // Staff Stamps (도장 이미지 - 투명 PNG, 문서 ID = 직원 uid)
     // employee: 자기 도장만 읽기 / manager, admin: 전체 읽기 / admin: 쓰기
     match /staff_stamps/{stampUid} {
-      allow get: if isAuthenticated() &&
+      allow get: if isApprovedStaff() &&
         isValidStaffStampId(stampUid) &&
         (isRoleAdmin() || isRoleManager() || request.auth.uid == stampUid);
-      allow list: if isAuthenticated() && (isRoleAdmin() || isRoleManager());
-      allow create, update: if isAuthenticated() &&
+      allow list: if isApprovedStaff() && (isRoleAdmin() || isRoleManager());
+      allow create, update: if isRoleAdmin() &&
         isValidStaffStampId(stampUid) &&
-        isRoleAdmin() &&
         isValidStaffStamp(stampUid, request.resource.data);
-      allow delete: if isAuthenticated() &&
-        isValidStaffStampId(stampUid) &&
-        isRoleAdmin();
+      allow delete: if isRoleAdmin() && isValidStaffStampId(stampUid);
     }
 
-    // Customers
+    // -------------------------------------------------------------------------
+    // Core Business Data (Approved Staff Only)
+    // -------------------------------------------------------------------------
     match /customers {
-      allow read, list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{customerId} {
-        allow read: if isAuthenticated();
-        allow create: if isAuthenticated() && isValidString(request.resource.data.name, 100);
-        allow update: if isAuthenticated() && isValidString(request.resource.data.name, 100);
+        allow get: if isApprovedStaff();
+        allow create: if isApprovedStaff() && isValidString(request.resource.data.name, 100);
+        allow update: if isApprovedStaff() && isValidString(request.resource.data.name, 100);
         allow delete: if isAdmin() || isManager();
       }
     }
 
     // Signature Tokens
+    // Public customer e-signature page communicates exclusively via /api/drive-action
+    // (server-side Admin SDK). Direct Firestore access is restricted to approved staff.
     match /signature_tokens {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{tokenId} {
-        allow read, write: if isAuthenticated();
-        allow get: if true;
+        allow get, create, update, delete: if isApprovedStaff();
       }
     }
 
-    // Customer Documents
     match /customer_documents {
-      allow read, list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{documentId} {
-        allow read: if isAuthenticated();
-        allow create: if isAuthenticated();
-        allow update: if isAuthenticated();
+        allow get, create, update: if isApprovedStaff();
         allow delete: if isAdmin() || isManager();
       }
     }
 
-    // Tasks
     match /tasks {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{taskId} {
-        allow read: if isAuthenticated();
-        allow create: if isAuthenticated();
-        allow update: if isAuthenticated() && (
-          isSuperAdmin() || isAdmin() || isManager() || (
-            isStaff() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['downPaymentDate', 'balanceDate', 'isDownPaymentPaid', 'isBalancePaid'])
-          )
+        allow get: if isApprovedStaff();
+        allow create: if isApprovedStaff();
+        allow update: if isAdmin() || isManager() || (
+          isApprovedStaff() &&
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'downPaymentDate',
+            'balanceDate',
+            'isDownPaymentPaid',
+            'isBalancePaid'
+          ])
         );
         allow delete: if isAdmin() || isManager();
       }
     }
 
-    // SNS Posts
     match /sns_posts {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{postId} {
-        allow read: if isAuthenticated();
-        allow write: if isAuthenticated();
+        allow get, write: if isApprovedStaff();
       }
     }
 
-    // Notifications
     match /notifications {
-      allow list: if isAuthenticated();
+      allow list: if isAdmin() || (
+        isApprovedStaff() &&
+        resource.data.userId == request.auth.uid
+      );
       match /{notificationId} {
-        allow read: if isAuthenticated() && (isAdmin() || resource == null || resource.data.userId == request.auth.uid);
-        allow create: if isAuthenticated();
-        allow update, delete: if isAuthenticated() && (isAdmin() || resource.data.userId == request.auth.uid);
+        allow get: if isApprovedStaff() && (
+          isAdmin() ||
+          resource == null ||
+          resource.data.userId == request.auth.uid
+        );
+        allow create: if isApprovedStaff();
+        allow update, delete: if isApprovedStaff() && (
+          isAdmin() ||
+          resource.data.userId == request.auth.uid
+        );
       }
     }
 
-    // Message Logs
     match /message_logs {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{logId} {
-        allow read: if isAuthenticated();
-        allow write: if isAuthenticated();
+        allow get, write: if isApprovedStaff();
       }
     }
 
-    // Messages (Messenger)
     match /messages {
-      allow read, list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{messageId} {
-        allow read: if isAuthenticated();
-        allow write: if isAuthenticated();
+        allow get, write: if isApprovedStaff();
       }
     }
 
-    // Consultation Logs
     match /consultation_logs {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{logId} {
-        allow read: if isAuthenticated();
-        allow write: if isAuthenticated();
+        allow get, write: if isApprovedStaff();
       }
     }
 
-    // Announcements
     match /announcements {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{announcementId} {
-        allow read: if isAuthenticated();
+        allow get: if isApprovedStaff();
         allow write: if isAdmin() || isManager();
       }
     }
 
-    // Task Processing Logs
     match /task_processing_logs {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{logId} {
-        allow read: if isAuthenticated();
-        allow write: if isAuthenticated();
+        allow get, write: if isApprovedStaff();
       }
     }
 
-    // Guide Posts
     match /guide_posts {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{postId} {
-        allow read: if isAuthenticated();
-        allow write: if isAuthenticated();
+        allow get, write: if isApprovedStaff();
       }
     }
 
-    // Task Transfer Requests
     match /task_transfer_requests {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{requestId} {
-        allow read: if isAuthenticated();
-        allow write: if isAuthenticated();
+        allow get, write: if isApprovedStaff();
       }
     }
 
-    // Task Files
     match /task_files {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{fileId} {
-        allow read: if isAuthenticated();
-        allow write: if isAuthenticated();
+        allow get, write: if isApprovedStaff();
       }
     }
 
-    // Counters
+    match /company_files {
+      allow list: if isApprovedStaff();
+      match /{fileId} {
+        allow get, write: if isApprovedStaff();
+      }
+    }
+
     match /counters {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{counterId} {
-        allow read: if isAuthenticated();
-        allow create, update: if isAuthenticated() && 
-                    request.resource.data.keys().hasAll(['count']) && 
-                    request.resource.data.count is int;
+        allow get: if isApprovedStaff();
+        allow create, update: if isApprovedStaff() &&
+          request.resource.data.keys().hasAll(['count']) &&
+          request.resource.data.count is int;
         allow delete: if isAdmin();
       }
     }
 
-    // Visa Types
+    // -------------------------------------------------------------------------
+    // Reference & Configuration Collections
+    // -------------------------------------------------------------------------
     match /visa_types {
-      allow read, list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{visaId} {
-        allow read: if isAuthenticated();
+        allow get: if isApprovedStaff();
         allow write: if isAdmin() || isManager();
       }
     }
 
-    // Settings
     match /settings {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{settingId} {
-        allow read: if isAuthenticated();
-        allow write: if isAdmin() || isManager();
+        allow get: if isApprovedStaff();
+        allow write: if (
+          settingId in ['rolePermissions', 'userPermissionOverrides']
+            ? isAdmin()
+            : (isAdmin() || isManager())
+        );
       }
     }
 
-    // Admin Settings (dashboard, task_checklists_backup, etc.)
     match /admin_settings/{settingId} {
-      allow read: if isAuthenticated();
+      allow read: if isApprovedStaff();
       allow write: if isAdmin() || isManager();
-      
+
       match /{allSubcollections=**} {
-        allow read: if isAuthenticated();
+        allow read: if isApprovedStaff();
         allow write: if isAdmin() || isManager();
       }
     }
 
-    // Task Checklists
+    match /admin_ocr_settings/{settingId} {
+      allow read: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
+    }
+
     match /task_checklists {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{checklistId} {
-        allow read: if isAuthenticated();
+        allow get: if isApprovedStaff();
         allow write: if isAdmin() || isManager();
       }
     }
 
-    // Document Templates & Form Versions
     match /document_templates {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{templateId} {
-        allow read: if isAuthenticated();
+        allow get: if isApprovedStaff();
         allow write: if isAdmin() || isManager();
 
         match /versions/{versionId} {
-          allow read, list: if isAuthenticated();
+          allow read, list: if isApprovedStaff();
           allow write: if isAdmin() || isManager();
         }
 
         match /staff_pdfs/{staffUid} {
-          allow read, list: if isAuthenticated();
-          allow create, update: if isAuthenticated() &&
+          allow read, list: if isApprovedStaff();
+          allow create, update: if isRoleAdmin() &&
             isValidStaffStampId(staffUid) &&
-            isRoleAdmin() &&
             isValidStaffPdf(staffUid, request.resource.data);
-          allow delete: if isAuthenticated() &&
-            isValidStaffStampId(staffUid) &&
-            isRoleAdmin();
+          allow delete: if isRoleAdmin() && isValidStaffStampId(staffUid);
         }
       }
     }
 
-    // Nationalities
     match /nationalities {
-      allow read, list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{nationalityId} {
-        allow read: if isAuthenticated();
+        allow get: if isApprovedStaff();
         allow write: if isAdmin() || isManager();
       }
     }
 
-    // Allowances
     match /allowances {
-      allow read, list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{allowanceId} {
-        allow read: if isAuthenticated();
+        allow get: if isApprovedStaff();
         allow write: if isAdmin() || isManager();
       }
     }
 
     match /system_cache/{docId} {
-      allow read, write: if true;
+      allow get: if isApprovedStaff();
+      allow create, update: if isApprovedStaff() &&
+        docId in ['hikorea', 'immigration_press'];
+      allow delete: if isAdmin();
     }
 
-    // Document Recognition Settings
     match /documentRecognitionSettings/{docId} {
-      allow read: if isAuthenticated();
+      allow read: if isApprovedStaff();
       allow create, update, delete: if isAdmin();
     }
 
-    // Visa Task Contents
     match /visa_task_contents {
-      allow list: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{contentId} {
-        allow read: if isAuthenticated();
+        allow get: if isApprovedStaff();
         allow write: if isAdmin() || isManager();
       }
     }
 
-    // Foreign Job Seekers
     match /foreign_job_seekers/{seekerId} {
-      allow read, write, delete: if isAuthenticated();
+      allow read, write, delete: if isApprovedStaff();
     }
 
-    // Job Listings (Work24 Legacy / General)
+    // Internal Job Listings & Work24 Sync Metadata (Approved Staff Only)
     match /jobs {
-      allow list, read: if true;
+      allow list: if isApprovedStaff();
       match /{jobId} {
-        allow read: if true;
-        allow write: if isSuperAdmin() || isAdmin() || isManager();
+        allow get: if isApprovedStaff();
+        allow write: if isAdmin() || isManager();
       }
     }
 
-    // Work24 Jobs Collection
     match /work24_jobs {
-      allow list, read: if true;
+      allow list: if isApprovedStaff();
       match /{jobId} {
-        allow read: if true;
-        allow write: if isSuperAdmin() || isAdmin() || isManager();
+        allow get: if isApprovedStaff();
+        allow write: if isAdmin() || isManager();
       }
     }
 
-    // Work24 Sync Metadata
     match /work24_sync_meta {
-      allow list, read: if true;
+      allow list: if isApprovedStaff();
       match /{metaId} {
-        allow read: if true;
-        allow write: if isSuperAdmin() || isAdmin() || isManager();
+        allow get: if isApprovedStaff();
+        allow write: if isAdmin() || isManager();
       }
     }
 
-    // Financial Transactions (수입/지출/정산 내역)
+    // -------------------------------------------------------------------------
+    // Financial Records (Approved Staff Only; Delete by Manager/Admin)
+    // -------------------------------------------------------------------------
     match /financial_transactions {
-      allow list, read: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{transactionId} {
-        allow read: if isAuthenticated();
-        allow create, update: if isAuthenticated();
+        allow get, create, update: if isApprovedStaff();
         allow delete: if isAdmin() || isManager();
       }
     }
 
-    // Financial Receivables (미수금 내역)
     match /financial_receivables {
-      allow list, read: if isAuthenticated();
+      allow list: if isApprovedStaff();
       match /{receivableId} {
-        allow read: if isAuthenticated();
-        allow create, update: if isAuthenticated();
+        allow get, create, update: if isApprovedStaff();
         allow delete: if isAdmin() || isManager();
       }
     }
 
-    // Work Contacts (업무연락처 - 공공기관/출입국/고용센터)
-    // 로그인한 직원: 읽기·등록·수정 / admin·manager(관리자): 삭제 가능
+    // -------------------------------------------------------------------------
+    // Work Contacts & E-Application Rules / Holidays
+    // -------------------------------------------------------------------------
     match /work_contacts/{contactId} {
-      allow list: if isStaff();
-      allow get: if isStaff() && isValidWorkContactId(contactId);
-      allow create, update: if isStaff() &&
+      allow list: if isApprovedStaff();
+      allow get: if isApprovedStaff() && isValidWorkContactId(contactId);
+      allow create, update: if isApprovedStaff() &&
         isValidWorkContactId(contactId) &&
         isValidWorkContact(request.resource.data);
       allow delete: if (isAdmin() || isManager()) && isValidWorkContactId(contactId);
     }
 
-    // E-Application Rules (전자민원 조건표)
-    // 로그인한 직원: 읽기 / admin·manager(관리자): 등록·수정·삭제
     match /e_application_rules/{ruleId} {
-      allow list: if isStaff();
-      allow get: if isStaff() && isValidWorkContactId(ruleId);
+      allow list: if isApprovedStaff();
+      allow get: if isApprovedStaff() && isValidWorkContactId(ruleId);
       allow create, update: if (isAdmin() || isManager()) &&
         isValidWorkContactId(ruleId) &&
         isValidEApplicationRule(request.resource.data);
       allow delete: if (isAdmin() || isManager()) && isValidWorkContactId(ruleId);
     }
 
-    // E-Application Holidays (전자민원 요일제 공휴일)
-    // 로그인한 직원: 읽기 / admin·manager(관리자): 추가·수정·삭제
     match /e_application_holidays/{yearId} {
-      allow list: if isStaff();
-      allow get: if isStaff() && isValidHolidayYearId(yearId);
+      allow list: if isApprovedStaff();
+      allow get: if isApprovedStaff() && isValidHolidayYearId(yearId);
       allow create, update: if (isAdmin() || isManager()) &&
         isValidHolidayYearId(yearId) &&
         isValidEApplicationHolidayYear(yearId, request.resource.data);

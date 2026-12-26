@@ -26,6 +26,7 @@ import driveActionHandler from "./api/drive-action.ts";
 import ensureFolderHandler from "./api/ensure-folder.ts";
 import ocrHandler from "./api/ocr.ts";
 import hikoreaNoticesHandler from "./api/hikorea-notices.ts";
+import claimStaffProfileHandler from "./api/auth/claim-staff-profile.ts";
 import dns from "dns/promises";
 import net from "net";
 import { verifyStaffRequest, requireStaffRole, sendStaffAuthError } from "./server/auth/verifyStaffRequest.ts";
@@ -68,6 +69,11 @@ app.use("/api", async (req, res, next) => {
 
   // drive-changes-sync performs its own timing-safe CRON_SECRET or verified staff ID token check
   if (reqPath === "/drive-changes-sync") {
+    return next();
+  }
+
+  // First-login staff claim endpoint performs its own strict Firebase ID token + email_verified check
+  if (reqPath === "/auth/claim-staff-profile") {
     return next();
   }
 
@@ -4105,6 +4111,10 @@ app.get("/api/hikorea-notices", async (req, res) => {
 });
 
 
+
+app.post("/api/auth/claim-staff-profile", async (req, res) => {
+  await claimStaffProfileHandler(req, res);
+});
 
 // Helper endpoints for Google Drive Setup & authorization
 app.get("/api/auth/google", (req, res) => {

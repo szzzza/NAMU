@@ -6,7 +6,7 @@ import { collection, addDoc, getDocs, getDoc, query, orderBy, serverTimestamp, w
 import { db, auth, handleFirestoreError, OperationType } from '../firebase';
 import SearchableSelect from './SearchableSelect';
 import { Customer, JobSearchInfo, TaskSchedule, UserProfile } from '../types';
-import { RolePermissionsMap } from '../utils/menuPermissionUtils';
+import { RolePermissionsMap, can, getMenuScope } from '../utils/menuPermissionUtils';
 import DatePicker, { registerLocale } from 'react-datepicker';
 import DaumPostcodeEmbed from 'react-daum-postcode';
 import { format } from 'date-fns';
@@ -425,6 +425,12 @@ export default function ImmigrationTasksForeigners({
     templates
   } = useData();
 
+  const canCreateSeeker = can(profile, 'immigration-tasks', 'create', { rolePermissionsMap });
+  const canEditSeeker = can(profile, 'immigration-tasks', 'edit', { rolePermissionsMap });
+  const canDeleteSeeker = can(profile, 'immigration-tasks', 'delete', { rolePermissionsMap });
+  const canExportSeeker = can(profile, 'immigration-tasks', 'export', { rolePermissionsMap });
+  const immigrationScope = getMenuScope(profile, 'immigration-tasks', { rolePermissionsMap });
+
   const testAccountUids = React.useMemo(() => getTestAccountUids(allUsers), [allUsers]);
 
   const findLinkedTaskForSeeker = (seeker: Partial<JobSeeker> | null | undefined) => {
@@ -829,6 +835,10 @@ export default function ImmigrationTasksForeigners({
   };
 
   const handleSaveFee = async (depositClearDecision?: 'revert' | 'keep') => {
+    if (!canEditSeeker) {
+      setToast({ message: '구직자 정보를 수정할 권한이 없습니다.', type: 'error' });
+      return;
+    }
     const seekerId = (formData as any).id;
     if (!seekerId) return;
     const missingExpensePayer = (formData.itemizedFees || []).find(
@@ -1284,6 +1294,10 @@ export default function ImmigrationTasksForeigners({
   ]);
 
   const handleDeleteSingleFile = async (fileRecord: TaskFileRecord) => {
+    if (!canDeleteSeeker) {
+      setToast({ message: '첨부파일을 삭제할 권한이 없습니다.', type: 'error' });
+      return;
+    }
     const targetId = fileRecord.id || fileRecord.driveFileId;
     if (!targetId) return;
 
@@ -1305,6 +1319,10 @@ export default function ImmigrationTasksForeigners({
   };
 
   const handleDeleteJobSeeker = async (seeker: JobSeeker) => {
+    if (!canDeleteSeeker) {
+      alert('구직자 정보를 삭제할 권한이 없습니다.');
+      return;
+    }
     if (!window.confirm(`[${seeker.name}] 구직자 정보를 삭제하시겠습니까?\n\n※ 구직자 관리번호 전용 드라이브 폴더(${seeker.managementNo || ''})만 휴지통으로 이동되며, 고객 공통서류 및 고객카드는 안전하게 보존됩니다.`)) {
       return;
     }
@@ -1691,6 +1709,10 @@ export default function ImmigrationTasksForeigners({
 
   // 구직자 상태 변경 및 연계 업무(Task) 상태 자동 동기화 핸들러
   const handleSeekerStatusChange = async (seeker: any, newStatus: string) => {
+    if (!canEditSeeker) {
+      setToast({ message: '구직자 상태를 변경할 권한이 없습니다.', type: 'error' });
+      return;
+    }
     if (!seeker || !newStatus) return;
     const seekerId = seeker.id || (formData as any).id;
     if (!seekerId) return;
@@ -1994,6 +2016,14 @@ export default function ImmigrationTasksForeigners({
     depositClearDecision?: 'revert' | 'keep'
   ) => {
     if (e) e.preventDefault();
+    const hasExistingId = !!(formData as any).id;
+    if (hasExistingId ? !canEditSeeker : !canCreateSeeker) {
+      setToast({
+        message: hasExistingId ? '구직자 정보를 수정할 권한이 없습니다.' : '구직자를 등록할 권한이 없습니다.',
+        type: 'error',
+      });
+      return;
+    }
     const missingExpensePayer = (formData.itemizedFees || []).find(
       (item: any) =>
         item.feeType === 'EXPENSE' &&
@@ -3062,6 +3092,10 @@ export default function ImmigrationTasksForeigners({
   };
 
   const handleOpenRegistrationModal = async () => {
+    if (!canCreateSeeker) {
+      setToast({ message: '구직자를 등록할 권한이 없습니다.', type: 'error' });
+      return;
+    }
     savedDownPaymentDateRef.current = '';
     setFormData(initialFormState);
     setInitialSnapshot('');
@@ -3092,8 +3126,21 @@ export default function ImmigrationTasksForeigners({
   };
 
   const visibleSeekers = React.useMemo(
-    () => seekers.filter((s) => canSeeTestRecord(s as any, testAccountUids, profile)),
-    [seekers, testAccountUids, profile]
+    () =>
+      seekers.filter((s) => {
+        if (!canSeeTestRecord(s as any, testAccountUids, profile)) return false;
+        if (immigrationScope === 'own') {
+          if (!profile?.uid) return false;
+          const ownField =
+            (s as any).assignedStaffId === profile.uid ||
+            (s as any).createdById === profile.uid;
+          if (ownField) return true;
+          const linked = findLinkedTaskForSeeker(s);
+          return Boolean(linked && linked.assignedStaffId === profile.uid);
+        }
+        return true;
+      }),
+    [seekers, testAccountUids, profile, immigrationScope, allContextTasks]
   );
 
   const statusCounts = React.useMemo(() => {
@@ -3201,19 +3248,21 @@ export default function ImmigrationTasksForeigners({
               <p className="text-sm text-neutral-500 dark:text-neutral-400">외국인 인재풀을 관리하고 채용을 연결하세요.</p>
             </div>
           </div>
-          <button
-            type="button"
-            onClick={() => {
-              if (onRegisterJobSeeker && onRegisterJobSeeker() !== false) {
-                return;
-              }
-              handleOpenRegistrationModal();
-            }}
-            className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm"
-            title="구직 외국인 신규 등록"
-          >
-            <Plus size={20} />
-          </button>
+          {canCreateSeeker && (
+            <button
+              type="button"
+              onClick={() => {
+                if (onRegisterJobSeeker && onRegisterJobSeeker() !== false) {
+                  return;
+                }
+                handleOpenRegistrationModal();
+              }}
+              className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm"
+              title="구직 외국인 신규 등록"
+            >
+              <Plus size={20} />
+            </button>
+          )}
         </div>
       )}
 
@@ -3419,31 +3468,35 @@ export default function ImmigrationTasksForeigners({
               }}
               rightActions={
                 <>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      setSelectedPdfSeeker(seeker);
-                      setSelectedPdfTemplateKey(undefined);
-                      setPdfAutoFillMode('manual');
-                      setIsPdfAutoFillModalOpen(true);
-                    }}
-                    className="p-2 text-neutral-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors"
-                    title="PDF 서식 자동작성 (활성 버전 매핑)"
-                  >
-                    <FileText size={16} />
-                  </button>
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      handleDeleteJobSeeker(seeker);
-                    }}
-                    className="p-2 text-neutral-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
-                    title="구직자 삭제 (전용 폴더 휴지통 이동)"
-                  >
-                    <Trash2 size={16} />
-                  </button>
+                  {canExportSeeker && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedPdfSeeker(seeker);
+                        setSelectedPdfTemplateKey(undefined);
+                        setPdfAutoFillMode('manual');
+                        setIsPdfAutoFillModalOpen(true);
+                      }}
+                      className="p-2 text-neutral-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/20 rounded-lg transition-colors"
+                      title="PDF 서식 자동작성 (활성 버전 매핑)"
+                    >
+                      <FileText size={16} />
+                    </button>
+                  )}
+                  {canDeleteSeeker && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        handleDeleteJobSeeker(seeker);
+                      }}
+                      className="p-2 text-neutral-400 hover:text-red-600 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg transition-colors"
+                      title="구직자 삭제 (전용 폴더 휴지통 이동)"
+                    >
+                      <Trash2 size={16} />
+                    </button>
+                  )}
                 </>
               }
             />
@@ -3507,15 +3560,17 @@ export default function ImmigrationTasksForeigners({
                     })()}
                     <select
                       value={getSeekerStatus(formData as any)}
+                      disabled={!canEditSeeker}
                       onChange={(e) => {
                         const newStatus = e.target.value;
                         handleSeekerStatusChange(formData as any, newStatus);
                       }}
                       className={cn(
-                        "text-xs font-bold px-3 py-2 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
+                        "text-xs font-bold px-3 py-2 rounded-lg border focus:outline-none transition-all shadow-xs",
+                        canEditSeeker ? "cursor-pointer" : "cursor-default opacity-80",
                         getSeekerStatusBadgeStyle(getSeekerStatus(formData as any), seekerTypeItems)
                       )}
-                      title="구직자 상태 변경 (연계 업무 상태 자동 동기화)"
+                      title={canEditSeeker ? "구직자 상태 변경 (연계 업무 상태 자동 동기화)" : "상태"}
                     >
                       {currentStatusOptions.map((opt, optIdx) => (
                         <option key={`status-opt-${opt}-${optIdx}`} value={opt} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
@@ -3526,23 +3581,25 @@ export default function ImmigrationTasksForeigners({
                   </div>
 
                   {/* PDF 자동작성 버튼 */}
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSelectedPdfSeeker(formData);
-                      setSelectedPdfTemplateKey(undefined);
-                      setPdfAutoFillMode('manual');
-                      setIsPdfAutoFillModalOpen(true);
-                    }}
-                    className="px-2.5 py-1.5 text-xs font-bold text-blue-600 bg-blue-50 dark:bg-blue-900/20 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800/60 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
-                    title="선택한 서식의 활성 버전으로 구직자 정보 PDF 자동작성"
-                  >
-                    <FileText size={15} />
-                    <span className="hidden sm:inline">PDF 자동작성</span>
-                  </button>
+                  {canExportSeeker && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setSelectedPdfSeeker(formData);
+                        setSelectedPdfTemplateKey(undefined);
+                        setPdfAutoFillMode('manual');
+                        setIsPdfAutoFillModalOpen(true);
+                      }}
+                      className="px-2.5 py-1.5 text-xs font-bold text-blue-600 bg-blue-50 dark:bg-blue-900/20 dark:text-blue-400 hover:bg-blue-100 dark:hover:bg-blue-900/40 border border-blue-200 dark:border-blue-800/60 rounded-lg transition-colors flex items-center gap-1.5 shadow-xs"
+                      title="선택한 서식의 활성 버전으로 구직자 정보 PDF 자동작성"
+                    >
+                      <FileText size={15} />
+                      <span className="hidden sm:inline">PDF 자동작성</span>
+                    </button>
+                  )}
 
                   {/* 수정하기 버튼 */}
-                  {isViewMode && (
+                  {isViewMode && canEditSeeker && (
                     <button
                       type="button"
                       onClick={() => {
@@ -3655,12 +3712,12 @@ export default function ImmigrationTasksForeigners({
                       onOpenPostcode={handleOpenPostcode}
                       onOpenChecklistOcr={() => setIsChecklistOcrModalOpen(true)}
                       onOpenFilePreview={handleOpenFilePreview}
-                      onOpenPdfAutoFill={() => {
+                      onOpenPdfAutoFill={canExportSeeker ? () => {
                         setSelectedPdfSeeker(formData);
                         setSelectedPdfTemplateKey(undefined);
                         setPdfAutoFillMode('manual');
                         setIsPdfAutoFillModalOpen(true);
-                      }}
+                      } : undefined}
                     />
                   </React.Suspense>
                 </form>
@@ -3693,7 +3750,7 @@ export default function ImmigrationTasksForeigners({
                 )}
                 <div className="flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
-                  {(formData as any).id && !isViewMode && (
+                  {(formData as any).id && !isViewMode && canDeleteSeeker && (
                     <button
                       type="button"
                       onClick={() => handleDeleteJobSeeker(formData as any)}
@@ -3734,7 +3791,7 @@ export default function ImmigrationTasksForeigners({
                     {isViewMode ? '닫기' : '취소'}
                   </button>
 
-                  {(hasChanges || submitting) && (
+                  {(hasChanges || submitting) && ((formData as any).id ? canEditSeeker : canCreateSeeker) && (
                     <button
                       form="foreign-job-seeker-form"
                       type="submit"

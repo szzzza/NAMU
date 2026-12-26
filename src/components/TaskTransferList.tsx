@@ -23,6 +23,7 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { TaskTransferRequest, UserProfile } from '../types';
 import { formatDate, cn } from '../lib/utils';
 import Toast from './Toast';
+import { can, getMenuScope } from '../utils/menuPermissionUtils';
 
 interface TaskTransferListProps {
   profile: UserProfile;
@@ -30,24 +31,33 @@ interface TaskTransferListProps {
 }
 
 export default function TaskTransferList({ profile, onTaskClick }: TaskTransferListProps) {
+  const canEdit = can(profile, 'task-transfer', 'edit');
+  const scope = getMenuScope(profile, 'task-transfer');
   const [requests, setRequests] = useState<TaskTransferRequest[]>([]);
   const [toast, setToast] = useState<{ message: string, type: 'success' | 'error' | 'info' } | null>(null);
   const [filter, setFilter] = useState<'received' | 'sent'>('received');
 
   useEffect(() => {
     const field = filter === 'received' ? 'toUserId' : 'fromUserId';
-    const q = query(
-      collection(db, 'task_transfer_requests'),
-      where(field, '==', profile.uid),
-      orderBy('createdAt', 'desc')
-    );
+    const q = scope === 'all'
+      ? query(collection(db, 'task_transfer_requests'), orderBy('createdAt', 'desc'))
+      : query(
+          collection(db, 'task_transfer_requests'),
+          where(field, '==', profile.uid),
+          orderBy('createdAt', 'desc')
+        );
     const unsubscribe = onSnapshot(q, (snap) => {
-      setRequests(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as TaskTransferRequest)));
+      const items = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as TaskTransferRequest));
+      setRequests(items);
     }, (err) => handleFirestoreError(err, OperationType.LIST, 'task_transfer_requests'));
     return () => unsubscribe();
-  }, [profile.uid, filter]);
+  }, [profile.uid, filter, scope]);
 
   const handleAction = async (request: TaskTransferRequest, action: 'accept' | 'reject') => {
+    if (!canEdit) {
+      setToast({ message: '업무이관 처리 권한이 없습니다.', type: 'error' });
+      return;
+    }
     try {
       if (action === 'accept') {
         // Update task assignment
@@ -169,7 +179,7 @@ export default function TaskTransferList({ profile, onTaskClick }: TaskTransferL
 
                 <div className="flex items-center gap-3">
                   {request.status === 'pending' ? (
-                    filter === 'received' ? (
+                    filter === 'received' && request.toUserId === profile.uid && canEdit ? (
                       <>
                         <button 
                           onClick={(e) => {

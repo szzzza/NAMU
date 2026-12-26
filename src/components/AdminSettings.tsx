@@ -118,12 +118,14 @@ import { db, auth, handleFirestoreError, OperationType } from "../firebase";
 import {
   MENU_PERMISSION_TREE,
   RolePermissionSettings,
+  buildEffectiveActionsForRole,
   getDefaultRolePermissionsMap,
   getDefaultRolePermissionSettings,
   normalizeRolePermissionSettings,
   normalizeMenuPermissionsForSave,
   mergeUserPermissionsForRoleUpdate,
 } from "../utils/menuPermissionUtils";
+import PermissionSettingsModal from "./admin/PermissionSettingsModal";
 import {
   DndContext,
   closestCenter,
@@ -149,6 +151,8 @@ import {
   UserProfile,
   UserRole,
   UserPermissions,
+  MenuActionOverride,
+  UserPermissionOverridesMap,
   VisaType,
   TaskChecklist,
   ChecklistItem,
@@ -1564,6 +1568,8 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   const [rolePermissions, setRolePermissions] = useState<
     Record<UserRole, RolePermissionSettings>
   >(() => getDefaultRolePermissionsMap());
+  const [userOverridesMap, setUserOverridesMap] =
+    useState<UserPermissionOverridesMap>({});
   const [roleSettingsFormData, setRoleSettingsFormData] =
     useState<RolePermissionSettings>(() =>
       getDefaultRolePermissionSettings("employee"),
@@ -1572,7 +1578,10 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   useEffect(() => {
     const fetchRolePermissions = async () => {
       try {
-        const docSnap = await getDoc(doc(db, "settings", "rolePermissions"));
+        const [docSnap, overridesSnap] = await Promise.all([
+          getDoc(doc(db, "settings", "rolePermissions")),
+          getDoc(doc(db, "settings", "userPermissionOverrides")),
+        ]);
         const rawData = docSnap.exists() ? (docSnap.data() || {}) : {};
         const normalizedMap: Record<UserRole, RolePermissionSettings> = {
           admin: normalizeRolePermissionSettings("admin", rawData.admin),
@@ -1581,6 +1590,11 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         };
         setRolePermissions(normalizedMap);
         setRoleSettingsFormData(normalizedMap[selectedRoleSetting]);
+        setUserOverridesMap(
+          overridesSnap.exists()
+            ? ((overridesSnap.data() || {}) as UserPermissionOverridesMap)
+            : {},
+        );
       } catch (e) {
         setRoleSettingsFormData((prev) =>
           normalizeRolePermissionSettings(
@@ -4739,6 +4753,10 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
   };
 
   const handleSaveRoleSettings = async () => {
+    if (profile.role !== "admin") {
+      setToast({ message: "권한 설정은 Admin만 수정할 수 있습니다.", type: "error" });
+      return;
+    }
     try {
       const existingRoleData = rolePermissions[selectedRoleSetting] || {};
       const normalizedMenus = normalizeMenuPermissionsForSave(
@@ -4746,10 +4764,23 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         selectedRoleSetting,
         existingRoleData.menus,
       );
+      const normalizedActions = buildEffectiveActionsForRole(
+        selectedRoleSetting,
+        roleSettingsFormData.actions,
+        normalizedMenus,
+        {
+          tasksViewMode:
+            roleSettingsFormData.tasksViewMode || existingRoleData.tasksViewMode,
+          customersViewMode:
+            roleSettingsFormData.customersViewMode ||
+            existingRoleData.customersViewMode,
+        },
+      );
       const normalizedRolePayload: RolePermissionSettings = {
         ...existingRoleData,
         ...roleSettingsFormData,
         menus: normalizedMenus,
+        actions: normalizedActions,
         dashboardCards: {
           ...(existingRoleData.dashboardCards || {}),
           ...(roleSettingsFormData.dashboardCards || {}),
@@ -4806,11 +4837,63 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         return;
       }
 
-      setToast({ message: "권한 설정이 저장되었습니다.", type: "success" });
+      setToast({
+        message: "권한 설정이 저장되었습니다. (직원별 예외는 유지됩니다.)",
+        type: "success",
+      });
       setIsRoleSettingsModalOpen(false);
     } catch (error) {
       handleFirestoreError(error, OperationType.UPDATE, "settings");
       setToast({ message: "권한 설정 저장에 실패했습니다.", type: "error" });
+    }
+  };
+
+  const handleSaveUserOverrides = async (
+    targetUid: string,
+    actions: Record<string, MenuActionOverride>,
+  ) => {
+    if (profile.role !== "admin") {
+      setToast({ message: "직원별 예외는 Admin만 수정할 수 있습니다.", type: "error" });
+      return;
+    }
+    try {
+      const cleanedActions: Record<string, MenuActionOverride> = {};
+      Object.entries(actions || {}).forEach(([menuKey, entry]) => {
+        if (!entry || typeof entry !== "object") return;
+        const cleanEntry: MenuActionOverride = {};
+        Object.entries(entry).forEach(([k, v]) => {
+          if (v && v !== "inherit") {
+            (cleanEntry as any)[k] = v;
+          }
+        });
+        if (Object.keys(cleanEntry).length > 0) {
+          cleanedActions[menuKey] = cleanEntry;
+        }
+      });
+
+      const nextEntry = {
+        actions: cleanedActions,
+        updatedAt: new Date().toISOString(),
+        updatedBy: profile.uid,
+      };
+
+      // Stored separately from settings/rolePermissions so role saves never erase overrides
+      await setDoc(
+        doc(db, "settings", "userPermissionOverrides"),
+        {
+          [targetUid]: nextEntry,
+        },
+        { merge: true },
+      );
+
+      setUserOverridesMap((prev) => ({
+        ...prev,
+        [targetUid]: nextEntry,
+      }));
+      setToast({ message: "직원별 예외 권한이 저장되었습니다.", type: "success" });
+    } catch (error) {
+      handleFirestoreError(error, OperationType.UPDATE, "settings/userPermissionOverrides");
+      setToast({ message: "직원별 예외 저장에 실패했습니다.", type: "error" });
     }
   };
 
@@ -9573,290 +9656,21 @@ export default function AdminSettings({ profile, initialTab }: AdminSettingsProp
         )}
       </AnimatePresence>
 
-      {/* Role Settings Modal */}
-      <AnimatePresence>
-        {isRoleSettingsModalOpen && (
-          <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm">
-            <motion.div
-              initial={{ scale: 0.9, opacity: 0 }}
-              animate={{ scale: 1, opacity: 1 }}
-              exit={{ scale: 0.9, opacity: 0 }}
-              className="bg-white dark:bg-neutral-900 w-full max-w-sm rounded-3xl shadow-2xl overflow-hidden border border-neutral-200 dark:border-neutral-800"
-            >
-              <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
-                <div>
-                  <h3 className="text-xl font-bold dark:text-white">
-                    권한별 설정
-                  </h3>
-                  <p className="text-xs text-neutral-500 dark:text-neutral-400">
-                    각 역할의 기본 접근 권한을 설정합니다.
-                  </p>
-                </div>
-                <button
-                  onClick={() => setIsRoleSettingsModalOpen(false)}
-                  className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-full dark:text-neutral-400"
-                >
-                  <X size={20} />
-                </button>
-              </div>
-              <div className="p-6 space-y-6 max-h-[50vh] overflow-y-auto pr-1">
-                <div>
-                  <label className="block text-xs font-bold text-neutral-500 mb-2">
-                    권한 (역할)
-                  </label>
-                  <div className="flex bg-neutral-100 dark:bg-neutral-800 p-1 rounded-xl">
-                    {["admin", "manager", "employee"].map((role, rIdx) => (
-                      <button
-                        key={`role-set-btn-${role}-${rIdx}`}
-                        type="button"
-                        onClick={() =>
-                          setSelectedRoleSetting(
-                            role as "admin" | "manager" | "employee",
-                          )
-                        }
-                        className={cn(
-                          "flex-1 py-1.5 text-[11px] font-bold rounded-lg transition-all",
-                          selectedRoleSetting === role
-                            ? role === "admin"
-                              ? "bg-white dark:bg-neutral-700 text-purple-600 dark:text-purple-400 shadow-sm"
-                              : role === "manager"
-                                ? "bg-white dark:bg-neutral-700 text-amber-600 dark:text-amber-400 shadow-sm"
-                                : "bg-white dark:bg-neutral-700 text-blue-600 dark:text-blue-400 shadow-sm"
-                            : "text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300",
-                        )}
-                      >
-                        {role === "admin"
-                          ? "Admin"
-                          : role === "manager"
-                            ? "관리자"
-                            : "사원"}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="space-y-4">
-                  <div>
-                    <label className="block text-xs font-bold text-neutral-500 mb-1">
-                      업무목록 보기
-                    </label>
-                    <select
-                      value={roleSettingsFormData.tasksViewMode || "own"}
-                      onChange={(e) =>
-                        setRoleSettingsFormData({
-                          ...roleSettingsFormData,
-                          tasksViewMode: e.target.value as "all" | "own",
-                        })
-                      }
-                      className="w-full p-3 text-sm bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
-                    >
-                      <option value="all">모든 업무 보기</option>
-                      <option value="own">담당 업무만 보기</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-neutral-500 mb-1">
-                      캘린더 보기
-                    </label>
-                    <select
-                      value={roleSettingsFormData.calendarViewMode || "own"}
-                      onChange={(e) =>
-                        setRoleSettingsFormData({
-                          ...roleSettingsFormData,
-                          calendarViewMode: e.target.value as "all" | "own",
-                        })
-                      }
-                      className="w-full p-3 text-sm bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
-                    >
-                      <option value="all">모든 일정 보기</option>
-                      <option value="own">담당 일정만 보기</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-bold text-neutral-500 mb-1">
-                      고객목록 보기
-                    </label>
-                    <select
-                      value={roleSettingsFormData.customersViewMode || "own"}
-                      onChange={(e) =>
-                        setRoleSettingsFormData({
-                          ...roleSettingsFormData,
-                          customersViewMode: e.target.value as "all" | "own",
-                        })
-                      }
-                      className="w-full p-3 text-sm bg-neutral-50 dark:bg-neutral-800 border-none rounded-xl focus:ring-2 focus:ring-blue-500 outline-none dark:text-white"
-                    >
-                      <option value="all">모든 고객 보기</option>
-                      <option value="own">담당 고객만 보기</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div className="space-y-3">
-                  <label className="block text-xs font-bold text-neutral-500">
-                    메뉴 접근 권한
-                  </label>
-                  <div className="flex flex-col gap-2 mt-2 max-h-[250px] overflow-y-auto p-2 bg-neutral-50 dark:bg-neutral-800 rounded-xl">
-                    {MENU_PERMISSION_TREE.map((menu, mIdx) => (
-                      <div key={`menu-perm-${menu.id}-${mIdx}`} className="space-y-1">
-                        <label className="flex items-center gap-2 p-2 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={
-                              roleSettingsFormData.menus?.[menu.id] ?? false
-                            }
-                            onChange={(e) => {
-                              const checked = e.target.checked;
-                              const newMenus: Record<string, boolean> = {
-                                ...(roleSettingsFormData.menus || {}),
-                                [menu.id]: checked,
-                              };
-                              if (menu.subItems) {
-                                menu.subItems.forEach((sub) => {
-                                  if (
-                                    sub.id === "adminSettings" &&
-                                    selectedRoleSetting !== "admin"
-                                  ) {
-                                    newMenus[sub.id] = false;
-                                  } else {
-                                    newMenus[sub.id] = checked;
-                                  }
-                                });
-                              }
-                              setRoleSettingsFormData({
-                                ...roleSettingsFormData,
-                                menus: newMenus,
-                              });
-                            }}
-                            className="w-4 h-4 text-blue-600 bg-white border-gray-300 rounded focus:ring-blue-500"
-                          />
-                          <span className="text-sm font-bold dark:text-neutral-300">
-                            {menu.label}
-                          </span>
-                        </label>
-                        {menu.subItems && (
-                          <div className="pl-6 flex flex-col gap-1">
-                            {menu.subItems.map((sub, sIdx) => {
-                              const isAdminOnlyDisabled =
-                                sub.id === "adminSettings" &&
-                                selectedRoleSetting !== "admin";
-                              return (
-                                <label
-                                  key={`sub-perm-${sub.id}-${sIdx}`}
-                                  className={cn(
-                                    "flex items-center gap-2 p-1.5 rounded-lg",
-                                    isAdminOnlyDisabled
-                                      ? "opacity-50 cursor-not-allowed"
-                                      : "hover:bg-neutral-100 dark:hover:bg-neutral-700 cursor-pointer",
-                                  )}
-                                >
-                                  <input
-                                    type="checkbox"
-                                    disabled={isAdminOnlyDisabled}
-                                    checked={
-                                      isAdminOnlyDisabled
-                                        ? false
-                                        : (roleSettingsFormData.menus?.[
-                                            sub.id
-                                          ] ?? false)
-                                    }
-                                    onChange={(e) => {
-                                      if (isAdminOnlyDisabled) return;
-                                      const checked = e.target.checked;
-                                      const newMenus: Record<string, boolean> = {
-                                        ...(roleSettingsFormData.menus || {}),
-                                        [sub.id]: checked,
-                                      };
-                                      if (checked) {
-                                        newMenus[menu.id] = true;
-                                      } else {
-                                        const hasAnyOtherCheckedSub =
-                                          menu.subItems?.some(
-                                            (sibling) =>
-                                              newMenus[sibling.id] === true,
-                                          ) ?? false;
-                                        if (!hasAnyOtherCheckedSub) {
-                                          newMenus[menu.id] = false;
-                                        }
-                                      }
-                                      setRoleSettingsFormData({
-                                        ...roleSettingsFormData,
-                                        menus: newMenus,
-                                      });
-                                    }}
-                                    className="w-3.5 h-3.5 text-blue-600 bg-white border-gray-300 rounded focus:ring-blue-500"
-                                  />
-                                  <span className="text-xs text-neutral-600 dark:text-neutral-400">
-                                    {sub.label}
-                                  </span>
-                                </label>
-                              );
-                            })}
-                          </div>
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-
-                {/* Dashboard Card Exposure Settings */}
-                <div className="space-y-3">
-                  <label className="block text-xs font-bold text-neutral-500">
-                    대시보드 카드 노출 설정
-                  </label>
-                  <div className="flex flex-col gap-2 mt-2 p-3 bg-neutral-50 dark:bg-neutral-800 rounded-xl space-y-1">
-                    {[
-                      { id: "totalCustomers", label: "전체 고객" },
-                      { id: "monthlyCustomers", label: "월간 고객" },
-                      { id: "activeTasks", label: "진행 중 업무" },
-                      { id: "completedTasks", label: "월간 완료 업무" },
-                      { id: "revenue", label: "월간 총 수임료" },
-                      { id: "expectedSalary", label: "예상 급여액" }
-                    ].map((card, cIdx) => (
-                      <label key={`card-perm-${card.id}-${cIdx}`} className="flex items-center gap-2 p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-700 rounded-lg cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={roleSettingsFormData.dashboardCards?.[card.id] ?? false}
-                          onChange={(e) => {
-                            setRoleSettingsFormData({
-                              ...roleSettingsFormData,
-                              dashboardCards: {
-                                ...(roleSettingsFormData.dashboardCards || {}),
-                                [card.id]: e.target.checked
-                              }
-                            });
-                          }}
-                          className="w-4 h-4 text-blue-600 bg-white border-gray-300 rounded focus:ring-blue-500"
-                        />
-                        <span className="text-sm font-bold dark:text-neutral-300">
-                          {card.label}
-                        </span>
-                      </label>
-                    ))}
-                  </div>
-                </div>
-
-                <div className="pt-4 flex gap-3">
-                  <button
-                    type="button"
-                    onClick={() => setIsRoleSettingsModalOpen(false)}
-                    className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
-                  >
-                    취소
-                  </button>
-                  <button
-                    onClick={handleSaveRoleSettings}
-                    className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2"
-                  >
-                    <Save size={20} />
-                    저장
-                  </button>
-                </div>
-              </div>
-            </motion.div>
-          </div>
-        )}
-      </AnimatePresence>
+      {/* Role & Exception Permission Settings Modal */}
+      <PermissionSettingsModal
+        isOpen={isRoleSettingsModalOpen}
+        onClose={() => setIsRoleSettingsModalOpen(false)}
+        isAdminEditor={profile.role === "admin"}
+        selectedRole={selectedRoleSetting}
+        onSelectRole={(role) => setSelectedRoleSetting(role)}
+        roleSettingsFormData={roleSettingsFormData}
+        onChangeRoleSettingsFormData={setRoleSettingsFormData}
+        onSaveRoleSettings={handleSaveRoleSettings}
+        rolePermissions={rolePermissions}
+        staffList={users}
+        userOverridesMap={userOverridesMap}
+        onSaveUserOverrides={handleSaveUserOverrides}
+      />
 
       {/* Visa Task Content Modal */}
       <AnimatePresence>

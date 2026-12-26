@@ -16,12 +16,14 @@ import { db, handleFirestoreError, OperationType } from '../firebase';
 import { UserProfile } from '../types';
 import { cn } from '../lib/utils';
 import { playNamuNotificationSound, playNamuMessageSound } from '../utils/sound';
+import { can } from '../utils/menuPermissionUtils';
 
 interface NotificationSettingsProps {
   profile: UserProfile;
 }
 
 export default function NotificationSettings({ profile }: NotificationSettingsProps) {
+  const canEdit = can(profile, 'notification-settings', 'edit');
   const [taskSoundEnabled, setTaskSoundEnabled] = useState<boolean>(profile.taskNotificationSound !== false);
   const [messageSoundEnabled, setMessageSoundEnabled] = useState<boolean>(profile.messageNotificationSound !== false);
   const [taskVolume, setTaskVolume] = useState<number>(profile.taskNotificationVolume ?? 80);
@@ -53,6 +55,7 @@ export default function NotificationSettings({ profile }: NotificationSettingsPr
   };
 
   const handleToggleTaskSound = async () => {
+    if (!canEdit) return;
     const nextVal = !taskSoundEnabled;
     setTaskSoundEnabled(nextVal);
     try {
@@ -69,6 +72,7 @@ export default function NotificationSettings({ profile }: NotificationSettingsPr
   };
 
   const handleToggleMessageSound = async () => {
+    if (!canEdit) return;
     const nextVal = !messageSoundEnabled;
     setMessageSoundEnabled(nextVal);
     try {
@@ -98,6 +102,7 @@ export default function NotificationSettings({ profile }: NotificationSettingsPr
 
   // 슬라이더 조절 시 실시간 사운드 재생 및 저장 (디바운스 처리)
   const handleTaskVolumeChange = (newVol: number) => {
+    if (!canEdit) return;
     setTaskVolume(newVol);
     if (!taskSoundEnabled) {
       setTaskSoundEnabled(true);
@@ -125,6 +130,7 @@ export default function NotificationSettings({ profile }: NotificationSettingsPr
   };
 
   const handleMessageVolumeChange = (newVol: number) => {
+    if (!canEdit) return;
     setMessageVolume(newVol);
     if (!messageSoundEnabled) {
       setMessageSoundEnabled(true);
@@ -233,9 +239,10 @@ export default function NotificationSettings({ profile }: NotificationSettingsPr
             {/* 토글 스위치 */}
             <button 
               type="button"
+              disabled={!canEdit}
               onClick={handleToggleTaskSound}
               className={cn(
-                "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none",
+                "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed",
                 taskSoundEnabled ? "bg-blue-600" : "bg-neutral-200 dark:bg-neutral-700"
               )}
               title={taskSoundEnabled ? "업무 알림 소리 끄기" : "업무 알림 소리 켜기"}
@@ -250,7 +257,7 @@ export default function NotificationSettings({ profile }: NotificationSettingsPr
           {/* 음량 조절 슬라이더 영역 */}
           <div className={cn(
             "pt-4 border-t border-neutral-100 dark:border-neutral-800/80 rounded-xl space-y-3 transition-opacity",
-            !taskSoundEnabled && "opacity-50 pointer-events-none"
+            (!taskSoundEnabled || !canEdit) && "opacity-50 pointer-events-none"
           )}>
             <div className="flex items-center justify-between text-xs font-medium text-neutral-600 dark:text-neutral-400">
               <span className="flex items-center gap-1.5">
@@ -346,9 +353,10 @@ export default function NotificationSettings({ profile }: NotificationSettingsPr
             {/* 토글 스위치 */}
             <button 
               type="button"
+              disabled={!canEdit}
               onClick={handleToggleMessageSound}
               className={cn(
-                "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none",
+                "relative inline-flex h-6 w-11 shrink-0 items-center rounded-full transition-colors focus:outline-none disabled:opacity-40 disabled:cursor-not-allowed",
                 messageSoundEnabled ? "bg-indigo-600" : "bg-neutral-200 dark:bg-neutral-700"
               )}
               title={messageSoundEnabled ? "메시지 알림 소리 끄기" : "메시지 알림 소리 켜기"}
@@ -363,7 +371,7 @@ export default function NotificationSettings({ profile }: NotificationSettingsPr
           {/* 음량 조절 슬라이더 영역 */}
           <div className={cn(
             "pt-4 border-t border-neutral-100 dark:border-neutral-800/80 rounded-xl space-y-3 transition-opacity",
-            !messageSoundEnabled && "opacity-50 pointer-events-none"
+            (!messageSoundEnabled || !canEdit) && "opacity-50 pointer-events-none"
           )}>
             <div className="flex items-center justify-between text-xs font-medium text-neutral-600 dark:text-neutral-400">
               <span className="flex items-center gap-1.5">

@@ -46,7 +46,8 @@ import { cn } from '../lib/utils';
 import { collection, getDocs, doc, setDoc, deleteDoc, addDoc, query, orderBy, where, onSnapshot } from 'firebase/firestore';
 import { db, auth } from '../firebase';
 import { onAuthStateChanged } from 'firebase/auth';
-import { SNSPost } from '../types';
+import { SNSPost, UserProfile } from '../types';
+import { can } from '../utils/menuPermissionUtils';
 import { useData } from '../contexts/DataContext';
 import { ensureCompanyFolder, uploadFileToDrive, trashDriveFile, getDriveFileStreamUrl } from '../services/googleApiService';
 import { downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
@@ -400,14 +401,20 @@ const DIRECT_JOBS_QUERY_KEY = 'jobs:direct:list';
 const SNS_JOBS_QUERY_KEY = 'jobs:sns:list';
 
 interface ImmigrationTasksJobsProps {
+  profile?: UserProfile;
   embedded?: boolean;
   onTotalJobsCountChange?: (count: number) => void;
 }
 
 export default function ImmigrationTasksJobs({
+  profile,
   embedded = false,
   onTotalJobsCountChange,
 }: ImmigrationTasksJobsProps = {}) {
+  const canCreateJob = can(profile, 'immigration-tasks', 'create');
+  const canEditJob = can(profile, 'immigration-tasks', 'edit');
+  const canDeleteJob = can(profile, 'immigration-tasks', 'delete');
+  const canExportJob = can(profile, 'immigration-tasks', 'export');
   const [activeTab, setActiveTab] = useState<'all' | 'registered' | 'favorites'>('all');
   const [favorites, setFavorites] = useState<UnifiedJobCard[]>([]);
   
@@ -625,6 +632,10 @@ export default function ImmigrationTasksJobs({
     const finalFileName = `${fileNameWithoutExt.trim()}${ext}`;
 
     const isNew = !editingJobId && !targetJob && !selectedJobDetail;
+    if (isNew ? !canCreateJob : !canEditJob) {
+      alert("파일을 업로드할 권한이 없습니다.");
+      return;
+    }
 
     if (isNew) {
       setStagedNewCompanyFiles(prev => [
@@ -689,6 +700,10 @@ export default function ImmigrationTasksJobs({
   };
 
   const handleDeleteCompanyFile = async (fileId: string, driveFileId?: string) => {
+    if (!canDeleteJob) {
+      alert("첨부파일을 삭제할 권한이 없습니다.");
+      return;
+    }
     if (!window.confirm("이 첨부파일을 삭제하시겠습니까?")) return;
     try {
       await deleteDoc(doc(db, 'company_files', fileId));
@@ -703,6 +718,7 @@ export default function ImmigrationTasksJobs({
   };
 
   const handleStartRenameCompanyFile = (file: CompanyFile) => {
+    if (!canEditJob) return;
     const origName = file.fileName || file.originalName || '';
     const lastDot = origName.lastIndexOf('.');
     const ext = lastDot !== -1 ? origName.substring(lastDot) : '';
@@ -716,6 +732,7 @@ export default function ImmigrationTasksJobs({
   };
 
   const handleSaveRenamedCompanyFile = async () => {
+    if (!canEditJob) return;
     if (!editingFileItem || !editingFileItem.currentName.trim()) return;
     setIsSavingFileName(true);
     try {
@@ -752,6 +769,10 @@ export default function ImmigrationTasksJobs({
   };
 
   const handleDownloadCompanyFile = (file: CompanyFile) => {
+    if (!canExportJob) {
+      alert("파일을 다운로드할 권한이 없습니다.");
+      return;
+    }
     if (file.driveFileId) {
       downloadAuthenticatedDriveFile(
         file.driveFileId,
@@ -814,6 +835,10 @@ export default function ImmigrationTasksJobs({
   };
 
   const handleStartEditDirectJob = (job: UnifiedJobCard) => {
+    if (!canEditJob) {
+      alert("구인회사 정보를 수정할 권한이 없습니다.");
+      return;
+    }
     const rawSalary = (job.salary || '').replace(/[^0-9]/g, '');
     const formattedSalary = rawSalary ? Number(rawSalary).toLocaleString('ko-KR') : '';
 
@@ -1017,6 +1042,10 @@ export default function ImmigrationTasksJobs({
       e.preventDefault();
       e.stopPropagation();
     }
+    if (!canEditJob) {
+      alert("상태를 변경할 권한이 없습니다.");
+      return;
+    }
     try {
       const fsId = jobId.replace('direct_', '');
       const now = new Date().toISOString();
@@ -1067,6 +1096,10 @@ export default function ImmigrationTasksJobs({
 
   const handleDeleteDirectJob = async (jobId: string, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
+    if (!canDeleteJob) {
+      alert("구인회사를 삭제할 권한이 없습니다.");
+      return;
+    }
     if (!window.confirm("정말 이 구인회사를 삭제하시겠습니까?")) return;
     try {
       const fsId = jobId.replace('direct_', '');
@@ -1303,6 +1336,7 @@ export default function ImmigrationTasksJobs({
   };
 
   const handleAddCategory = () => {
+    if (!canEditJob) return;
     const trimmed = newCategoryInput.trim();
     if (!trimmed) return;
     if (jobCategoriesList.includes(trimmed)) {
@@ -1315,6 +1349,7 @@ export default function ImmigrationTasksJobs({
   };
 
   const handleUpdateCategory = (idx: number) => {
+    if (!canEditJob) return;
     const trimmed = editingCategoryValue.trim();
     if (!trimmed) return;
     const updated = [...jobCategoriesList];
@@ -1325,6 +1360,7 @@ export default function ImmigrationTasksJobs({
   };
 
   const handleDeleteCategory = (idx: number) => {
+    if (!canEditJob) return;
     if (jobCategoriesList.length <= 1) {
       alert("최소 1개 이상의 카테고리가 필요합니다.");
       return;
@@ -1337,6 +1373,7 @@ export default function ImmigrationTasksJobs({
   };
 
   const handleResetCategories = () => {
+    if (!canEditJob) return;
     if (window.confirm("직종 카테고리를 기본값으로 초기화하시겠습니까?")) {
       saveCategoriesToDb(DEFAULT_JOB_CATEGORIES);
     }
@@ -1366,6 +1403,10 @@ export default function ImmigrationTasksJobs({
   // Handle Create Direct Job
   const handleCreateDirectJob = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingJobId ? !canEditJob : !canCreateJob) {
+      alert(editingJobId ? "구인회사 정보를 수정할 권한이 없습니다." : "구인회사를 등록할 권한이 없습니다.");
+      return;
+    }
     if (!newJobForm.company.trim() || !newJobForm.title.trim()) {
       alert("회사명과 채용제목은 필수 항목입니다.");
       return;
@@ -1662,6 +1703,10 @@ export default function ImmigrationTasksJobs({
 
   // Excel Download
   const downloadExcel = async () => {
+    if (!canExportJob) {
+      alert("엑셀 다운로드 권한이 없습니다.");
+      return;
+    }
     if (downloadingExcel) return;
     setDownloadingExcel(true);
     setDownloadProgress(0);
@@ -1817,12 +1862,14 @@ export default function ImmigrationTasksJobs({
             {job.type === 'direct' && (
               <select
                 value={job.status || '등록'}
+                disabled={!canEditJob}
                 onChange={(e) => handleUpdateDirectJobStatus(job.id, e.target.value as any, e)}
                 className={cn(
-                  "text-xs font-bold px-2.5 py-1 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
+                  "text-xs font-bold px-2.5 py-1 rounded-lg border focus:outline-none transition-all shadow-xs",
+                  canEditJob ? "cursor-pointer" : "cursor-default opacity-80",
                   getDirectJobStatusBadgeStyle(job.status || '등록')
                 )}
-                title="구인회사 상태 변경"
+                title={canEditJob ? "구인회사 상태 변경" : "상태"}
               >
                 {(['등록', '진행', '보류', '마감'] as const).map((st) => (
                   <option key={st} value={st} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
@@ -1967,7 +2014,7 @@ export default function ImmigrationTasksJobs({
       </button>
 
       {/* 2. 구인회사 직접 등록 아이콘 */}
-      {(activeTab === 'all' || activeTab === 'registered') && (
+      {canCreateJob && (activeTab === 'all' || activeTab === 'registered') && (
         <button
           onClick={() => setShowAddModal(true)}
           title="구인회사 직접 등록"
@@ -1979,25 +2026,27 @@ export default function ImmigrationTasksJobs({
       )}
 
       {/* 3. 엑셀 내려받기 아이콘 */}
-      <button
-        onClick={downloadExcel}
-        disabled={downloadingExcel}
-        title="엑셀 다운로드"
-        aria-label="엑셀 다운로드"
-        className="relative flex items-center justify-center p-2.5 bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 border border-green-200 dark:border-green-800 rounded-xl hover:bg-green-100 dark:hover:bg-green-900/50 transition-colors disabled:opacity-50 overflow-hidden cursor-pointer"
-      >
-        {downloadingExcel ? (
-          <span className="text-xs font-bold w-5 text-center">{downloadProgress}%</span>
-        ) : (
-          <Download size={18} />
-        )}
-        {downloadingExcel && (
-          <div 
-            className="absolute bottom-0 left-0 h-1 bg-green-500 transition-all duration-300"
-            style={{ width: `${downloadProgress}%` }}
-          />
-        )}
-      </button>
+      {canExportJob && (
+        <button
+          onClick={downloadExcel}
+          disabled={downloadingExcel}
+          title="엑셀 다운로드"
+          aria-label="엑셀 다운로드"
+          className="relative flex items-center justify-center p-2.5 bg-green-50 dark:bg-green-900/30 text-green-600 dark:text-green-400 border border-green-200 dark:border-green-800 rounded-xl hover:bg-green-100 dark:hover:bg-green-900/50 transition-colors disabled:opacity-50 overflow-hidden cursor-pointer"
+        >
+          {downloadingExcel ? (
+            <span className="text-xs font-bold w-5 text-center">{downloadProgress}%</span>
+          ) : (
+            <Download size={18} />
+          )}
+          {downloadingExcel && (
+            <div 
+              className="absolute bottom-0 left-0 h-1 bg-green-500 transition-all duration-300"
+              style={{ width: `${downloadProgress}%` }}
+            />
+          )}
+        </button>
+      )}
     </div>
   );
 
@@ -2389,7 +2438,7 @@ export default function ImmigrationTasksJobs({
                     ? '상단의 [구인회사 직접 등록] 버튼을 눌러 새 구인처를 등록해보세요.'
                     : '다른 검색어나 필터 조건으로 찾아보세요.'}
                 </p>
-                {activeTab === 'registered' && (
+                {canCreateJob && activeTab === 'registered' && (
                   <button
                     type="button"
                     onClick={() => setShowAddModal(true)}
@@ -2944,15 +2993,17 @@ export default function ImmigrationTasksJobs({
                       <label className="block text-xs font-bold text-neutral-700 dark:text-neutral-300">
                         업종
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => setShowCategoryManager(true)}
-                        className="flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
-                        title="직종 카테고리 추가/수정/삭제"
-                      >
-                        <Settings size={12} />
-                        <span>카테고리 수정</span>
-                      </button>
+                      {canEditJob && (
+                        <button
+                          type="button"
+                          onClick={() => setShowCategoryManager(true)}
+                          className="flex items-center gap-1 text-[11px] font-semibold text-blue-600 dark:text-blue-400 hover:underline cursor-pointer"
+                          title="직종 카테고리 추가/수정/삭제"
+                        >
+                          <Settings size={12} />
+                          <span>카테고리 수정</span>
+                        </button>
+                      )}
                     </div>
                     <select
                       value={newJobForm.occupation}
@@ -3195,15 +3246,17 @@ export default function ImmigrationTasksJobs({
                       </div>
                     </div>
 
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      title="파일 첨부"
-                      aria-label="파일 첨부"
-                      className="flex items-center justify-center p-1.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
-                    >
-                      <Upload size={15} />
-                    </button>
+                    {(editingJobId ? canEditJob : canCreateJob) && (
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        title="파일 첨부"
+                        aria-label="파일 첨부"
+                        className="flex items-center justify-center p-1.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-lg hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
+                      >
+                        <Upload size={15} />
+                      </button>
+                    )}
                     <input
                       ref={fileInputRef}
                       type="file"
@@ -3317,30 +3370,36 @@ export default function ImmigrationTasksJobs({
                               </div>
 
                               <div className="flex items-center gap-1 shrink-0">
-                                <button
-                                  type="button"
-                                  onClick={() => handleStartRenameCompanyFile(file)}
-                                  className="p-1 text-neutral-400 hover:text-blue-600 rounded cursor-pointer"
-                                  title="파일명 수정"
-                                >
-                                  <Pencil size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDownloadCompanyFile(file)}
-                                  className="p-1 text-neutral-400 hover:text-green-600 rounded cursor-pointer"
-                                  title="다운로드"
-                                >
-                                  <Download size={13} />
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => handleDeleteCompanyFile(file.id, file.driveFileId)}
-                                  className="p-1 text-neutral-400 hover:text-red-500 rounded cursor-pointer"
-                                  title="삭제"
-                                >
-                                  <Trash2 size={13} />
-                                </button>
+                                {canEditJob && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleStartRenameCompanyFile(file)}
+                                    className="p-1 text-neutral-400 hover:text-blue-600 rounded cursor-pointer"
+                                    title="파일명 수정"
+                                  >
+                                    <Pencil size={13} />
+                                  </button>
+                                )}
+                                {canExportJob && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDownloadCompanyFile(file)}
+                                    className="p-1 text-neutral-400 hover:text-green-600 rounded cursor-pointer"
+                                    title="다운로드"
+                                  >
+                                    <Download size={13} />
+                                  </button>
+                                )}
+                                {canDeleteJob && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleDeleteCompanyFile(file.id, file.driveFileId)}
+                                    className="p-1 text-neutral-400 hover:text-red-500 rounded cursor-pointer"
+                                    title="삭제"
+                                  >
+                                    <Trash2 size={13} />
+                                  </button>
+                                )}
                               </div>
                             </div>
                           ))}
@@ -3363,14 +3422,16 @@ export default function ImmigrationTasksJobs({
                   >
                     취소
                   </button>
-                  <button
-                    type="submit"
-                    disabled={isSubmittingDirect}
-                    className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold transition-colors disabled:opacity-50 flex items-center gap-1.5 shadow-sm shadow-blue-500/20 cursor-pointer"
-                  >
-                    {isSubmittingDirect && <Loader2 size={16} className="animate-spin" />}
-                    {editingJobId ? '수정 완료' : '등록하기'}
-                  </button>
+                  {(editingJobId ? canEditJob : canCreateJob) && (
+                    <button
+                      type="submit"
+                      disabled={isSubmittingDirect}
+                      className="px-5 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-xl text-sm font-bold transition-colors disabled:opacity-50 flex items-center gap-1.5 shadow-sm shadow-blue-500/20 cursor-pointer"
+                    >
+                      {isSubmittingDirect && <Loader2 size={16} className="animate-spin" />}
+                      {editingJobId ? '수정 완료' : '등록하기'}
+                    </button>
+                  )}
                 </div>
               </form>
             </motion.div>
@@ -3621,12 +3682,14 @@ export default function ImmigrationTasksJobs({
                   {selectedJobDetail.type === 'direct' && (
                     <select
                       value={selectedJobDetail.status || '등록'}
+                      disabled={!canEditJob}
                       onChange={(e) => handleUpdateDirectJobStatus(selectedJobDetail.id, e.target.value as any, e)}
                       className={cn(
-                        "text-xs font-bold px-3 py-1.5 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
+                        "text-xs font-bold px-3 py-1.5 rounded-lg border focus:outline-none transition-all shadow-xs",
+                        canEditJob ? "cursor-pointer" : "cursor-default opacity-80",
                         getDirectJobStatusBadgeStyle(selectedJobDetail.status || '등록')
                       )}
-                      title="구인회사 상태 변경"
+                      title={canEditJob ? "구인회사 상태 변경" : "상태"}
                     >
                       {(['등록', '진행', '보류', '마감'] as const).map((st) => (
                         <option key={st} value={st} className="bg-white dark:bg-neutral-900 text-neutral-800 dark:text-white">
@@ -3637,7 +3700,7 @@ export default function ImmigrationTasksJobs({
                   )}
 
                   {/* 3. 수정 버튼 */}
-                  {selectedJobDetail.type === 'direct' && (
+                  {canEditJob && selectedJobDetail.type === 'direct' && (
                     <button
                       type="button"
                       onClick={() => handleStartEditDirectJob(selectedJobDetail)}
@@ -3930,16 +3993,18 @@ export default function ImmigrationTasksJobs({
                                 {file.fileName || file.originalName}
                               </span>
                             </div>
-                            <div className="flex items-center gap-1.5 shrink-0">
-                              <button
-                                type="button"
-                                onClick={() => handleDownloadCompanyFile(file)}
-                                className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-colors cursor-pointer"
-                                title="다운로드"
-                              >
-                                <Download size={13} />
-                              </button>
-                            </div>
+                            {canExportJob && (
+                              <div className="flex items-center gap-1.5 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => handleDownloadCompanyFile(file)}
+                                  className="p-1.5 text-neutral-500 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-colors cursor-pointer"
+                                  title="다운로드"
+                                >
+                                  <Download size={13} />
+                                </button>
+                              </div>
+                            )}
                           </div>
                         ))}
                       </div>
@@ -4023,7 +4088,7 @@ export default function ImmigrationTasksJobs({
               </div>
 
               <div className="p-4 border-t border-neutral-200 dark:border-neutral-800 flex items-center justify-between">
-                {selectedJobDetail.type === 'direct' ? (
+                {canDeleteJob && selectedJobDetail.type === 'direct' ? (
                   <button
                     type="button"
                     onClick={() => handleDeleteDirectJob(selectedJobDetail.id)}

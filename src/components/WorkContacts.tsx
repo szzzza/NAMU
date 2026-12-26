@@ -54,6 +54,7 @@ import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
 import AgencyCounterBadge from './AgencyCounterBadge';
 import { cn } from '../lib/utils';
+import { can } from '../utils/menuPermissionUtils';
 
 interface WorkContactsProps {
   profile: UserProfile;
@@ -147,10 +148,14 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
   const [isImporting, setIsImporting] = useState<boolean>(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  const canCreate = can(profile, 'work-contacts', 'create');
+  const canEdit = can(profile, 'work-contacts', 'edit');
+  const canExport = can(profile, 'work-contacts', 'export');
   const canDelete =
-    profile.role === 'admin' ||
-    profile.role === 'manager' ||
-    SUPER_ADMIN_EMAILS.includes((profile.email || '').toLowerCase());
+    can(profile, 'work-contacts', 'delete') &&
+    (profile.role === 'admin' ||
+      profile.role === 'manager' ||
+      SUPER_ADMIN_EMAILS.includes((profile.email || '').toLowerCase()));
 
   useEffect(() => {
     let mounted = true;
@@ -270,6 +275,10 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
   };
 
   const openCreateModal = () => {
+    if (!canCreate) {
+      setToast({ message: '연락처 등록 권한이 없습니다.', type: 'error' });
+      return;
+    }
     setEditingContact(null);
     setFormOrgName('');
     setFormDepartment('');
@@ -288,6 +297,10 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
   };
 
   const openEditModal = (contact: WorkContact) => {
+    if (!canEdit) {
+      setToast({ message: '연락처 수정 권한이 없습니다.', type: 'error' });
+      return;
+    }
     setEditingContact(contact);
     setFormOrgName(contact.organizationName || '');
     setFormDepartment(contact.department || '');
@@ -371,6 +384,10 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
 
   const handleSaveForm = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (editingContact ? !canEdit : !canCreate) {
+      setToast({ message: editingContact ? '연락처 수정 권한이 없습니다.' : '연락처 등록 권한이 없습니다.', type: 'error' });
+      return;
+    }
     const orgName = formOrgName.trim();
     if (!orgName) {
       setToast({ message: '기관명을 입력해 주세요.', type: 'error' });
@@ -427,6 +444,11 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
   };
 
   const handleConfirmDelete = async () => {
+    if (!canDelete) {
+      setToast({ message: '연락처 삭제 권한이 없습니다.', type: 'error' });
+      setDeleteTarget(null);
+      return;
+    }
     if (!deleteTarget) return;
     setIsDeleting(true);
     try {
@@ -442,6 +464,10 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
 
   // Excel Export
   const handleExportExcel = () => {
+    if (!canExport) {
+      setToast({ message: '엑셀 내보내기 권한이 없습니다.', type: 'error' });
+      return;
+    }
     const isImmigration = activeTab === 'immigration';
     const isJobCenter = activeTab === 'jobcenter';
     const headers = isImmigration
@@ -624,6 +650,10 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
 
   // Excel Import Parsing
   const handleOpenImportModal = () => {
+    if (!canCreate && !canEdit) {
+      setToast({ message: '엑셀 가져오기 권한이 없습니다.', type: 'error' });
+      return;
+    }
     setImportFileName('');
     setImportRows([]);
     if (fileInputRef.current) {
@@ -926,8 +956,17 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
   }, [importRows]);
 
   const handleExecuteImport = async () => {
+    if (!canCreate && !canEdit) {
+      setToast({ message: '엑셀 가져오기 권한이 없습니다.', type: 'error' });
+      return;
+    }
     const validItems: BatchUpsertItem[] = importRows
-      .filter((r) => (r.status === 'create' || r.status === 'update') && r.input)
+      .filter((r) => {
+        if (!r.input) return false;
+        if (r.status === 'create') return canCreate;
+        if (r.status === 'update') return canEdit;
+        return false;
+      })
       .map((r) => ({
         action: r.status === 'update' ? 'update' : 'create',
         targetId: r.targetId,
@@ -978,33 +1017,39 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
           >
             <RefreshCw size={18} className={cn(isRefreshing && 'animate-spin')} />
           </button>
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            title="Excel 내보내기"
-            aria-label="Excel 내보내기"
-            className="p-2.5 bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
-          >
-            <Download size={20} />
-          </button>
-          <button
-            type="button"
-            onClick={handleOpenImportModal}
-            title="Excel 가져오기"
-            aria-label="Excel 가져오기"
-            className="p-2.5 bg-sky-50 text-sky-600 dark:bg-sky-900/20 dark:text-sky-400 rounded-xl hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors cursor-pointer"
-          >
-            <Upload size={20} />
-          </button>
-          <button
-            type="button"
-            onClick={openCreateModal}
-            title="연락처 등록"
-            aria-label="연락처 등록"
-            className="p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm shadow-blue-200 dark:shadow-none cursor-pointer"
-          >
-            <Plus size={20} />
-          </button>
+          {canExport && (
+            <button
+              type="button"
+              onClick={handleExportExcel}
+              title="Excel 내보내기"
+              aria-label="Excel 내보내기"
+              className="p-2.5 bg-emerald-50 text-emerald-600 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
+            >
+              <Download size={20} />
+            </button>
+          )}
+          {(canCreate || canEdit) && (
+            <button
+              type="button"
+              onClick={handleOpenImportModal}
+              title="Excel 가져오기"
+              aria-label="Excel 가져오기"
+              className="p-2.5 bg-sky-50 text-sky-600 dark:bg-sky-900/20 dark:text-sky-400 rounded-xl hover:bg-sky-100 dark:hover:bg-sky-900/40 transition-colors cursor-pointer"
+            >
+              <Upload size={20} />
+            </button>
+          )}
+          {canCreate && (
+            <button
+              type="button"
+              onClick={openCreateModal}
+              title="연락처 등록"
+              aria-label="연락처 등록"
+              className="p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm shadow-blue-200 dark:shadow-none cursor-pointer"
+            >
+              <Plus size={20} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -1146,14 +1191,16 @@ export default function WorkContacts({ profile }: WorkContactsProps) {
                     </div>
 
                     <div className="flex items-center gap-1 shrink-0">
-                      <button
-                        type="button"
-                        onClick={() => openEditModal(contact)}
-                        title="수정"
-                        className="p-1.5 text-neutral-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-colors cursor-pointer"
-                      >
-                        <Edit2 size={15} />
-                      </button>
+                      {canEdit && (
+                        <button
+                          type="button"
+                          onClick={() => openEditModal(contact)}
+                          title="수정"
+                          className="p-1.5 text-neutral-400 hover:text-blue-600 hover:bg-blue-50 dark:hover:bg-blue-900/30 rounded-lg transition-colors cursor-pointer"
+                        >
+                          <Edit2 size={15} />
+                        </button>
+                      )}
                       {canDelete && (
                         <button
                           type="button"

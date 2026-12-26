@@ -242,7 +242,7 @@ import {
   diffDocumentUpdates,
   getSharedFieldKeyForEntityProp,
 } from "../utils/sharedPersonFields";
-import { canAccessNavItem, RolePermissionsMap } from "../utils/menuPermissionUtils";
+import { can, canAccessNavItem, RolePermissionsMap } from "../utils/menuPermissionUtils";
 import { usePointsCalculators } from "../hooks/usePointsCalculators";
 import {
   findPointsCalculatorsForTask,
@@ -483,6 +483,8 @@ export default function TaskList({
   onTaskDraftConsumed,
   onNavigateToLogs,
 }: TaskListProps) {
+  const canCreateTask = can(profile, "task-list", "create", { rolePermissionsMap });
+  const canExportTasks = can(profile, "task-list", "export", { rolePermissionsMap });
   const canEditTask = (task: Task | null) => canEditTaskForProfile(profile, task);
   const canDeleteTask = (task: Task | null) =>
     canDeleteTaskForProfile(profile, task);
@@ -2220,11 +2222,22 @@ export default function TaskList({
     if (taskToOpen && tasks.length > 0) {
       const task = tasks.find((t) => t.id === taskToOpen);
       if (task) {
+        const viewMode = getEffectiveTasksViewMode(profile);
+        if (viewMode === "own" && task.assignedStaffId !== profile.uid) {
+          setToast({ message: "해당 업무를 조회할 권한이 없습니다.", type: "error" });
+          if (onTaskOpened) onTaskOpened();
+          return;
+        }
         const openReadOnly =
           taskToOpenOptions?.readOnly !== undefined
             ? taskToOpenOptions.readOnly
             : true;
-        handleOpenModal(task, openReadOnly, null, taskToOpenOptions?.initialTab);
+        handleOpenModal(
+          task,
+          openReadOnly || !canEditTask(task),
+          null,
+          taskToOpenOptions?.initialTab,
+        );
         if (onTaskOpened) onTaskOpened();
       }
     }
@@ -2235,6 +2248,11 @@ export default function TaskList({
     if (!taskDraft) return;
     if (consumedDraftIdRef.current === taskDraft.draftId) return;
     consumedDraftIdRef.current = taskDraft.draftId;
+    if (!canCreateTask) {
+      setToast({ message: "업무를 등록할 권한이 없습니다.", type: "error" });
+      if (onTaskDraftConsumed) onTaskDraftConsumed();
+      return;
+    }
     handleOpenModal(undefined, false, taskDraft);
     if (onTaskDraftConsumed) onTaskDraftConsumed();
   }, [taskDraft]);
@@ -4208,13 +4226,26 @@ export default function TaskList({
     draft?: ImmigrationTaskDraft | null,
     initialTab?: TaskFormTab,
   ) => {
+    if (!task) {
+      if (!canCreateTask) {
+        setToast({ message: "업무를 등록할 권한이 없습니다.", type: "error" });
+        return;
+      }
+    } else {
+      const viewMode = getEffectiveTasksViewMode(profile);
+      if (viewMode === "own" && task.assignedStaffId !== profile.uid) {
+        setToast({ message: "해당 업무를 조회할 권한이 없습니다.", type: "error" });
+        return;
+      }
+    }
+    const effectiveReadOnly = task && !readOnly && !canEditTask(task) ? true : readOnly;
     setPendingFiles([]);
     setPendingLocalTaskFiles([]);
     setPendingResidenceCardFiles([]);
     setSaveFailedFiles([]);
     setSaveUploadProgress(0);
     setSaveHasFiles(false);
-    setIsReadOnly(readOnly);
+    setIsReadOnly(effectiveReadOnly);
     setIsFeeEditing(false);
     setPendingVisaChange(null);
     setVisaMismatchDialog(null);
@@ -5102,7 +5133,8 @@ export default function TaskList({
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     e.stopPropagation();
-    if (!isReadOnly) {
+    const canModifyModal = selectedTask ? canEditTask(selectedTask) : canCreateTask;
+    if (!isReadOnly && canModifyModal) {
       setIsDragging(true);
     }
   };
@@ -5118,7 +5150,8 @@ export default function TaskList({
     e.stopPropagation();
     setIsDragging(false);
 
-    if (isReadOnly || isUploading) return;
+    const canModifyModal = selectedTask ? canEditTask(selectedTask) : canCreateTask;
+    if (isReadOnly || isUploading || !canModifyModal) return;
 
     const files = Array.from(e.dataTransfer.files) as File[];
     if (files.length === 1) {
@@ -6113,6 +6146,13 @@ export default function TaskList({
     skipSaveConfirm?: boolean,
   ) => {
     if (e) e.preventDefault();
+    if (selectedTask ? !canEditTask(selectedTask) : !canCreateTask) {
+      setToast({
+        message: selectedTask ? "해당 업무를 수정할 권한이 없습니다." : "업무를 등록할 권한이 없습니다.",
+        type: "error",
+      });
+      return;
+    }
 
     const isForeignerJobSeeker =
       formData.customerType === "foreigner" && Boolean(formData.isJobSeeker);
@@ -8957,6 +8997,11 @@ export default function TaskList({
   };
 
   const handleRestore = async (id: string) => {
+    const taskToRestore = tasks.find((t) => t.id === id);
+    if (!taskToRestore || !canDeleteTask(taskToRestore)) {
+      setToast({ message: "해당 업무를 복구할 권한이 없습니다.", type: "error" });
+      return;
+    }
     try {
       await updateDoc(doc(db, "tasks", id), { isDeleted: false });
       setIsModalOpen(false);
@@ -9439,6 +9484,10 @@ export default function TaskList({
   };
 
   const exportToExcel = () => {
+    if (!canExportTasks) {
+      setToast({ message: "업무목록 내보내기 권한이 없습니다.", type: "error" });
+      return;
+    }
     const exportSourceTasks = isEmbeddedJobSeekersView
       ? searchAndStatusFilteredTasks.filter((t) => Boolean(t.isJobSeeker))
       : filteredTasks;
@@ -9541,6 +9590,10 @@ export default function TaskList({
   }, [effectiveIsRecruitmentView, canViewJobsScreen]);
 
   const openNewJobSeekerTaskModal = () => {
+    if (!canCreateTask) {
+      setToast({ message: "업무를 등록할 권한이 없습니다.", type: "error" });
+      return;
+    }
     handleOpenModal(undefined, false, {
       draftId: `job-seeker-${Date.now()}`,
       type: "출입국(VISA)",
@@ -11393,26 +11446,30 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
             })}
           </div>
 
-          {isEmbeddedJobSeekersView && (
+          {isEmbeddedJobSeekersView && (canExportTasks || canCreateTask) && (
             <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={exportToExcel}
-                title="엑셀 다운로드"
-                aria-label="엑셀 다운로드"
-                className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
-              >
-                <Download size={20} />
-              </button>
-              <button
-                type="button"
-                onClick={() => openNewJobSeekerTaskModal()}
-                title="신규 업무 등록"
-                aria-label="신규 업무 등록"
-                className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
-              >
-                <Plus size={20} />
-              </button>
+              {canExportTasks && (
+                <button
+                  type="button"
+                  onClick={exportToExcel}
+                  title="엑셀 다운로드"
+                  aria-label="엑셀 다운로드"
+                  className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
+                >
+                  <Download size={20} />
+                </button>
+              )}
+              {canCreateTask && (
+                <button
+                  type="button"
+                  onClick={() => openNewJobSeekerTaskModal()}
+                  title="신규 업무 등록"
+                  aria-label="신규 업무 등록"
+                  className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
+                >
+                  <Plus size={20} />
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -11453,26 +11510,32 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                 />
               </div>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={exportToExcel}
-                title="엑셀 다운로드"
-                aria-label="엑셀 다운로드"
-                className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
-              >
-                <Download size={20} />
-              </button>
-              <button
-                type="button"
-                onClick={() => handleOpenModal()}
-                title="신규 업무 등록"
-                aria-label="신규 업무 등록"
-                className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
-              >
-                <Plus size={20} />
-              </button>
-            </div>
+            {(canExportTasks || canCreateTask) && (
+              <div className="flex items-center gap-2">
+                {canExportTasks && (
+                  <button
+                    type="button"
+                    onClick={exportToExcel}
+                    title="엑셀 다운로드"
+                    aria-label="엑셀 다운로드"
+                    className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
+                  >
+                    <Download size={20} />
+                  </button>
+                )}
+                {canCreateTask && (
+                  <button
+                    type="button"
+                    onClick={() => handleOpenModal()}
+                    title="신규 업무 등록"
+                    aria-label="신규 업무 등록"
+                    className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
+                  >
+                    <Plus size={20} />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         )}
 
@@ -11578,6 +11641,7 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
         >
           <ImmigrationTasksJobs
             embedded
+            profile={profile}
             onTotalJobsCountChange={setJobsTotalCount}
           />
         </React.Suspense>
@@ -11682,17 +11746,19 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                   <div className="absolute inset-0 z-10 flex items-center justify-center pointer-events-none">
                     <div className="bg-rose-500/10 text-rose-600 px-4 py-2 rounded-full font-bold text-sm border border-rose-500/20 backdrop-blur-sm flex items-center gap-2 pointer-events-auto">
                       삭제된 업무
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleRestore(task.id);
-                        }}
-                        className="ml-1 p-1.5 hover:bg-rose-500/20 rounded-full transition-colors cursor-pointer"
-                        title="복구하기"
-                      >
-                        <RotateCcw size={14} />
-                      </button>
+                      {canDeleteTask(task) && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleRestore(task.id);
+                          }}
+                          className="ml-1 p-1.5 hover:bg-rose-500/20 rounded-full transition-colors cursor-pointer"
+                          title="복구하기"
+                        >
+                          <RotateCcw size={14} />
+                        </button>
+                      )}
                       {canDeleteTask(task) && (
                         <button
                           type="button"

@@ -36,6 +36,7 @@ import { SNSPost, UserProfile, SNSChannel, SNSPostStatus } from '../types';
 import { formatDate, parseDate, cn } from '../lib/utils';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
+import { can } from '../utils/menuPermissionUtils';
 import { 
   startOfMonth, 
   endOfMonth, 
@@ -86,6 +87,9 @@ const STATUS_COLORS: Record<SNSPostStatus, string> = {
 };
 
 export default function SNSCalendar({ profile }: SNSCalendarProps) {
+  const canCreate = can(profile, 'sns', 'create');
+  const canEdit = can(profile, 'sns', 'edit');
+  const canDelete = can(profile, 'sns', 'delete');
   const [posts, setPosts] = useState<SNSPost[]>(() => {
     try {
       const cached = localStorage.getItem('cached_sns_posts');
@@ -151,6 +155,10 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
       setSelectedPost(post);
       setFormData(post);
     } else {
+      if (!canCreate) {
+        setToast({ message: '콘텐츠 등록 권한이 없습니다.', type: 'error' });
+        return;
+      }
       setSelectedPost(null);
       setFormData({
         channel: 'blog',
@@ -167,6 +175,10 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (selectedPost ? !canEdit : !canCreate) {
+      setToast({ message: selectedPost ? '콘텐츠 수정 권한이 없습니다.' : '콘텐츠 등록 권한이 없습니다.', type: 'error' });
+      return;
+    }
     
     if (!saveConfirm) {
       setSaveConfirm(true);
@@ -197,6 +209,10 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
   };
 
   const handleDelete = async (id: string) => {
+    if (!canDelete) {
+      setToast({ message: '콘텐츠 삭제 권한이 없습니다.', type: 'error' });
+      return;
+    }
     if (isDeleting) return;
     setIsDeleting(true);
     try {
@@ -231,15 +247,17 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
               <button onClick={() => setCurrentDate(addMonths(currentDate, 1))} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg dark:text-neutral-400"><ChevronRight size={20} /></button>
             </div>
           </div>
-          <button 
-            type="button"
-            onClick={() => handleOpenModal()}
-            title="콘텐츠 일정 등록"
-            aria-label="콘텐츠 일정 등록"
-            className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
-          >
-            <Plus size={20} />
-          </button>
+          {canCreate && (
+            <button 
+              type="button"
+              onClick={() => handleOpenModal()}
+              title="콘텐츠 일정 등록"
+              aria-label="콘텐츠 일정 등록"
+              className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
+            >
+              <Plus size={20} />
+            </button>
+          )}
         </div>
 
         {/* Calendar Grid */}
@@ -273,10 +291,11 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
                 <div 
                   key={`cal-day-${day.toISOString()}-${i}`} 
                   className={cn(
-                    "min-h-[140px] p-2 border-r border-b border-neutral-50 dark:border-neutral-800/50 transition-colors hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 group cursor-pointer",
+                    "min-h-[140px] p-2 border-r border-b border-neutral-50 dark:border-neutral-800/50 transition-colors hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 group",
+                    canCreate ? "cursor-pointer" : "cursor-default",
                     !isCurrentMonth && "bg-neutral-50/30 dark:bg-neutral-900/30 opacity-40"
                   )}
-                  onClick={() => handleOpenModal(undefined, day)}
+                  onClick={() => { if (canCreate) handleOpenModal(undefined, day); }}
                 >
                   <div className="flex justify-between items-center mb-2">
                     <span className={cn(
@@ -348,10 +367,12 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
               const Icon = CHANNEL_ICONS[post.channel];
               return (
                 <div key={post.id ? `sns-list-${post.id}-${pIdx}` : `sns-list-${pIdx}`} className="p-4 rounded-2xl border border-neutral-100 dark:border-neutral-800 hover:border-blue-200 dark:hover:border-blue-800 transition-colors group relative">
+                  {canEdit && (
                   <div className="absolute top-4 right-4 flex gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                     <button 
                       onClick={async (e) => {
                         e.stopPropagation();
+                        if (!canEdit) return;
                         await updateDoc(doc(db, 'sns_posts', post.id), { status: post.status === 'uploaded' ? 'writing' : 'uploaded' });
                       }}
                       className={cn(
@@ -372,6 +393,7 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
                       <Edit2 size={14} />
                     </button>
                   </div>
+                  )}
                   <div className="flex items-center justify-between mb-2">
                     <span className={cn(
                       "text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1",
@@ -514,9 +536,9 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
                     onClick={() => setIsModalOpen(false)}
                     className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
                   >
-                    취소
+                    {(selectedPost ? canEdit : canCreate) ? '취소' : '닫기'}
                   </button>
-                  {selectedPost && (
+                  {selectedPost && canDelete && (
                     <button 
                       type="button"
                       onClick={() => setDeleteConfirmId(selectedPost.id)}
@@ -525,14 +547,16 @@ export default function SNSCalendar({ profile }: SNSCalendarProps) {
                       삭제
                     </button>
                   )}
-                  <button 
-                    type="submit"
-                    disabled={isSaving}
-                    className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
-                  >
-                    <Save size={20} />
-                    {isSaving ? '저장 중...' : '저장'}
-                  </button>
+                  {(selectedPost ? canEdit : canCreate) && (
+                    <button 
+                      type="submit"
+                      disabled={isSaving}
+                      className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed"
+                    >
+                      <Save size={20} />
+                      {isSaving ? '저장 중...' : '저장'}
+                    </button>
+                  )}
                 </div>
               </form>
             </motion.div>

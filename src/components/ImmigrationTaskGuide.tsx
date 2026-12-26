@@ -34,7 +34,7 @@ import {
   buildImmigrationTaskDraft,
 } from "../utils/checklistUtils";
 import DocumentViewerModal from "./DocumentViewerModal";
-import { canAccessNavItem, RolePermissionsMap } from "../utils/menuPermissionUtils";
+import { can, canAccessNavItem, RolePermissionsMap } from "../utils/menuPermissionUtils";
 import { usePointsCalculators } from "../hooks/usePointsCalculators";
 import {
   findPointsCalculatorsForTask,
@@ -62,6 +62,8 @@ export default function ImmigrationTaskGuide({
     "immigration-tasks-points-calculator",
     rolePermissionsMap,
   );
+  const canExportTemplate = can(profile, "immigration-tasks", "export", { rolePermissionsMap });
+  const canCreateTask = can(profile, "task-list", "create", { rolePermissionsMap });
   const [activePointsMatch, setActivePointsMatch] =
     useState<PointsCalculatorMatch | null>(null);
 
@@ -190,6 +192,10 @@ export default function ImmigrationTaskGuide({
   };
 
   const handleRegisterTaskFromLookup = () => {
+    if (!canCreateTask) {
+      window.alert("업무 등록 권한이 없습니다.");
+      return;
+    }
     if (!matchedChecklist || !onRegisterTask) return;
     const draft = buildImmigrationTaskDraft({
       checklist: matchedChecklist,
@@ -230,6 +236,10 @@ export default function ImmigrationTaskGuide({
   };
 
   const downloadTemplate = (templateId: string) => {
+    if (!canExportTemplate) {
+      window.alert("서식 다운로드 권한이 없습니다.");
+      return;
+    }
     const template = templates.find((t) => t.id === templateId);
     if (!template) {
       window.alert("서식 파일을 찾을 수 없습니다.");
@@ -542,7 +552,7 @@ export default function ImmigrationTaskGuide({
                                         />
                                         {renderItemText(groupReq)}
 
-                                        {getResolvedTemplateId(groupReq) && (
+                                        {canExportTemplate && getResolvedTemplateId(groupReq) && (
                                           <button
                                             type="button"
                                             onClick={(e) => {
@@ -608,7 +618,7 @@ export default function ImmigrationTaskGuide({
                                   className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                                 />
                                 {renderItemText(req)}
-                                {getResolvedTemplateId(req) && (
+                                {canExportTemplate && getResolvedTemplateId(req) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -756,7 +766,7 @@ export default function ImmigrationTaskGuide({
                                           className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                                         />
                                         {renderItemText(groupReq)}
-                                        {getResolvedTemplateId(groupReq) && (
+                                        {canExportTemplate && getResolvedTemplateId(groupReq) && (
                                           <button
                                             type="button"
                                             onClick={(e) => {
@@ -822,7 +832,7 @@ export default function ImmigrationTaskGuide({
                                   className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                                 />
                                 {renderItemText(req)}
-                                {getResolvedTemplateId(req) && (
+                                {canExportTemplate && getResolvedTemplateId(req) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -968,7 +978,7 @@ export default function ImmigrationTaskGuide({
                                           className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                                         />
                                         {renderItemText(groupDoc)}
-                                        {getResolvedTemplateId(groupDoc) && (
+                                        {canExportTemplate && getResolvedTemplateId(groupDoc) && (
                                           <button
                                             type="button"
                                             onClick={(e) => {
@@ -1007,7 +1017,7 @@ export default function ImmigrationTaskGuide({
                                   className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                                 />
                                 {renderItemText(docItem)}
-                                {getResolvedTemplateId(docItem) && (
+                                {canExportTemplate && getResolvedTemplateId(docItem) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1145,7 +1155,7 @@ export default function ImmigrationTaskGuide({
                                           className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                                         />
                                         {renderItemText(groupDoc)}
-                                        {getResolvedTemplateId(groupDoc) && (
+                                        {canExportTemplate && getResolvedTemplateId(groupDoc) && (
                                           <button
                                             type="button"
                                             onClick={(e) => {
@@ -1184,7 +1194,7 @@ export default function ImmigrationTaskGuide({
                                   className="w-4 h-4 rounded border-neutral-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
                                 />
                                 {renderItemText(docItem)}
-                                {getResolvedTemplateId(docItem) && (
+                                {canExportTemplate && getResolvedTemplateId(docItem) && (
                                   <button
                                     type="button"
                                     onClick={(e) => {
@@ -1496,7 +1506,7 @@ export default function ImmigrationTaskGuide({
                     />
                   );
                 })()}
-                {onRegisterTask && (
+                {onRegisterTask && canCreateTask && (
                   <button
                     type="button"
                     onClick={handleRegisterTaskFromLookup}

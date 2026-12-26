@@ -91,6 +91,7 @@ import { prepareImageForOcr } from '../utils/ocrImageResizer';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
 import SearchableSelect from './SearchableSelect';
+import { can, getMenuScope, isActionExplicitlyConfigured } from '../utils/menuPermissionUtils';
 
 registerLocale('ko', ko);
 
@@ -194,6 +195,12 @@ interface CustomerListProps {
 
 export default function CustomerList({ profile, onNavigateToTask, initialSelectedCustomerId, onCustomerOpened }: CustomerListProps) {
   const { customers, visaTypes, tasks, loading, customersIsFull, jobSeekers, subscribeCustomers } = useData();
+  const canCreateCustomer = can(profile, 'customer-list', 'create');
+  const canEditCustomer = can(profile, 'customer-list', 'edit');
+  const canDeleteCustomer = can(profile, 'customer-list', 'delete');
+  const canExportCustomer = can(profile, 'customer-list', 'export');
+  const customerScope = getMenuScope(profile, 'customer-list');
+  const showCardEditButton = canEditCustomer && (['admin', 'manager'].includes(profile.role) || isActionExplicitlyConfigured(profile, 'customer-list', 'edit'));
 
   // 고객관리 진입 -> customers 구독 시작 및 화면 설정
   useEffect(() => {
@@ -611,6 +618,10 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   };
 
   const handleDeleteCustomerDoc = async (fileRecord: UnifiedFileRecord) => {
+    if (!canDeleteCustomer) {
+      setToast({ message: '서류 삭제 권한이 없습니다.', type: 'error' });
+      return;
+    }
     let message = `'${fileRecord.name}' 파일을 삭제(Google Drive 휴지통으로 이동)하시겠습니까?`;
     const customerId = selectedCustomer?.id || fileRecord.customerId;
     if (customerId) {
@@ -667,6 +678,20 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   const handleOpenModal = (customer?: Customer, viewMode: boolean = false) => {
     setPendingPhotoFile(null);
     if (customer) {
+      if (customerScope === 'own') {
+        const isOwn = (tasks || []).some(
+          t => t.assignedStaffId === profile?.uid &&
+               (t.customerId === customer.id || `${t.customerName || ''}_${t.customerContact || ''}` === `${customer.name || ''}_${customer.contact || ''}`)
+        );
+        if (!isOwn) {
+          setToast({ message: '담당 고객만 열람할 수 있습니다.', type: 'error' });
+          return;
+        }
+      }
+      if (!viewMode && !canEditCustomer) {
+        setToast({ message: '고객 수정 권한이 없습니다.', type: 'error' });
+        viewMode = true;
+      }
       setSelectedCustomer(customer);
       // Fallback: check linked tasks, foreign_job_seekers, or task_files
       const matchedTask = (tasks || []).find(
@@ -681,6 +706,10 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       });
       setIsViewMode(viewMode);
     } else {
+      if (!canCreateCustomer) {
+        setToast({ message: '고객 등록 권한이 없습니다.', type: 'error' });
+        return;
+      }
       setSelectedCustomer(null);
       setFormData({ name: '', nameKor: '', type: 'domestic', registrationNumber: '', visaType: '', visaExpiryDate: '', contact: '', email: '', address: '' });
       setIsViewMode(false);
@@ -776,10 +805,18 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (selectedCustomer ? !canEditCustomer : !canCreateCustomer) {
+      setToast({ message: selectedCustomer ? '고객 수정 권한이 없습니다.' : '고객 등록 권한이 없습니다.', type: 'error' });
+      return;
+    }
     setSaveConfirm(true);
   };
 
   const executeSave = async () => {
+    if (selectedCustomer ? !canEditCustomer : !canCreateCustomer) {
+      setToast({ message: selectedCustomer ? '고객 수정 권한이 없습니다.' : '고객 등록 권한이 없습니다.', type: 'error' });
+      return;
+    }
     if (isSaving) return;
 
     if (loading && !selectedCustomer) {
@@ -952,6 +989,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   };
 
   const handleDelete = async (id: string) => {
+    if (!canDeleteCustomer) {
+      setToast({ message: '고객 삭제 권한이 없습니다.', type: 'error' });
+      setDeleteConfirmId(null);
+      return;
+    }
     if (isDeleting) return;
     setIsDeleting(true);
     try {
@@ -1266,7 +1308,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   };
 
   const visibleCustomers = useMemo(() => {
-    const viewMode = profile?.permissions?.customersViewMode || (profile?.role === 'admin' ? 'all' : 'own');
+    const viewMode = customerScope;
     let ownCustomerKeys: Set<string> | null = null;
     if (viewMode === 'own') {
       ownCustomerKeys = new Set(
@@ -1283,7 +1325,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
       }
       return true;
     });
-  }, [customers, tasks, profile?.permissions?.customersViewMode, profile?.role, profile?.uid]);
+  }, [customers, tasks, customerScope, profile?.uid]);
 
   const trimmedSearchTerm = (searchTerm || '').toLowerCase().trim();
 
@@ -1306,6 +1348,10 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
   const isCustomersLoading = loading || (!customersIsFull && customers.length === 0);
 
   const exportToExcel = () => {
+    if (!canExportCustomer) {
+      setToast({ message: '엑셀 내보내기 권한이 없습니다.', type: 'error' });
+      return;
+    }
     const dataToExport = filteredCustomers.map(c => ({
       '고객명': c.name || c.nameKor || '',
       '고객 유형': c.type === 'domestic' ? '내국인' : '외국인',
@@ -1352,24 +1398,28 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
           )}
         </div>
         <div className="flex items-center gap-2 shrink-0">
-          <button 
-            type="button"
-            onClick={exportToExcel}
-            title="엑셀 다운로드"
-            aria-label="엑셀 다운로드"
-            className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
-          >
-            <Download size={20} />
-          </button>
-          <button 
-            type="button"
-            onClick={() => handleOpenModal()}
-            title="신규 고객 등록"
-            aria-label="신규 고객 등록"
-            className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
-          >
-            <Plus size={20} />
-          </button>
+          {canExportCustomer && (
+            <button 
+              type="button"
+              onClick={exportToExcel}
+              title="엑셀 다운로드"
+              aria-label="엑셀 다운로드"
+              className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer"
+            >
+              <Download size={20} />
+            </button>
+          )}
+          {canCreateCustomer && (
+            <button 
+              type="button"
+              onClick={() => handleOpenModal()}
+              title="신규 고객 등록"
+              aria-label="신규 고객 등록"
+              className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer"
+            >
+              <Plus size={20} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -1424,11 +1474,11 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                 >
                   <Folder size={16} />
                 </button>
-                {['admin', 'manager'].includes(profile.role) && (
-                  <>
-                    <button onClick={(e) => { e.stopPropagation(); handleOpenModal(customer, false); }} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 dark:text-neutral-400"><Edit2 size={16} /></button>
-                    <button onClick={(e) => { e.stopPropagation(); setDeleteConfirmId(customer.id); }} className="p-2 hover:bg-red-50 dark:hover:bg-red-900/10 rounded-lg text-red-500 dark:text-red-400"><Trash2 size={16} /></button>
-                  </>
+                {showCardEditButton && (
+                  <button onClick={(e) => { e.stopPropagation(); handleOpenModal(customer, false); }} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-500 dark:text-neutral-400"><Edit2 size={16} /></button>
+                )}
+                {canDeleteCustomer && (
+                  <button onClick={(e) => { e.stopPropagation(); setDeleteConfirmId(customer.id); }} className="p-2 hover:bg-red-50 dark:hover:bg-red-900/10 rounded-lg text-red-500 dark:text-red-400"><Trash2 size={16} /></button>
                 )}
               </div>
             </div>
@@ -2168,7 +2218,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                                         <Eye size={14} />
                                       </button>
                                     )}
-                                    {file.driveFileId && (
+                                    {canExportCustomer && file.driveFileId && (
                                       <button
                                         type="button"
                                         onClick={() => downloadAuthenticatedDriveFile(file.driveFileId, file.name, file.webViewLink)}
@@ -2180,31 +2230,35 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                                     )}
                                   {!isViewMode && (
                                     <>
-                                      <label
-                                        className="p-1.5 text-neutral-500 hover:text-emerald-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
-                                        title="새 파일로 교체(이전 서류는 보관됨)"
-                                      >
-                                        <RefreshCw size={14} className={replacingFileId === file.id ? "animate-spin text-emerald-500" : ""} />
-                                        <input
-                                          type="file"
-                                          className="hidden"
-                                          disabled={replacingFileId !== null}
-                                          onChange={(e) => {
-                                            const f = e.target.files?.[0];
-                                            if (f) handleReplaceCustomerDoc(file, f);
-                                            e.target.value = '';
-                                          }}
-                                        />
-                                      </label>
-                                      <button
-                                        type="button"
-                                        onClick={() => handleDeleteCustomerDoc(file)}
-                                        disabled={deletingFileId === file.id}
-                                        className="p-1.5 text-neutral-500 hover:text-red-500 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors disabled:opacity-50"
-                                        title="삭제 (Google Drive 휴지통으로 이동)"
-                                      >
-                                        <Trash2 size={14} />
-                                      </button>
+                                      {canEditCustomer && (
+                                        <label
+                                          className="p-1.5 text-neutral-500 hover:text-emerald-600 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors cursor-pointer"
+                                          title="새 파일로 교체(이전 서류는 보관됨)"
+                                        >
+                                          <RefreshCw size={14} className={replacingFileId === file.id ? "animate-spin text-emerald-500" : ""} />
+                                          <input
+                                            type="file"
+                                            className="hidden"
+                                            disabled={replacingFileId !== null}
+                                            onChange={(e) => {
+                                              const f = e.target.files?.[0];
+                                              if (f) handleReplaceCustomerDoc(file, f);
+                                              e.target.value = '';
+                                            }}
+                                          />
+                                        </label>
+                                      )}
+                                      {canDeleteCustomer && (
+                                        <button
+                                          type="button"
+                                          onClick={() => handleDeleteCustomerDoc(file)}
+                                          disabled={deletingFileId === file.id}
+                                          className="p-1.5 text-neutral-500 hover:text-red-500 hover:bg-white dark:hover:bg-neutral-700 rounded-lg transition-colors disabled:opacity-50"
+                                          title="삭제 (Google Drive 휴지통으로 이동)"
+                                        >
+                                          <Trash2 size={14} />
+                                        </button>
+                                      )}
                                     </>
                                   )}
                                 </div>
@@ -2231,7 +2285,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                   >
                     {isViewMode ? '닫기' : '취소'}
                   </button>
-                  {!isViewMode && selectedCustomer && (
+                  {!isViewMode && selectedCustomer && canDeleteCustomer && (
                     <button 
                       type="button"
                       onClick={() => {
@@ -2865,7 +2919,7 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
                               <Eye size={14} />
                             </button>
                           )}
-                          {(d.driveFileId || d.webViewLink) && (
+                          {canExportCustomer && (d.driveFileId || d.webViewLink) && (
                             <button
                               type="button"
                               onClick={() => downloadAuthenticatedDriveFile(d.driveFileId, d.fileName, d.webViewLink)}

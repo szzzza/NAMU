@@ -1,4 +1,16 @@
-import { UserPermissions, UserProfile, UserRole } from '../types';
+import {
+  ActionOverrideValue,
+  MenuActionOverride,
+  MenuActionPermission,
+  PermissionAction,
+  PermissionScope,
+  ScopeOverrideValue,
+  UserPermissionOverrides,
+  UserPermissionOverridesMap,
+  UserPermissions,
+  UserProfile,
+  UserRole,
+} from '../types';
 import type { FinanceTab } from '../types/finance';
 
 export type FinanceMenuKey =
@@ -32,6 +44,7 @@ export interface RolePermissionSettings {
   customersViewMode?: 'all' | 'own';
   calendarViewMode?: 'all' | 'own';
   menus?: Record<string, boolean>;
+  actions?: Record<string, MenuActionPermission>;
   dashboardCards?: Record<string, boolean>;
   [key: string]: any;
 }
@@ -43,6 +56,40 @@ export interface MenuPermissionNode {
   label: string;
   subItems?: Array<{ id: ManagedMenuKey; label: string }>;
 }
+
+export interface MenuActionCapabilities {
+  view: boolean;
+  create: boolean;
+  edit: boolean;
+  delete: boolean;
+  export: boolean;
+  scope: boolean;
+}
+
+export interface PermissionCheckOptions {
+  rolePermissionsMap?: RolePermissionsMap | null;
+  userOverrides?: UserPermissionOverrides | null;
+  userOverridesMap?: UserPermissionOverridesMap | null;
+}
+
+export type PermissionCheckProfile = Pick<UserProfile, 'uid' | 'role' | 'permissions'>;
+
+export const PERMISSION_ACTIONS: readonly PermissionAction[] = [
+  'view',
+  'create',
+  'edit',
+  'delete',
+  'export',
+] as const;
+
+export const PERMISSION_ACTION_LABELS: Record<PermissionAction | 'scope', string> = {
+  view: '보기',
+  create: '등록',
+  edit: '수정',
+  delete: '삭제',
+  export: '내보내기',
+  scope: '범위',
+};
 
 export const FINANCE_SUB_MENU_KEYS: readonly FinanceMenuKey[] = [
   'finance-income',
@@ -103,6 +150,52 @@ export const MENU_PERMISSION_TREE: readonly MenuPermissionNode[] = [
   },
 ] as const;
 
+/**
+ * Declares which actions and scope apply to each menu.
+ * Unsupported cells render as "-" in the permission settings matrix.
+ */
+export const MENU_ACTION_CAPABILITIES: Record<ManagedMenuKey, MenuActionCapabilities> = {
+  dashboard: { view: true, create: false, edit: false, delete: false, export: false, scope: false },
+
+  tasks: { view: true, create: true, edit: true, delete: true, export: true, scope: true },
+  'task-list': { view: true, create: true, edit: true, delete: true, export: true, scope: true },
+  'immigration-tasks': { view: true, create: true, edit: true, delete: true, export: true, scope: true },
+  'task-transfer': { view: true, create: true, edit: true, delete: true, export: false, scope: true },
+  'task-guide': { view: true, create: true, edit: true, delete: true, export: true, scope: false },
+  'work-contacts': { view: true, create: true, edit: true, delete: true, export: true, scope: false },
+  'task-processing-log': { view: true, create: true, edit: true, delete: true, export: true, scope: true },
+
+  customers: { view: true, create: true, edit: true, delete: true, export: true, scope: true },
+  'customer-list': { view: true, create: true, edit: true, delete: true, export: true, scope: true },
+  'consultation-log': { view: true, create: true, edit: true, delete: true, export: true, scope: true },
+
+  promotion: { view: true, create: true, edit: true, delete: true, export: false, scope: false },
+  sns: { view: true, create: true, edit: true, delete: true, export: false, scope: false },
+
+  finance: { view: true, create: true, edit: true, delete: true, export: true, scope: true },
+  'finance-income': { view: true, create: true, edit: true, delete: true, export: true, scope: false },
+  'finance-expense': { view: true, create: true, edit: true, delete: true, export: true, scope: false },
+  'finance-receivable': { view: true, create: true, edit: true, delete: true, export: true, scope: false },
+  'finance-settlement': { view: true, create: false, edit: false, delete: false, export: true, scope: true },
+
+  settings: { view: true, create: true, edit: true, delete: true, export: false, scope: false },
+  'notification-settings': { view: true, create: false, edit: true, delete: false, export: false, scope: false },
+  adminSettings: { view: true, create: true, edit: true, delete: true, export: false, scope: false },
+};
+
+export function getMenuCapabilities(menuKey: string): MenuActionCapabilities {
+  return (
+    MENU_ACTION_CAPABILITIES[menuKey as ManagedMenuKey] || {
+      view: true,
+      create: false,
+      edit: false,
+      delete: false,
+      export: false,
+      scope: false,
+    }
+  );
+}
+
 export const ALL_MANAGED_MENU_KEYS: readonly ManagedMenuKey[] = MENU_PERMISSION_TREE.flatMap(
   (node) => [node.id, ...(node.subItems ? node.subItems.map((sub) => sub.id) : [])]
 );
@@ -154,11 +247,59 @@ export const FINANCE_NAV_ID_TO_TAB: Record<string, FinanceTab> = {
   'finance-settlement': 'settlement',
 };
 
-/**
- * Unified default menu permissions per role.
- * - Unregistered finance permissions for `employee` (or unknown roles) strictly default to `false`.
- * - Non-finance menu defaults preserve existing behavior across all roles.
- */
+const TASK_SCOPED_MENUS = new Set<string>([
+  'task-list',
+  'task-transfer',
+  'task-processing-log',
+]);
+
+const CUSTOMER_SCOPED_MENUS = new Set<string>(['customer-list', 'consultation-log']);
+
+// ---------------------------------------------------------------------------
+// Live runtime store (synced from App.tsx snapshots so `can(profile, menu, action)`
+// works everywhere without needing extra props threaded through every modal).
+// ---------------------------------------------------------------------------
+let runtimeRolePermissionsMap: RolePermissionsMap = {};
+let runtimeUserOverridesMap: UserPermissionOverridesMap = {};
+
+export function setRuntimePermissionSources(
+  roleMap?: RolePermissionsMap | null,
+  overridesMap?: UserPermissionOverridesMap | null
+): void {
+  if (roleMap !== undefined) {
+    runtimeRolePermissionsMap = roleMap || {};
+  }
+  if (overridesMap !== undefined) {
+    runtimeUserOverridesMap = overridesMap || {};
+  }
+}
+
+export function getRuntimeRolePermissionsMap(): RolePermissionsMap {
+  return runtimeRolePermissionsMap;
+}
+
+export function getRuntimeUserOverridesMap(): UserPermissionOverridesMap {
+  return runtimeUserOverridesMap;
+}
+
+function getEffectiveRoleMap(options?: PermissionCheckOptions): RolePermissionsMap {
+  return options?.rolePermissionsMap ?? runtimeRolePermissionsMap;
+}
+
+function getEffectiveUserOverrides(
+  profile: Pick<UserProfile, 'role' | 'permissions'> & { uid?: string },
+  options?: PermissionCheckOptions
+): UserPermissionOverrides | null {
+  if (options?.userOverrides) return options.userOverrides;
+  const uid = profile.uid;
+  if (uid && options?.userOverridesMap?.[uid]) return options.userOverridesMap[uid];
+  if (uid && runtimeUserOverridesMap?.[uid]) return runtimeUserOverridesMap[uid];
+  return null;
+}
+
+// ---------------------------------------------------------------------------
+// Defaults (strictly match existing app behavior before migration)
+// ---------------------------------------------------------------------------
 export function getDefaultMenusForRole(role?: UserRole | string | null): Record<string, boolean> {
   const isAdmin = role === 'admin';
   const isAdminOrManager = role === 'admin' || role === 'manager';
@@ -188,6 +329,157 @@ export function getDefaultMenusForRole(role?: UserRole | string | null): Record<
   };
 }
 
+export function getDefaultMenuActionsForRole(
+  role?: UserRole | string | null
+): Record<string, MenuActionPermission> {
+  const isAdmin = role === 'admin';
+  const isAdminOrManager = role === 'admin' || role === 'manager';
+  const defaultScope: PermissionScope = role === 'employee' ? 'own' : 'all';
+
+  return {
+    dashboard: { view: true },
+    tasks: {
+      view: true,
+      create: true,
+      edit: true,
+      delete: true,
+      export: true,
+      scope: defaultScope,
+    },
+    'task-list': {
+      view: true,
+      create: true,
+      edit: true,
+      delete: true,
+      export: true,
+      scope: defaultScope,
+    },
+    'immigration-tasks': {
+      view: true,
+      create: true,
+      edit: true,
+      delete: true,
+      export: true,
+      scope: 'all',
+    },
+    'task-transfer': {
+      view: true,
+      create: true,
+      edit: true,
+      delete: true,
+      scope: defaultScope,
+    },
+    'task-guide': {
+      view: true,
+      create: true,
+      edit: true,
+      delete: true,
+      export: true,
+    },
+    'work-contacts': {
+      view: true,
+      create: true,
+      edit: true,
+      delete: isAdminOrManager,
+      export: true,
+    },
+    'task-processing-log': {
+      view: true,
+      create: true,
+      edit: true,
+      delete: true,
+      export: true,
+      scope: defaultScope,
+    },
+    customers: {
+      view: true,
+      create: true,
+      edit: true,
+      delete: isAdminOrManager,
+      export: true,
+      scope: defaultScope,
+    },
+    'customer-list': {
+      view: true,
+      create: true,
+      edit: true,
+      delete: isAdminOrManager,
+      export: true,
+      scope: defaultScope,
+    },
+    'consultation-log': {
+      view: true,
+      create: true,
+      edit: true,
+      delete: true,
+      export: true,
+      scope: defaultScope,
+    },
+    promotion: {
+      view: true,
+      create: true,
+      edit: true,
+      delete: true,
+    },
+    sns: {
+      view: true,
+      create: true,
+      edit: true,
+      delete: true,
+    },
+    finance: {
+      view: isAdminOrManager,
+      create: isAdminOrManager,
+      edit: isAdminOrManager,
+      delete: isAdminOrManager,
+      export: isAdminOrManager,
+      scope: isAdminOrManager ? 'all' : 'own',
+    },
+    'finance-income': {
+      view: isAdminOrManager,
+      create: isAdminOrManager,
+      edit: isAdminOrManager,
+      delete: isAdminOrManager,
+      export: isAdminOrManager,
+    },
+    'finance-expense': {
+      view: isAdminOrManager,
+      create: isAdminOrManager,
+      edit: isAdminOrManager,
+      delete: isAdminOrManager,
+      export: isAdminOrManager,
+    },
+    'finance-receivable': {
+      view: isAdminOrManager,
+      create: isAdminOrManager,
+      edit: isAdminOrManager,
+      delete: isAdminOrManager,
+      export: isAdminOrManager,
+    },
+    'finance-settlement': {
+      view: isAdminOrManager,
+      export: isAdminOrManager,
+      scope: isAdminOrManager ? 'all' : 'own',
+    },
+    settings: {
+      view: true,
+      create: isAdmin,
+      edit: true,
+      delete: isAdmin,
+    },
+    'notification-settings': {
+      view: true,
+      edit: true,
+    },
+    adminSettings: {
+      view: isAdmin,
+      create: isAdmin,
+      edit: isAdmin,
+      delete: isAdmin,
+    },
+  };
+}
+
 export function getDefaultDashboardCardsForRole(
   role?: UserRole | string | null
 ): Record<string, boolean> {
@@ -209,6 +501,7 @@ export function getDefaultRolePermissionSettings(role: UserRole): RolePermission
     customersViewMode: viewMode,
     calendarViewMode: viewMode,
     menus: getDefaultMenusForRole(role),
+    actions: getDefaultMenuActionsForRole(role),
     dashboardCards: getDefaultDashboardCardsForRole(role),
   };
 }
@@ -221,11 +514,9 @@ export function getDefaultRolePermissionsMap(): Record<UserRole, RolePermissionS
   };
 }
 
-/**
- * Merges saved role menu settings with role defaults so AdminSettings UI
- * and runtime permission checks evaluate identical effective boolean values.
- * Enforces parent-blocks-children consistency without discarding unknown keys.
- */
+// ---------------------------------------------------------------------------
+// Normalization & hierarchy enforcement
+// ---------------------------------------------------------------------------
 export function buildEffectiveMenusForRole(
   role: UserRole,
   savedMenus?: Record<string, boolean> | null
@@ -253,7 +544,6 @@ export function buildEffectiveMenusForRole(
     result.adminSettings = false;
   }
 
-  // Enforce parent-child hierarchy: parent === false blocks all children
   Object.entries(MENU_CHILDREN_MAP).forEach(([parentKey, children]) => {
     if (result[parentKey] === false) {
       children.forEach((childKey) => {
@@ -267,17 +557,142 @@ export function buildEffectiveMenusForRole(
   return result;
 }
 
+export function buildEffectiveActionsForRole(
+  role: UserRole,
+  savedActions?: Record<string, MenuActionPermission> | null,
+  savedMenus?: Record<string, boolean> | null,
+  legacyViewModes?: {
+    tasksViewMode?: 'all' | 'own';
+    customersViewMode?: 'all' | 'own';
+  }
+): Record<string, MenuActionPermission> {
+  const defaultActions = getDefaultMenuActionsForRole(role);
+  const effectiveMenus = buildEffectiveMenusForRole(role, savedMenus);
+  const result: Record<string, MenuActionPermission> = {};
+
+  ALL_MANAGED_MENU_KEYS.forEach((key) => {
+    const caps = getMenuCapabilities(key);
+    const def = defaultActions[key] || { view: true };
+    const saved = savedActions?.[key];
+    const entry: MenuActionPermission = {};
+
+    // View strictly inherits from savedActions -> savedMenus -> role default
+    if (typeof saved?.view === 'boolean') {
+      entry.view = saved.view;
+    } else {
+      entry.view = effectiveMenus[key] ?? def.view ?? false;
+    }
+
+    if (role === 'admin') {
+      PERMISSION_ACTIONS.forEach((act) => {
+        if (caps[act]) entry[act] = true;
+      });
+      if (caps.scope) entry.scope = 'all';
+      result[key] = entry;
+      return;
+    }
+
+    // Enforce adminSettings always denied for non-admin
+    if (key === 'adminSettings') {
+      PERMISSION_ACTIONS.forEach((act) => {
+        if (caps[act]) entry[act] = false;
+      });
+      result[key] = entry;
+      return;
+    }
+
+    (['create', 'edit', 'delete', 'export'] as const).forEach((act) => {
+      if (!caps[act]) return;
+      if (entry.view === false) {
+        entry[act] = false;
+      } else if (typeof saved?.[act] === 'boolean') {
+        entry[act] = saved[act];
+      } else {
+        entry[act] = def[act] ?? false;
+      }
+    });
+
+    if (caps.scope) {
+      if (saved?.scope === 'own' || saved?.scope === 'all') {
+        entry.scope = saved.scope;
+      } else if (TASK_SCOPED_MENUS.has(key) && legacyViewModes?.tasksViewMode) {
+        entry.scope = legacyViewModes.tasksViewMode;
+      } else if (CUSTOMER_SCOPED_MENUS.has(key) && legacyViewModes?.customersViewMode) {
+        entry.scope = legacyViewModes.customersViewMode;
+      } else {
+        entry.scope = def.scope || (role === 'employee' ? 'own' : 'all');
+      }
+    }
+
+    result[key] = entry;
+  });
+
+  // Sync parent rows with their children
+  if (role !== 'admin') {
+    Object.entries(MENU_CHILDREN_MAP).forEach(([parentKey, children]) => {
+      const parentCaps = getMenuCapabilities(parentKey);
+      const parentEntry: MenuActionPermission = { ...(result[parentKey] || {}) };
+
+      if (parentEntry.view === false) {
+        children.forEach((childKey) => {
+          const childCaps = getMenuCapabilities(childKey);
+          const childEntry = result[childKey] || {};
+          PERMISSION_ACTIONS.forEach((act) => {
+            if (childCaps[act]) childEntry[act] = false;
+          });
+          result[childKey] = childEntry;
+        });
+        PERMISSION_ACTIONS.forEach((act) => {
+          if (parentCaps[act]) parentEntry[act] = false;
+        });
+      } else {
+        const anyChildView = children.some((c) => result[c]?.view === true);
+        parentEntry.view = anyChildView;
+        (['create', 'edit', 'delete', 'export'] as const).forEach((act) => {
+          if (!parentCaps[act]) return;
+          const supporting = children.filter((c) => getMenuCapabilities(c)[act]);
+          parentEntry[act] = supporting.some((c) => result[c]?.[act] === true);
+        });
+        if (parentCaps.scope) {
+          const supporting = children.filter((c) => getMenuCapabilities(c).scope);
+          parentEntry.scope = supporting.every((c) => result[c]?.scope === 'all')
+            ? 'all'
+            : 'own';
+        }
+      }
+
+      result[parentKey] = parentEntry;
+    });
+  }
+
+  return result;
+}
+
 export function normalizeRolePermissionSettings(
   role: UserRole,
   saved?: RolePermissionSettings | null
 ): RolePermissionSettings {
   const defaults = getDefaultRolePermissionSettings(role);
+  const tasksViewMode = saved?.tasksViewMode || defaults.tasksViewMode;
+  const customersViewMode = saved?.customersViewMode || defaults.customersViewMode;
+  const calendarViewMode = saved?.calendarViewMode || defaults.calendarViewMode;
+  const actions = buildEffectiveActionsForRole(role, saved?.actions, saved?.menus, {
+    tasksViewMode,
+    customersViewMode,
+  });
+  // Derive menus cleanly from effective actions so both stay 100% consistent
+  const derivedMenus: Record<string, boolean> = { ...(saved?.menus || {}) };
+  ALL_MANAGED_MENU_KEYS.forEach((key) => {
+    derivedMenus[key] = actions[key]?.view === true;
+  });
+
   return {
     ...(saved || {}),
-    tasksViewMode: saved?.tasksViewMode || defaults.tasksViewMode,
-    customersViewMode: saved?.customersViewMode || defaults.customersViewMode,
-    calendarViewMode: saved?.calendarViewMode || defaults.calendarViewMode,
-    menus: buildEffectiveMenusForRole(role, saved?.menus),
+    tasksViewMode,
+    customersViewMode,
+    calendarViewMode,
+    menus: buildEffectiveMenusForRole(role, derivedMenus),
+    actions,
     dashboardCards: {
       ...defaults.dashboardCards,
       ...(saved?.dashboardCards || {}),
@@ -285,11 +700,6 @@ export function normalizeRolePermissionSettings(
   };
 }
 
-/**
- * Normalizes menu permissions right before persisting to Firestore so every managed menu key
- * (including `finance` and its sub-menus) is explicitly saved as boolean `true` or `false`,
- * while preserving any unrelated custom keys.
- */
 export function normalizeMenuPermissionsForSave(
   menus: Record<string, boolean> | undefined | null,
   role: UserRole,
@@ -328,7 +738,6 @@ export function normalizeMenuPermissionsForSave(
     normalized.adminSettings = false;
   }
 
-  // Enforce hierarchy consistency on save
   Object.entries(MENU_CHILDREN_MAP).forEach(([parentKey, children]) => {
     if (normalized[parentKey] === false) {
       children.forEach((childKey) => {
@@ -344,8 +753,7 @@ export function normalizeMenuPermissionsForSave(
 
 /**
  * Merges role-level permission changes onto an existing user's `permissions` object
- * without deleting unrelated user-level permission fields (e.g. `customers`, `tasks`, `sns`,
- * or custom menu/dashboardCard keys).
+ * without deleting unrelated user-level fields or touching separate `userPermissionOverrides`.
  */
 export function mergeUserPermissionsForRoleUpdate(
   existingPermissions: UserPermissions | Record<string, any> | undefined | null,
@@ -359,6 +767,11 @@ export function mergeUserPermissionsForRoleUpdate(
     role,
     existing.menus
   );
+  const normalizedActions = buildEffectiveActionsForRole(role, roleSettings.actions, normalizedMenus, {
+    tasksViewMode: roleSettings.tasksViewMode || existing.tasksViewMode || defaults.tasksViewMode,
+    customersViewMode:
+      roleSettings.customersViewMode || existing.customersViewMode || defaults.customersViewMode,
+  });
 
   const mergedDashboardCards: Record<string, boolean> = {
     ...(defaults.dashboardCards || {}),
@@ -381,81 +794,435 @@ export function mergeUserPermissionsForRoleUpdate(
     calendarViewMode:
       roleSettings.calendarViewMode || existing.calendarViewMode || defaults.calendarViewMode,
     menus: normalizedMenus,
+    actions: normalizedActions,
     dashboardCards: mergedDashboardCards,
   };
 }
 
 /**
- * Resolves the raw boolean permission for a single menu key before parent/child checks.
- * Precedence:
- * 1. Explicit boolean on `profile.permissions.menus[menuKey]`
- * 2. Explicit boolean on `rolePermissionsMap[profile.role].menus[menuKey]`
- * 3. Unified role default (`getDefaultMenusForRole(profile.role)[menuKey] ?? false`)
+ * Updates a child menu's action permission inside an editable actions map,
+ * enforcing:
+ * - Turning off `view` turns off all other actions for that menu.
+ * - Turning on any non-view action turns on `view` for that menu.
+ * - Parent row stays in sync with its children.
  */
-export function resolveRawMenuPermission(
-  profile: Pick<UserProfile, 'role' | 'permissions'> | null | undefined,
-  menuKey: string,
-  rolePermissionsMap?: RolePermissionsMap | null
-): boolean {
-  if (!profile) return false;
+export function setMenuActionInDraft(
+  actions: Record<string, MenuActionPermission>,
+  role: UserRole,
+  menuKey: ManagedMenuKey,
+  action: PermissionAction,
+  value: boolean
+): Record<string, MenuActionPermission> {
+  if (role === 'admin') return actions;
+  if (menuKey === 'adminSettings') return actions;
 
-  const userMenus = profile.permissions?.menus;
-  if (userMenus && typeof userMenus[menuKey] === 'boolean') {
-    return userMenus[menuKey];
+  const next: Record<string, MenuActionPermission> = {};
+  Object.entries(actions).forEach(([k, v]) => {
+    next[k] = { ...v };
+  });
+
+  const children = MENU_CHILDREN_MAP[menuKey];
+  if (children && children.length > 0) {
+    // Parent row bulk toggle
+    children.forEach((childKey) => {
+      if (childKey === 'adminSettings') return;
+      const childCaps = getMenuCapabilities(childKey);
+      const childEntry: MenuActionPermission = { ...(next[childKey] || {}) };
+      if (action === 'view') {
+        childEntry.view = value;
+        if (!value) {
+          (['create', 'edit', 'delete', 'export'] as const).forEach((a) => {
+            if (childCaps[a]) childEntry[a] = false;
+          });
+        }
+      } else if (childCaps[action]) {
+        childEntry[action] = value;
+        if (value) childEntry.view = true;
+      }
+      next[childKey] = childEntry;
+    });
+  } else {
+    const caps = getMenuCapabilities(menuKey);
+    const entry: MenuActionPermission = { ...(next[menuKey] || {}) };
+    if (action === 'view') {
+      entry.view = value;
+      if (!value) {
+        (['create', 'edit', 'delete', 'export'] as const).forEach((a) => {
+          if (caps[a]) entry[a] = false;
+        });
+      }
+    } else if (caps[action]) {
+      entry[action] = value;
+      if (value) entry.view = true;
+    }
+    next[menuKey] = entry;
   }
 
-  const roleMenus = rolePermissionsMap?.[profile.role]?.menus;
-  if (roleMenus && typeof roleMenus[menuKey] === 'boolean') {
-    return roleMenus[menuKey];
-  }
+  // Recompute parent rows from children
+  Object.entries(MENU_CHILDREN_MAP).forEach(([parentKey, childKeys]) => {
+    const parentCaps = getMenuCapabilities(parentKey);
+    const parentEntry: MenuActionPermission = { ...(next[parentKey] || {}) };
+    parentEntry.view = childKeys.some((c) => next[c]?.view === true);
+    (['create', 'edit', 'delete', 'export'] as const).forEach((a) => {
+      if (!parentCaps[a]) return;
+      const supporting = childKeys.filter((c) => getMenuCapabilities(c)[a]);
+      parentEntry[a] = supporting.some((c) => next[c]?.[a] === true);
+    });
+    if (parentCaps.scope) {
+      const supporting = childKeys.filter((c) => getMenuCapabilities(c).scope);
+      parentEntry.scope = supporting.every((c) => next[c]?.scope === 'all') ? 'all' : 'own';
+    }
+    next[parentKey] = parentEntry;
+  });
 
-  const defaults = getDefaultMenusForRole(profile.role);
-  return defaults[menuKey] ?? false;
+  return next;
 }
 
-function isOwnMenuAllowed(
-  profile: Pick<UserProfile, 'role' | 'permissions'> | null | undefined,
+export function setMenuScopeInDraft(
+  actions: Record<string, MenuActionPermission>,
+  role: UserRole,
+  menuKey: ManagedMenuKey,
+  scope: PermissionScope
+): Record<string, MenuActionPermission> {
+  if (role === 'admin') return actions;
+  const next: Record<string, MenuActionPermission> = {};
+  Object.entries(actions).forEach(([k, v]) => {
+    next[k] = { ...v };
+  });
+
+  const children = MENU_CHILDREN_MAP[menuKey];
+  if (children && children.length > 0) {
+    children.forEach((childKey) => {
+      if (getMenuCapabilities(childKey).scope) {
+        next[childKey] = { ...(next[childKey] || {}), scope };
+      }
+    });
+  } else if (getMenuCapabilities(menuKey).scope) {
+    next[menuKey] = { ...(next[menuKey] || {}), scope };
+  }
+
+  Object.entries(MENU_CHILDREN_MAP).forEach(([parentKey, childKeys]) => {
+    if (!getMenuCapabilities(parentKey).scope) return;
+    const supporting = childKeys.filter((c) => getMenuCapabilities(c).scope);
+    next[parentKey] = {
+      ...(next[parentKey] || {}),
+      scope: supporting.every((c) => next[c]?.scope === 'all') ? 'all' : 'own',
+    };
+  });
+
+  return next;
+}
+
+export function setOverrideActionInDraft(
+  draft: Record<string, MenuActionOverride>,
+  menuKey: ManagedMenuKey,
+  action: PermissionAction,
+  value: ActionOverrideValue
+): Record<string, MenuActionOverride> {
+  const next: Record<string, MenuActionOverride> = {};
+  Object.entries(draft).forEach(([k, v]) => {
+    next[k] = { ...v };
+  });
+
+  const applyToKey = (targetKey: ManagedMenuKey) => {
+    if (targetKey === 'adminSettings') return;
+    const caps = getMenuCapabilities(targetKey);
+    if (!caps[action]) return;
+    const current: MenuActionOverride = { ...(next[targetKey] || {}) };
+    if (value === 'inherit') {
+      delete current[action];
+    } else {
+      current[action] = value;
+      if (action === 'view' && value === 'deny') {
+        (['create', 'edit', 'delete', 'export'] as const).forEach((a) => {
+          if (caps[a]) current[a] = 'deny';
+        });
+      }
+    }
+    if (Object.keys(current).length === 0) {
+      delete next[targetKey];
+    } else {
+      next[targetKey] = current;
+    }
+  };
+
+  const children = MENU_CHILDREN_MAP[menuKey];
+  if (children && children.length > 0) {
+    children.forEach(applyToKey);
+    applyToKey(menuKey);
+  } else {
+    applyToKey(menuKey);
+  }
+
+  return next;
+}
+
+export function setOverrideScopeInDraft(
+  draft: Record<string, MenuActionOverride>,
+  menuKey: ManagedMenuKey,
+  value: ScopeOverrideValue
+): Record<string, MenuActionOverride> {
+  const next: Record<string, MenuActionOverride> = {};
+  Object.entries(draft).forEach(([k, v]) => {
+    next[k] = { ...v };
+  });
+
+  const applyToKey = (targetKey: ManagedMenuKey) => {
+    if (!getMenuCapabilities(targetKey).scope) return;
+    const current: MenuActionOverride = { ...(next[targetKey] || {}) };
+    if (value === 'inherit') {
+      delete current.scope;
+    } else {
+      current.scope = value;
+    }
+    if (Object.keys(current).length === 0) {
+      delete next[targetKey];
+    } else {
+      next[targetKey] = current;
+    }
+  };
+
+  const children = MENU_CHILDREN_MAP[menuKey];
+  if (children && children.length > 0) {
+    children.forEach(applyToKey);
+  } else {
+    applyToKey(menuKey);
+  }
+
+  return next;
+}
+
+// ---------------------------------------------------------------------------
+// Single unified permission evaluator: can(profile, menu, action)
+// Priority: 1. 직원별 예외(overrides) -> 2. 역할 설정(rolePermissions) -> 3. 기본값
+// ---------------------------------------------------------------------------
+function resolveRawActionPermission(
+  profile: PermissionCheckProfile | null | undefined,
   menuKey: string,
-  rolePermissionsMap?: RolePermissionsMap | null
+  action: PermissionAction,
+  options?: PermissionCheckOptions
 ): boolean {
   if (!profile) return false;
   if (menuKey === 'adminSettings' && profile.role !== 'admin') return false;
-  return resolveRawMenuPermission(profile, menuKey, rolePermissionsMap);
+  if (profile.role === 'admin') return true;
+
+  const caps = getMenuCapabilities(menuKey);
+  if (action !== 'view' && !caps[action]) return false;
+
+  const roleMap = getEffectiveRoleMap(options);
+  const overrides = getEffectiveUserOverrides(profile, options);
+
+  // 1. Per-staff override (highest priority)
+  const overrideVal = overrides?.actions?.[menuKey]?.[action];
+  if (overrideVal === 'allow') return true;
+  if (overrideVal === 'deny') return false;
+
+  // 2. Role setting (granular actions saved by admin)
+  const roleActionVal = roleMap?.[profile.role]?.actions?.[menuKey]?.[action];
+  if (typeof roleActionVal === 'boolean') {
+    return roleActionVal;
+  }
+
+  // 3. Backward-compatible fallback for `view` (saved user menus -> saved role menus)
+  if (action === 'view') {
+    const userMenuVal = profile.permissions?.menus?.[menuKey];
+    if (typeof userMenuVal === 'boolean') return userMenuVal;
+
+    const roleMenuVal = roleMap?.[profile.role]?.menus?.[menuKey];
+    if (typeof roleMenuVal === 'boolean') return roleMenuVal;
+  }
+
+  // 4. Role default
+  const defaults = getDefaultMenuActionsForRole(profile.role);
+  return defaults[menuKey]?.[action] ?? false;
 }
 
 /**
- * Evaluates effective menu access with strict parent-child hierarchy enforcement:
- * - Explicit `false` always denies access.
- * - If a parent menu is blocked, ALL descendant menus are denied.
- * - If all children of a parent menu are blocked, the parent menu is denied.
+ * Checks whether an explicit override or granular role action value has been configured
+ * for a given `(menu, action)` pair (used to keep manager legacy defaults intact until
+ * explicitly changed in the permission matrix).
  */
-export function canAccessMenu(
-  profile: Pick<UserProfile, 'role' | 'permissions'> | null | undefined,
+export function isActionExplicitlyConfigured(
+  profile: PermissionCheckProfile | null | undefined,
   menuKey: string,
-  rolePermissionsMap?: RolePermissionsMap | null
+  action: PermissionAction,
+  options?: PermissionCheckOptions
 ): boolean {
   if (!profile) return false;
+  const roleMap = getEffectiveRoleMap(options);
+  const overrides = getEffectiveUserOverrides(profile, options);
+  const overrideVal = overrides?.actions?.[menuKey]?.[action];
+  if (overrideVal === 'allow' || overrideVal === 'deny') return true;
+  return typeof roleMap?.[profile.role]?.actions?.[menuKey]?.[action] === 'boolean';
+}
 
-  // Walk up ancestor chain first: parent blocked => all descendants blocked
-  let parentKey: string | undefined = MENU_PARENT_MAP[menuKey];
+/**
+ * Single source of truth for menu & action authorization.
+ * Precedence: 직원별 예외(overrides) > 역할 설정(rolePermissions) > 기존 저장값 > 기본값.
+ * - `admin` is always allowed.
+ * - If a parent menu's `view` is denied, ALL descendant menus and actions are denied.
+ * - If a menu's `view` is denied, ALL non-view actions (`create`/`edit`/`delete`/`export`) are denied.
+ */
+export function can(
+  profile: PermissionCheckProfile | null | undefined,
+  menu: string,
+  action: PermissionAction = 'view',
+  options?: PermissionCheckOptions
+): boolean {
+  if (!profile) return false;
+  if (menu === 'adminSettings' && profile.role !== 'admin') return false;
+  if (profile.role === 'admin') {
+    return action === 'view' ? true : getMenuCapabilities(menu)[action];
+  }
+
+  const resolvedMenuKey = mapNavIdToMenuKey(menu);
+  if (resolvedMenuKey === 'adminSettings') return false;
+
+  // Parent check:
+  // - A per-staff override 'deny' on any ancestor always blocks.
+  // - A per-staff override 'allow' on the child bypasses a role-level parent denial (exception > role).
+  // - A role-level parent denial blocks children unless the child is explicitly enabled in legacy menus while the parent has no explicit denial.
+  const overrides = getEffectiveUserOverrides(profile, options);
+  const roleMap = getEffectiveRoleMap(options);
+  const childOverrideView = overrides?.actions?.[resolvedMenuKey]?.view;
+  const childHasLegacyAllow =
+    profile.permissions?.menus?.[resolvedMenuKey] === true ||
+    roleMap?.[profile.role]?.menus?.[resolvedMenuKey] === true;
+
+  let parentKey: string | undefined = MENU_PARENT_MAP[resolvedMenuKey];
   while (parentKey) {
-    if (!isOwnMenuAllowed(profile, parentKey, rolePermissionsMap)) {
-      return false;
+    const parentOverrideView = overrides?.actions?.[parentKey]?.view;
+    if (parentOverrideView === 'deny') return false;
+
+    const parentRoleActionView = roleMap?.[profile.role]?.actions?.[parentKey]?.view;
+    const parentLegacyView =
+      profile.permissions?.menus?.[parentKey] ?? roleMap?.[profile.role]?.menus?.[parentKey];
+    const parentExplicitlyDeniedInRole =
+      parentRoleActionView === false || (parentRoleActionView === undefined && parentLegacyView === false);
+
+    if (parentExplicitlyDeniedInRole) {
+      if (childOverrideView !== 'allow') return false;
+    } else if (!resolveRawActionPermission(profile, parentKey, 'view', options)) {
+      // Parent is only false via role default (not explicitly configured off)
+      if (childOverrideView !== 'allow' && !childHasLegacyAllow) {
+        return false;
+      }
     }
     parentKey = MENU_PARENT_MAP[parentKey];
   }
 
-  if (!isOwnMenuAllowed(profile, menuKey, rolePermissionsMap)) {
-    return false;
-  }
+  // Own view check
+  const canViewSelf = resolveRawActionPermission(profile, resolvedMenuKey, 'view', options);
+  if (!canViewSelf) return false;
 
-  // If this is a parent menu, require at least one accessible child
-  const children = MENU_CHILDREN_MAP[menuKey];
+  const children = MENU_CHILDREN_MAP[resolvedMenuKey];
   if (children && children.length > 0) {
-    return children.some((childKey) => isOwnMenuAllowed(profile, childKey, rolePermissionsMap));
+    if (action === 'view') {
+      return children.some((childKey) =>
+        resolveRawActionPermission(profile, childKey, 'view', options)
+      );
+    }
+    return children.some(
+      (childKey) =>
+        resolveRawActionPermission(profile, childKey, 'view', options) &&
+        resolveRawActionPermission(profile, childKey, action, options)
+    );
   }
 
-  return true;
+  if (action === 'view') return true;
+  return resolveRawActionPermission(profile, resolvedMenuKey, action, options);
+}
+
+/**
+ * Returns the effective data visibility scope (`'own' | 'all'`) for a scoped menu.
+ * Precedence: 직원별 예외 > 역할 설정(`actions[menu].scope`) > 기존 `tasksViewMode`/`customersViewMode` > 기본값.
+ */
+export function getMenuScope(
+  profile: PermissionCheckProfile | null | undefined,
+  menu: string,
+  options?: PermissionCheckOptions
+): PermissionScope {
+  if (!profile) return 'own';
+  if (profile.role === 'admin') return 'all';
+
+  const resolvedMenuKey = mapNavIdToMenuKey(menu);
+  if (!getMenuCapabilities(resolvedMenuKey).scope) return 'all';
+
+  const roleMap = getEffectiveRoleMap(options);
+  const overrides = getEffectiveUserOverrides(profile, options);
+
+  // 1. Per-staff override
+  const overrideScope = overrides?.actions?.[resolvedMenuKey]?.scope;
+  if (overrideScope === 'own' || overrideScope === 'all') {
+    return overrideScope;
+  }
+
+  // 2. Role setting (granular actions)
+  const roleScope = roleMap?.[profile.role]?.actions?.[resolvedMenuKey]?.scope;
+  if (roleScope === 'own' || roleScope === 'all') {
+    return roleScope;
+  }
+
+  // 3. Legacy saved viewMode settings (preserved verbatim!)
+  if (TASK_SCOPED_MENUS.has(resolvedMenuKey)) {
+    const legacyTaskMode =
+      profile.permissions?.tasksViewMode || roleMap?.[profile.role]?.tasksViewMode;
+    if (legacyTaskMode === 'own' || legacyTaskMode === 'all') {
+      return legacyTaskMode;
+    }
+  }
+
+  if (CUSTOMER_SCOPED_MENUS.has(resolvedMenuKey)) {
+    const legacyCustMode =
+      profile.permissions?.customersViewMode || roleMap?.[profile.role]?.customersViewMode;
+    if (legacyCustMode === 'own' || legacyCustMode === 'all') {
+      return legacyCustMode;
+    }
+  }
+
+  // 4. Default (immigration-tasks was previously unscoped so default to 'all')
+  if (resolvedMenuKey === 'immigration-tasks') return 'all';
+  return profile.role === 'employee' ? 'own' : 'all';
+}
+
+export function getEffectiveCalendarViewMode(
+  profile: PermissionCheckProfile | null | undefined,
+  rolePermissionsMap?: RolePermissionsMap | null
+): PermissionScope {
+  if (!profile) return 'own';
+  if (profile.role === 'admin') return 'all';
+  const roleMap = rolePermissionsMap ?? runtimeRolePermissionsMap;
+  return (
+    profile.permissions?.calendarViewMode ||
+    roleMap?.[profile.role]?.calendarViewMode ||
+    (profile.role === 'employee' ? 'own' : 'all')
+  );
+}
+
+/**
+ * Legacy helper kept for existing call sites; delegates directly to `can()`.
+ */
+export function resolveRawMenuPermission(
+  profile: Pick<UserProfile, 'role' | 'permissions'> & { uid?: string } | null | undefined,
+  menuKey: string,
+  rolePermissionsMap?: RolePermissionsMap | null
+): boolean {
+  if (!profile) return false;
+  return resolveRawActionPermission(
+    profile as PermissionCheckProfile,
+    menuKey,
+    'view',
+    { rolePermissionsMap }
+  );
+}
+
+export function canAccessMenu(
+  profile: Pick<UserProfile, 'role' | 'permissions'> & { uid?: string } | null | undefined,
+  menuKey: string,
+  rolePermissionsMap?: RolePermissionsMap | null
+): boolean {
+  if (!profile) return false;
+  return can(profile as PermissionCheckProfile, menuKey, 'view', { rolePermissionsMap });
 }
 
 /**
@@ -500,7 +1267,7 @@ export function mapNavIdToMenuKey(navId: string): string {
 }
 
 export function canAccessNavItem(
-  profile: Pick<UserProfile, 'role' | 'permissions'> | null | undefined,
+  profile: Pick<UserProfile, 'role' | 'permissions'> & { uid?: string } | null | undefined,
   navId: string,
   rolePermissionsMap?: RolePermissionsMap | null
 ): boolean {
@@ -510,7 +1277,7 @@ export function canAccessNavItem(
 }
 
 export function getAllowedFinanceTabs(
-  profile: Pick<UserProfile, 'role' | 'permissions'> | null | undefined,
+  profile: Pick<UserProfile, 'role' | 'permissions'> & { uid?: string } | null | undefined,
   rolePermissionsMap?: RolePermissionsMap | null
 ): FinanceTab[] {
   if (!profile) return [];
@@ -522,20 +1289,14 @@ export function getAllowedFinanceTabs(
 }
 
 export function hasAnyFinanceAccess(
-  profile: Pick<UserProfile, 'role' | 'permissions'> | null | undefined,
+  profile: Pick<UserProfile, 'role' | 'permissions'> & { uid?: string } | null | undefined,
   rolePermissionsMap?: RolePermissionsMap | null
 ): boolean {
   return getAllowedFinanceTabs(profile, rolePermissionsMap).length > 0;
 }
 
-/**
- * Resolves a requested navigation target into an authorized concrete NavItem,
- * or returns `null` if access is denied.
- * - Navigating to a parent container (e.g. `'finance'`, `'tasks'`) automatically selects
- *   its first authorized child screen.
- */
 export function resolveAuthorizedNavTarget(
-  profile: Pick<UserProfile, 'role' | 'permissions'> | null | undefined,
+  profile: Pick<UserProfile, 'role' | 'permissions'> & { uid?: string } | null | undefined,
   navId: string,
   rolePermissionsMap?: RolePermissionsMap | null
 ): string | null {
@@ -608,12 +1369,8 @@ const FALLBACK_NAV_CANDIDATES: readonly string[] = [
   'admin-settings-users',
 ] as const;
 
-/**
- * Returns the first accessible navigation screen for the user (used for automatic redirect
- * when a currently active menu's permission is revoked or unavailable).
- */
 export function getFirstAccessibleNav(
-  profile: Pick<UserProfile, 'role' | 'permissions'> | null | undefined,
+  profile: Pick<UserProfile, 'role' | 'permissions'> & { uid?: string } | null | undefined,
   rolePermissionsMap?: RolePermissionsMap | null
 ): string {
   if (!profile) return 'dashboard';
@@ -625,4 +1382,18 @@ export function getFirstAccessibleNav(
   }
 
   return 'dashboard';
+}
+
+export function isOwnCustomerForProfile(
+  profile: PermissionCheckProfile | null | undefined,
+  customer: { id?: string; assignedStaffId?: string; createdById?: string } | null | undefined,
+  tasks?: Array<{ customerId?: string; assignedStaffId?: string }> | null
+): boolean {
+  if (!profile || !customer) return false;
+  if (customer.assignedStaffId && customer.assignedStaffId === profile.uid) return true;
+  if (customer.createdById && customer.createdById === profile.uid) return true;
+  if (customer.id && Array.isArray(tasks)) {
+    return tasks.some((t) => t.customerId === customer.id && t.assignedStaffId === profile.uid);
+  }
+  return false;
 }

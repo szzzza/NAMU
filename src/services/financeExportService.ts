@@ -14,6 +14,8 @@ import {
   summarizeUnidentifiedExpenses,
 } from './expensePayerService';
 import { isTestAccountUser, isTestRecord } from '../utils/testAccount';
+import { normalizeIncomeCategory } from './financeCategoryService';
+import type { FinancialTransaction } from '../types/finance';
 
 export interface UnifiedFinanceExportItem {
   id: string;
@@ -307,6 +309,252 @@ export function getFinanceExportFilename(startDate?: string, endDate?: string, e
   return `정산현황_${s}_${e}.${ext}`;
 }
 
+function resolveOfficeName(companyName?: string): string {
+  const explicit = companyName?.trim();
+  if (explicit) return explicit;
+  try {
+    const cached =
+      typeof localStorage !== 'undefined'
+        ? localStorage.getItem('cached_company_name')?.trim()
+        : '';
+    if (cached) return cached;
+  } catch {
+    // ignore storage errors
+  }
+  return 'NAMU';
+}
+
+interface MonthBounds {
+  year: number;
+  month: number; // 1..12
+  key: string; // YYYY-MM
+  startDate: string; // YYYY-MM-01
+  endDate: string; // YYYY-MM-DD
+  label: string; // YYYY년 M월
+}
+
+function buildMonthBounds(year: number, month: number): MonthBounds {
+  const lastDay = new Date(year, month, 0).getDate();
+  const mm = String(month).padStart(2, '0');
+  const key = `${year}-${mm}`;
+  return {
+    year,
+    month,
+    key,
+    startDate: `${key}-01`,
+    endDate: `${key}-${String(lastDay).padStart(2, '0')}`,
+    label: `${year}년 ${month}월`,
+  };
+}
+
+function resolveComparisonMonths(endDate?: string): { base: MonthBounds; prev: MonthBounds } {
+  let year: number;
+  let month: number;
+  const match = String(endDate || '').trim().match(/^(\d{4})[-./](\d{1,2})/);
+  if (match) {
+    const parsedYear = Number(match[1]);
+    const parsedMonth = Number(match[2]);
+    if (parsedYear >= 1970 && parsedMonth >= 1 && parsedMonth <= 12) {
+      year = parsedYear;
+      month = parsedMonth;
+    } else {
+      const now = new Date();
+      year = now.getFullYear();
+      month = now.getMonth() + 1;
+    }
+  } else {
+    const now = new Date();
+    year = now.getFullYear();
+    month = now.getMonth() + 1;
+  }
+
+  const prevYear = month === 1 ? year - 1 : year;
+  const prevMonth = month === 1 ? 12 : month - 1;
+  return {
+    base: buildMonthBounds(year, month),
+    prev: buildMonthBounds(prevYear, prevMonth),
+  };
+}
+
+function normalizeDatePrefix(raw?: string): string {
+  const clean = String(raw || '').trim();
+  if (!clean || clean === '-') return '';
+  const m = clean.match(/^(\d{4})[-./](\d{1,2})[-./](\d{1,2})/);
+  if (m) {
+    return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
+  }
+  return clean.slice(0, 10);
+}
+
+function isCancelledRecord(tx: any): boolean {
+  const status = String(tx?.status || '');
+  return Boolean(
+    tx?.isDeleted ||
+      status === 'CANCELLED' ||
+      status === 'cancelled' ||
+      status === '취소' ||
+      status === 'CANCEL' ||
+      tx?.isActive === false
+  );
+}
+
+function isRefundRecord(tx: any): boolean {
+  return Boolean(
+    tx?.type === 'refund' ||
+      tx?.incomeType === '환불/매출조정' ||
+      tx?.expenseType === '환불/매출조정' ||
+      tx?.displayTypeLabel === '환불' ||
+      tx?.category?.includes('환불') ||
+      tx?.category?.includes('매출조정') ||
+      tx?.itemLabel?.includes('환불') ||
+      tx?.itemLabel?.includes('매출조정') ||
+      tx?.memo?.includes('환불') ||
+      tx?.memo?.includes('매출조정')
+  );
+}
+
+interface MonthlyComparisonAggregate {
+  incomeTotal: number;
+  expenseTotal: number;
+  netProfit: number;
+  incomeByCategory: Record<string, number>;
+  expenseByCategory: Record<string, number>;
+}
+
+function aggregateMonthFromRecords(
+  records: any[],
+  bounds: MonthBounds,
+  excludedTestUids?: ReadonlySet<string>
+): MonthlyComparisonAggregate {
+  let incomeTotal = 0;
+  let expenseTotal = 0;
+  const incomeByCategory: Record<string, number> = {};
+  const expenseByCategory: Record<string, number> = {};
+
+  for (const tx of records) {
+    if (!tx) continue;
+    if (isCancelledRecord(tx)) continue;
+    if (isTestRecord(tx, excludedTestUids)) continue;
+
+    const dateStr = normalizeDatePrefix(tx.date);
+    if (!dateStr || dateStr < bounds.startDate || dateStr > bounds.endDate) continue;
+
+    const amt = Math.abs(Number(tx.amount) || 0);
+    const refund = isRefundRecord(tx);
+    const rawCategory =
+      typeof tx.category === 'string' && tx.category.trim()
+        ? tx.category.trim()
+        : typeof tx.itemLabel === 'string' && tx.itemLabel.trim()
+          ? tx.itemLabel.trim()
+          : '';
+
+    if (refund || tx.type === 'expense') {
+      expenseTotal += amt;
+      const cat = rawCategory || '환불/매출조정';
+      expenseByCategory[cat] = (expenseByCategory[cat] || 0) + amt;
+    } else if (tx.type === 'income') {
+      incomeTotal += amt;
+      const cat = normalizeIncomeCategory(rawCategory) || '수임료';
+      incomeByCategory[cat] = (incomeByCategory[cat] || 0) + amt;
+    }
+  }
+
+  return {
+    incomeTotal,
+    expenseTotal,
+    netProfit: incomeTotal - expenseTotal,
+    incomeByCategory,
+    expenseByCategory,
+  };
+}
+
+interface CategoryComparisonRow {
+  category: string;
+  baseAmount: number;
+  prevAmount: number;
+  sharePct: number;
+  isOther?: boolean;
+}
+
+function buildCategoryComparisonRows(
+  baseMap: Record<string, number>,
+  prevMap: Record<string, number>,
+  topLimit = 6
+): CategoryComparisonRow[] {
+  const baseTotal = Object.values(baseMap).reduce((sum, v) => sum + v, 0);
+  const allKeys = Array.from(new Set([...Object.keys(baseMap), ...Object.keys(prevMap)]));
+
+  const nonOtherEntries: { category: string; baseAmount: number; prevAmount: number }[] = [];
+  let otherBase = 0;
+  let otherPrev = 0;
+  let hasExplicitOther = false;
+
+  for (const key of allKeys) {
+    const b = baseMap[key] || 0;
+    const p = prevMap[key] || 0;
+    if (b === 0 && p === 0) continue;
+    if (key.trim() === '기타') {
+      otherBase += b;
+      otherPrev += p;
+      hasExplicitOther = true;
+    } else {
+      nonOtherEntries.push({ category: key, baseAmount: b, prevAmount: p });
+    }
+  }
+
+  nonOtherEntries.sort((a, b) => {
+    if (b.baseAmount !== a.baseAmount) return b.baseAmount - a.baseAmount;
+    if (b.prevAmount !== a.prevAmount) return b.prevAmount - a.prevAmount;
+    return a.category.localeCompare(b.category, 'ko-KR');
+  });
+
+  const rows: CategoryComparisonRow[] = nonOtherEntries.slice(0, topLimit).map((e) => ({
+    ...e,
+    sharePct: baseTotal > 0 ? (e.baseAmount / baseTotal) * 100 : 0,
+  }));
+
+  const overflow = nonOtherEntries.slice(topLimit);
+  for (const e of overflow) {
+    otherBase += e.baseAmount;
+    otherPrev += e.prevAmount;
+  }
+
+  if (overflow.length > 0 || (hasExplicitOther && (otherBase > 0 || otherPrev > 0))) {
+    rows.push({
+      category: '기타',
+      baseAmount: otherBase,
+      prevAmount: otherPrev,
+      sharePct: baseTotal > 0 ? (otherBase / baseTotal) * 100 : 0,
+      isOther: true,
+    });
+  }
+
+  return rows;
+}
+
+function formatSignedDelta(diff: number, prev: number): string {
+  if (diff === 0 && prev === 0) return '-';
+  if (diff === 0) return '변동 없음';
+  const sign = diff > 0 ? '+' : '-';
+  const absAmt = formatCurrency(Math.abs(diff));
+  if (prev === 0) {
+    return `${sign}${absAmt} (신규)`;
+  }
+  const pct = (Math.abs(diff) / Math.abs(prev)) * 100;
+  const pctText = pct >= 100 ? pct.toFixed(0) : pct.toFixed(1);
+  return `${sign}${absAmt} (${sign}${pctText}%)`;
+}
+
+function formatCompactDeltaBadge(base: number, prev: number): string {
+  const diff = base - prev;
+  if (diff === 0) return prev === 0 ? '-' : '0.0%';
+  if (prev === 0) return diff > 0 ? '신규' : '-';
+  const sign = diff > 0 ? '+' : '-';
+  const pct = (Math.abs(diff) / Math.abs(prev)) * 100;
+  const pctText = pct >= 100 ? pct.toFixed(0) : pct.toFixed(1);
+  return `${sign}${pctText}%`;
+}
+
 /**
  * Text wrapping helper supporting multi-line layout with line limit and truncation
  */
@@ -378,6 +626,9 @@ export async function exportSettlementToPdf({
   endDate,
   includeEmployeeSettlement = false,
   employeeSettlementSummary,
+  companyName,
+  comparisonTransactions,
+  excludedTestUids,
 }: {
   items: UnifiedFinanceExportItem[];
   selectedTypes: ('income' | 'expense' | 'receivable')[];
@@ -385,8 +636,12 @@ export async function exportSettlementToPdf({
   endDate?: string;
   includeEmployeeSettlement?: boolean;
   employeeSettlementSummary?: EmployeeSettlementSummary;
+  companyName?: string;
+  comparisonTransactions?: FinancialTransaction[];
+  excludedTestUids?: ReadonlySet<string>;
 }): Promise<void> {
   const summary = buildFinanceExportSummary(items, selectedTypes);
+  const officeName = resolveOfficeName(companyName);
 
   const pdfDoc = await PDFDocument.create();
   const font = await embedKoreanFont(pdfDoc);
@@ -442,15 +697,19 @@ export async function exportSettlementToPdf({
 
   // 1. Report Header
   drawText(currentPage, '정산현황 보고서', MARGIN_X, currentY - 18, 19, rgb(0.08, 0.12, 0.22));
-  drawText(currentPage, '월간 재무 정산 및 수입·지출·미수금 통합 명세서', MARGIN_X, currentY - 30, 8, rgb(0.48, 0.53, 0.6));
+  const subtitleText =
+    summary.selectedTypes.length > 0
+      ? `월간 재무 정산 및 ${summary.selectedTypesLabel} 통합 명세서`
+      : '월간 재무 정산 명세서';
+  drawText(currentPage, subtitleText, MARGIN_X, currentY - 30, 8, rgb(0.48, 0.53, 0.6));
 
   const now = new Date();
   const printDateStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
   const dateRangeStr = `조회기간: ${startDate || '전체'} ~ ${endDate || '전체'}`;
-  const typesStr = `선택유형: ${summary.selectedTypesLabel}`;
+  const headerRightMeta = `출력일시: ${printDateStr}`;
 
   drawText(currentPage, dateRangeStr, PAGE_WIDTH - MARGIN_X, currentY - 10, 9, rgb(0.15, 0.2, 0.28), 'right');
-  drawText(currentPage, `${typesStr}  |  출력일시: ${printDateStr}`, PAGE_WIDTH - MARGIN_X, currentY - 24, 8, rgb(0.48, 0.53, 0.6), 'right');
+  drawText(currentPage, headerRightMeta, PAGE_WIDTH - MARGIN_X, currentY - 24, 8, rgb(0.48, 0.53, 0.6), 'right');
 
   currentY -= 38;
 
@@ -462,99 +721,117 @@ export async function exportSettlementToPdf({
   });
   currentY -= 12;
 
-  // 2. Summary KPI Cards
+  // 2. Summary KPI Cards (render ONLY checked types; remaining cards fill full width)
   const CARD_HEIGHT = 50;
   const CARD_GAP = 10;
-  const CARD_WIDTH = (CONTENT_WIDTH - CARD_GAP * 3) / 4;
 
-  const summaryCards = [
-    {
+  const summaryCards: {
+    title: string;
+    value: string;
+    sub: string;
+    bg: [number, number, number];
+    border: [number, number, number];
+    titleColor: [number, number, number];
+    valColor: [number, number, number];
+  }[] = [];
+
+  if (summary.hasIncome) {
+    summaryCards.push({
       title: '총 수입',
-      value: summary.hasIncome ? formatCurrency(summary.totalIncome) : '-',
-      sub: summary.hasIncome ? `수입 내역 ${summary.incomeCount}건` : '미선택 (제외)',
+      value: formatCurrency(summary.totalIncome),
+      sub: `수입 내역 ${summary.incomeCount}건`,
       bg: [0.96, 0.98, 1.0],
       border: [0.8, 0.88, 0.98],
       titleColor: [0.12, 0.38, 0.88],
       valColor: [0.08, 0.28, 0.72],
-    },
-    {
+    });
+  }
+
+  if (summary.hasExpense) {
+    summaryCards.push({
       title: '총 지출',
-      value: summary.hasExpense ? formatCurrency(summary.totalExpense) : '-',
-      sub: summary.hasExpense ? `지출 내역 ${summary.expenseCount}건` : '미선택 (제외)',
+      value: formatCurrency(summary.totalExpense),
+      sub: `지출 내역 ${summary.expenseCount}건`,
       bg: [1.0, 0.96, 0.97],
       border: [0.98, 0.82, 0.85],
       titleColor: [0.85, 0.15, 0.25],
       valColor: [0.78, 0.1, 0.2],
-    },
-    {
+    });
+  }
+
+  if (summary.showNetProfit && summary.netProfit !== null) {
+    summaryCards.push({
       title: '순이익 (수입 - 지출)',
-      value: summary.showNetProfit && summary.netProfit !== null ? formatCurrency(summary.netProfit) : '-',
-      sub: summary.showNetProfit
-        ? (summary.netProfit !== null && summary.netProfit >= 0 ? '흑자 정산' : '적자 정산')
-        : '수입·지출 동시 선택 필요',
+      value: formatCurrency(summary.netProfit),
+      sub: summary.netProfit >= 0 ? '흑자 정산' : '적자 정산',
       bg: [0.95, 0.99, 0.96],
       border: [0.78, 0.92, 0.82],
       titleColor: [0.05, 0.55, 0.3],
-      valColor:
-        summary.showNetProfit && summary.netProfit !== null && summary.netProfit < 0
-          ? [0.8, 0.1, 0.1]
-          : [0.04, 0.48, 0.25],
-    },
-    {
+      valColor: summary.netProfit < 0 ? [0.8, 0.1, 0.1] : [0.04, 0.48, 0.25],
+    });
+  }
+
+  if (summary.hasReceivable) {
+    summaryCards.push({
       title: '총 미수금 (별도)',
-      value: summary.hasReceivable ? formatCurrency(summary.totalReceivable) : '-',
-      sub: summary.hasReceivable ? `미수금 ${summary.receivableCount}건 (순이익 별도)` : '미선택 (제외)',
+      value: formatCurrency(summary.totalReceivable),
+      sub: `미수금 ${summary.receivableCount}건 (순이익 별도)`,
       bg: [1.0, 0.98, 0.94],
       border: [0.98, 0.88, 0.76],
       titleColor: [0.85, 0.45, 0.05],
       valColor: [0.75, 0.38, 0.02],
-    },
-  ];
+    });
+  }
 
-  summaryCards.forEach((c, idx) => {
-    const cardX = MARGIN_X + idx * (CARD_WIDTH + CARD_GAP);
-    const cardY = currentY - CARD_HEIGHT;
+  if (summaryCards.length > 0) {
+    const CARD_WIDTH =
+      (CONTENT_WIDTH - CARD_GAP * (summaryCards.length - 1)) / summaryCards.length;
 
-    currentPage.drawRectangle({
-      x: cardX,
-      y: cardY,
-      width: CARD_WIDTH,
-      height: CARD_HEIGHT,
-      color: rgb(c.bg[0], c.bg[1], c.bg[2]),
-      borderColor: rgb(c.border[0], c.border[1], c.border[2]),
-      borderWidth: 0.75,
+    summaryCards.forEach((c, idx) => {
+      const cardX = MARGIN_X + idx * (CARD_WIDTH + CARD_GAP);
+      const cardY = currentY - CARD_HEIGHT;
+
+      currentPage.drawRectangle({
+        x: cardX,
+        y: cardY,
+        width: CARD_WIDTH,
+        height: CARD_HEIGHT,
+        color: rgb(c.bg[0], c.bg[1], c.bg[2]),
+        borderColor: rgb(c.border[0], c.border[1], c.border[2]),
+        borderWidth: 0.75,
+      });
+
+      drawText(
+        currentPage,
+        c.title,
+        cardX + 10,
+        cardY + CARD_HEIGHT - 14,
+        8.5,
+        rgb(c.titleColor[0], c.titleColor[1], c.titleColor[2])
+      );
+
+      drawText(
+        currentPage,
+        c.value,
+        cardX + 10,
+        cardY + 14,
+        12.5,
+        rgb(c.valColor[0], c.valColor[1], c.valColor[2])
+      );
+
+      drawText(
+        currentPage,
+        c.sub,
+        cardX + CARD_WIDTH - 8,
+        cardY + 14,
+        7,
+        rgb(0.5, 0.55, 0.62),
+        'right'
+      );
     });
 
-    drawText(
-      currentPage,
-      c.title,
-      cardX + 10,
-      cardY + CARD_HEIGHT - 14,
-      8.5,
-      rgb(c.titleColor[0], c.titleColor[1], c.titleColor[2])
-    );
-
-    drawText(
-      currentPage,
-      c.value,
-      cardX + 10,
-      cardY + 14,
-      12.5,
-      rgb(c.valColor[0], c.valColor[1], c.valColor[2])
-    );
-
-    drawText(
-      currentPage,
-      c.sub,
-      cardX + CARD_WIDTH - 8,
-      cardY + 14,
-      7,
-      rgb(0.5, 0.55, 0.62),
-      'right'
-    );
-  });
-
-  currentY -= CARD_HEIGHT + 14;
+    currentY -= CARD_HEIGHT + 14;
+  }
 
   // Table Header Drawing Function
   const drawTableHeader = (page: typeof currentPage, y: number) => {
@@ -603,7 +880,7 @@ export async function exportSettlementToPdf({
         currentY = PAGE_HEIGHT - MARGIN_TOP;
 
         drawText(currentPage, '정산현황 보고서 (상세내역 계속)', MARGIN_X, currentY - 12, 10.5, rgb(0.3, 0.35, 0.42));
-        drawText(currentPage, `${dateRangeStr}  |  ${summary.selectedTypesLabel}`, PAGE_WIDTH - MARGIN_X, currentY - 12, 8, rgb(0.5, 0.55, 0.6), 'right');
+        drawText(currentPage, dateRangeStr, PAGE_WIDTH - MARGIN_X, currentY - 12, 8, rgb(0.5, 0.55, 0.6), 'right');
         currentY -= 20;
 
         currentY = drawTableHeader(currentPage, currentY);
@@ -831,7 +1108,553 @@ export async function exportSettlementToPdf({
     currentY -= 24;
   }
 
-  // 4. Footers on all pages (NAMU / 페이지 번호 / 출력일)
+  // =========================================================================
+  // 4. Last Page: 전월 비교 분석 (After Employee Settlement if present)
+  // =========================================================================
+  if (summary.hasIncome || summary.hasExpense) {
+    const { base: baseMonth, prev: prevMonth } = resolveComparisonMonths(endDate);
+    const sourceRecords: any[] =
+      comparisonTransactions && comparisonTransactions.length > 0
+        ? comparisonTransactions
+        : items;
+
+    const baseAgg = aggregateMonthFromRecords(sourceRecords, baseMonth, excludedTestUids);
+    const prevAgg = aggregateMonthFromRecords(sourceRecords, prevMonth, excludedTestUids);
+
+    const cmpPage = pdfDoc.addPage([PAGE_WIDTH, PAGE_HEIGHT]);
+    let cmpY = PAGE_HEIGHT - MARGIN_TOP;
+
+    // Header
+    const analysisPageTitle =
+      summary.hasIncome && summary.hasExpense
+        ? '수입, 지출 분석'
+        : summary.hasIncome
+          ? '수입 분석'
+          : '지출 분석';
+    drawText(cmpPage, analysisPageTitle, MARGIN_X, cmpY - 18, 17, rgb(0.08, 0.12, 0.22));
+    drawText(
+      cmpPage,
+      '1일부터 말일 기준',
+      PAGE_WIDTH - MARGIN_X,
+      cmpY - 18,
+      8,
+      rgb(0.5, 0.55, 0.62),
+      'right'
+    );
+    cmpY -= 28;
+
+    cmpPage.drawLine({
+      start: { x: MARGIN_X, y: cmpY },
+      end: { x: PAGE_WIDTH - MARGIN_X, y: cmpY },
+      thickness: 1,
+      color: rgb(0.82, 0.85, 0.9),
+    });
+    cmpY -= 12;
+
+    // Top Card: Two-month comparison bar chart (only checked types)
+    const chartMetrics: {
+      label: string;
+      prevValue: number;
+      baseValue: number;
+      baseColor: [number, number, number];
+      prevColor: [number, number, number];
+      baseNegColor?: [number, number, number];
+      prevNegColor?: [number, number, number];
+    }[] = [];
+
+    if (summary.hasIncome) {
+      chartMetrics.push({
+        label: '수입',
+        prevValue: prevAgg.incomeTotal,
+        baseValue: baseAgg.incomeTotal,
+        baseColor: [0.14, 0.42, 0.88],
+        prevColor: [0.72, 0.83, 0.97],
+      });
+    }
+    if (summary.hasExpense) {
+      chartMetrics.push({
+        label: '지출',
+        prevValue: prevAgg.expenseTotal,
+        baseValue: baseAgg.expenseTotal,
+        baseColor: [0.86, 0.2, 0.28],
+        prevColor: [0.96, 0.76, 0.79],
+      });
+    }
+    if (summary.showNetProfit) {
+      chartMetrics.push({
+        label: '순이익',
+        prevValue: prevAgg.netProfit,
+        baseValue: baseAgg.netProfit,
+        baseColor: [0.06, 0.56, 0.34],
+        prevColor: [0.68, 0.89, 0.79],
+        baseNegColor: [0.8, 0.16, 0.2],
+        prevNegColor: [0.95, 0.73, 0.75],
+      });
+    }
+
+    const CHART_BOX_HEIGHT = 204;
+    const chartBoxBottom = cmpY - CHART_BOX_HEIGHT;
+
+    cmpPage.drawRectangle({
+      x: MARGIN_X,
+      y: chartBoxBottom,
+      width: CONTENT_WIDTH,
+      height: CHART_BOX_HEIGHT,
+      color: rgb(0.995, 0.997, 1),
+      borderColor: rgb(0.84, 0.87, 0.91),
+      borderWidth: 0.75,
+    });
+
+    // Chart title & legend
+    drawText(cmpPage, '주요 지표 전월 비교', MARGIN_X + 14, cmpY - 18, 10.5, rgb(0.12, 0.16, 0.24));
+
+    const legendPrimary = summary.hasIncome
+      ? rgb(0.14, 0.42, 0.88)
+      : rgb(0.86, 0.2, 0.28);
+    const legendSecondary = summary.hasIncome
+      ? rgb(0.72, 0.83, 0.97)
+      : rgb(0.96, 0.76, 0.79);
+
+    const legendRightX = PAGE_WIDTH - MARGIN_X - 14;
+    const baseLegendLabel = `기준월 (${baseMonth.label})`;
+    const prevLegendLabel = `비교월 (${prevMonth.label})`;
+    drawText(cmpPage, baseLegendLabel, legendRightX, cmpY - 17, 7.5, rgb(0.25, 0.3, 0.38), 'right');
+    const baseLegendW = font.widthOfTextAtSize(baseLegendLabel, 7.5);
+    cmpPage.drawRectangle({
+      x: legendRightX - baseLegendW - 13,
+      y: cmpY - 17.5,
+      width: 9,
+      height: 7,
+      color: legendPrimary,
+    });
+    const prevTextRight = legendRightX - baseLegendW - 24;
+    drawText(cmpPage, prevLegendLabel, prevTextRight, cmpY - 17, 7.5, rgb(0.45, 0.5, 0.58), 'right');
+    const prevLegendW = font.widthOfTextAtSize(prevLegendLabel, 7.5);
+    cmpPage.drawRectangle({
+      x: prevTextRight - prevLegendW - 13,
+      y: cmpY - 17.5,
+      width: 9,
+      height: 7,
+      color: legendSecondary,
+    });
+
+    // Compute scale supporting negative values below baseline
+    const plotLeft = MARGIN_X + 26;
+    const plotRight = PAGE_WIDTH - MARGIN_X - 26;
+    const plotWidth = plotRight - plotLeft;
+    const plotTop = cmpY - 38;
+    const plotBottom = chartBoxBottom + 36;
+
+    const allVals: number[] = [];
+    chartMetrics.forEach((m) => {
+      allVals.push(m.prevValue, m.baseValue);
+    });
+    const maxPos = Math.max(0, ...allVals);
+    const maxNeg = Math.max(0, ...allVals.map((v) => -v));
+    const totalSpan = maxPos + maxNeg;
+
+    const valuePad = 15;
+    const usableTop = plotTop - (maxPos > 0 ? valuePad : 6);
+    const usableBottom = plotBottom + (maxNeg > 0 ? valuePad : 0);
+    const usableHeight = Math.max(24, usableTop - usableBottom);
+    const zeroY =
+      totalSpan > 0
+        ? usableBottom + (maxNeg / totalSpan) * usableHeight
+        : usableBottom + 4;
+    const pxPerUnit = totalSpan > 0 ? usableHeight / totalSpan : 0;
+
+    // Subtle horizontal guide lines
+    if (maxPos > 0) {
+      [0.5, 1].forEach((ratio) => {
+        const gy = zeroY + (maxPos * ratio) * pxPerUnit;
+        cmpPage.drawLine({
+          start: { x: plotLeft, y: gy },
+          end: { x: plotRight, y: gy },
+          thickness: 0.4,
+          color: rgb(0.9, 0.92, 0.95),
+        });
+      });
+    }
+    if (maxNeg > 0) {
+      const gy = zeroY - maxNeg * pxPerUnit;
+      cmpPage.drawLine({
+        start: { x: plotLeft, y: gy },
+        end: { x: plotRight, y: gy },
+        thickness: 0.4,
+        color: rgb(0.93, 0.89, 0.9),
+      });
+    }
+
+    // Zero baseline
+    cmpPage.drawLine({
+      start: { x: plotLeft, y: zeroY },
+      end: { x: plotRight, y: zeroY },
+      thickness: 0.9,
+      color: rgb(0.55, 0.6, 0.68),
+    });
+
+    // Draw grouped bars
+    const groupWidth = plotWidth / chartMetrics.length;
+    const barWidth = Math.min(62, groupWidth * 0.24);
+    const barGap = 12;
+
+    chartMetrics.forEach((m, idx) => {
+      const centerX = plotLeft + groupWidth * (idx + 0.5);
+      const prevBarX = centerX - barGap / 2 - barWidth;
+      const baseBarX = centerX + barGap / 2;
+
+      const drawSingleBar = (x: number, val: number, isBase: boolean) => {
+        const absH = totalSpan > 0 ? Math.abs(val) * pxPerUnit : 0;
+        const barColorArr =
+          val < 0
+            ? isBase
+              ? m.baseNegColor || m.baseColor
+              : m.prevNegColor || m.prevColor
+            : isBase
+              ? m.baseColor
+              : m.prevColor;
+        const barColor = rgb(barColorArr[0], barColorArr[1], barColorArr[2]);
+
+        if (absH >= 1) {
+          const rectY = val >= 0 ? zeroY : zeroY - absH;
+          cmpPage.drawRectangle({
+            x,
+            y: rectY,
+            width: barWidth,
+            height: absH,
+            color: barColor,
+          });
+        } else {
+          cmpPage.drawLine({
+            start: { x, y: zeroY },
+            end: { x: x + barWidth, y: zeroY },
+            thickness: 1.5,
+            color: barColor,
+          });
+        }
+
+        const amtText = formatCurrency(val);
+        const amtSize = amtText.length > 13 ? 7 : 7.8;
+        const labelY = val >= 0 ? zeroY + absH + 4 : zeroY - absH - 10;
+        drawText(
+          cmpPage,
+          amtText,
+          x + barWidth / 2,
+          labelY,
+          amtSize,
+          isBase
+            ? val < 0
+              ? rgb(0.75, 0.12, 0.18)
+              : rgb(0.12, 0.16, 0.24)
+            : rgb(0.45, 0.5, 0.58),
+          'center'
+        );
+      };
+
+      drawSingleBar(prevBarX, m.prevValue, false);
+      drawSingleBar(baseBarX, m.baseValue, true);
+
+      // Metric title + compact delta beneath the group
+      drawText(cmpPage, m.label, centerX, chartBoxBottom + 20, 9.5, rgb(0.15, 0.2, 0.28), 'center');
+      const diff = m.baseValue - m.prevValue;
+      const isExpenseMetric = m.label === '지출';
+      const isPositiveGood = isExpenseMetric ? diff < 0 : diff > 0;
+      const isNegativeBad = isExpenseMetric ? diff > 0 : diff < 0;
+      const diffText =
+        diff === 0 && m.prevValue === 0
+          ? '변동 없음'
+          : `${diff > 0 ? '+' : diff < 0 ? '-' : ''}${formatCurrency(Math.abs(diff))} (${formatCompactDeltaBadge(m.baseValue, m.prevValue)})`;
+      drawText(
+        cmpPage,
+        diffText,
+        centerX,
+        chartBoxBottom + 9,
+        7,
+        isPositiveGood
+          ? rgb(0.06, 0.52, 0.3)
+          : isNegativeBad
+            ? rgb(0.78, 0.15, 0.22)
+            : rgb(0.5, 0.55, 0.62),
+        'center'
+      );
+    });
+
+    cmpY = chartBoxBottom - 14;
+
+    // Bottom Cards: Category shares (Income / Expense — only checked types)
+    const categorySections: {
+      title: string;
+      accent: [number, number, number];
+      barTint: [number, number, number];
+      baseTotal: number;
+      prevTotal: number;
+      rows: CategoryComparisonRow[];
+    }[] = [];
+
+    if (summary.hasIncome) {
+      categorySections.push({
+        title: '카테고리별 수입 비중',
+        accent: [0.14, 0.42, 0.88],
+        barTint: [0.85, 0.91, 0.99],
+        baseTotal: baseAgg.incomeTotal,
+        prevTotal: prevAgg.incomeTotal,
+        rows: buildCategoryComparisonRows(baseAgg.incomeByCategory, prevAgg.incomeByCategory, 6),
+      });
+    }
+    if (summary.hasExpense) {
+      categorySections.push({
+        title: '카테고리별 지출 비중',
+        accent: [0.86, 0.2, 0.28],
+        barTint: [0.99, 0.88, 0.9],
+        baseTotal: baseAgg.expenseTotal,
+        prevTotal: prevAgg.expenseTotal,
+        rows: buildCategoryComparisonRows(baseAgg.expenseByCategory, prevAgg.expenseByCategory, 6),
+      });
+    }
+
+    const CAT_GAP = 14;
+    const catBoxWidth =
+      (CONTENT_WIDTH - CAT_GAP * (categorySections.length - 1)) / categorySections.length;
+    const catBoxBottom = MARGIN_BOTTOM + 20;
+    const catBoxHeight = cmpY - catBoxBottom;
+
+    categorySections.forEach((sec, sIdx) => {
+      const boxX = MARGIN_X + sIdx * (catBoxWidth + CAT_GAP);
+      const isSingle = categorySections.length === 1;
+
+      cmpPage.drawRectangle({
+        x: boxX,
+        y: catBoxBottom,
+        width: catBoxWidth,
+        height: catBoxHeight,
+        color: rgb(1, 1, 1),
+        borderColor: rgb(0.84, 0.87, 0.91),
+        borderWidth: 0.75,
+      });
+
+      // Accent top strip
+      cmpPage.drawRectangle({
+        x: boxX,
+        y: cmpY - 26,
+        width: catBoxWidth,
+        height: 26,
+        color: rgb(0.97, 0.98, 0.995),
+        borderColor: rgb(0.84, 0.87, 0.91),
+        borderWidth: 0.5,
+      });
+      cmpPage.drawRectangle({
+        x: boxX + 10,
+        y: cmpY - 16,
+        width: 4,
+        height: 9,
+        color: rgb(sec.accent[0], sec.accent[1], sec.accent[2]),
+      });
+      drawText(cmpPage, sec.title, boxX + 19, cmpY - 15.5, 9.5, rgb(0.12, 0.16, 0.24));
+      drawText(
+        cmpPage,
+        `${baseMonth.month}월 ${formatCurrency(sec.baseTotal)}  /  ${prevMonth.month}월 ${formatCurrency(sec.prevTotal)}`,
+        boxX + catBoxWidth - 10,
+        cmpY - 15,
+        7,
+        rgb(0.45, 0.5, 0.58),
+        'right'
+      );
+
+      // Column widths proportional to box width
+      const colCatW = isSingle ? catBoxWidth * 0.28 : catBoxWidth * 0.27;
+      const colBaseW = isSingle ? catBoxWidth * 0.18 : catBoxWidth * 0.185;
+      const colShareW = isSingle ? catBoxWidth * 0.1 : catBoxWidth * 0.11;
+      const colPrevW = isSingle ? catBoxWidth * 0.18 : catBoxWidth * 0.185;
+      const colDiffW = catBoxWidth - colCatW - colBaseW - colShareW - colPrevW;
+
+      const tHeaderY = cmpY - 26;
+      const tHeaderH = 20;
+      cmpPage.drawRectangle({
+        x: boxX,
+        y: tHeaderY - tHeaderH,
+        width: catBoxWidth,
+        height: tHeaderH,
+        color: rgb(0.935, 0.95, 0.97),
+        borderColor: rgb(0.84, 0.87, 0.91),
+        borderWidth: 0.5,
+      });
+
+      let hx = boxX;
+      drawText(cmpPage, '카테고리', hx + 8, tHeaderY - 13, 7.5, rgb(0.28, 0.33, 0.4));
+      hx += colCatW;
+      drawText(cmpPage, '기준월', hx + colBaseW - 6, tHeaderY - 13, 7.5, rgb(0.28, 0.33, 0.4), 'right');
+      hx += colBaseW;
+      drawText(cmpPage, '비중', hx + colShareW / 2, tHeaderY - 13, 7.5, rgb(0.28, 0.33, 0.4), 'center');
+      hx += colShareW;
+      drawText(cmpPage, '전월', hx + colPrevW - 6, tHeaderY - 13, 7.5, rgb(0.28, 0.33, 0.4), 'right');
+      hx += colPrevW;
+      drawText(cmpPage, '증감', hx + colDiffW - 8, tHeaderY - 13, 7.5, rgb(0.28, 0.33, 0.4), 'right');
+
+      const bodyTop = tHeaderY - tHeaderH;
+      const totalRowH = 22;
+      const availableBodyH = bodyTop - (catBoxBottom + totalRowH);
+
+      if (sec.rows.length === 0) {
+        drawText(
+          cmpPage,
+          '비교할 내역이 없습니다.',
+          boxX + catBoxWidth / 2,
+          catBoxBottom + totalRowH + availableBodyH / 2 - 4,
+          8.5,
+          rgb(0.55, 0.6, 0.66),
+          'center'
+        );
+      } else {
+        const rowH = Math.min(26, Math.max(20, availableBodyH / sec.rows.length));
+        sec.rows.forEach((row, rIdx) => {
+          const rowTop = bodyTop - rIdx * rowH;
+          const rowY = rowTop - rowH;
+
+          if (rIdx % 2 === 1) {
+            cmpPage.drawRectangle({
+              x: boxX + 0.5,
+              y: rowY,
+              width: catBoxWidth - 1,
+              height: rowH,
+              color: rgb(0.985, 0.99, 0.996),
+            });
+          }
+          cmpPage.drawLine({
+            start: { x: boxX, y: rowY },
+            end: { x: boxX + catBoxWidth, y: rowY },
+            thickness: 0.4,
+            color: rgb(0.9, 0.92, 0.95),
+          });
+
+          const textY = rowY + rowH / 2 - 1.5;
+          let rx = boxX;
+
+          // Category + subtle share bar
+          const catText = wrapText(row.category, colCatW - 14, font, 7.5, 1)[0];
+          const isPrevOnly = row.baseAmount === 0 && row.prevAmount > 0;
+          drawText(
+            cmpPage,
+            catText,
+            rx + 8,
+            textY + 2,
+            7.5,
+            isPrevOnly ? rgb(0.5, 0.55, 0.62) : rgb(0.15, 0.2, 0.28)
+          );
+          const barMaxW = colCatW - 16;
+          cmpPage.drawRectangle({
+            x: rx + 8,
+            y: rowY + 3.5,
+            width: barMaxW,
+            height: 2.5,
+            color: rgb(0.93, 0.94, 0.96),
+          });
+          if (row.sharePct > 0) {
+            cmpPage.drawRectangle({
+              x: rx + 8,
+              y: rowY + 3.5,
+              width: Math.max(1.5, (barMaxW * Math.min(100, row.sharePct)) / 100),
+              height: 2.5,
+              color: rgb(sec.accent[0], sec.accent[1], sec.accent[2]),
+            });
+          }
+          rx += colCatW;
+
+          // Base month amount
+          drawText(
+            cmpPage,
+            formatCurrency(row.baseAmount),
+            rx + colBaseW - 6,
+            textY,
+            7.3,
+            isPrevOnly ? rgb(0.55, 0.6, 0.66) : rgb(0.12, 0.16, 0.24),
+            'right'
+          );
+          rx += colBaseW;
+
+          // Share %
+          drawText(
+            cmpPage,
+            sec.baseTotal > 0 ? `${row.sharePct.toFixed(1)}%` : '-',
+            rx + colShareW / 2,
+            textY,
+            7.2,
+            rgb(sec.accent[0], sec.accent[1], sec.accent[2]),
+            'center'
+          );
+          rx += colShareW;
+
+          // Prev month amount
+          drawText(
+            cmpPage,
+            formatCurrency(row.prevAmount),
+            rx + colPrevW - 6,
+            textY,
+            7.3,
+            rgb(0.45, 0.5, 0.58),
+            'right'
+          );
+          rx += colPrevW;
+
+          // Delta
+          const diff = row.baseAmount - row.prevAmount;
+          const deltaRaw = formatSignedDelta(diff, row.prevAmount);
+          const deltaText = wrapText(deltaRaw, colDiffW - 10, font, 6.7, 1)[0];
+          drawText(
+            cmpPage,
+            deltaText,
+            rx + colDiffW - 8,
+            textY,
+            6.7,
+            diff > 0
+              ? rgb(0.06, 0.5, 0.3)
+              : diff < 0
+                ? rgb(0.78, 0.15, 0.22)
+                : rgb(0.52, 0.56, 0.62),
+            'right'
+          );
+        });
+      }
+
+      // Total row pinned to bottom of card
+      cmpPage.drawRectangle({
+        x: boxX,
+        y: catBoxBottom,
+        width: catBoxWidth,
+        height: totalRowH,
+        color: rgb(sec.barTint[0], sec.barTint[1], sec.barTint[2]),
+        borderColor: rgb(0.84, 0.87, 0.91),
+        borderWidth: 0.5,
+      });
+
+      const totY = catBoxBottom + 7;
+      let tx = boxX;
+      drawText(cmpPage, '합계', tx + 8, totY, 8, rgb(0.12, 0.16, 0.24));
+      tx += colCatW;
+      drawText(cmpPage, formatCurrency(sec.baseTotal), tx + colBaseW - 6, totY, 7.5, rgb(0.12, 0.16, 0.24), 'right');
+      tx += colBaseW;
+      drawText(cmpPage, sec.baseTotal > 0 ? '100.0%' : '-', tx + colShareW / 2, totY, 7.2, rgb(0.25, 0.3, 0.38), 'center');
+      tx += colShareW;
+      drawText(cmpPage, formatCurrency(sec.prevTotal), tx + colPrevW - 6, totY, 7.5, rgb(0.35, 0.4, 0.48), 'right');
+      tx += colPrevW;
+      const totDiff = sec.baseTotal - sec.prevTotal;
+      const totDelta = wrapText(formatSignedDelta(totDiff, sec.prevTotal), colDiffW - 10, font, 6.8, 1)[0];
+      drawText(
+        cmpPage,
+        totDelta,
+        tx + colDiffW - 8,
+        totY,
+        6.8,
+        totDiff > 0
+          ? rgb(0.06, 0.5, 0.3)
+          : totDiff < 0
+            ? rgb(0.78, 0.15, 0.22)
+            : rgb(0.45, 0.5, 0.58),
+        'right'
+      );
+    });
+  }
+
+  // 5. Footers on all pages (officeName / 페이지 번호 / 출력일)
   const allPages = pdfDoc.getPages();
   const totalPages = allPages.length;
   allPages.forEach((pg, pIdx) => {
@@ -844,7 +1667,7 @@ export async function exportSettlementToPdf({
       color: rgb(0.85, 0.88, 0.92),
     });
 
-    drawText(pg, 'NAMU 행정사 합동사무소', MARGIN_X, footerY, 8, rgb(0.4, 0.45, 0.52));
+    drawText(pg, officeName, MARGIN_X, footerY, 8, rgb(0.4, 0.45, 0.52));
     drawText(pg, `페이지 ${pIdx + 1} / ${totalPages}`, PAGE_WIDTH / 2, footerY, 8, rgb(0.4, 0.45, 0.52), 'center');
     drawText(pg, `출력일시: ${printDateStr}`, PAGE_WIDTH - MARGIN_X, footerY, 8, rgb(0.4, 0.45, 0.52), 'right');
   });
@@ -877,6 +1700,7 @@ export async function exportSettlementToExcel({
   endDate,
   includeEmployeeSettlement = false,
   employeeSettlementSummary,
+  companyName,
 }: {
   items: UnifiedFinanceExportItem[];
   selectedTypes: ('income' | 'expense' | 'receivable')[];
@@ -884,8 +1708,10 @@ export async function exportSettlementToExcel({
   endDate?: string;
   includeEmployeeSettlement?: boolean;
   employeeSettlementSummary?: EmployeeSettlementSummary;
+  companyName?: string;
 }): Promise<void> {
   const summary = buildFinanceExportSummary(items, selectedTypes);
+  const officeName = resolveOfficeName(companyName);
   const wb = XLSX.utils.book_new();
 
   // -------------------------------------------------------------
@@ -894,7 +1720,7 @@ export async function exportSettlementToExcel({
   const summaryRows: any[][] = [
     ['정산현황 요약 보고서', '', '', ''],
     ['조회기간', `${startDate || '전체'} ~ ${endDate || '전체'}`, '선택된 유형', summary.selectedTypesLabel],
-    ['출력일시', new Date().toLocaleString('ko-KR'), '작성기관', 'NAMU 행정사 합동사무소'],
+    ['출력일시', new Date().toLocaleString('ko-KR'), '작성기관', officeName],
     [],
     ['[ 주요 재무 지표 요약 ]', '', '', ''],
     ['구분', '금액(원)', '건수', '비고 / 산출기준'],

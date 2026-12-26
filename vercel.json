@@ -8,6 +8,10 @@
   },
   "rewrites": [
     {
+      "source": "/api/auth/claim-staff-profile",
+      "destination": "/api/auth/claim-staff-profile.ts"
+    },
+    {
       "source": "/api/auth/google/callback",
       "destination": "/api/auth/google/callback.ts"
     },

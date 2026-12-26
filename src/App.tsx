@@ -119,7 +119,9 @@ import {
   resolveAuthorizedNavTarget,
   FINANCE_NAV_ID_TO_TAB,
   FINANCE_TAB_TO_NAV_ID,
+  setRuntimePermissionSources,
 } from './utils/menuPermissionUtils';
+import type { UserPermissionOverridesMap } from './types';
 
 const lazyWithRetry = <T extends React.ComponentType<any>>(
   factory: () => Promise<{ default: T }>
@@ -252,6 +254,8 @@ export default function App() {
   const [user, setUser] = useState<FirebaseUser | null>(null);
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [rolePermissionsMap, setRolePermissionsMap] = useState<RolePermissionsMap>({});
+  const [userOverridesMap, setUserOverridesMap] = useState<UserPermissionOverridesMap>({});
+  setRuntimePermissionSources(rolePermissionsMap, userOverridesMap);
   const hasInitializedNavRef = useRef(false);
   const [companyName, setCompanyName] = useState(() => {
     try {
@@ -426,10 +430,12 @@ export default function App() {
     }
   };
 
-  // Subscribe live to global rolePermissions settings so role-level changes reflect immediately
+  // Subscribe live to global rolePermissions & separate userPermissionOverrides settings
   useEffect(() => {
     if (!user) {
       setRolePermissionsMap({});
+      setUserOverridesMap({});
+      setRuntimePermissionSources({}, {});
       return;
     }
 
@@ -437,11 +443,9 @@ export default function App() {
       doc(db, 'settings', 'rolePermissions'),
       (snap) => {
         if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
-        if (snap.exists()) {
-          setRolePermissionsMap((snap.data() || {}) as RolePermissionsMap);
-        } else {
-          setRolePermissionsMap({});
-        }
+        const data = snap.exists() ? ((snap.data() || {}) as RolePermissionsMap) : {};
+        setRolePermissionsMap(data);
+        setRuntimePermissionSources(data, undefined);
       },
       (err) => {
         if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
@@ -450,11 +454,28 @@ export default function App() {
     );
     unsubRolePermsRef.current = unsubRolePerms;
 
+    const unsubUserOverrides = onSnapshot(
+      doc(db, 'settings', 'userPermissionOverrides'),
+      (snap) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
+        const data = snap.exists()
+          ? ((snap.data() || {}) as UserPermissionOverridesMap)
+          : {};
+        setUserOverridesMap(data);
+        setRuntimePermissionSources(undefined, data);
+      },
+      (err) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
+        handleFirestoreError(err, OperationType.GET, 'settings/userPermissionOverrides');
+      }
+    );
+
     return () => {
       if (unsubRolePermsRef.current === unsubRolePerms) {
         unsubRolePermsRef.current = null;
       }
       unsubRolePerms();
+      unsubUserOverrides();
     };
   }, [user]);
 
@@ -555,7 +576,39 @@ export default function App() {
     }
 
     hasInitializedNavRef.current = true;
-  }, [user, profile, activeNav, rolePermissionsMap]);
+  }, [user, profile, activeNav, rolePermissionsMap, userOverridesMap]);
+
+  const claimStaffProfileOnServer = async (
+    firebaseUser: FirebaseUser
+  ): Promise<{ ok: true; profile: UserProfile } | { ok: false; message: string; code?: string }> => {
+    try {
+      const idToken = await firebaseUser.getIdToken();
+      const res = await fetch('/api/auth/claim-staff-profile', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${idToken}`,
+        },
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok && data?.profile) {
+        return { ok: true, profile: data.profile as UserProfile };
+      }
+      return {
+        ok: false,
+        code: data?.code,
+        message:
+          data?.message ||
+          '접근 권한 거부: 관리자 설정에 등록되지 않았거나 승인되지 않은 계정입니다.',
+      };
+    } catch {
+      return {
+        ok: false,
+        code: 'NETWORK_ERROR',
+        message: '직원 계정을 확인하는 중 네트워크 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.',
+      };
+    }
+  };
 
   useEffect(() => {
     const unsubscribe = onAuthStateChanged(auth, async (firebaseUser) => {
@@ -585,7 +638,7 @@ export default function App() {
             if (!auth.currentUser || auth.currentUser.uid !== firebaseUser.uid || isPersonalCacheWriteBlocked()) return;
             if (docSnap.exists()) {
               const data = docSnap.data() as UserProfile;
-              if (data.approved === false || data.status === 'disabled') {
+              if (data.approved !== true || data.status === 'disabled' || data.status === 'pending') {
                 void performForcedLogout('⏳ 승인 대기 중: 관리자의 승인이 필요한 계정입니다.');
                 return;
               }
@@ -605,70 +658,29 @@ export default function App() {
             handleFirestoreError(err, OperationType.GET, `users/${firebaseUser.uid}`);
           });
 
-          // Check if doc exists first for initial setup / fallback
+          // Check if doc exists first; if not, claim pre-registered profile securely on server
           const initialSnap = await getDoc(doc(db, 'users', firebaseUser.uid));
           if (!initialSnap.exists()) {
-            // Check pre-registration by email or super admin
-            const userEmail = (firebaseUser.email || '').toLowerCase().trim();
-            const isSuper = userEmail === 'sangyeon.kor@gmail.com' || userEmail === 'mp.sangyeon@gmail.com';
-
-            if (isSuper) {
-              const superProfile: UserProfile = {
-                uid: firebaseUser.uid,
-                email: firebaseUser.email,
-                displayName: firebaseUser.displayName || '최고관리자',
-                photoURL: firebaseUser.photoURL || '',
-                role: 'admin',
-                status: 'approved',
-                approved: true,
-                contact: '',
-                address: '',
-                permissions: { customers: 'write', tasks: 'write', sns: 'write' }
-              };
-              try {
-                await setDoc(doc(db, 'users', firebaseUser.uid), superProfile);
-              } catch (e) {
-                // Ignore write errors if quota exceeded
-              }
-              setProfile(superProfile);
-              setLoading(false);
+            const claimResult = await claimStaffProfileOnServer(firebaseUser);
+            if (claimResult.ok === false) {
+              const prefix =
+                claimResult.code === 'PENDING_APPROVAL' || claimResult.code === 'DISABLED'
+                  ? '⏳ '
+                  : '🛑 ';
+              await performForcedLogout(`${prefix}${claimResult.message}`);
               return;
             }
-
-            const q = query(collection(db, 'users'), where('email', '==', userEmail));
-            const emailSnap = await getDocs(q);
-
-            if (!emailSnap.empty) {
-              const existingDoc = emailSnap.docs[0];
-              const existingData = existingDoc.data() as UserProfile;
-              if (existingData.approved === false || existingData.status === 'disabled') {
-                await performForcedLogout('⏳ 승인 대기 중: 관리자의 승인이 필요한 계정입니다.');
-                return;
-              }
-              const newProfile: UserProfile = {
-                ...existingData,
-                uid: firebaseUser.uid,
-                email: firebaseUser.email,
-                displayName: existingData.displayName || firebaseUser.displayName || '직원',
-                photoURL: firebaseUser.photoURL || existingData.photoURL || '',
-                status: 'approved',
-                approved: true
-              };
-              try {
-                await setDoc(doc(db, 'users', firebaseUser.uid), newProfile);
-                if (existingDoc.id !== firebaseUser.uid) {
-                  await deleteDoc(doc(db, 'users', existingDoc.id));
-                }
-              } catch (e) {
-                // Ignore write errors if quota exceeded
-              }
-              setProfile(newProfile);
-              setLoading(false);
-              return;
+            const claimedProfile = claimResult.profile;
+            setProfile(claimedProfile);
+            try {
+              localStorage.setItem(`cached_profile_${firebaseUser.uid}`, JSON.stringify(claimedProfile));
+            } catch {
+              // ignore localStorage write errors
             }
-
-            // Not registered by Admin
-            await performForcedLogout('🛑 접근 권한 거부: 관리자 설정에 등록되지 않은 이메일(아이디)입니다. 관리자에게 직원 등록을 요청하세요.');
+            if (claimedProfile.theme) {
+              setTheme(claimedProfile.theme);
+            }
+            setLoading(false);
           }
         } catch (error) {
           handleFirestoreError(error, OperationType.GET, `users/${firebaseUser.uid}`);
@@ -818,8 +830,9 @@ export default function App() {
     }
   }, [theme]);
 
-  // Dashboard settings fetcher (fetch once to set logo/company name)
+  // Dashboard settings fetcher (fetch only after approved staff login to respect security rules)
   useEffect(() => {
+    if (!user || !profile) return;
     const fetchDashboardSettings = async () => {
       try {
         const docSnap = await getDoc(doc(db, 'admin_settings', 'dashboard'));
@@ -848,7 +861,7 @@ export default function App() {
       }
     };
     fetchDashboardSettings();
-  }, []);
+  }, [user, profile]);
 
   const toggleTheme = async () => {
     const newTheme = theme === 'light' ? 'dark' : 'light';
@@ -895,55 +908,26 @@ export default function App() {
         localStorage.setItem('googleTokenTimestamp', Date.now().toString());
       }
       
-      // Check if user is registered in 'users' collection
+      // Check if user is registered in 'users' collection; if missing, claim pre-registered profile on server
       const profileDoc = await getDoc(doc(db, 'users', firebaseUser.uid));
       if (!profileDoc.exists()) {
-        const q = query(collection(db, 'users'), where('email', '==', (firebaseUser.email || '').toLowerCase().trim()));
-        const emailSnap = await getDocs(q);
-        
-        if (emailSnap.empty) {
-          if (firebaseUser.email === 'sangyeon.kor@gmail.com' || firebaseUser.email === 'mp.sangyeon@gmail.com') {
-            await setDoc(doc(db, 'users', firebaseUser.uid), {
-              uid: firebaseUser.uid,
-              email: firebaseUser.email,
-              displayName: firebaseUser.displayName || '최고관리자',
-              photoURL: firebaseUser.photoURL || '',
-              role: 'admin',
-              status: 'approved',
-              approved: true,
-              contact: '',
-              address: '',
-              permissions: {
-                customers: 'write',
-                tasks: 'write',
-                sns: 'write'
-              }
-            });
-            setIsLoggingIn(false);
-            return;
-          }
-          await performForcedLogout('🛑 접근 권한 거부: 관리자 설정에 등록되지 않은 이메일(아이디)입니다.');
+        const claimResult = await claimStaffProfileOnServer(firebaseUser);
+        if (claimResult.ok === false) {
+          const prefix =
+            claimResult.code === 'PENDING_APPROVAL' || claimResult.code === 'DISABLED'
+              ? '⏳ '
+              : '🛑 ';
+          await performForcedLogout(`${prefix}${claimResult.message}`);
           setIsLoggingIn(false);
           return;
-        } else {
-          const existingDoc = emailSnap.docs[0];
-          const existingData = existingDoc.data();
-          if (existingData.approved === false || existingData.status === 'disabled') {
-            await performForcedLogout('⏳ 승인 대기 중: 관리자의 승인이 필요합니다.');
-            setIsLoggingIn(false);
-            return;
-          }
-          await setDoc(doc(db, 'users', firebaseUser.uid), {
-            ...existingData,
-            uid: firebaseUser.uid,
-            displayName: existingData.displayName || firebaseUser.displayName || '이름 없음',
-            photoURL: firebaseUser.photoURL || existingData.photoURL || '',
-            status: 'approved',
-            approved: true
-          });
-          if (existingDoc.id !== firebaseUser.uid) {
-            await deleteDoc(doc(db, 'users', existingDoc.id));
-          }
+        }
+        setProfile(claimResult.profile);
+      } else {
+        const data = profileDoc.data() as UserProfile;
+        if (data.approved !== true || data.status === 'disabled' || data.status === 'pending') {
+          await performForcedLogout('⏳ 승인 대기 중: 관리자의 승인이 필요합니다.');
+          setIsLoggingIn(false);
+          return;
         }
       }
       setActiveNav('dashboard');
@@ -2018,7 +2002,7 @@ export default function App() {
                 <PointsCalculator profile={profile!} />
               )}
               {activeNav === 'immigration-tasks-jobs' && canAccessNavItem(profile, 'immigration-tasks-jobs', rolePermissionsMap) && (
-                <ImmigrationTasksJobs />
+                <ImmigrationTasksJobs profile={profile!} />
               )}
               {activeNav === 'immigration-tasks-foreigners' && canAccessNavItem(profile, 'immigration-tasks-foreigners', rolePermissionsMap) && (
                 <ImmigrationTasksForeigners
@@ -2059,6 +2043,7 @@ export default function App() {
               {(activeNav === 'finance' || activeNav === 'finance-income' || activeNav === 'finance-expense' || activeNav === 'finance-receivable' || activeNav === 'finance-settlement') && allowedFinanceTabs.length > 0 && canAccessNavItem(profile, activeNav, rolePermissionsMap) && (
                 <FinanceManagement 
                   profile={profile!}
+                  companyName={companyName}
                   rolePermissionsMap={rolePermissionsMap}
                   activeSubTab={
                     (() => {

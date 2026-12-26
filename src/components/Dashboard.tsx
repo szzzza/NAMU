@@ -67,6 +67,7 @@ import {
 import CalendarView from './CalendarView';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
+import { getMenuScope, getEffectiveCalendarViewMode } from '../utils/menuPermissionUtils';
 import { Megaphone, Plus, X, Save, Trash2, Edit2, Share2, RefreshCw, User, Check } from 'lucide-react';
 import Markdown from 'react-markdown';
 import { parseDateTime } from './ContactScheduleSection';
@@ -390,6 +391,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
         selectedMonth,
         taskStatuses,
         statusConfig,
+        rolePermissionsMap,
       }),
     [
       customers,
@@ -402,6 +404,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       selectedMonth,
       taskStatuses,
       statusConfig,
+      rolePermissionsMap,
     ]
   );
 
@@ -787,7 +790,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
   // 만료 예정 비자 목록 (전체 고객 데이터 사용, 테스트 계정 기록 제외)
   useEffect(() => {
     const sourceCustomers = customersIsFull ? nonTestCustomers : nonTestSummaryCustomers;
-    const customersViewMode = profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const customersViewMode = getMenuScope(profile, 'customer-list', { rolePermissionsMap });
     let viewableCustomers = sourceCustomers;
     
     if (customersViewMode === 'own') {
@@ -808,12 +811,12 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     ).sort((a, b) => new Date(a.visaExpiryDate!).getTime() - new Date(b.visaExpiryDate!).getTime());
     
     setExpiringVisas(expiring);
-  }, [nonTestCustomers, nonTestSummaryCustomers, customersIsFull, nonTestTasks, profile, dashboardSettings.visaExpiryMonths]);
+  }, [nonTestCustomers, nonTestSummaryCustomers, customersIsFull, nonTestTasks, profile, dashboardSettings.visaExpiryMonths, rolePermissionsMap]);
 
   // 5. 최근 업무, 마감일정, 상태 분포 (요약 데이터 또는 전체 데이터 사용, 테스트 계정 기록 제외)
   useEffect(() => {
     const sourceTasks = tasksIsFull ? nonTestTasks : nonTestSummaryTasks;
-    const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const tasksViewMode = getMenuScope(profile, 'task-list', { rolePermissionsMap });
     const viewableTasks = tasksViewMode === 'all' ? sourceTasks : sourceTasks.filter(t => t.assignedStaffId === profile.uid);
     const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
 
@@ -885,12 +888,12 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       name,
       value
     })));
-  }, [nonTestTasks, nonTestSummaryTasks, tasksIsFull, selectedMonth, profile.role, profile.uid, dashboardSettings.deadlineDays, taskStatuses, jobSeekers, statusConfig]);
+  }, [nonTestTasks, nonTestSummaryTasks, tasksIsFull, selectedMonth, profile, dashboardSettings.deadlineDays, taskStatuses, jobSeekers, statusConfig, rolePermissionsMap]);
 
   // 5-1. 연락 요망 알림 (예정일 1일 전 / 당일 / 경과, 테스트 계정 기록 제외)
   useEffect(() => {
     const sourceTasks = tasksIsFull ? nonTestTasks : nonTestSummaryTasks;
-    const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const tasksViewMode = getMenuScope(profile, 'task-list', { rolePermissionsMap });
     const viewableTasks = tasksViewMode === 'all' ? sourceTasks : sourceTasks.filter(t => t.assignedStaffId === profile.uid);
 
     const now = new Date();
@@ -1063,7 +1066,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
 
   const displayedRecentTasks = useMemo(() => {
     const sourceTasks = (nonTestTasks && nonTestTasks.length > 0) ? nonTestTasks : (nonTestSummaryTasks || []);
-    const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const tasksViewMode = getMenuScope(profile, 'task-list', { rolePermissionsMap });
     const viewableTasks = tasksViewMode === 'all' ? sourceTasks : sourceTasks.filter(t => t.assignedStaffId === profile.uid);
     const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
 
@@ -1087,14 +1090,14 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       const label = matched ? matched.label : (rawStatus || '상담');
       return label.toLowerCase() === selectedStatusFilter.toLowerCase();
     });
-  }, [selectedStatusFilter, nonTestTasks, nonTestSummaryTasks, profile, taskStatuses]);
+  }, [selectedStatusFilter, nonTestTasks, nonTestSummaryTasks, profile, taskStatuses, rolePermissionsMap]);
 
   const filteredTasksForCalendar = useMemo(() => {
-    const viewMode = profile.permissions?.calendarViewMode || (profile.role === 'admin' ? 'all' : 'own');
+    const viewMode = getEffectiveCalendarViewMode(profile, rolePermissionsMap);
     if (viewMode === 'all') return nonTestTasks;
     // 'own' mode: Staff sees their own tasks
     return nonTestTasks.filter(t => t.assignedStaffId === profile.uid);
-  }, [nonTestTasks, profile]);
+  }, [nonTestTasks, profile, rolePermissionsMap]);
 
   const cards = [
     { id: 'totalCustomers', label: '전체 고객', value: stats.totalCustomers, icon: Users, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-900/20' },

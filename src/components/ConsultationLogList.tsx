@@ -11,6 +11,7 @@ import { cn, formatDate, parseDate } from '../lib/utils';
 import { ConsultationLog, UserProfile, Customer, ConsultationType } from '../types';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
+import { can, getMenuScope } from '../utils/menuPermissionUtils';
 
 registerLocale('ko', ko);
 
@@ -34,6 +35,11 @@ const TYPE_LABELS: Record<ConsultationType, string> = {
 
 export default function ConsultationLogList({ profile }: ConsultationLogListProps) {
   const { customers, subscribeCustomers } = useData();
+  const canCreate = can(profile, 'consultation-log', 'create');
+  const canEdit = can(profile, 'consultation-log', 'edit');
+  const canDelete = can(profile, 'consultation-log', 'delete');
+  const canExport = can(profile, 'consultation-log', 'export');
+  const scope = getMenuScope(profile, 'consultation-log');
 
   useEffect(() => {
     const unsubscribe = subscribeCustomers();
@@ -62,8 +68,15 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
   });
 
   const handleExportExcel = () => {
+    if (!canExport) {
+      setToast({ message: '엑셀 내보내기 권한이 없습니다.', type: 'error' });
+      return;
+    }
     const monthStr = `${exportMonth.getFullYear()}-${String(exportMonth.getMonth() + 1).padStart(2, '0')}`;
-    const filteredForExport = logs.filter(log => log.date.startsWith(monthStr));
+    const filteredForExport = logs.filter(log => {
+      if (scope === 'own' && log.createdById !== profile.uid) return false;
+      return log.date.startsWith(monthStr);
+    });
 
     if (filteredForExport.length === 0) {
       setToast({ message: `${monthStr}에 해당하는 데이터가 없습니다.`, type: 'info' });
@@ -98,6 +111,7 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
   }, []);
 
   const filteredLogs = logs.filter(log => {
+    if (scope === 'own' && log.createdById !== profile.uid) return false;
     const customer = customers.find(c => c.id === log.customerId);
     const searchString = `${customer?.name || ''} ${log.content}`.toLowerCase();
     return searchString.includes(searchTerm.toLowerCase());
@@ -105,6 +119,7 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
 
   const handleOpenModal = (log?: ConsultationLog) => {
     if (log) {
+      if (scope === 'own' && log.createdById !== profile.uid) return;
       setSelectedLog(log);
       setFormData(log);
       const customer = customers.find(c => c.id === log.customerId);
@@ -114,6 +129,10 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
         setCustomerSearchTerm('');
       }
     } else {
+      if (!canCreate) {
+        setToast({ message: '상담일지 등록 권한이 없습니다.', type: 'error' });
+        return;
+      }
       setSelectedLog(null);
       setCustomerSearchTerm('');
       setFormData({
@@ -129,6 +148,10 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
 
   const handleSubmit = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
+    if (selectedLog ? !canEdit : !canCreate) {
+      setToast({ message: selectedLog ? '상담일지 수정 권한이 없습니다.' : '상담일지 등록 권한이 없습니다.', type: 'error' });
+      return;
+    }
     if (!saveConfirm) {
       setSaveConfirm(true);
       return;
@@ -160,6 +183,10 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
   };
 
   const handleDelete = async (id: string) => {
+    if (!canDelete) {
+      setToast({ message: '상담일지 삭제 권한이 없습니다.', type: 'error' });
+      return;
+    }
     if (isDeleting) return;
     setIsDeleting(true);
     try {
@@ -183,34 +210,40 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
           <p className="text-neutral-500 dark:text-neutral-400 mt-2">고객과의 상담 내역을 기록하고 관리합니다.</p>
         </div>
         <div className="flex items-center gap-2">
-          <div className="w-32">
-            <DatePicker
-              selected={exportMonth}
-              onChange={(date) => date && setExportMonth(date)}
-              dateFormat="yyyy-MM"
-              showMonthYearPicker
-              locale="ko"
-              className="w-full p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white"
-            />
-          </div>
-          <button
-            type="button"
-            onClick={handleExportExcel}
-            title="엑셀 다운로드"
-            aria-label="엑셀 다운로드"
-            className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
-          >
-            <Download size={20} />
-          </button>
-          <button
-            type="button"
-            onClick={() => handleOpenModal()}
-            title="상담일지 작성"
-            aria-label="상담일지 작성"
-            className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
-          >
-            <Plus size={20} />
-          </button>
+          {canExport && (
+            <>
+              <div className="w-32">
+                <DatePicker
+                  selected={exportMonth}
+                  onChange={(date) => date && setExportMonth(date)}
+                  dateFormat="yyyy-MM"
+                  showMonthYearPicker
+                  locale="ko"
+                  className="w-full p-3 bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-xl text-sm dark:text-white"
+                />
+              </div>
+              <button
+                type="button"
+                onClick={handleExportExcel}
+                title="엑셀 다운로드"
+                aria-label="엑셀 다운로드"
+                className="flex items-center justify-center p-2.5 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors cursor-pointer shrink-0"
+              >
+                <Download size={20} />
+              </button>
+            </>
+          )}
+          {canCreate && (
+            <button
+              type="button"
+              onClick={() => handleOpenModal()}
+              title="상담일지 작성"
+              aria-label="상담일지 작성"
+              className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
+            >
+              <Plus size={20} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -403,7 +436,7 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
                 </div>
 
                 <div className="pt-4 flex gap-3">
-                  {selectedLog && (
+                  {selectedLog && canDelete && (
                     <button 
                       type="button"
                       onClick={() => setDeleteConfirmId(selectedLog.id)}
@@ -417,15 +450,17 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
                     onClick={() => setIsModalOpen(false)}
                     className="flex-1 bg-neutral-100 dark:bg-neutral-800 text-neutral-600 dark:text-neutral-400 font-bold py-4 rounded-2xl hover:bg-neutral-200 dark:hover:bg-neutral-700 transition-colors"
                   >
-                    취소
+                    {(selectedLog ? canEdit : canCreate) ? '취소' : '닫기'}
                   </button>
-                  <button 
-                    type="submit"
-                    className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2"
-                  >
-                    <Save size={20} />
-                    저장
-                  </button>
+                  {(selectedLog ? canEdit : canCreate) && (
+                    <button 
+                      type="submit"
+                      className="flex-[2] bg-blue-600 text-white font-bold py-4 rounded-2xl hover:bg-blue-700 transition-colors shadow-lg shadow-blue-100 dark:shadow-none flex items-center justify-center gap-2"
+                    >
+                      <Save size={20} />
+                      저장
+                    </button>
+                  )}
                 </div>
               </form>
             </motion.div>

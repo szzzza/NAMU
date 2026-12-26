@@ -205,6 +205,37 @@ export interface DashboardSettings {
   hikoreaShortcuts?: Array<{ id: string; title: string; url: string }>;
 }
 
+export type PermissionAction = 'view' | 'create' | 'edit' | 'delete' | 'export';
+export type PermissionScope = 'own' | 'all';
+export type ActionOverrideValue = 'inherit' | 'allow' | 'deny';
+export type ScopeOverrideValue = 'inherit' | 'own' | 'all';
+
+export interface MenuActionPermission {
+  view?: boolean;
+  create?: boolean;
+  edit?: boolean;
+  delete?: boolean;
+  export?: boolean;
+  scope?: PermissionScope;
+}
+
+export interface MenuActionOverride {
+  view?: ActionOverrideValue;
+  create?: ActionOverrideValue;
+  edit?: ActionOverrideValue;
+  delete?: ActionOverrideValue;
+  export?: ActionOverrideValue;
+  scope?: ScopeOverrideValue;
+}
+
+export interface UserPermissionOverrides {
+  actions?: Record<string, MenuActionOverride>;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export type UserPermissionOverridesMap = Record<string, UserPermissionOverrides>;
+
 export interface UserPermissions {
   customers: 'read' | 'write' | 'none';
   tasks: 'read' | 'write' | 'none';
@@ -213,6 +244,7 @@ export interface UserPermissions {
   customersViewMode?: 'all' | 'own';
   calendarViewMode?: 'all' | 'own';
   menus?: Record<string, boolean>;
+  actions?: Record<string, MenuActionPermission>;
   dashboardCards?: Record<string, boolean>;
 }
 

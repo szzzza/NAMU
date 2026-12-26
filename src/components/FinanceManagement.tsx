@@ -90,6 +90,8 @@ import {
 import {
   RolePermissionsMap,
   getAllowedFinanceTabs,
+  can,
+  getMenuScope,
 } from '../utils/menuPermissionUtils';
 
 export type { FinanceTab };
@@ -107,6 +109,7 @@ interface FinanceManagementProps {
   activeSubTab?: FinanceTab;
   onNavigateSubTab?: (tab: FinanceTab) => void;
   onNavigateToTask?: (taskId: string) => void;
+  companyName?: string;
 }
 
 export default function FinanceManagement({
@@ -114,7 +117,8 @@ export default function FinanceManagement({
   rolePermissionsMap,
   activeSubTab = 'income',
   onNavigateSubTab,
-  onNavigateToTask
+  onNavigateToTask,
+  companyName
 }: FinanceManagementProps) {
   const { 
     tasks: contextTasks, 
@@ -141,6 +145,22 @@ export default function FinanceManagement({
   const canAccessExpense = allowedTabs.includes('expense');
   const canAccessReceivables = allowedTabs.includes('receivables');
   const canAccessSettlement = allowedTabs.includes('settlement');
+
+  const canCreateIncome = can(profile, 'finance-income', 'create', { rolePermissionsMap });
+  const canEditIncome = can(profile, 'finance-income', 'edit', { rolePermissionsMap });
+  const canDeleteIncome = can(profile, 'finance-income', 'delete', { rolePermissionsMap });
+  const canExportIncome = can(profile, 'finance-income', 'export', { rolePermissionsMap });
+
+  const canCreateExpense = can(profile, 'finance-expense', 'create', { rolePermissionsMap });
+  const canEditExpense = can(profile, 'finance-expense', 'edit', { rolePermissionsMap });
+  const canDeleteExpense = can(profile, 'finance-expense', 'delete', { rolePermissionsMap });
+  const canExportExpense = can(profile, 'finance-expense', 'export', { rolePermissionsMap });
+
+  const canEditReceivables = can(profile, 'finance-receivable', 'edit', { rolePermissionsMap });
+  const canExportReceivables = can(profile, 'finance-receivable', 'export', { rolePermissionsMap });
+
+  const canExportSettlement = can(profile, 'finance-settlement', 'export', { rolePermissionsMap });
+  const settlementScope = getMenuScope(profile, 'finance-settlement', { rolePermissionsMap });
 
   // State
   const [currentTab, setCurrentTab] = useState<FinanceTab>(() =>
@@ -465,6 +485,59 @@ export default function FinanceManagement({
     }
     if (!startDate || !endDate) return;
 
+    const mapDocToTransaction = (docId: string, d: any): FinancialTransaction => {
+      const isRefundTx =
+        d.type === 'refund' ||
+        d.incomeType === '환불/매출조정' ||
+        d.expenseType === '환불/매출조정' ||
+        d.category?.includes('환불') ||
+        d.category?.includes('매출조정') ||
+        d.memo?.includes('환불') ||
+        d.memo?.includes('매출조정');
+
+      const catStr = String(d.category || '').trim();
+      const memoStr = String(d.memo || '').trim();
+      const isExplicitIncome =
+        d.incomeType === '수임료' ||
+        catStr.includes('수임료') ||
+        catStr.includes('계약금') ||
+        catStr.includes('착수금') ||
+        catStr.includes('잔금') ||
+        catStr.includes('미수금');
+
+      const isExpenseTx =
+        d.type === 'expense' ||
+        d.expenseType === '정산비용' ||
+        (!isExplicitIncome && (
+          catStr.includes('지출') ||
+          catStr.includes('정산') ||
+          catStr.includes('글로벌링크') ||
+          memoStr.includes('지출') ||
+          memoStr.includes('정산') ||
+          memoStr.includes('글로벌링크')
+        ));
+
+      const finalType = isRefundTx ? 'expense' : (isExpenseTx ? 'expense' : (d.type || 'income'));
+      const finalCategory = isRefundTx
+        ? (d.category || '환불/매출조정')
+        : isExpenseTx
+        ? (d.category || '정산 지출')
+        : normalizeIncomeCategory(d.category);
+      return {
+        id: docId,
+        ...d,
+        type: finalType,
+        category: finalCategory,
+        memo: d.memo ? String(d.memo)
+          .replace(/\[(업무|구직자)?\s*(착수금|계약금)\]/g, '[계약금]')
+          .replace(/\[(업무|구직자)?\s*잔금\]/g, '[잔금]')
+          .replace(/(업무|구직자)\s*착수금/g, '계약금')
+          .replace(/(업무|구직자)\s*계약금/g, '계약금')
+          .replace(/(업무|구직자)\s*잔금/g, '잔금')
+          : d.memo
+      } as FinancialTransaction;
+    };
+
     const qTx = query(
       collection(db, 'financial_transactions'),
       where('date', '>=', startDate),
@@ -473,59 +546,7 @@ export default function FinanceManagement({
     );
     const unsubTx = onSnapshot(qTx, (snap) => {
       const items = snap.docs
-        .map(doc => {
-          const d = doc.data() as any;
-          const isRefundTx =
-            d.type === 'refund' ||
-            d.incomeType === '환불/매출조정' ||
-            d.expenseType === '환불/매출조정' ||
-            d.category?.includes('환불') ||
-            d.category?.includes('매출조정') ||
-            d.memo?.includes('환불') ||
-            d.memo?.includes('매출조정');
-
-          const catStr = String(d.category || '').trim();
-          const memoStr = String(d.memo || '').trim();
-          const isExplicitIncome =
-            d.incomeType === '수임료' ||
-            catStr.includes('수임료') ||
-            catStr.includes('계약금') ||
-            catStr.includes('착수금') ||
-            catStr.includes('잔금') ||
-            catStr.includes('미수금');
-
-          const isExpenseTx =
-            d.type === 'expense' ||
-            d.expenseType === '정산비용' ||
-            (!isExplicitIncome && (
-              catStr.includes('지출') ||
-              catStr.includes('정산') ||
-              catStr.includes('글로벌링크') ||
-              memoStr.includes('지출') ||
-              memoStr.includes('정산') ||
-              memoStr.includes('글로벌링크')
-            ));
-
-          const finalType = isRefundTx ? 'expense' : (isExpenseTx ? 'expense' : (d.type || 'income'));
-          const finalCategory = isRefundTx
-            ? (d.category || '환불/매출조정')
-            : isExpenseTx
-            ? (d.category || '정산 지출')
-            : normalizeIncomeCategory(d.category);
-          return {
-            id: doc.id,
-            ...d,
-            type: finalType,
-            category: finalCategory,
-            memo: d.memo ? String(d.memo)
-              .replace(/\[(업무|구직자)?\s*(착수금|계약금)\]/g, '[계약금]')
-              .replace(/\[(업무|구직자)?\s*잔금\]/g, '[잔금]')
-              .replace(/(업무|구직자)\s*착수금/g, '계약금')
-              .replace(/(업무|구직자)\s*계약금/g, '계약금')
-              .replace(/(업무|구직자)\s*잔금/g, '잔금')
-              : d.memo
-          } as FinancialTransaction;
-        })
+        .map(docSnap => mapDocToTransaction(docSnap.id, docSnap.data()))
         .filter(item => !item.isDeleted);
       setTransactions(items);
       setLoading(false);
@@ -566,6 +587,18 @@ export default function FinanceManagement({
   const handleOpenModal = (type: 'income' | 'expense', tx?: FinancialTransaction) => {
     if ((type === 'income' && !canAccessIncome) || (type === 'expense' && !canAccessExpense)) {
       return;
+    }
+    const isEdit = Boolean(tx);
+    if (type === 'income') {
+      if (isEdit ? !canEditIncome : !canCreateIncome) {
+        alert(isEdit ? '수입 수정 권한이 없습니다.' : '수입 등록 권한이 없습니다.');
+        return;
+      }
+    } else {
+      if (isEdit ? !canEditExpense : !canCreateExpense) {
+        alert(isEdit ? '지출 수정 권한이 없습니다.' : '지출 등록 권한이 없습니다.');
+        return;
+      }
     }
     setModalType(type);
     setIsCustomerSearchFocused(false);
@@ -666,6 +699,12 @@ export default function FinanceManagement({
   // Handle Save
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    const isIncome = formData.type === 'income';
+    const isEdit = Boolean(editingTransaction);
+    if (isIncome ? (isEdit ? !canEditIncome : !canCreateIncome) : (isEdit ? !canEditExpense : !canCreateExpense)) {
+      alert('저장 권한이 없습니다.');
+      return;
+    }
     if (!formData.amount || formData.amount <= 0) {
       alert('금액을 올바르게 입력해주세요.');
       return;
@@ -745,6 +784,14 @@ export default function FinanceManagement({
   // Handle Delete
   const handleDelete = async () => {
     if (!deleteTargetId) return;
+    const targetTxForPerm = allCombinedTransactions.find(t => t.id === deleteTargetId);
+    const isIncomeDel = targetTxForPerm ? targetTxForPerm.type === 'income' : currentTab === 'income';
+    if (isIncomeDel ? !canDeleteIncome : !canDeleteExpense) {
+      alert('삭제 권한이 없습니다.');
+      setIsDeleteConfirmOpen(false);
+      setDeleteTargetId(null);
+      return;
+    }
     try {
       if (deleteTargetId.startsWith('virtual_')) {
         const targetTx = allCombinedTransactions.find(t => t.id === deleteTargetId);
@@ -926,13 +973,13 @@ export default function FinanceManagement({
     }));
   };
 
-  // Combine Firestore transactions with un-synced itemized fees from Tasks and Job Seekers
-  const allCombinedTransactions = useMemo(() => {
-    const result: FinancialTransaction[] = [...transactions];
+  // Shared mapper for combining Firestore transactions with un-synced itemized fees from Tasks and Job Seekers
+  const combineWithVirtualFees = (baseTransactions: FinancialTransaction[]): FinancialTransaction[] => {
+    const result: FinancialTransaction[] = [...baseTransactions];
     const existingSourceFeeIds = new Set<string>();
     const existingFeeSignatures = new Set<string>(); // customerName + date + amount + category
 
-    transactions.forEach(tx => {
+    baseTransactions.forEach(tx => {
       const sId = (tx as any).sourceFeeId;
       if (sId) {
         existingSourceFeeIds.add(sId);
@@ -1103,7 +1150,13 @@ export default function FinanceManagement({
     });
 
     return result;
-  }, [transactions, tasks, jobSeekers]);
+  };
+
+  // Combine Firestore transactions with un-synced itemized fees from Tasks and Job Seekers
+  const allCombinedTransactions = useMemo(
+    () => combineWithVirtualFees(transactions),
+    [transactions, tasks, jobSeekers]
+  );
 
   const nonTestCombinedTransactions = useMemo(
     () => allCombinedTransactions.filter(tx => !isTestRecord(tx as any, testAccountUids)),
@@ -1697,27 +1750,119 @@ export default function FinanceManagement({
 
     const canonicalSummary = calculateCanonicalFinanceSummary(nonTestCombinedTransactions, { startDate, endDate });
 
+    const scopedUsers = settlementScope === 'own'
+      ? contextUsers.filter(u => u.uid === profile.uid)
+      : contextUsers;
+
     return buildEmployeeSettlementSummary({
-      users: contextUsers,
+      users: scopedUsers,
       netProfit: canonicalSummary.netProfit,
       expenseTransactions: inRangeExpenseTxList,
       excludedTestUids: testAccountUids
     });
-  }, [contextUsers, nonTestCombinedTransactions, testAccountUids, startDate, endDate]);
+  }, [contextUsers, nonTestCombinedTransactions, testAccountUids, startDate, endDate, settlementScope, profile.uid]);
 
   // Export to PDF for Settlement tab
   const handleDownloadSettlementPdf = async () => {
+    if (!canExportSettlement) {
+      alert('정산현황 보고서 내보내기 권한이 없습니다.');
+      return;
+    }
     if (isExporting) return;
     setIsExporting(true);
     setExportMenuOpen(false);
     try {
+      const latestOfficeName =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('cached_company_name')?.trim()) ||
+        companyName;
+
+      // Ensure full base-month + previous-month financial_transactions are available
+      // even when the on-screen date filter only covers part of those two calendar months.
+      let comparisonTransactions = nonTestCombinedTransactions;
+      const needsComparison = unifiedTypes.includes('income') || unifiedTypes.includes('expense');
+      if (needsComparison) {
+        const endMatch = String(endDate || '').trim().match(/^(\d{4})[-./](\d{1,2})/);
+        const now = new Date();
+        const baseYear = endMatch ? Number(endMatch[1]) : now.getFullYear();
+        const baseMonth = endMatch ? Number(endMatch[2]) : now.getMonth() + 1;
+        const prevYear = baseMonth === 1 ? baseYear - 1 : baseYear;
+        const prevMonth = baseMonth === 1 ? 12 : baseMonth - 1;
+        const baseLastDay = new Date(baseYear, baseMonth, 0).getDate();
+        const cmpStart = `${prevYear}-${String(prevMonth).padStart(2, '0')}-01`;
+        const cmpEnd = `${baseYear}-${String(baseMonth).padStart(2, '0')}-${String(baseLastDay).padStart(2, '0')}`;
+
+        const loadedCoversRange = Boolean(startDate && endDate && startDate <= cmpStart && endDate >= cmpEnd);
+        if (!loadedCoversRange) {
+          const snap = await getDocs(
+            query(
+              collection(db, 'financial_transactions'),
+              where('date', '>=', cmpStart),
+              where('date', '<=', cmpEnd),
+              orderBy('date', 'desc')
+            )
+          );
+          const fetchedTx = snap.docs
+            .map(docSnap => {
+              const d = docSnap.data() as any;
+              const isRefundTx =
+                d.type === 'refund' ||
+                d.incomeType === '환불/매출조정' ||
+                d.expenseType === '환불/매출조정' ||
+                d.category?.includes('환불') ||
+                d.category?.includes('매출조정') ||
+                d.memo?.includes('환불') ||
+                d.memo?.includes('매출조정');
+              const catStr = String(d.category || '').trim();
+              const memoStr = String(d.memo || '').trim();
+              const isExplicitIncome =
+                d.incomeType === '수임료' ||
+                catStr.includes('수임료') ||
+                catStr.includes('계약금') ||
+                catStr.includes('착수금') ||
+                catStr.includes('잔금') ||
+                catStr.includes('미수금');
+              const isExpenseTx =
+                d.type === 'expense' ||
+                d.expenseType === '정산비용' ||
+                (!isExplicitIncome && (
+                  catStr.includes('지출') ||
+                  catStr.includes('정산') ||
+                  catStr.includes('글로벌링크') ||
+                  memoStr.includes('지출') ||
+                  memoStr.includes('정산') ||
+                  memoStr.includes('글로벌링크')
+                ));
+              const finalType = isRefundTx ? 'expense' : (isExpenseTx ? 'expense' : (d.type || 'income'));
+              const finalCategory = isRefundTx
+                ? (d.category || '환불/매출조정')
+                : isExpenseTx
+                ? (d.category || '정산 지출')
+                : normalizeIncomeCategory(d.category);
+              return {
+                id: docSnap.id,
+                ...d,
+                type: finalType,
+                category: finalCategory
+              } as FinancialTransaction;
+            })
+            .filter(item => !item.isDeleted);
+
+          comparisonTransactions = combineWithVirtualFees(fetchedTx).filter(
+            tx => !isTestRecord(tx as any, testAccountUids)
+          );
+        }
+      }
+
       await exportSettlementToPdf({
         items: unifiedSettlementItems,
         selectedTypes: unifiedTypes,
         startDate,
         endDate,
         includeEmployeeSettlement,
-        employeeSettlementSummary
+        employeeSettlementSummary,
+        companyName: latestOfficeName,
+        comparisonTransactions,
+        excludedTestUids: testAccountUids
       });
     } catch (err) {
       console.error('Failed to export settlement PDF:', err);
@@ -1729,17 +1874,25 @@ export default function FinanceManagement({
 
   // Export to Excel for Settlement tab
   const handleDownloadSettlementExcel = async () => {
+    if (!canExportSettlement) {
+      alert('정산현황 Excel 내보내기 권한이 없습니다.');
+      return;
+    }
     if (isExporting) return;
     setIsExporting(true);
     setExportMenuOpen(false);
     try {
+      const latestOfficeName =
+        (typeof localStorage !== 'undefined' && localStorage.getItem('cached_company_name')?.trim()) ||
+        companyName;
       await exportSettlementToExcel({
         items: unifiedSettlementItems,
         selectedTypes: unifiedTypes,
         startDate,
         endDate,
         includeEmployeeSettlement,
-        employeeSettlementSummary
+        employeeSettlementSummary,
+        companyName: latestOfficeName
       });
     } catch (err) {
       console.error('Failed to export settlement Excel:', err);
@@ -1753,6 +1906,14 @@ export default function FinanceManagement({
   const handleExportExcel = () => {
     if (currentTab === 'settlement') {
       handleDownloadSettlementExcel();
+      return;
+    }
+    if (
+      (currentTab === 'income' && !canExportIncome) ||
+      (currentTab === 'expense' && !canExportExpense) ||
+      (currentTab === 'receivables' && !canExportReceivables)
+    ) {
+      alert('엑셀 내보내기 권한이 없습니다.');
       return;
     }
 
@@ -1795,6 +1956,10 @@ export default function FinanceManagement({
 
   // Quick mark receivable item as collected (create income transaction & update itemizedFees in task / seeker)
   const handleCollectReceivable = async (item: typeof receivablesData[0]) => {
+    if (!canEditReceivables) {
+      alert('미수금 수납 처리 권한이 없습니다.');
+      return;
+    }
     const confirmCollect = window.confirm(
       `[${item.customerName}] 고객의 [${item.feeLabel}] 미수금 ${formatCurrency(item.amount)}원을 수납 처리하시겠습니까?\n수입 내역에 자동으로 등록되고 해당 카드의 미수금 항목이 수납 완료로 처리됩니다.`
     );
@@ -1955,7 +2120,7 @@ export default function FinanceManagement({
             )}
 
             {/* 1. 수입 등록 */}
-            {canAccessIncome && (
+            {canAccessIncome && canCreateIncome && (
             <div className="relative group">
               <button
                 type="button"
@@ -1973,7 +2138,7 @@ export default function FinanceManagement({
             )}
 
             {/* 2. 지출 등록 */}
-            {canAccessExpense && (
+            {canAccessExpense && canCreateExpense && (
             <div className="relative group">
               <button
                 type="button"
@@ -1991,6 +2156,10 @@ export default function FinanceManagement({
             )}
 
             {/* 3. 다운로드 버튼 (정산현황: PDF/Excel 드롭다운, 기타: 엑셀 다운로드) */}
+            {((currentTab === 'income' && canExportIncome) ||
+              (currentTab === 'expense' && canExportExpense) ||
+              (currentTab === 'receivables' && canExportReceivables) ||
+              (currentTab === 'settlement' && canExportSettlement)) && (
             <div className="relative group" ref={exportMenuRef}>
               <button
                 type="button"
@@ -2077,6 +2246,7 @@ export default function FinanceManagement({
                 </div>
               )}
             </div>
+            )}
           </div>
         </div>
       </div>
@@ -2272,15 +2442,17 @@ export default function FinanceManagement({
               <h3 className="text-lg font-bold dark:text-white">수입 내역</h3>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">총 {filteredTransactions.length}건의 수입이 조회되었습니다.</p>
             </div>
-            <button
-              type="button"
-              onClick={() => handleOpenModal('income')}
-              title="수입 추가"
-              aria-label="수입 추가"
-              className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
-            >
-              <Plus size={20} />
-            </button>
+            {canCreateIncome && (
+              <button
+                type="button"
+                onClick={() => handleOpenModal('income')}
+                title="수입 추가"
+                aria-label="수입 추가"
+                className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
+              >
+                <Plus size={20} />
+              </button>
+            )}
           </div>
 
           <div className="overflow-x-auto">
@@ -2398,23 +2570,27 @@ export default function FinanceManagement({
                     </td>
                     <td className="py-3.5 px-4 text-center">
                       <div className="flex items-center justify-center gap-1">
-                        <button
-                          onClick={() => handleOpenModal('income', tx)}
-                          className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-400 hover:text-blue-600 transition-colors"
-                          title="수정"
-                        >
-                          <Edit2 size={14} />
-                        </button>
-                        <button
-                          onClick={() => {
-                            setDeleteTargetId(tx.id);
-                            setIsDeleteConfirmOpen(true);
-                          }}
-                          className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-neutral-400 hover:text-red-600 transition-colors"
-                          title="삭제"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        {canEditIncome && (
+                          <button
+                            onClick={() => handleOpenModal('income', tx)}
+                            className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-400 hover:text-blue-600 transition-colors"
+                            title="수정"
+                          >
+                            <Edit2 size={14} />
+                          </button>
+                        )}
+                        {canDeleteIncome && (
+                          <button
+                            onClick={() => {
+                              setDeleteTargetId(tx.id);
+                              setIsDeleteConfirmOpen(true);
+                            }}
+                            className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-neutral-400 hover:text-red-600 transition-colors"
+                            title="삭제"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -2440,15 +2616,17 @@ export default function FinanceManagement({
               <h3 className="text-lg font-bold dark:text-white">지출 내역</h3>
               <p className="text-xs text-neutral-500 dark:text-neutral-400">총 {filteredTransactions.length}건의 지출이 조회되었습니다.</p>
             </div>
-            <button
-              type="button"
-              onClick={() => handleOpenModal('expense')}
-              title="지출 추가"
-              aria-label="지출 추가"
-              className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
-            >
-              <Plus size={20} />
-            </button>
+            {canCreateExpense && (
+              <button
+                type="button"
+                onClick={() => handleOpenModal('expense')}
+                title="지출 추가"
+                aria-label="지출 추가"
+                className="flex items-center justify-center p-2.5 bg-blue-600 text-white rounded-xl hover:bg-blue-700 transition-colors shadow-sm cursor-pointer shrink-0"
+              >
+                <Plus size={20} />
+              </button>
+            )}
           </div>
 
           <div className="overflow-x-auto">
@@ -2566,23 +2744,27 @@ export default function FinanceManagement({
                     </td>
                     <td className="py-3.5 px-4 text-center">
                       <div className="flex items-center justify-center gap-1">
-                        <button
-                          onClick={() => handleOpenModal('expense', tx)}
-                          className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-400 hover:text-blue-600 transition-colors"
-                          title="수정"
-                        >
-                          <Edit2 size={14} />
-                        </button>
-                        <button
-                          onClick={() => {
-                            setDeleteTargetId(tx.id);
-                            setIsDeleteConfirmOpen(true);
-                          }}
-                          className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-neutral-400 hover:text-red-600 transition-colors"
-                          title="삭제"
-                        >
-                          <Trash2 size={14} />
-                        </button>
+                        {canEditExpense && (
+                          <button
+                            onClick={() => handleOpenModal('expense', tx)}
+                            className="p-1.5 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg text-neutral-400 hover:text-blue-600 transition-colors"
+                            title="수정"
+                          >
+                            <Edit2 size={14} />
+                          </button>
+                        )}
+                        {canDeleteExpense && (
+                          <button
+                            onClick={() => {
+                              setDeleteTargetId(tx.id);
+                              setIsDeleteConfirmOpen(true);
+                            }}
+                            className="p-1.5 hover:bg-red-50 dark:hover:bg-red-900/20 rounded-lg text-neutral-400 hover:text-red-600 transition-colors"
+                            title="삭제"
+                          >
+                            <Trash2 size={14} />
+                          </button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -2752,12 +2934,16 @@ export default function FinanceManagement({
                       {item.staffName}
                     </td>
                     <td className="py-3.5 px-4 text-center">
-                      <button
-                        onClick={() => handleCollectReceivable(item)}
-                        className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors shadow-sm cursor-pointer whitespace-nowrap"
-                      >
-                        완납 수납
-                      </button>
+                      {canEditReceivables ? (
+                        <button
+                          onClick={() => handleCollectReceivable(item)}
+                          className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold transition-colors shadow-sm cursor-pointer whitespace-nowrap"
+                        >
+                          완납 수납
+                        </button>
+                      ) : (
+                        <span className="text-neutral-300 dark:text-neutral-600">-</span>
+                      )}
                     </td>
                   </tr>
                 ))}
@@ -3166,37 +3352,39 @@ export default function FinanceManagement({
                 </div>
 
                 {/* Quick Export Action Buttons for Unified Details */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200/60 dark:border-neutral-700/60 rounded-xl text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-700/50 transition-colors">
-                    <input
-                      type="checkbox"
-                      checked={includeEmployeeSettlement}
-                      onChange={(e) => setIncludeEmployeeSettlement(e.target.checked)}
-                      className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 border-neutral-300 dark:border-neutral-700"
-                    />
-                    <span>사원정산 포함</span>
-                  </label>
-                  <button
-                    type="button"
-                    onClick={handleDownloadSettlementPdf}
-                    disabled={isExporting}
-                    title="정산현황 PDF 보고서 다운로드 (A4 가로형)"
-                    className="px-3 py-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 border border-blue-200/80 dark:border-blue-800/60 rounded-xl text-xs font-bold active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shadow-xs"
-                  >
-                    {isExporting ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />}
-                    <span>PDF 보고서</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={handleDownloadSettlementExcel}
-                    disabled={isExporting}
-                    title="정산현황 Excel 다운로드 (.xlsx)"
-                    aria-label="정산현황 Excel 다운로드 (.xlsx)"
-                    className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
-                  >
-                    {isExporting ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />}
-                  </button>
-                </div>
+                {canExportSettlement && (
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <label className="inline-flex items-center gap-1.5 px-2.5 py-1.5 bg-neutral-50 dark:bg-neutral-800 border border-neutral-200/60 dark:border-neutral-700/60 rounded-xl text-[11px] font-semibold text-neutral-600 dark:text-neutral-400 cursor-pointer select-none hover:bg-neutral-100 dark:hover:bg-neutral-700/50 transition-colors">
+                      <input
+                        type="checkbox"
+                        checked={includeEmployeeSettlement}
+                        onChange={(e) => setIncludeEmployeeSettlement(e.target.checked)}
+                        className="w-3.5 h-3.5 rounded text-blue-600 focus:ring-blue-500 border-neutral-300 dark:border-neutral-700"
+                      />
+                      <span>사원정산 포함</span>
+                    </label>
+                    <button
+                      type="button"
+                      onClick={handleDownloadSettlementPdf}
+                      disabled={isExporting}
+                      title="정산현황 PDF 보고서 다운로드 (A4 가로형)"
+                      className="px-3 py-2 bg-blue-50 hover:bg-blue-100 dark:bg-blue-950/40 dark:hover:bg-blue-900/50 text-blue-600 dark:text-blue-400 border border-blue-200/80 dark:border-blue-800/60 rounded-xl text-xs font-bold active:scale-95 transition-all flex items-center gap-1.5 disabled:opacity-50 cursor-pointer shadow-xs"
+                    >
+                      {isExporting ? <Loader2 size={13} className="animate-spin" /> : <FileText size={13} />}
+                      <span>PDF 보고서</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDownloadSettlementExcel}
+                      disabled={isExporting}
+                      title="정산현황 Excel 다운로드 (.xlsx)"
+                      aria-label="정산현황 Excel 다운로드 (.xlsx)"
+                      className="flex items-center justify-center p-2 bg-emerald-50 text-emerald-500 dark:bg-emerald-900/20 dark:text-emerald-400 rounded-xl hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shrink-0"
+                    >
+                      {isExporting ? <Loader2 size={18} className="animate-spin" /> : <Download size={18} />}
+                    </button>
+                  </div>
+                )}
               </div>
             </div>
 
