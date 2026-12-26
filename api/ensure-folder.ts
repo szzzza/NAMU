@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "http";
 import path from "path";
 import fs from "fs";
 import { verifyStaffRequest, requireStaffRole, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
+import { loadServerPermissionContext, requireAnyPermission } from "../server/auth/permissionEvaluator.js";
 
 export interface CustomerFolderInputData {
   name?: string;
@@ -569,6 +570,7 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     sendStaffAuthError(res, authResult);
     return;
   }
+  const permCtx = await loadServerPermissionContext(req, authResult);
 
   try {
     const body = await parseBody(req);
@@ -626,6 +628,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // Handle TASK_GUIDE (업무톡톡: NAMU_Uploads -> 업무톡톡 -> {카테고리명} -> {YYMMDD_게시글명} -> 첨부파일 / 본문이미지)
     if (folderType === "TASK_GUIDE" || folderType === "GUIDE_POST" || category === "업무톡톡" || body.category === "업무톡톡" || body.guideCategory) {
+      if (
+        !requireAnyPermission(
+          res,
+          permCtx,
+          [
+            { menu: "task-guide", action: "create" },
+            { menu: "task-guide", action: "edit" },
+          ],
+          "업무톡톡 폴더 생성 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const rawCategory = body.guideCategory || (category !== "업무톡톡" ? category : "") || body.categoryName || body.category || "etc";
       const categoryName = normalizeGuideCategoryName(rawCategory);
 
@@ -766,6 +781,19 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // Handle JOB_COMPANY (구인회사 DB: NAMU_Uploads -> 구인회사DB -> 회사명)
     if (folderType === "JOB_COMPANY" || folderType === "COMPANY" || folderType === "DIRECT_JOB" || (body.companyName && !customerId)) {
+      if (
+        !requireAnyPermission(
+          res,
+          permCtx,
+          [
+            { menu: "immigration-tasks", action: "create" },
+            { menu: "immigration-tasks", action: "edit" },
+          ],
+          "구인회사 폴더 생성 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const companyName = (body.companyName || body.company || body.name || "구인회사").trim();
       const jobId = body.jobId || body.companyId || body.id || "";
 
@@ -846,6 +874,34 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
         driveFolderName: companyName,
         driveFolderWebViewLink: targetCompanyWebViewLink,
       }));
+      return;
+    }
+
+    if (
+      !requireAnyPermission(
+        res,
+        permCtx,
+        folderType === "JOB_SEEKER"
+          ? [
+              { menu: "immigration-tasks", action: "create" },
+              { menu: "immigration-tasks", action: "edit" },
+              { menu: "task-list", action: "create" },
+              { menu: "task-list", action: "edit" },
+            ]
+          : folderType === "TASK"
+            ? [
+                { menu: "task-list", action: "create" },
+                { menu: "task-list", action: "edit" },
+              ]
+            : [
+                { menu: "customer-list", action: "create" },
+                { menu: "customer-list", action: "edit" },
+                { menu: "task-list", action: "create" },
+                { menu: "task-list", action: "edit" },
+              ],
+        "폴더 생성 권한이 없습니다."
+      )
+    ) {
       return;
     }
 

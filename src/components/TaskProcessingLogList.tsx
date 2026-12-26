@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { Plus, Search, FileText, X, Save, Trash2, Calendar, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import DatePicker, { registerLocale } from 'react-datepicker';
@@ -118,13 +118,19 @@ export default function TaskProcessingLogList({ profile, initialTaskId, onLogCre
   }, [initialTaskId, visibleTasks]);
 
   useEffect(() => {
-    const q = query(collection(db, 'task_processing_logs'), orderBy('createdAt', 'desc'));
+    const q = scope === 'all'
+      ? query(collection(db, 'task_processing_logs'), orderBy('createdAt', 'desc'))
+      : query(collection(db, 'task_processing_logs'), where('createdById', '==', profile.uid));
     const unsubscribe = onSnapshot(q, (snap) => {
-      setLogs(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as TaskProcessingLog)));
+      const items = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as TaskProcessingLog));
+      if (scope !== 'all') {
+        items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      }
+      setLogs(items);
     }, (err) => handleFirestoreError(err, OperationType.LIST, 'task_processing_logs'));
 
     return () => unsubscribe();
-  }, []);
+  }, [scope, profile.uid]);
 
   const filteredLogs = logs.filter(log => {
     if (!canSeeTestRecord(log, testAccountUids, profile)) return false;

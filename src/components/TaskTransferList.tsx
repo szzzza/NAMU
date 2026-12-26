@@ -43,11 +43,13 @@ export default function TaskTransferList({ profile, onTaskClick }: TaskTransferL
       ? query(collection(db, 'task_transfer_requests'), orderBy('createdAt', 'desc'))
       : query(
           collection(db, 'task_transfer_requests'),
-          where(field, '==', profile.uid),
-          orderBy('createdAt', 'desc')
+          where(field, '==', profile.uid)
         );
     const unsubscribe = onSnapshot(q, (snap) => {
       const items = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as TaskTransferRequest));
+      if (scope !== 'all') {
+        items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      }
       setRequests(items);
     }, (err) => handleFirestoreError(err, OperationType.LIST, 'task_transfer_requests'));
     return () => unsubscribe();
@@ -60,9 +62,10 @@ export default function TaskTransferList({ profile, onTaskClick }: TaskTransferL
     }
     try {
       if (action === 'accept') {
-        // Update task assignment
+        // Update task assignment with transfer request proof for Firestore rules verification
         await updateDoc(doc(db, 'tasks', request.taskId), {
-          assignedStaffId: request.toUserId
+          assignedStaffId: request.toUserId,
+          pendingTransferRequestId: request.id
         });
         
         // Update request status

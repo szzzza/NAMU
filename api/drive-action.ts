@@ -3,7 +3,8 @@ import path from "path";
 import fs from "fs";
 import { Readable } from "stream";
 import crypto from "crypto";
-import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
+import { verifyStaffRequest, sendStaffAuthError, type StaffAuthSuccess } from "../server/auth/verifyStaffRequest.js";
+import { loadServerPermissionContext, requireAnyPermission, type ServerPermissionContext } from "../server/auth/permissionEvaluator.js";
 
 const cleanEnv = (val?: string) =>
   val?.trim().replace(/^"|"$/g, "").replace(/^'|'$/g, "");
@@ -457,11 +458,27 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
     const isPublicSignatureAction =
       resolvedAction === "GET_SIGNATURE_TOKEN" || resolvedAction === "SUBMIT_SIGNATURE";
 
+    let staffAuth: StaffAuthSuccess | null = null;
+    let staffPermCtx: ServerPermissionContext | null = null;
     if (!isPublicSignatureAction) {
       const authResult = await verifyStaffRequest(req);
       if (!authResult.ok) {
         sendStaffAuthError(res, authResult);
         return;
+      }
+      staffAuth = authResult;
+      const needsGranularPerm = [
+        "CREATE_SIGNATURE_TOKEN",
+        "MOVE_FILE",
+        "DELETE_FILE",
+        "DELETE_FOLDER",
+        "TRASH",
+        "UPLOAD_SESSION",
+        "SHARE_FILE",
+        "ENSURE_PERMISSIONS",
+      ].includes(resolvedAction);
+      if (needsGranularPerm) {
+        staffPermCtx = await loadServerPermissionContext(req, staffAuth);
       }
     }
 
@@ -486,6 +503,21 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // 1.1 CREATE_SIGNATURE_TOKEN
     else if (resolvedAction === "CREATE_SIGNATURE_TOKEN") {
+      if (
+        staffPermCtx &&
+        !requireAnyPermission(
+          res,
+          staffPermCtx,
+          [
+            { menu: "customer-list", action: "edit" },
+            { menu: "task-list", action: "edit" },
+            { menu: "customer-list", action: "create" },
+          ],
+          "전자서명 요청 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const { customerId, customerName } = body;
       if (!customerId) {
         res.statusCode = 400;
@@ -833,6 +865,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // MOVE_FILE (moves files or folders by ID without copying, preserving file IDs)
     else if (resolvedAction === "MOVE_FILE") {
+      if (
+        staffPermCtx &&
+        !requireAnyPermission(
+          res,
+          staffPermCtx,
+          [
+            { menu: "task-list", action: "edit" },
+            { menu: "customer-list", action: "edit" },
+            { menu: "task-guide", action: "edit" },
+            { menu: "immigration-tasks", action: "edit" },
+          ],
+          "파일 이동 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const fileId = body.fileId || urlObj.searchParams.get("fileId");
       const addParents = body.addParents || urlObj.searchParams.get("addParents");
       const removeParents = body.removeParents || urlObj.searchParams.get("removeParents");
@@ -894,6 +942,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // DELETE_FILE
     else if (resolvedAction === "DELETE_FILE") {
+      if (
+        staffPermCtx &&
+        !requireAnyPermission(
+          res,
+          staffPermCtx,
+          [
+            { menu: "task-list", action: "delete" },
+            { menu: "customer-list", action: "delete" },
+            { menu: "task-guide", action: "delete" },
+            { menu: "immigration-tasks", action: "delete" },
+          ],
+          "파일 삭제 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const fileId =
         body.fileId ||
         urlObj.searchParams.get("fileId") ||
@@ -922,6 +986,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // DELETE_FOLDER
     else if (resolvedAction === "DELETE_FOLDER") {
+      if (
+        staffPermCtx &&
+        !requireAnyPermission(
+          res,
+          staffPermCtx,
+          [
+            { menu: "task-list", action: "delete" },
+            { menu: "customer-list", action: "delete" },
+            { menu: "task-guide", action: "delete" },
+            { menu: "immigration-tasks", action: "delete" },
+          ],
+          "폴더 삭제 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const folderId =
         body.folderId ||
         urlObj.searchParams.get("folderId") ||
@@ -994,6 +1074,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // 3. TRASH
     else if (resolvedAction === "TRASH") {
+      if (
+        staffPermCtx &&
+        !requireAnyPermission(
+          res,
+          staffPermCtx,
+          [
+            { menu: "task-list", action: "delete" },
+            { menu: "customer-list", action: "delete" },
+            { menu: "task-guide", action: "delete" },
+            { menu: "immigration-tasks", action: "delete" },
+          ],
+          "파일 삭제 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const fileId =
         body.fileId ||
         urlObj.searchParams.get("fileId") ||
@@ -1026,6 +1122,26 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // 4. UPLOAD_SESSION
     else if (resolvedAction === "UPLOAD_SESSION") {
+      if (
+        staffPermCtx &&
+        !requireAnyPermission(
+          res,
+          staffPermCtx,
+          [
+            { menu: "task-list", action: "create" },
+            { menu: "task-list", action: "edit" },
+            { menu: "customer-list", action: "create" },
+            { menu: "customer-list", action: "edit" },
+            { menu: "task-guide", action: "create" },
+            { menu: "task-guide", action: "edit" },
+            { menu: "immigration-tasks", action: "create" },
+            { menu: "immigration-tasks", action: "edit" },
+          ],
+          "파일 업로드 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       if (isMultipartPost) {
         res.statusCode = 400;
         res.end(
@@ -1091,6 +1207,22 @@ export default async function handler(req: IncomingMessage, res: ServerResponse)
 
     // 4.5. SHARE_FILE / ENSURE_PERMISSIONS
     else if (resolvedAction === "SHARE_FILE" || resolvedAction === "ENSURE_PERMISSIONS") {
+      if (
+        staffPermCtx &&
+        !requireAnyPermission(
+          res,
+          staffPermCtx,
+          [
+            { menu: "task-list", action: "edit" },
+            { menu: "customer-list", action: "edit" },
+            { menu: "task-guide", action: "edit" },
+            { menu: "immigration-tasks", action: "edit" },
+          ],
+          "파일 권한 설정 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const fileId = body.fileId || urlObj.searchParams.get("fileId");
       if (!fileId) {
         res.statusCode = 400;

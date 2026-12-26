@@ -482,13 +482,21 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     if (!canEditGuide) return;
     if (!selectedPost || !editingCommentText.trim()) return;
 
-    const updatedComments = (selectedPost.comments || []).map(c => 
-      c.id === commentId ? { ...c, content: editingCommentText, updatedAt: new Date().toISOString() } : c
+    const currentComments = selectedPost.comments || [];
+    const commentIdx = currentComments.findIndex(c => c.id === commentId);
+    if (commentIdx < 0 || currentComments[commentIdx].authorId !== profile.uid) {
+      setToast({ message: '본인이 작성한 댓글만 수정할 수 있습니다.', type: 'error' });
+      return;
+    }
+
+    const updatedComments = currentComments.map((c, idx) =>
+      idx === commentIdx ? { ...c, content: editingCommentText, updatedAt: new Date().toISOString() } : c
     );
 
     try {
       await updateDoc(doc(db, 'guide_posts', selectedPost.id), {
-        comments: updatedComments
+        comments: updatedComments,
+        lastCommentIndex: commentIdx
       });
       setEditingCommentId(null);
       setSelectedPost({ ...selectedPost, comments: updatedComments });
@@ -507,11 +515,29 @@ export default function TaskGuide({ profile, initialCategory = 'all' }: TaskGuid
     const post = posts.find(p => p.id === postId);
     if (!post) return;
 
-    const updatedComments = (post.comments || []).filter(c => c.id !== commentId);
+    const currentComments = post.comments || [];
+    const commentIdx = currentComments.findIndex(c => c.id === commentId);
+    if (commentIdx < 0) {
+      setCommentDeleteId(null);
+      return;
+    }
+    const targetComment = currentComments[commentIdx];
+    const canRemove =
+      profile.role === 'admin' ||
+      profile.role === 'manager' ||
+      targetComment.authorId === profile.uid;
+    if (!canRemove) {
+      setToast({ message: '본인이 작성한 댓글만 삭제할 수 있습니다.', type: 'error' });
+      setCommentDeleteId(null);
+      return;
+    }
+
+    const updatedComments = currentComments.filter((_, idx) => idx !== commentIdx);
 
     try {
       await updateDoc(doc(db, 'guide_posts', postId), {
-        comments: updatedComments
+        comments: updatedComments,
+        lastCommentIndex: commentIdx
       });
       setCommentDeleteId(null);
       if (selectedPost?.id === postId) {

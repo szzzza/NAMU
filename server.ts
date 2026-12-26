@@ -30,6 +30,7 @@ import claimStaffProfileHandler from "./api/auth/claim-staff-profile.ts";
 import dns from "dns/promises";
 import net from "net";
 import { verifyStaffRequest, requireStaffRole, sendStaffAuthError } from "./server/auth/verifyStaffRequest.ts";
+import { loadServerPermissionContext, canServer, getServerMenuScope, requireAnyPermission } from "./server/auth/permissionEvaluator.ts";
 
 
 const getDirname = () => {
@@ -2758,6 +2759,27 @@ ${bindingCatalogText}
 
   app.delete("/api/drive-file/:fileId", async (req, res) => {
     try {
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth?.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+      const permCtx = await loadServerPermissionContext(req, staffAuth);
+      if (
+        !requireAnyPermission(
+          res,
+          permCtx,
+          [
+            { menu: "task-list", action: "delete" },
+            { menu: "customer-list", action: "delete" },
+            { menu: "task-guide", action: "delete" },
+            { menu: "immigration-tasks", action: "delete" },
+          ],
+          "파일 삭제 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const { fileId } = req.params;
       const client = getOAuth2Client();
       const drive = google.drive({ version: "v3", auth: client });
@@ -2775,6 +2797,27 @@ ${bindingCatalogText}
 
   app.post("/api/drive-trash/:fileId", async (req, res) => {
     try {
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth?.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+      const permCtx = await loadServerPermissionContext(req, staffAuth);
+      if (
+        !requireAnyPermission(
+          res,
+          permCtx,
+          [
+            { menu: "task-list", action: "delete" },
+            { menu: "customer-list", action: "delete" },
+            { menu: "task-guide", action: "delete" },
+            { menu: "immigration-tasks", action: "delete" },
+          ],
+          "파일 삭제 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const { fileId } = req.params;
       const client = getOAuth2Client();
       const drive = google.drive({ version: "v3", auth: client });
@@ -2816,6 +2859,27 @@ ${bindingCatalogText}
   // Vite middleware for development
   app.delete("/api/drive-folder/:folderId", async (req, res) => {
     try {
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth?.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+      const permCtx = await loadServerPermissionContext(req, staffAuth);
+      if (
+        !requireAnyPermission(
+          res,
+          permCtx,
+          [
+            { menu: "task-list", action: "delete" },
+            { menu: "customer-list", action: "delete" },
+            { menu: "task-guide", action: "delete" },
+            { menu: "immigration-tasks", action: "delete" },
+          ],
+          "폴더 삭제 권한이 없습니다."
+        )
+      ) {
+        return;
+      }
       const { folderId } = req.params;
       const client = getOAuth2Client();
       const drive = google.drive({ version: "v3", auth: client });
@@ -2978,8 +3042,17 @@ ${bindingCatalogText}
   // Task Hard Delete Endpoint
   app.post("/api/task-hard-delete", async (req, res) => {
     try {
-      const adminUser = await verifyAdminUser(req, res);
-      if (!adminUser) return;
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth?.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+      const permCtx = await loadServerPermissionContext(req, staffAuth);
+      if (!canServer(permCtx, "task-list", "delete")) {
+        return res.status(403).json({ error: "업무 삭제 권한이 없습니다." });
+      }
+      const taskScope = getServerMenuScope(permCtx, "task-list");
+      const adminUser = { uid: staffAuth.uid, email: staffAuth.email, role: permCtx.role };
 
       const { taskId, idempotencyKey } = req.body;
       if (!taskId) {
@@ -3009,6 +3082,10 @@ ${bindingCatalogText}
         return res.status(404).json({ error: "업무를 찾을 수 없습니다." });
       }
       const taskData = taskDoc.data();
+
+      if (taskScope === "own" && taskData?.assignedStaffId !== staffAuth.uid) {
+        return res.status(403).json({ error: "본인 담당 업무만 삭제할 수 있습니다." });
+      }
 
       // Check soft-delete
       if (!taskData.isDeleted) {
@@ -3222,8 +3299,19 @@ ${bindingCatalogText}
   // Customer Hard Delete Endpoint
   app.post("/api/customer-hard-delete", async (req, res) => {
     try {
-      const adminUser = await verifyAdminUser(req, res);
-      if (!adminUser) return;
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth?.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+      const permCtx = await loadServerPermissionContext(req, staffAuth);
+      if (!canServer(permCtx, "customer-list", "delete")) {
+        return res.status(403).json({ error: "고객 삭제 권한이 없습니다." });
+      }
+      if (getServerMenuScope(permCtx, "customer-list") === "own" && permCtx.role !== "admin") {
+        return res.status(403).json({ error: "전체 범위 권한이 있는 경우에만 고객 영구 삭제가 가능합니다." });
+      }
+      const adminUser = { uid: staffAuth.uid, email: staffAuth.email, role: permCtx.role };
 
       const { customerId, idempotencyKey } = req.body;
       if (!customerId) {
@@ -3391,8 +3479,15 @@ ${bindingCatalogText}
 
   app.post("/api/document-recognition-settings/:docType", async (req, res) => {
     try {
-      const adminUser = await verifyAdminUser(req, res);
-      if (!adminUser) return; // Non-admins receive 403 Forbidden
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth?.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+      if (!requireStaffRole(res, staffAuth, ["admin"])) {
+        return;
+      }
+      const adminUser = staffAuth;
 
       const docType = req.params.docType || "workChecklist";
       const { templateWidth, templateHeight, regions, templateImageUrl, version } = req.body;
@@ -3424,8 +3519,14 @@ ${bindingCatalogText}
 
   app.delete("/api/document-recognition-settings/:docType", async (req, res) => {
     try {
-      const adminUser = await verifyAdminUser(req, res);
-      if (!adminUser) return;
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth?.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+      if (!requireStaffRole(res, staffAuth, ["admin"])) {
+        return;
+      }
 
       const docType = req.params.docType || "workChecklist";
       const db = getAdminDb();
@@ -3441,8 +3542,15 @@ ${bindingCatalogText}
   // Admin Complete Data Reset Endpoint (Authoritative Server-Side Cleanup)
   app.post("/api/admin/clear-test-data", async (req, res) => {
     try {
-      const adminUser = await verifyAdminUser(req, res);
-      if (!adminUser) return;
+      const staffAuth = (req as any).staffAuth || (await verifyStaffRequest(req));
+      if (!staffAuth?.ok) {
+        sendStaffAuthError(res, staffAuth);
+        return;
+      }
+      if (!requireStaffRole(res, staffAuth, ["admin"])) {
+        return;
+      }
+      const adminUser = staffAuth;
 
       const db = getAdminDb();
       const collectionsToClear = [

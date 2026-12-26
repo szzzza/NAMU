@@ -1,4 +1,5 @@
 import { verifyStaffRequest, sendStaffAuthError } from "../server/auth/verifyStaffRequest.js";
+import { loadServerPermissionContext, requireAnyPermission } from "../server/auth/permissionEvaluator.js";
 
 const GEMINI_OCR_MODEL = "gemini-3.5-flash-lite";
 const GEMINI_HIGHER_FLASH_MODEL = "gemini-3.5-flash-lite";
@@ -867,6 +868,24 @@ export default async function handler(req: any, res: any) {
   const authResult = await verifyStaffRequest(req);
   if (!authResult.ok) {
     return sendStaffAuthError(res, authResult);
+  }
+  const permCtx = await loadServerPermissionContext(req, authResult);
+  if (
+    !requireAnyPermission(
+      res,
+      permCtx,
+      [
+        { menu: "task-list", action: "create" },
+        { menu: "task-list", action: "edit" },
+        { menu: "customer-list", action: "create" },
+        { menu: "customer-list", action: "edit" },
+        { menu: "immigration-tasks", action: "create" },
+        { menu: "immigration-tasks", action: "edit" },
+      ],
+      "문서 인식(OCR) 실행 권한이 없습니다."
+    )
+  ) {
+    return;
   }
 
   try {

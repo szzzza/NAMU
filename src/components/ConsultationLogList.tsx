@@ -1,5 +1,5 @@
 import React, { useState, useEffect } from 'react';
-import { collection, onSnapshot, query, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
+import { collection, onSnapshot, query, where, orderBy, addDoc, updateDoc, deleteDoc, doc } from 'firebase/firestore';
 import { Plus, Search, FileText, X, Save, Trash2, Phone, MessageCircle, Mail, Calendar, Download } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import DatePicker, { registerLocale } from 'react-datepicker';
@@ -102,13 +102,19 @@ export default function ConsultationLogList({ profile }: ConsultationLogListProp
   };
 
   useEffect(() => {
-    const q = query(collection(db, 'consultation_logs'), orderBy('createdAt', 'desc'));
+    const q = scope === 'all'
+      ? query(collection(db, 'consultation_logs'), orderBy('createdAt', 'desc'))
+      : query(collection(db, 'consultation_logs'), where('createdById', '==', profile.uid));
     const unsubscribe = onSnapshot(q, (snap) => {
-      setLogs(snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as ConsultationLog)));
+      const items = snap.docs.map(doc => ({ id: doc.id, ...doc.data() } as ConsultationLog));
+      if (scope !== 'all') {
+        items.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+      }
+      setLogs(items);
     }, (err) => handleFirestoreError(err, OperationType.LIST, 'consultation_logs'));
 
     return () => unsubscribe();
-  }, []);
+  }, [scope, profile.uid]);
 
   const filteredLogs = logs.filter(log => {
     if (scope === 'own' && log.createdById !== profile.uid) return false;

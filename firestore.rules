@@ -55,10 +55,6 @@ service cloud.firestore {
       );
     }
 
-    function isStaff() {
-      return isApprovedStaff();
-    }
-
     function isAdmin() {
       return isSuperAdmin() || (
         isVerifiedAuth() &&
@@ -86,6 +82,256 @@ service cloud.firestore {
         hasUserDoc() &&
         isActiveApprovedUserData(currentUserData()) &&
         currentUserData().get('role', '') == 'manager';
+    }
+
+    function currentRole() {
+      return isSuperAdmin()
+        ? 'admin'
+        : (hasUserDoc() ? currentUserData().get('role', '') : '');
+    }
+
+    // -------------------------------------------------------------------------
+    // Granular Permission Matrix Helpers
+    // Priority: 1. userPermissionOverrides[uid] -> 2. rolePermissions[role].actions
+    //           -> 3. legacy menus / viewMode -> 4. role default
+    // (Uses only 3 cached doc reads: users/{uid}, settings/rolePermissions,
+    //  settings/userPermissionOverrides.)
+    // -------------------------------------------------------------------------
+    function rolePermsDocData() {
+      return exists(/databases/$(database)/documents/settings/rolePermissions)
+        ? get(/databases/$(database)/documents/settings/rolePermissions).data
+        : {};
+    }
+
+    function userOverridesDocData() {
+      return exists(/databases/$(database)/documents/settings/userPermissionOverrides)
+        ? get(/databases/$(database)/documents/settings/userPermissionOverrides).data
+        : {};
+    }
+
+    function currentUserOverridesMap() {
+      return userOverridesDocData().get(request.auth.uid, {});
+    }
+
+    function currentOverrideActions() {
+      return currentUserOverridesMap().get('actions', {});
+    }
+
+    function currentRoleConfig() {
+      return rolePermsDocData().get(currentRole(), {});
+    }
+
+    function currentRoleActions() {
+      return currentRoleConfig().get('actions', {});
+    }
+
+    function currentUserPermissions() {
+      return hasUserDoc() ? currentUserData().get('permissions', {}) : {};
+    }
+
+    function parentMenuOf(menuKey) {
+      return menuKey in ['task-list', 'immigration-tasks', 'task-transfer', 'task-guide', 'work-contacts', 'task-processing-log']
+        ? 'tasks'
+        : (menuKey in ['customer-list', 'consultation-log']
+          ? 'customers'
+          : (menuKey == 'sns'
+            ? 'promotion'
+            : (menuKey in ['finance-income', 'finance-expense', 'finance-receivable', 'finance-settlement']
+              ? 'finance'
+              : (menuKey in ['notification-settings', 'adminSettings'] ? 'settings' : ''))));
+    }
+
+    function defaultActionForRole(role, menuKey, action) {
+      return role == 'admin'
+        ? true
+        : (menuKey == 'adminSettings'
+          ? false
+          : (menuKey in ['finance', 'finance-income', 'finance-expense', 'finance-receivable', 'finance-settlement']
+            ? (role == 'manager')
+            : (menuKey in ['customer-list', 'customers', 'work-contacts'] && action == 'delete'
+              ? (role == 'manager')
+              : (menuKey == 'settings' && action in ['create', 'delete']
+                ? false
+                : true))));
+    }
+
+    function rawActionVal(menuKey, action) {
+      let ov = currentOverrideActions().get(menuKey, {}).get(action, '');
+      let roleAct = currentRoleActions().get(menuKey, {}).get(action, null);
+      let userLegacyMenu = currentUserPermissions().get('menus', {}).get(menuKey, null);
+      let roleLegacyMenu = currentRoleConfig().get('menus', {}).get(menuKey, null);
+      return ov == 'allow'
+        ? true
+        : (ov == 'deny'
+          ? false
+          : (roleAct is bool
+            ? roleAct
+            : (action == 'view' && userLegacyMenu is bool
+              ? userLegacyMenu
+              : (action == 'view' && roleLegacyMenu is bool
+                ? roleLegacyMenu
+                : defaultActionForRole(currentRole(), menuKey, action)))));
+    }
+
+    function parentAllowsChildView(menuKey) {
+      let pKey = parentMenuOf(menuKey);
+      let childOv = currentOverrideActions().get(menuKey, {}).get('view', '');
+      let childLegacyAllow =
+        currentUserPermissions().get('menus', {}).get(menuKey, false) == true ||
+        currentRoleConfig().get('menus', {}).get(menuKey, false) == true;
+      let parentOv = pKey == '' ? '' : currentOverrideActions().get(pKey, {}).get('view', '');
+      let parentRoleAct = pKey == '' ? null : currentRoleActions().get(pKey, {}).get('view', null);
+      let parentLegacy = pKey == ''
+        ? null
+        : (currentUserPermissions().get('menus', {}).get(pKey, null) != null
+          ? currentUserPermissions().get('menus', {}).get(pKey, null)
+          : currentRoleConfig().get('menus', {}).get(pKey, null));
+      let parentExplicitDeny = pKey != '' && (
+        parentRoleAct == false ||
+        (parentRoleAct == null && parentLegacy == false)
+      );
+      return pKey == '' || (
+        parentOv != 'deny' && (
+          parentExplicitDeny
+            ? (childOv == 'allow')
+            : (rawActionVal(pKey, 'view') || childOv == 'allow' || childLegacyAllow)
+        )
+      );
+    }
+
+    function canMenu(menuKey, action) {
+      return isApprovedStaff() && (
+        isAdmin() || (
+          menuKey != 'adminSettings' &&
+          parentAllowsChildView(menuKey) &&
+          rawActionVal(menuKey, 'view') &&
+          (action == 'view' || rawActionVal(menuKey, action))
+        )
+      );
+    }
+
+    function menuScope(menuKey) {
+      let ovScope = currentOverrideActions().get(menuKey, {}).get('scope', '');
+      let roleScope = currentRoleActions().get(menuKey, {}).get('scope', '');
+      let userTaskMode = currentUserPermissions().get('tasksViewMode', '');
+      let roleTaskMode = currentRoleConfig().get('tasksViewMode', '');
+      let userCustMode = currentUserPermissions().get('customersViewMode', '');
+      let roleCustMode = currentRoleConfig().get('customersViewMode', '');
+      return isAdmin()
+        ? 'all'
+        : (ovScope in ['own', 'all']
+          ? ovScope
+          : (roleScope in ['own', 'all']
+            ? roleScope
+            : (menuKey in ['task-list', 'task-transfer', 'task-processing-log'] && userTaskMode in ['own', 'all']
+              ? userTaskMode
+              : (menuKey in ['task-list', 'task-transfer', 'task-processing-log'] && roleTaskMode in ['own', 'all']
+                ? roleTaskMode
+                : (menuKey in ['customer-list', 'consultation-log'] && userCustMode in ['own', 'all']
+                  ? userCustMode
+                  : (menuKey in ['customer-list', 'consultation-log'] && roleCustMode in ['own', 'all']
+                    ? roleCustMode
+                    : (menuKey == 'immigration-tasks'
+                      ? 'all'
+                      : (currentRole() == 'employee' ? 'own' : 'all'))))))));
+    }
+
+    function hasDashboardRevenueCard() {
+      let rev = currentUserPermissions().get('dashboardCards', {}).get('revenue', null);
+      return rev is bool ? rev : isAdmin();
+    }
+
+    function hasAnyFinanceView() {
+      return canMenu('finance', 'view') ||
+        canMenu('finance-income', 'view') ||
+        canMenu('finance-expense', 'view') ||
+        canMenu('finance-receivable', 'view') ||
+        canMenu('finance-settlement', 'view');
+    }
+
+    function canFinanceTxWrite(txType, action) {
+      return txType == 'expense'
+        ? canMenu('finance-expense', action)
+        : (txType == 'income'
+          ? canMenu('finance-income', action)
+          : (canMenu('finance-income', action) || canMenu('finance-expense', action)));
+    }
+
+    function isValidTaskFinanceSyncWrite(data) {
+      return (canMenu('task-list', 'create') || canMenu('task-list', 'edit') || canMenu('immigration-tasks', 'create') || canMenu('immigration-tasks', 'edit')) &&
+        (
+          data.get('sourceType', '') in ['TASK', 'JOB_SEEKER'] ||
+          data.get('taskId', '') != '' ||
+          data.get('jobSeekerId', '') != ''
+        );
+    }
+
+    function isAssignedToLinkedTask(taskId) {
+      return taskId is string &&
+        taskId.size() > 0 &&
+        exists(/databases/$(database)/documents/tasks/$(taskId)) &&
+        get(/databases/$(database)/documents/tasks/$(taskId)).data.get('assignedStaffId', '') == request.auth.uid;
+    }
+
+    function isValidTransferAcceptance(taskId, existingData, incomingData) {
+      let reqId = incomingData.get('pendingTransferRequestId', '');
+      return canMenu('task-transfer', 'edit') &&
+        incomingData.diff(existingData).affectedKeys().hasOnly(['assignedStaffId', 'pendingTransferRequestId']) &&
+        incomingData.get('assignedStaffId', '') == request.auth.uid &&
+        reqId is string &&
+        reqId.size() > 0 &&
+        exists(/databases/$(database)/documents/task_transfer_requests/$(reqId)) &&
+        get(/databases/$(database)/documents/task_transfer_requests/$(reqId)).data.get('taskId', '') == taskId &&
+        get(/databases/$(database)/documents/task_transfer_requests/$(reqId)).data.get('toUserId', '') == request.auth.uid &&
+        get(/databases/$(database)/documents/task_transfer_requests/$(reqId)).data.get('status', '') == 'pending';
+    }
+
+    // -------------------------------------------------------------------------
+    // Guide Posts (업무톡톡) Comment-Level Validators
+    // - Anyone (approved staff with create) can append a comment to any post.
+    // - Editing a comment is strictly restricted to that comment's authorId.
+    // - Deleting a comment is allowed for comment authorId, admin, or manager.
+    // -------------------------------------------------------------------------
+    function isValidGuideCommentAdd(oldList, newList) {
+      return oldList is list &&
+        newList is list &&
+        newList.size() == oldList.size() + 1 &&
+        newList[0:oldList.size()] == oldList &&
+        newList[oldList.size()] is map &&
+        newList[oldList.size()].get('authorId', '') == request.auth.uid &&
+        newList[oldList.size()].get('content', '') is string &&
+        newList[oldList.size()].get('content', '').size() > 0;
+    }
+
+    function isValidGuideCommentEdit(oldList, newList, idx) {
+      return oldList is list &&
+        newList is list &&
+        idx is int &&
+        idx >= 0 &&
+        idx < oldList.size() &&
+        newList.size() == oldList.size() &&
+        newList[0:idx] == oldList[0:idx] &&
+        newList[idx + 1:newList.size()] == oldList[idx + 1:oldList.size()] &&
+        oldList[idx] is map &&
+        newList[idx] is map &&
+        oldList[idx].get('authorId', '') == request.auth.uid &&
+        newList[idx].get('authorId', '') == oldList[idx].get('authorId', '') &&
+        newList[idx].get('id', '') == oldList[idx].get('id', '') &&
+        newList[idx].get('content', '') is string &&
+        newList[idx].get('content', '').size() > 0;
+    }
+
+    function isValidGuideCommentDelete(oldList, newList, idx) {
+      return oldList is list &&
+        newList is list &&
+        idx is int &&
+        idx >= 0 &&
+        idx < oldList.size() &&
+        newList.size() == oldList.size() - 1 &&
+        newList[0:idx] == oldList[0:idx] &&
+        newList[idx:newList.size()] == oldList[idx + 1:oldList.size()] &&
+        oldList[idx] is map &&
+        (isAdmin() || isManager() || oldList[idx].get('authorId', '') == request.auth.uid);
     }
 
     // -------------------------------------------------------------------------
@@ -294,10 +540,6 @@ service cloud.firestore {
 
     // -------------------------------------------------------------------------
     // User profiles
-    // - Self-creation by non-admins is strictly forbidden; pre-registered staff
-    //   first Google login is claimed atomically via /api/auth/claim-staff-profile.
-    // - Non-admin self-updates cannot alter role, permissions, approved, status,
-    //   isTestAccount, email, uid, or compensation fields.
     // -------------------------------------------------------------------------
     match /users/{uid} {
       allow get: if isApprovedStaff() || (isVerifiedAuth() && request.auth.uid == uid);
@@ -316,7 +558,6 @@ service cloud.firestore {
     }
 
     // Staff Stamps (도장 이미지 - 투명 PNG, 문서 ID = 직원 uid)
-    // employee: 자기 도장만 읽기 / manager, admin: 전체 읽기 / admin: 쓰기
     match /staff_stamps/{stampUid} {
       allow get: if isApprovedStaff() &&
         isValidStaffStampId(stampUid) &&
@@ -329,13 +570,29 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Core Business Data (Approved Staff Only)
+    // Core Business Data (Granular Menu × Action × Scope Enforcement)
     // -------------------------------------------------------------------------
     match /customers/{customerId} {
-      allow get, list: if isApprovedStaff();
-      allow create: if isApprovedStaff() && isValidString(request.resource.data.name, 100);
-      allow update: if isApprovedStaff() && isValidString(request.resource.data.name, 100);
-      allow delete: if isAdmin() || isManager();
+      allow get, list: if canMenu('customer-list', 'view') ||
+        canMenu('task-list', 'view') ||
+        canMenu('consultation-log', 'view') ||
+        canMenu('immigration-tasks', 'view');
+      allow create: if (
+          canMenu('customer-list', 'create') ||
+          canMenu('task-list', 'create') ||
+          canMenu('immigration-tasks', 'create')
+        ) &&
+        isValidString(request.resource.data.name, 100);
+      allow update: if (
+          canMenu('customer-list', 'edit') ||
+          canMenu('task-list', 'edit') ||
+          canMenu('immigration-tasks', 'edit')
+        ) &&
+        isValidString(request.resource.data.name, 100);
+      allow delete: if isAdmin() || (
+        canMenu('customer-list', 'delete') &&
+        menuScope('customer-list') == 'all'
+      );
     }
 
     // Signature Tokens
@@ -346,27 +603,52 @@ service cloud.firestore {
     }
 
     match /customer_documents/{documentId} {
-      allow get, list, create, update: if isApprovedStaff();
-      allow delete: if isAdmin() || isManager();
+      allow get, list: if isApprovedStaff();
+      allow create, update: if canMenu('customer-list', 'create') ||
+        canMenu('customer-list', 'edit') ||
+        canMenu('task-list', 'create') ||
+        canMenu('task-list', 'edit');
+      allow delete: if canMenu('customer-list', 'delete') || canMenu('task-list', 'delete');
     }
 
     match /tasks/{taskId} {
-      allow get, list: if isApprovedStaff();
-      allow create: if isApprovedStaff();
-      allow update: if isAdmin() || isManager() || (
-        isApprovedStaff() &&
-        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-          'downPaymentDate',
-          'balanceDate',
-          'isDownPaymentPaid',
-          'isBalancePaid'
-        ])
+      allow get, list: if canMenu('task-list', 'view') && (
+        menuScope('task-list') == 'all' ||
+        resource.data.get('assignedStaffId', '') == request.auth.uid
       );
-      allow delete: if isAdmin() || isManager();
+      allow create: if canMenu('task-list', 'create') && (
+        menuScope('task-list') == 'all' ||
+        request.resource.data.get('assignedStaffId', '') == request.auth.uid
+      );
+      allow update: if isValidTransferAcceptance(taskId, resource.data, request.resource.data) || (
+        canMenu('task-list', 'edit') &&
+        (
+          menuScope('task-list') == 'all' ||
+          resource.data.get('assignedStaffId', '') == request.auth.uid
+        ) &&
+        (
+          isAdmin() ||
+          isManager() ||
+          canMenu('finance-income', 'edit') ||
+          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+            'downPaymentDate',
+            'balanceDate',
+            'isDownPaymentPaid',
+            'isBalancePaid'
+          ])
+        )
+      );
+      allow delete: if canMenu('task-list', 'delete') && (
+        menuScope('task-list') == 'all' ||
+        resource.data.get('assignedStaffId', '') == request.auth.uid
+      );
     }
 
     match /sns_posts/{postId} {
-      allow get, list, write: if isApprovedStaff();
+      allow get, list: if canMenu('sns', 'view');
+      allow create: if canMenu('sns', 'create');
+      allow update: if canMenu('sns', 'edit');
+      allow delete: if canMenu('sns', 'delete');
     }
 
     match /notifications/{notificationId} {
@@ -395,7 +677,22 @@ service cloud.firestore {
     }
 
     match /consultation_logs/{logId} {
-      allow get, list, write: if isApprovedStaff();
+      allow get, list: if canMenu('consultation-log', 'view') && (
+        menuScope('consultation-log') == 'all' ||
+        resource.data.get('createdById', '') == request.auth.uid
+      );
+      allow create: if canMenu('consultation-log', 'create') && (
+        menuScope('consultation-log') == 'all' ||
+        request.resource.data.get('createdById', '') == request.auth.uid
+      );
+      allow update: if canMenu('consultation-log', 'edit') && (
+        menuScope('consultation-log') == 'all' ||
+        resource.data.get('createdById', '') == request.auth.uid
+      );
+      allow delete: if canMenu('consultation-log', 'delete') && (
+        menuScope('consultation-log') == 'all' ||
+        resource.data.get('createdById', '') == request.auth.uid
+      );
     }
 
     match /announcements/{announcementId} {
@@ -404,15 +701,96 @@ service cloud.firestore {
     }
 
     match /task_processing_logs/{logId} {
-      allow get, list, write: if isApprovedStaff();
+      allow list: if canMenu('task-processing-log', 'view') && (
+        menuScope('task-processing-log') == 'all' ||
+        resource.data.get('createdById', '') == request.auth.uid
+      );
+      allow get: if canMenu('task-processing-log', 'view') && (
+        menuScope('task-processing-log') == 'all' ||
+        resource.data.get('createdById', '') == request.auth.uid ||
+        isAssignedToLinkedTask(resource.data.get('taskId', ''))
+      );
+      allow create: if canMenu('task-processing-log', 'create') && (
+        menuScope('task-processing-log') == 'all' ||
+        request.resource.data.get('createdById', '') == request.auth.uid
+      );
+      allow update: if canMenu('task-processing-log', 'edit') && (
+        menuScope('task-processing-log') == 'all' ||
+        resource.data.get('createdById', '') == request.auth.uid ||
+        isAssignedToLinkedTask(resource.data.get('taskId', ''))
+      );
+      allow delete: if canMenu('task-processing-log', 'delete') && (
+        menuScope('task-processing-log') == 'all' ||
+        resource.data.get('createdById', '') == request.auth.uid ||
+        isAssignedToLinkedTask(resource.data.get('taskId', ''))
+      );
     }
 
+    // 업무톡톡 (guide_posts)
+    // - All approved staff can read all posts.
+    // - Post edit/delete: ONLY post author, admin, or manager (plus task-guide permission).
+    // - Comment add: ANY approved staff with task-guide create permission on any post.
+    // - Comment edit: ONLY that comment's authorId (cannot edit another user's comment).
+    // - Comment delete: comment authorId, admin, or manager (plus task-guide delete permission).
     match /guide_posts/{postId} {
-      allow get, list, write: if isApprovedStaff();
+      allow get, list: if isApprovedStaff();
+      allow create: if canMenu('task-guide', 'create') &&
+        request.resource.data.get('createdById', '') == request.auth.uid;
+      allow update: if (
+        // 1. Post content edit (does not modify comments array)
+        canMenu('task-guide', 'edit') &&
+        (isAdmin() || isManager() || resource.data.get('createdById', '') == request.auth.uid) &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny(['comments'])
+      ) || (
+        // 2. Append 1 comment (allowed on anyone's post)
+        canMenu('task-guide', 'create') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments']) &&
+        isValidGuideCommentAdd(
+          resource.data.get('comments', []),
+          request.resource.data.get('comments', [])
+        )
+      ) || (
+        // 3. Edit 1 comment (strictly comment author only)
+        canMenu('task-guide', 'edit') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments', 'lastCommentIndex']) &&
+        isValidGuideCommentEdit(
+          resource.data.get('comments', []),
+          request.resource.data.get('comments', []),
+          request.resource.data.get('lastCommentIndex', -1)
+        )
+      ) || (
+        // 4. Delete 1 comment (comment author, admin, or manager)
+        canMenu('task-guide', 'delete') &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly(['comments', 'lastCommentIndex']) &&
+        isValidGuideCommentDelete(
+          resource.data.get('comments', []),
+          request.resource.data.get('comments', []),
+          request.resource.data.get('lastCommentIndex', -1)
+        )
+      );
+      allow delete: if canMenu('task-guide', 'delete') &&
+        (isAdmin() || isManager() || resource.data.get('createdById', '') == request.auth.uid);
     }
 
     match /task_transfer_requests/{requestId} {
-      allow get, list, write: if isApprovedStaff();
+      allow get, list: if canMenu('task-transfer', 'view') && (
+        menuScope('task-transfer') == 'all' ||
+        resource.data.get('fromUserId', '') == request.auth.uid ||
+        resource.data.get('toUserId', '') == request.auth.uid
+      );
+      allow create: if canMenu('task-transfer', 'create') && (
+        menuScope('task-transfer') == 'all' ||
+        request.resource.data.get('fromUserId', '') == request.auth.uid
+      );
+      allow update: if canMenu('task-transfer', 'edit') && (
+        menuScope('task-transfer') == 'all' ||
+        resource.data.get('fromUserId', '') == request.auth.uid ||
+        resource.data.get('toUserId', '') == request.auth.uid
+      );
+      allow delete: if canMenu('task-transfer', 'delete') && (
+        menuScope('task-transfer') == 'all' ||
+        resource.data.get('fromUserId', '') == request.auth.uid
+      );
     }
 
     match /task_files/{fileId} {
@@ -513,13 +891,18 @@ service cloud.firestore {
     }
 
     match /foreign_job_seekers/{seekerId} {
-      allow read, write, delete: if isApprovedStaff();
+      allow get, list: if canMenu('immigration-tasks', 'view') || canMenu('task-list', 'view');
+      allow create: if canMenu('immigration-tasks', 'create') || canMenu('task-list', 'create');
+      allow update: if canMenu('immigration-tasks', 'edit') || canMenu('task-list', 'edit');
+      allow delete: if canMenu('immigration-tasks', 'delete') || canMenu('task-list', 'delete');
     }
 
-    // Internal Job Listings & Work24 Sync Metadata (Approved Staff Only)
+    // Internal Job Listings & Work24 Sync Metadata
     match /jobs/{jobId} {
-      allow get, list: if isApprovedStaff();
-      allow write: if isAdmin() || isManager();
+      allow get, list: if canMenu('immigration-tasks', 'view');
+      allow create: if canMenu('immigration-tasks', 'create');
+      allow update: if canMenu('immigration-tasks', 'edit');
+      allow delete: if canMenu('immigration-tasks', 'delete');
     }
 
     match /work24_jobs/{jobId} {
@@ -533,28 +916,52 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Financial Records (Approved Staff Only; Delete by Manager/Admin)
+    // Financial Records (Granular Permissions + Task-Save Auto-Sync Safe)
     // -------------------------------------------------------------------------
     match /financial_transactions/{transactionId} {
-      allow get, list, create, update: if isApprovedStaff();
-      allow delete: if isAdmin() || isManager();
+      allow get, list: if hasAnyFinanceView() ||
+        hasDashboardRevenueCard() ||
+        (
+          (canMenu('task-list', 'create') || canMenu('task-list', 'edit') || canMenu('immigration-tasks', 'create') || canMenu('immigration-tasks', 'edit')) &&
+          (resource.data.get('sourceType', '') in ['TASK', 'JOB_SEEKER'] || resource.data.get('taskId', '') != '' || resource.data.get('jobSeekerId', '') != '')
+        );
+      allow create: if canFinanceTxWrite(request.resource.data.get('type', ''), 'create') ||
+        isValidTaskFinanceSyncWrite(request.resource.data);
+      allow update: if canFinanceTxWrite(resource.data.get('type', ''), 'edit') || (
+        isValidTaskFinanceSyncWrite(resource.data) &&
+        isValidTaskFinanceSyncWrite(request.resource.data)
+      );
+      allow delete: if canFinanceTxWrite(resource.data.get('type', ''), 'delete');
     }
 
     match /financial_receivables/{receivableId} {
-      allow get, list, create, update: if isApprovedStaff();
-      allow delete: if isAdmin() || isManager();
+      allow get, list: if hasAnyFinanceView() ||
+        (
+          (canMenu('task-list', 'create') || canMenu('task-list', 'edit') || canMenu('immigration-tasks', 'create') || canMenu('immigration-tasks', 'edit')) &&
+          (resource.data.get('sourceType', '') in ['TASK', 'JOB_SEEKER'] || resource.data.get('taskId', '') != '' || resource.data.get('jobSeekerId', '') != '')
+        );
+      allow create: if canMenu('finance-receivable', 'create') ||
+        isValidTaskFinanceSyncWrite(request.resource.data);
+      allow update: if canMenu('finance-receivable', 'edit') || (
+        isValidTaskFinanceSyncWrite(resource.data) &&
+        isValidTaskFinanceSyncWrite(request.resource.data)
+      );
+      allow delete: if canMenu('finance-receivable', 'delete');
     }
 
     // -------------------------------------------------------------------------
     // Work Contacts & E-Application Rules / Holidays
     // -------------------------------------------------------------------------
     match /work_contacts/{contactId} {
-      allow list: if isApprovedStaff();
-      allow get: if isApprovedStaff() && isValidWorkContactId(contactId);
-      allow create, update: if isApprovedStaff() &&
+      allow list: if canMenu('work-contacts', 'view');
+      allow get: if canMenu('work-contacts', 'view') && isValidWorkContactId(contactId);
+      allow create: if canMenu('work-contacts', 'create') &&
         isValidWorkContactId(contactId) &&
         isValidWorkContact(request.resource.data);
-      allow delete: if (isAdmin() || isManager()) && isValidWorkContactId(contactId);
+      allow update: if canMenu('work-contacts', 'edit') &&
+        isValidWorkContactId(contactId) &&
+        isValidWorkContact(request.resource.data);
+      allow delete: if canMenu('work-contacts', 'delete') && isValidWorkContactId(contactId);
     }
 
     match /e_application_rules/{ruleId} {

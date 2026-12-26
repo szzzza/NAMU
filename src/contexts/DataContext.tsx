@@ -3,7 +3,9 @@ import {
   collection, 
   doc,
   getDocs,
+  onSnapshot,
   query,
+  where,
   orderBy,
   limit
 } from 'firebase/firestore';
@@ -28,8 +30,12 @@ import {
   Task,
   Customer,
   Announcement,
-  SNSPost
+  SNSPost,
+  UserPermissionOverridesMap
 } from '../types';
+import { getMenuScope, RolePermissionsMap } from '../utils/menuPermissionUtils';
+
+const SUPER_ADMIN_EMAILS = ['sangyeon.kor@gmail.com', 'mp.sangyeon@gmail.com'];
 
 interface DataContextType {
   users: UserProfile[];
@@ -210,6 +216,14 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [loading, setLoading] = useState(true);
   const [quotaExceeded, setQuotaExceeded] = useState(() => getQuotaExceeded());
   const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [currentUserProfile, setCurrentUserProfile] = useState<UserProfile | null>(null);
+  const [rolePermsDoc, setRolePermsDoc] = useState<RolePermissionsMap | null>(null);
+  const [userOverridesDoc, setUserOverridesDoc] = useState<UserPermissionOverridesMap | null>(null);
+  const [permSourcesReady, setPermSourcesReady] = useState<{
+    profile: boolean;
+    roles: boolean;
+    overrides: boolean;
+  }>({ profile: false, roles: false, overrides: false });
 
   type CoreStreamKey = 'tasks' | 'customers' | 'jobSeekers';
   const [disconnectedStreams, setDisconnectedStreams] = useState<Record<CoreStreamKey, boolean>>({
@@ -279,6 +293,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   // Singleton Persistent Listeners for Core Collections (Session-level Lazy Persistent)
   const tasksListenerStartedRef = useRef(false);
+  const tasksListenerRequestedRef = useRef(false);
+  const tasksActiveScopeRef = useRef<'own' | 'all' | null>(null);
   const tasksUnsubRef = useRef<(() => void) | null>(null);
 
   const customersListenerStartedRef = useRef(false);
@@ -309,11 +325,17 @@ export function DataProvider({ children }: { children: ReactNode }) {
       jobSeekersUnsubRef.current = null;
     }
     tasksListenerStartedRef.current = false;
+    tasksListenerRequestedRef.current = false;
+    tasksActiveScopeRef.current = null;
     customersListenerStartedRef.current = false;
     jobSeekersListenerStartedRef.current = false;
     firestoreReadManager.cleanupSessionListeners();
 
     // 2. Clear personal/customer lists and derived caches in memory
+    setCurrentUserProfile(null);
+    setRolePermsDoc(null);
+    setUserOverridesDoc(null);
+    setPermSourcesReady({ profile: false, roles: false, overrides: false });
     setTasksIsFull(false);
     setCustomersIsFull(false);
     setJobSeekersIsFull(false);
@@ -370,6 +392,88 @@ export function DataProvider({ children }: { children: ReactNode }) {
     });
     return () => unsubscribeAuth();
   }, [clearSessionAndPersonalCache]);
+
+  // Listen to current user profile & permission docs so tasks queries honor effective scope before subscribing
+  useEffect(() => {
+    if (!currentUser) {
+      setCurrentUserProfile(null);
+      setRolePermsDoc(null);
+      setUserOverridesDoc(null);
+      setPermSourcesReady({ profile: false, roles: false, overrides: false });
+      return;
+    }
+
+    const emailLower = (currentUser.email || '').toLowerCase();
+    const isSuperAdmin = SUPER_ADMIN_EMAILS.includes(emailLower);
+    if (isSuperAdmin) {
+      setPermSourcesReady({ profile: true, roles: true, overrides: true });
+    } else {
+      setPermSourcesReady({ profile: false, roles: false, overrides: false });
+    }
+
+    const unsubProfile = onSnapshot(
+      doc(db, 'users', currentUser.uid),
+      (snap) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
+        setCurrentUserProfile(snap.exists() ? ({ ...snap.data(), uid: snap.id } as UserProfile) : null);
+        setPermSourcesReady((prev) => (prev.profile ? prev : { ...prev, profile: true }));
+      },
+      () => {
+        setPermSourcesReady((prev) => (prev.profile ? prev : { ...prev, profile: true }));
+      }
+    );
+
+    const unsubRoles = onSnapshot(
+      doc(db, 'settings', 'rolePermissions'),
+      (snap) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
+        setRolePermsDoc(snap.exists() ? (snap.data() as RolePermissionsMap) : {});
+        setPermSourcesReady((prev) => (prev.roles ? prev : { ...prev, roles: true }));
+      },
+      () => {
+        setPermSourcesReady((prev) => (prev.roles ? prev : { ...prev, roles: true }));
+      }
+    );
+
+    const unsubOverrides = onSnapshot(
+      doc(db, 'settings', 'userPermissionOverrides'),
+      (snap) => {
+        if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
+        setUserOverridesDoc(snap.exists() ? (snap.data() as UserPermissionOverridesMap) : {});
+        setPermSourcesReady((prev) => (prev.overrides ? prev : { ...prev, overrides: true }));
+      },
+      () => {
+        setPermSourcesReady((prev) => (prev.overrides ? prev : { ...prev, overrides: true }));
+      }
+    );
+
+    return () => {
+      unsubProfile();
+      unsubRoles();
+      unsubOverrides();
+    };
+  }, [currentUser]);
+
+  const effectiveTaskScope = useMemo<'own' | 'all' | null>(() => {
+    if (!currentUser) return null;
+    const emailLower = (currentUser.email || '').toLowerCase();
+    if (SUPER_ADMIN_EMAILS.includes(emailLower)) {
+      return 'all';
+    }
+    if (!permSourcesReady.profile || !permSourcesReady.roles || !permSourcesReady.overrides) {
+      return null;
+    }
+    if (!currentUserProfile) {
+      return 'own';
+    }
+    return getMenuScope(currentUserProfile, 'task-list', {
+      rolePermissionsMap: rolePermsDoc,
+      userOverridesMap: userOverridesDoc,
+    });
+  }, [currentUser, permSourcesReady, currentUserProfile, rolePermsDoc, userOverridesDoc]);
+
+  const effectiveTaskScopeRef = useRef<'own' | 'all' | null>(null);
+  effectiveTaskScopeRef.current = effectiveTaskScope;
 
   // Live subscription for users collection (single source of truth for users) via firestoreReadManager
   useEffect(() => {
@@ -685,20 +789,37 @@ export function DataProvider({ children }: { children: ReactNode }) {
 
   const scheduleSingleRetryRef = useRef<(key: CoreStreamKey) => void>(() => {});
 
-  // 1. Tasks On-Demand Lazy Persistent Subscription via firestoreReadManager
-  const subscribeTasks = useCallback(() => {
+  // 1. Tasks On-Demand Lazy Persistent Subscription via firestoreReadManager (scope-aware)
+  const startTasksSubscription = useCallback((scope: 'own' | 'all') => {
     if (!auth.currentUser || isPersonalCacheWriteBlocked()) {
-      return () => {};
+      return;
     }
-    if (tasksListenerStartedRef.current) {
-      return () => {};
+    const uid = auth.currentUser.uid;
+    if (tasksListenerStartedRef.current && tasksActiveScopeRef.current === scope) {
+      return;
     }
+
+    if (tasksUnsubRef.current) {
+      try { tasksUnsubRef.current(); } catch {}
+      tasksUnsubRef.current = null;
+    }
+    if (tasksActiveScopeRef.current !== null && tasksActiveScopeRef.current !== scope) {
+      setTasks([]);
+      setTasksIsFull(false);
+    }
+
     tasksListenerStartedRef.current = true;
+    tasksActiveScopeRef.current = scope;
     setTasksLoadError(false);
-    const qTasks = query(collection(db, 'tasks'), orderBy('createdAt', 'desc'));
+
+    const queryKey = scope === 'own' ? `tasks:list:own:${uid}` : 'tasks:list:all';
+    // For own-scope, avoid orderBy('createdAt', 'desc') so Firestore does not require a composite index.
+    const qTasks = scope === 'own'
+      ? query(collection(db, 'tasks'), where('assignedStaffId', '==', uid))
+      : query(collection(db, 'tasks'), orderBy('createdAt', 'desc'));
 
     tasksUnsubRef.current = firestoreReadManager.registerQueryListener<Task>(
-      'tasks:list',
+      queryKey,
       qTasks,
       (docs) => {
         if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
@@ -714,10 +835,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
         setTasks(sorted);
         setTasksIsFull(true);
         setTasksLoadError(false);
-        setTasksLastLoadedAt(firestoreReadManager.getCacheTimestamp('tasks:list') ?? Date.now());
-        try {
-          localStorage.setItem('cached_tasks_list', JSON.stringify(sorted));
-        } catch (e) {}
+        setTasksLastLoadedAt(firestoreReadManager.getCacheTimestamp(queryKey) ?? Date.now());
+        if (scope === 'all') {
+          try {
+            localStorage.setItem('cached_tasks_list', JSON.stringify(sorted));
+          } catch (e) {}
+        } else {
+          try {
+            localStorage.removeItem('cached_tasks_list');
+          } catch (e) {}
+        }
       },
       (error) => {
         tasksListenerStartedRef.current = false;
@@ -727,16 +854,41 @@ export function DataProvider({ children }: { children: ReactNode }) {
         setTasksLoadError(true);
         scheduleSingleRetryRef.current('tasks');
         handleFirestoreError(error, OperationType.LIST, 'tasks');
-        try {
-          const cached = localStorage.getItem('cached_tasks_list');
-          if (cached) setTasks(JSON.parse(cached));
-        } catch (e) {}
+        if (scope === 'all') {
+          try {
+            const cached = localStorage.getItem('cached_tasks_list');
+            if (cached) setTasks(JSON.parse(cached));
+          } catch (e) {}
+        }
       },
-      { source: 'DataContext:tasks', isSessionPersistent: true }
+      { source: `DataContext:tasks:${scope}`, isSessionPersistent: true }
     );
-
-    return () => {};
   }, [clearStreamRetryTimer, setStreamDisconnected]);
+
+  const subscribeTasks = useCallback(() => {
+    if (!auth.currentUser || isPersonalCacheWriteBlocked()) {
+      return () => {};
+    }
+    tasksListenerRequestedRef.current = true;
+    const scope = effectiveTaskScopeRef.current;
+    if (scope === null) {
+      return () => {};
+    }
+    startTasksSubscription(scope);
+    return () => {};
+  }, [startTasksSubscription]);
+
+  // Start or restart tasks listener whenever effectiveTaskScope resolves or changes
+  useEffect(() => {
+    if (!currentUser || effectiveTaskScope === null) return;
+    if (tasksActiveScopeRef.current !== null && tasksActiveScopeRef.current !== effectiveTaskScope) {
+      setDashboardSummaryTasks([]);
+    }
+    if (!tasksListenerRequestedRef.current) return;
+    if (tasksActiveScopeRef.current !== effectiveTaskScope || !tasksListenerStartedRef.current) {
+      startTasksSubscription(effectiveTaskScope);
+    }
+  }, [currentUser, effectiveTaskScope, startTasksSubscription]);
 
   // 2. Customers On-Demand Lazy Persistent Subscription via firestoreReadManager
   const subscribeCustomers = useCallback(() => {
@@ -937,15 +1089,26 @@ export function DataProvider({ children }: { children: ReactNode }) {
     try {
       const promises: Promise<any>[] = [];
 
-      if (dashboardSummaryTasks.length === 0) {
-        const qSummaryTasks = query(collection(db, 'tasks'), orderBy('createdAt', 'desc'), limit(20));
+      if (dashboardSummaryTasks.length === 0 && effectiveTaskScope !== null && auth.currentUser) {
+        const uid = auth.currentUser.uid;
+        const summaryKey = effectiveTaskScope === 'own'
+          ? `dashboard:summary:tasks:own:${uid}`
+          : 'dashboard:summary:tasks:all';
+        const qSummaryTasks = effectiveTaskScope === 'own'
+          ? query(collection(db, 'tasks'), where('assignedStaffId', '==', uid))
+          : query(collection(db, 'tasks'), orderBy('createdAt', 'desc'), limit(20));
         promises.push(
-          firestoreReadManager.getQueryOrFetch<Task>('dashboard:summary:tasks', qSummaryTasks, {
-            source: 'Dashboard:summaryTasks',
+          firestoreReadManager.getQueryOrFetch<Task>(summaryKey, qSummaryTasks, {
+            source: `Dashboard:summaryTasks:${effectiveTaskScope}`,
             ttlMs: 5 * 60 * 1000,
           }).then(docs => {
             if (docs && docs.length > 0) {
-              setDashboardSummaryTasks(docs);
+              const sorted = effectiveTaskScope === 'own'
+                ? [...docs]
+                    .sort((a, b) => (b.createdAt || b.serialNumber || '').localeCompare(a.createdAt || a.serialNumber || ''))
+                    .slice(0, 20)
+                : docs;
+              setDashboardSummaryTasks(sorted);
             }
           }).catch(e => console.warn('[DataContext] Summary tasks error:', e))
         );
@@ -983,7 +1146,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
     } catch (e) {
       console.warn('[DataContext] Dashboard summary load error:', e);
     }
-  }, [dashboardSummaryTasks.length, dashboardSummaryCustomers.length, dashboardSummaryJobSeekers.length]);
+  }, [dashboardSummaryTasks.length, dashboardSummaryCustomers.length, dashboardSummaryJobSeekers.length, effectiveTaskScope]);
 
   // 5. 개별 문서 단건 조회 및 캐시 보완 (FirestoreReadManager 연동)
   const getOrFetchTask = useCallback(async (taskId: string): Promise<Task | null> => {
