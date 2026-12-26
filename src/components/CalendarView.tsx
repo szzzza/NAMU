@@ -702,25 +702,25 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
   return (
     <div className="grid grid-cols-1 xl:grid-cols-4 gap-6">
       {/* Calendar Main */}
-      <div className="xl:col-span-3 bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden">
+      <div className="xl:col-span-3 bg-white dark:bg-neutral-900 rounded-3xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden min-w-0">
         {/* Calendar Header */}
-        <div className="p-6 flex items-center justify-between border-b border-neutral-100 dark:border-neutral-800">
-          <div className="flex items-center gap-4">
-            <div className="p-2 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-xl">
+        <div className="p-4 sm:p-6 flex flex-wrap items-center justify-between gap-2 border-b border-neutral-100 dark:border-neutral-800">
+          <div className="flex items-center gap-2.5 sm:gap-4 min-w-0">
+            <div className="p-2 bg-blue-50 dark:bg-blue-900/20 text-blue-600 dark:text-blue-400 rounded-xl shrink-0">
               <CalendarIcon size={20} />
             </div>
-            <h3 className="text-xl font-bold dark:text-white">
+            <h3 className="text-lg sm:text-xl font-bold dark:text-white whitespace-nowrap">
               {format(currentDate, 'yyyy년 M월', { locale: ko })}
             </h3>
           </div>
-          <div className="flex items-center gap-2">
-            <button onClick={prevMonth} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors dark:text-neutral-400">
+          <div className="flex items-center gap-1 sm:gap-2 shrink-0">
+            <button onClick={prevMonth} className="p-1.5 sm:p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors dark:text-neutral-400">
               <ChevronLeft size={20} />
             </button>
-            <button onClick={() => setCurrentDate(new Date())} className="px-4 py-2 text-sm font-bold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors">
+            <button onClick={() => setCurrentDate(new Date())} className="px-3 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-bold text-neutral-600 dark:text-neutral-400 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors whitespace-nowrap">
               오늘
             </button>
-            <button onClick={nextMonth} className="p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors dark:text-neutral-400">
+            <button onClick={nextMonth} className="p-1.5 sm:p-2 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-xl transition-colors dark:text-neutral-400">
               <ChevronRight size={20} />
             </button>
           </div>
@@ -730,7 +730,7 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
         <div className="grid grid-cols-7 border-b border-neutral-100 dark:border-neutral-800">
           {['일', '월', '화', '수', '목', '금', '토'].map((day, i) => (
             <div key={day} className={cn(
-              "py-3 text-center text-xs font-bold uppercase tracking-wider border-r border-neutral-50 dark:border-neutral-800/50 last:border-r-0",
+              "py-2 sm:py-3 text-center text-[11px] sm:text-xs font-bold uppercase tracking-wider border-r border-neutral-50 dark:border-neutral-800/50 last:border-r-0",
               i === 0 ? "text-red-500" : i === 6 ? "text-blue-500" : "text-neutral-400 dark:text-neutral-500"
             )}>
               {day}
@@ -738,7 +738,7 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
           ))}
         </div>
 
-        <div className="grid grid-cols-7 auto-rows-[120px]">
+        <div className="grid grid-cols-7 auto-rows-[68px] sm:auto-rows-[120px]">
           {calendarDays.map((day, i) => {
             const daySchedules = getSchedulesForDate(day);
             const isCurrentMonth = isSameMonth(day, monthStart);
@@ -752,7 +752,7 @@ export default function CalendarView({ tasks, profile }: CalendarViewProps) {
                   setSelectedDate(day);
                 }}
                 className={cn(
-                  "p-2 border-r border-b border-neutral-50 dark:border-neutral-800/50 last:border-r-0 relative cursor-pointer transition-all hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 group",
+                  "p-1 sm:p-2 border-r border-b border-neutral-50 dark:border-neutral-800/50 last:border-r-0 relative cursor-pointer transition-all hover:bg-neutral-50/50 dark:hover:bg-neutral-800/50 group overflow-hidden min-w-0",
                   !isCurrentMonth && "bg-neutral-50/30 dark:bg-neutral-900/30",
                   isSelected && "bg-blue-50/30 dark:bg-blue-900/10 ring-1 ring-inset ring-blue-100 dark:ring-blue-900/40"
                 )}

@@ -1182,42 +1182,49 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     }
   };
 
+  const lastUpdatedText =
+    hasCoreDataError || (canViewRevenueCard && hasRevenueCardError)
+      ? '불러오기 실패'
+      : isCoreDataReady && (!canViewRevenueCard || financeTxLoaded) && lastDataUpdatedAt
+        ? new Date(lastDataUpdatedAt).toLocaleTimeString()
+        : '불러오는 중...';
+
   return (
-    <div className="space-y-8">
+    <div className="space-y-6 sm:space-y-8 min-w-0 max-w-full">
       {/* Welcome Header */}
-      <div className="flex items-center justify-between flex-wrap gap-4">
-        <div>
-          <h1 className="text-2xl font-bold dark:text-white">안녕하세요, {profile.displayName}님! 👋</h1>
-          <p className="text-neutral-500 dark:text-neutral-400">오늘의 업무 현황을 확인하세요.</p>
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 sm:gap-4 min-w-0">
+        <div className="min-w-0">
+          <h1 className="text-xl sm:text-2xl font-bold dark:text-white break-keep">안녕하세요, {profile.displayName}님! 👋</h1>
+          <p className="text-sm sm:text-base text-neutral-500 dark:text-neutral-400">오늘의 업무 현황을 확인하세요.</p>
         </div>
-        <div className="flex items-center gap-4">
-          <div className="flex items-center gap-2 bg-white dark:bg-neutral-900 px-4 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 shadow-sm">
-            <button onClick={() => changeMonth(-1)} className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg dark:text-neutral-400"><ChevronLeft size={18} /></button>
-            <CalendarIcon size={18} className="text-neutral-500 dark:text-neutral-400" />
-            <input 
-              type="month" 
-              value={selectedMonth}
-              onChange={(e) => setSelectedMonth(e.target.value)}
-              className="bg-transparent border-none outline-none text-sm font-bold dark:text-white cursor-pointer"
-            />
-            <button onClick={() => changeMonth(1)} className="p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg dark:text-neutral-400"><ChevronRight size={18} /></button>
+        <div className="flex flex-col sm:flex-row sm:items-center gap-1.5 sm:gap-4 w-full sm:w-auto min-w-0">
+          <div className="flex items-center justify-between sm:justify-start gap-2 w-full sm:w-auto bg-white dark:bg-neutral-900 px-3 sm:px-4 py-2 rounded-xl border border-neutral-200 dark:border-neutral-800 shadow-sm min-w-0">
+            <button onClick={() => changeMonth(-1)} className="p-1.5 sm:p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg dark:text-neutral-400 shrink-0"><ChevronLeft size={18} /></button>
+            <div className="flex items-center justify-center gap-2 min-w-0 flex-1 sm:flex-initial">
+              <CalendarIcon size={18} className="text-neutral-500 dark:text-neutral-400 shrink-0" />
+              <input 
+                type="month" 
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
+                className="bg-transparent border-none outline-none text-sm font-bold dark:text-white cursor-pointer min-w-0"
+              />
+            </div>
+            <button onClick={() => changeMonth(1)} className="p-1.5 sm:p-1 hover:bg-neutral-100 dark:hover:bg-neutral-800 rounded-lg dark:text-neutral-400 shrink-0"><ChevronRight size={18} /></button>
           </div>
+          <p className="sm:hidden text-[11px] text-neutral-400 dark:text-neutral-500 px-1">
+            마지막 업데이트: {lastUpdatedText}
+          </p>
           <div className="text-right hidden sm:block">
             <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">{formatDate(new Date())}</p>
             <p className="text-xs text-neutral-400 dark:text-neutral-500">
-              마지막 업데이트:{' '}
-              {hasCoreDataError || (canViewRevenueCard && hasRevenueCardError)
-                ? '불러오기 실패'
-                : isCoreDataReady && (!canViewRevenueCard || financeTxLoaded) && lastDataUpdatedAt
-                  ? new Date(lastDataUpdatedAt).toLocaleTimeString()
-                  : '불러오는 중...'}
+              마지막 업데이트: {lastUpdatedText}
             </p>
           </div>
         </div>
       </div>
 
       {/* Stats Grid */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 lg:gap-6">
+      <div className="grid grid-cols-2 xl:grid-cols-4 gap-3 sm:gap-5 lg:gap-6">
         {visibleCards.map((card, i) => {
           const isCardReady = card.id === 'revenue' ? isRevenueCardReady : isCoreDataReady;
           const hasCardError = card.id === 'revenue' ? hasRevenueCardError : hasCoreDataError;
@@ -1284,16 +1291,16 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
 
           if (card.id === 'totalCustomers') {
             return (
-              <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
-                <div className="flex items-start justify-between gap-2 mb-3.5">
-                  <div className={cn("p-2.5 sm:p-3 rounded-xl shrink-0", card.bg)}>
-                    <card.icon className={card.color} size={22} />
+              <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-3.5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between min-w-0">
+                <div className="flex items-center sm:items-start justify-between gap-1.5 sm:gap-2 mb-2.5 sm:mb-3.5 min-w-0">
+                  <div className={cn("p-2 sm:p-3 rounded-xl shrink-0", card.bg)}>
+                    <card.icon className={card.color} size={20} />
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
                     {isCardReady && expiringVisas.length > 0 && (
                       <span 
                         title={`만료예정 비자: ${expiringVisas.length}건`}
-                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 animate-pulse"
+                        className="hidden sm:inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 animate-pulse"
                       >
                         <AlertCircle size={11} className="shrink-0" />
                         <span>만료예정 {expiringVisas.length}</span>
@@ -1304,32 +1311,57 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                 </div>
 
                 {!isCardReady && hasCardError ? (
-                  <div className="pt-1">
-                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">전체 고객 · 등록 고객</p>
+                  <div className="pt-0.5 sm:pt-1 min-w-0">
+                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">
+                      <span className="sm:hidden">전체 고객</span>
+                      <span className="hidden sm:inline">전체 고객 · 등록 고객</span>
+                    </p>
                     {renderCardRetryButton()}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
-                    {/* Left: 전체 고객 */}
-                    <div className="flex flex-col min-w-0 pr-2">
-                      <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">전체 고객</p>
+                  <>
+                    {/* Mobile (<640px): single stacked layout */}
+                    <div className="sm:hidden flex flex-col min-w-0 pt-0.5">
+                      <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">전체 고객</p>
                       {isCardReady ? (
-                        <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">{stats.totalCustomers}</h3>
+                        <>
+                          <h3 className="text-2xl font-bold mt-1 dark:text-white leading-tight tabular-nums break-words">{stats.totalCustomers}</h3>
+                          <p className="mt-1.5 text-[11px] leading-snug text-neutral-500 dark:text-neutral-400 break-keep tabular-nums">
+                            이번 달 등록 {stats.monthlyCustomers}
+                            <span aria-hidden="true"> · </span>
+                            <span className={expiringVisas.length > 0 ? "text-rose-600 dark:text-rose-400 font-semibold" : undefined}>
+                              만료예정 {expiringVisas.length}
+                            </span>
+                          </p>
+                        </>
                       ) : (
                         renderCardLoadingValue()
                       )}
                     </div>
 
-                    {/* Right: 등록 고객 */}
-                    <div className="flex flex-col min-w-0 pl-3 sm:pl-4">
-                      <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">등록 고객</p>
-                      {isCardReady ? (
-                        <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">{stats.monthlyCustomers}</h3>
-                      ) : (
-                        renderCardLoadingValue()
-                      )}
+                    {/* Desktop / Tablet (sm:+): original 2-column layout */}
+                    <div className="hidden sm:grid sm:grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
+                      {/* Left: 전체 고객 */}
+                      <div className="flex flex-col min-w-0 pr-2">
+                        <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">전체 고객</p>
+                        {isCardReady ? (
+                          <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">{stats.totalCustomers}</h3>
+                        ) : (
+                          renderCardLoadingValue()
+                        )}
+                      </div>
+
+                      {/* Right: 등록 고객 */}
+                      <div className="flex flex-col min-w-0 pl-3 sm:pl-4">
+                        <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">등록 고객</p>
+                        {isCardReady ? (
+                          <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">{stats.monthlyCustomers}</h3>
+                        ) : (
+                          renderCardLoadingValue()
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  </>
                 )}
               </div>
             );
@@ -1342,8 +1374,8 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
             const totalSettlement = cardSummary.finalSettlementAmount;
 
             return (
-              <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
-                <div className="flex items-start justify-between gap-2 mb-3.5">
+              <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-3.5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between min-w-0">
+                <div className="flex items-center sm:items-start justify-between gap-1.5 sm:gap-2 mb-2.5 sm:mb-3.5 min-w-0">
                   <div className="relative group/icon shrink-0">
                     <button
                       type="button"
@@ -1353,7 +1385,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                       }}
                       disabled={!isCardReady}
                       className={cn(
-                        "p-2.5 sm:p-3 rounded-xl transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-purple-400",
+                        "p-2 sm:p-3 rounded-xl transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-purple-400",
                         isCardReady
                           ? "cursor-pointer hover:scale-105 active:scale-95 group-hover/icon:ring-2 group-hover/icon:ring-purple-300"
                           : "cursor-default opacity-80",
@@ -1361,12 +1393,12 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                       )}
                       title="순수익 및 지출정산액 상세내역 보기 (클릭)"
                     >
-                      <card.icon className={card.color} size={22} />
+                      <card.icon className={card.color} size={20} />
                     </button>
 
                     {/* 배분율 계산 금액 및 지출정산 툴팁 (호버 표시 & 클릭 안내) */}
                     {isCardReady && (
-                      <div className="absolute top-full left-0 mt-2 hidden group-hover/icon:flex flex-col items-start z-50 pointer-events-none whitespace-nowrap animate-in fade-in zoom-in-95 duration-150">
+                      <div className="absolute top-full left-0 mt-2 hidden sm:group-hover/icon:flex flex-col items-start z-50 pointer-events-none whitespace-nowrap animate-in fade-in zoom-in-95 duration-150">
                         <div className="w-2.5 h-2.5 bg-neutral-900/95 dark:bg-neutral-800/95 rotate-45 ml-3.5 -mb-1.5 border-l border-t border-neutral-700/80 dark:border-neutral-600/80 z-10"></div>
                         <div className="bg-neutral-900/95 dark:bg-neutral-800/95 text-white p-3 rounded-xl shadow-xl border border-neutral-700/80 dark:border-neutral-600/80 text-xs font-medium space-y-2 min-w-[260px]">
                           <div className="flex items-center justify-between gap-2 text-purple-300 dark:text-purple-300 font-bold border-b border-neutral-700/80 dark:border-neutral-600/80 pb-1.5">
@@ -1403,68 +1435,98 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                 </div>
 
                 {!isCardReady && hasCardError ? (
-                  <div className="pt-1">
+                  <div className="pt-0.5 sm:pt-1 min-w-0">
                     <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 매출 · 당월 순이익</p>
                     {renderCardRetryButton()}
                   </div>
                 ) : (
-                  <div className="grid grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
-                    {/* Left: 당월 매출 */}
-                    <div className="flex flex-col min-w-0 pr-2" title={isCardReady ? `당월 매출: ${formatCurrency(stats.revenue)}` : undefined}>
-                      <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 매출</p>
-                      {isCardReady ? (
-                        <h3 className="text-[15px] sm:text-lg font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">
-                          <span className="hidden xl:inline font-bold">
-                            {formatCompactKoreanMoney(stats.revenue)}
-                          </span>
-                          <span className="inline xl:hidden font-bold">
+                  <>
+                    {/* Mobile (<640px): vertically stacked revenue & net profit */}
+                    <div className="sm:hidden flex flex-col gap-2 pt-0.5 min-w-0">
+                      <div className="flex flex-col min-w-0" title={isCardReady ? `당월 매출: ${formatCurrency(stats.revenue)}` : undefined}>
+                        <p className="text-xs font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 매출</p>
+                        {isCardReady ? (
+                          <h3 className="text-[17px] font-bold mt-0.5 dark:text-white leading-snug tabular-nums break-words">
                             {formatCurrency(stats.revenue)}
-                          </span>
-                        </h3>
-                      ) : (
-                        renderCardLoadingValue(true)
-                      )}
+                          </h3>
+                        ) : (
+                          renderCardLoadingValue(true)
+                        )}
+                      </div>
+                      <div className="flex flex-col min-w-0 pt-2 border-t border-neutral-100 dark:border-neutral-800" title={isCardReady ? `당월 순이익: ${formatCurrency(netProfit)}` : undefined}>
+                        <p className="text-[11px] font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 순이익</p>
+                        {isCardReady ? (
+                          <h3 className={cn(
+                            "text-[15px] font-bold mt-0.5 leading-snug tabular-nums break-words",
+                            netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                          )}>
+                            {formatCurrency(netProfit)}
+                          </h3>
+                        ) : (
+                          renderCardLoadingValue(true)
+                        )}
+                      </div>
                     </div>
 
-                    {/* Right: 당월 순이익 */}
-                    <div className="flex flex-col min-w-0 pl-3 sm:pl-4" title={isCardReady ? `당월 순이익: ${formatCurrency(netProfit)}` : undefined}>
-                      <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 순이익</p>
-                      {isCardReady ? (
-                        <h3 className={cn(
-                          "text-[15px] sm:text-lg font-bold mt-1 leading-snug tabular-nums break-words",
-                          netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
-                        )}>
-                          <span className="hidden xl:inline font-bold">
-                            {formatCompactKoreanMoney(netProfit)}
-                          </span>
-                          <span className="inline xl:hidden font-bold">
-                            {formatCurrency(netProfit)}
-                          </span>
-                        </h3>
-                      ) : (
-                        renderCardLoadingValue(true)
-                      )}
+                    {/* Desktop / Tablet (sm:+): original 2-column layout */}
+                    <div className="hidden sm:grid sm:grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
+                      {/* Left: 당월 매출 */}
+                      <div className="flex flex-col min-w-0 pr-2" title={isCardReady ? `당월 매출: ${formatCurrency(stats.revenue)}` : undefined}>
+                        <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 매출</p>
+                        {isCardReady ? (
+                          <h3 className="text-[15px] sm:text-lg font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">
+                            <span className="hidden xl:inline font-bold">
+                              {formatCompactKoreanMoney(stats.revenue)}
+                            </span>
+                            <span className="inline xl:hidden font-bold">
+                              {formatCurrency(stats.revenue)}
+                            </span>
+                          </h3>
+                        ) : (
+                          renderCardLoadingValue(true)
+                        )}
+                      </div>
+
+                      {/* Right: 당월 순이익 */}
+                      <div className="flex flex-col min-w-0 pl-3 sm:pl-4" title={isCardReady ? `당월 순이익: ${formatCurrency(netProfit)}` : undefined}>
+                        <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 순이익</p>
+                        {isCardReady ? (
+                          <h3 className={cn(
+                            "text-[15px] sm:text-lg font-bold mt-1 leading-snug tabular-nums break-words",
+                            netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                          )}>
+                            <span className="hidden xl:inline font-bold">
+                              {formatCompactKoreanMoney(netProfit)}
+                            </span>
+                            <span className="inline xl:hidden font-bold">
+                              {formatCurrency(netProfit)}
+                            </span>
+                          </h3>
+                        ) : (
+                          renderCardLoadingValue(true)
+                        )}
+                      </div>
                     </div>
-                  </div>
+                  </>
                 )}
               </div>
             );
           }
 
           return (
-            <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
+            <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-3.5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between min-w-0">
               {card.label === '월간 예상 급여액' && (
                 <button 
                   onClick={toggleSalaryVisibility}
-                  className="absolute top-4 right-4 p-1.5 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 transition-colors rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 focus:outline-none"
+                  className="absolute top-3 right-3 sm:top-4 sm:right-4 p-1.5 text-neutral-400 hover:text-neutral-600 dark:hover:text-neutral-300 transition-colors rounded-full hover:bg-neutral-100 dark:hover:bg-neutral-800 focus:outline-none"
                   title={isSalaryHidden ? "급여액 숨김 해제" : "급여액 숨기기"}
                 >
                   {isSalaryHidden ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               )}
-              <div className="flex items-start justify-between gap-2 mb-3.5">
-                <div className={cn("p-2.5 sm:p-3 rounded-xl shrink-0", card.bg)}>
-                  <card.icon className={card.color} size={22} />
+              <div className="flex items-center sm:items-start justify-between gap-1.5 sm:gap-2 mb-2.5 sm:mb-3.5 min-w-0">
+                <div className={cn("p-2 sm:p-3 rounded-xl shrink-0", card.bg)}>
+                  <card.icon className={card.color} size={20} />
                 </div>
                 {card.label !== '월간 예상 급여액' && isCardReady && (
                   <div className="flex items-center justify-end min-w-0">
@@ -1488,10 +1550,10 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                   </div>
                 )}
               </div>
-              <div className="min-w-0 pt-1">
+              <div className="min-w-0 pt-0.5 sm:pt-1">
                 <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">{card.label}</p>
                 {isCardReady ? (
-                  <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">{card.value}</h3>
+                  <h3 className="text-2xl font-bold mt-1 dark:text-white leading-tight sm:leading-snug tabular-nums break-words">{card.value}</h3>
                 ) : hasCardError ? (
                   renderCardRetryButton()
                 ) : (
@@ -1505,10 +1567,10 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
 
       {/* Announcements Section */}
       <div className="bg-white dark:bg-neutral-900 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-sm overflow-hidden">
-        <div className="p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between">
-          <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400">
-            <Megaphone size={20} />
-            <h3 className="font-bold">공지사항</h3>
+        <div className="p-4 sm:p-6 border-b border-neutral-100 dark:border-neutral-800 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-blue-600 dark:text-blue-400 min-w-0">
+            <Megaphone size={20} className="shrink-0" />
+            <h3 className="font-bold truncate">공지사항</h3>
           </div>
           {(profile.role === 'admin' || profile.role === 'manager') && (
             <button
@@ -1522,15 +1584,15 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
             </button>
           )}
         </div>
-        <div className="p-6">
+        <div className="p-4 sm:p-6 min-w-0">
           {(hikoreaNotices.length > 0 || hikoreaManuals.length > 0 || Boolean(hikoreaLastFetchTime)) && (
-            <div className="mb-6 p-4 rounded-xl border border-blue-100 dark:border-blue-900/30 bg-blue-50/50 dark:bg-blue-900/10 shadow-sm">
+            <div className="mb-6 p-3.5 sm:p-4 rounded-xl border border-blue-100 dark:border-blue-900/30 bg-blue-50/50 dark:bg-blue-900/10 shadow-sm min-w-0">
               <div 
-                className="w-full flex items-center justify-between cursor-pointer group"
+                className="w-full flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 cursor-pointer group min-w-0"
                 onClick={() => setIsHikoreaOpen(!isHikoreaOpen)}
               >
-                <div className="flex items-center gap-1.5 group-hover:opacity-85 transition-opacity">
-                  <span className="w-2 h-2 rounded-full bg-blue-500"></span>
+                <div className="flex items-center gap-1.5 group-hover:opacity-85 transition-opacity min-w-0">
+                  <span className="w-2 h-2 rounded-full bg-blue-500 shrink-0"></span>
                   <div className="flex items-center gap-1.5 flex-wrap">
                     <span className="text-sm font-bold text-black dark:text-white">하이코리아 공지사항</span>
                     {hikoreaLastFetchTime && (
@@ -1576,7 +1638,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                             initial={{ opacity: 0, y: -5 }}
                             animate={{ opacity: 1, y: 0 }}
                             exit={{ opacity: 0, y: -5 }}
-                            className="absolute right-0 mt-1.5 z-50 w-[260px] bg-white dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700/80 rounded-xl shadow-xl overflow-hidden"
+                            className="absolute left-0 sm:left-auto sm:right-0 mt-1.5 z-50 w-[260px] max-w-[calc(100vw-3.5rem)] bg-white dark:bg-neutral-800 border border-neutral-100 dark:border-neutral-700/80 rounded-xl shadow-xl overflow-hidden"
                           >
                             <div className="p-1.5 space-y-0.5">
                                 {dashboardSettings.hikoreaShortcuts.map((shortcut, sIdx) => (
@@ -1621,7 +1683,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                             initial={{ opacity: 0, y: -5 }}
                             animate={{ opacity: 1, y: 0 }}
                             exit={{ opacity: 0, y: -5 }}
-                            className="absolute right-0 mt-1 z-50 w-[240px] sm:w-[320px] max-h-[300px] overflow-y-auto bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg shadow-xl"
+                            className="absolute left-0 sm:left-auto sm:right-0 mt-1 z-50 w-[240px] max-w-[calc(100vw-3.5rem)] sm:w-[320px] max-h-[300px] overflow-y-auto bg-white dark:bg-neutral-800 border border-neutral-200 dark:border-neutral-700 rounded-lg shadow-xl"
                           >
                             <div className="p-1">
                               {hikoreaManuals.map((manual, idx) => (
@@ -1692,15 +1754,15 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
           )}
 
           {/* 출입국·외국인정책본부 보도자료 (항상 렌더링) */}
-          <div className="mb-6 p-4 rounded-xl border border-purple-200 dark:border-purple-900/40 bg-purple-50/50 dark:bg-purple-900/10 shadow-sm">
+          <div className="mb-6 p-3.5 sm:p-4 rounded-xl border border-purple-200 dark:border-purple-900/40 bg-purple-50/50 dark:bg-purple-900/10 shadow-sm min-w-0">
             <div 
-              className="w-full flex items-center justify-between cursor-pointer group"
+              className="w-full flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 cursor-pointer group min-w-0"
               onClick={() => setIsImmigrationPressOpen(!isImmigrationPressOpen)}
             >
-              <div className="flex items-center gap-1.5 group-hover:opacity-85 transition-opacity">
-                <span className="w-2 h-2 rounded-full bg-purple-600"></span>
-                <div className="flex items-center gap-1.5">
-                  <span className="text-sm font-bold text-black dark:text-white">출입국·외국인정책본부 보도자료</span>
+              <div className="flex items-center gap-1.5 group-hover:opacity-85 transition-opacity min-w-0">
+                <span className="w-2 h-2 rounded-full bg-purple-600 shrink-0"></span>
+                <div className="flex items-center flex-wrap gap-1.5 min-w-0">
+                  <span className="text-sm font-bold text-black dark:text-white break-keep">출입국·외국인정책본부 보도자료</span>
                   {immigrationPressLastFetchTime && (
                     <span className="text-[11px] text-neutral-400 dark:text-neutral-500 font-normal">
                       {(() => {
@@ -2125,9 +2187,9 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       )}
 
       {/* Monthly Calendar */}
-      <div className="space-y-4">
+      <div id="dashboard-monthly-calendar" className="space-y-4 scroll-mt-20 min-w-0">
         <div className="flex items-center gap-2">
-          <CalendarIcon className="text-blue-600 dark:text-blue-400" size={24} />
+          <CalendarIcon className="text-blue-600 dark:text-blue-400 shrink-0" size={24} />
           <h3 className="text-xl font-bold dark:text-white">월간 일정</h3>
         </div>
         <CalendarView tasks={filteredTasksForCalendar} profile={profile} />
