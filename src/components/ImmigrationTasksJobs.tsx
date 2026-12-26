@@ -54,6 +54,8 @@ import { downloadAuthenticatedDriveFile } from '../utils/apiAuthClient';
 import { firestoreReadManager } from '../services/firestoreReadManager';
 import { openDocumentListPreview } from '../utils/documentPreviewSort';
 import ForeignJobSeekerDetailModal from './ForeignJobSeekerDetailModal';
+import { useFullStatusConfig } from '../hooks/useFullStatusConfig';
+import { getJobSeekerStatusBadgeColor } from '../utils/statusColors';
 
 export interface UnifiedJobCard {
   id: string;
@@ -415,6 +417,7 @@ export default function ImmigrationTasksJobs({
   const canEditJob = can(profile, 'immigration-tasks', 'edit');
   const canDeleteJob = can(profile, 'immigration-tasks', 'delete');
   const canExportJob = can(profile, 'immigration-tasks', 'export');
+  const liveStatusConfig = useFullStatusConfig();
   const [activeTab, setActiveTab] = useState<'all' | 'registered' | 'favorites'>('all');
   const [favorites, setFavorites] = useState<UnifiedJobCard[]>([]);
   
@@ -4048,7 +4051,17 @@ export default function ImmigrationTasksJobs({
                                         {nameDisp}
                                       </span>
                                       {seeker.status && (
-                                        <span className="text-[10px] font-bold px-1.5 py-0.2 rounded bg-emerald-50 dark:bg-emerald-950/60 text-emerald-700 dark:text-emerald-300 border border-emerald-200 dark:border-emerald-800">
+                                        <span
+                                          className={cn(
+                                            "text-[10px] font-bold px-1.5 py-0.2 rounded border",
+                                            getJobSeekerStatusBadgeColor(
+                                              seeker.status,
+                                              liveStatusConfig.mappings,
+                                              liveStatusConfig.seekerTypes,
+                                              { withBorder: true }
+                                            )
+                                          )}
+                                        >
                                           {seeker.status}
                                         </span>
                                       )}

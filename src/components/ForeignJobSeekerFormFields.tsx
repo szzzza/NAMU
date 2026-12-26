@@ -53,6 +53,7 @@ import {
   type SortablePreviewItem,
 } from '../utils/documentPreviewSort';
 import { auth, db } from '../firebase';
+import { getTaskStatusBadgeColor } from '../utils/statusColors';
 import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { syncJobSeekerFeesToIncome } from '../services/incomeSyncService';
 import { syncFromJobSeeker } from '../utils/entitySync';
@@ -4587,7 +4588,12 @@ export default function ForeignJobSeekerFormFields({
                                 <span className="text-[11px]">잔금: {Number(t.balance).toLocaleString()}원</span>
                               )}
                               {t.status && (
-                                <span className="text-[11px] px-1.5 py-0.5 bg-neutral-100 dark:bg-neutral-700 rounded text-neutral-600 dark:text-neutral-300">
+                                <span
+                                  className={cn(
+                                    "text-[11px] font-semibold px-1.5 py-0.5 rounded",
+                                    getTaskStatusBadgeColor(t.status)
+                                  )}
+                                >
                                   {t.status}
                                 </span>
                               )}

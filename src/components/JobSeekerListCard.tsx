@@ -3,7 +3,13 @@ import { motion } from "motion/react";
 import { Users, Building2, Briefcase, Phone } from "lucide-react";
 import { cn, formatDate } from "../lib/utils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
-import { JobSeekerTypeItem } from "../services/jobSeekerStatusMappingService";
+import {
+  JobSeekerTypeItem,
+  StatusMappingItem,
+  getCachedStatusConfig,
+} from "../services/jobSeekerStatusMappingService";
+import { getJobSeekerStatusBadgeColor } from "../utils/statusColors";
+import { useFullStatusConfig } from "../hooks/useFullStatusConfig";
 
 export interface JobSeekerListCardData {
   id?: string;
@@ -34,33 +40,37 @@ export const getSeekerStatus = (s?: Partial<JobSeekerListCardData> | null): stri
   return st;
 };
 
+/**
+ * 구직자 상태 뱃지 색상 반환 (관리자 설정 매핑 기준, 공통 STATUS_COLORS 사용)
+ * - 상태 항목에 개별 저장된 color보다 관리자 설정의 업무 상태 매핑 색상이 항상 우선합니다.
+ * - 매핑이 없는 상태는 회색을 반환합니다.
+ */
 export const getSeekerStatusBadgeStyle = (
   status: string,
-  customTypes?: JobSeekerTypeItem[],
+  mappingsOrTypes?: StatusMappingItem[] | JobSeekerTypeItem[] | null,
+  seekerTypes?: JobSeekerTypeItem[] | null,
 ) => {
-  if (customTypes && customTypes.length > 0) {
-    const found = customTypes.find((t) => t.name === status);
-    if (found?.color) return found.color;
-  }
-  switch (status) {
-    case "진행":
-    case "진행 중":
-      return "bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800";
-    case "면접":
-      return "bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800";
-    case "서류":
-      return "bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800";
-    case "완료(자사)":
-      return "bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800";
-    case "완료(타사)":
-      return "bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800";
-    case "미연결":
-    case "보류":
-      return "bg-neutral-100 text-neutral-600 border-neutral-200 dark:bg-neutral-800 dark:text-neutral-400 dark:border-neutral-700";
-    case "등록":
-    default:
-      return "bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800";
-  }
+  const isMappingsArray =
+    Array.isArray(mappingsOrTypes) &&
+    mappingsOrTypes.length > 0 &&
+    "seekerStatuses" in mappingsOrTypes[0];
+
+  const cachedConfig = getCachedStatusConfig();
+  const resolvedMappings = isMappingsArray
+    ? (mappingsOrTypes as StatusMappingItem[])
+    : cachedConfig.mappings;
+  const resolvedSeekerTypes =
+    seekerTypes ||
+    (!isMappingsArray && Array.isArray(mappingsOrTypes)
+      ? (mappingsOrTypes as JobSeekerTypeItem[])
+      : cachedConfig.seekerTypes);
+
+  return getJobSeekerStatusBadgeColor(
+    status,
+    resolvedMappings,
+    resolvedSeekerTypes,
+    { withBorder: true },
+  );
 };
 
 export interface JobSeekerListCardProps {
@@ -69,6 +79,7 @@ export interface JobSeekerListCardProps {
   tasks?: any[];
   visaTypes?: any[];
   seekerTypeItems?: JobSeekerTypeItem[];
+  statusMappings?: StatusMappingItem[];
   index?: number;
   onClick?: () => void;
   onPhotoPreview?: (data: {
@@ -88,6 +99,7 @@ export default function JobSeekerListCard({
   tasks = [],
   visaTypes = [],
   seekerTypeItems = [],
+  statusMappings,
   index = 0,
   onClick,
   onPhotoPreview,
@@ -96,6 +108,10 @@ export default function JobSeekerListCard({
   overlay,
   className,
 }: JobSeekerListCardProps) {
+  const liveStatusConfig = useFullStatusConfig();
+  const effectiveMappings = statusMappings ?? liveStatusConfig.mappings;
+  const effectiveSeekerTypes =
+    seekerTypeItems.length > 0 ? seekerTypeItems : liveStatusConfig.seekerTypes;
   const matchedCustomer = (customers || []).find(
     (c: any) =>
       (seeker.customerId && c.id === seeker.customerId) ||
@@ -173,7 +189,12 @@ export default function JobSeekerListCard({
             <span
               className={cn(
                 "text-[11px] font-bold px-2 py-0.5 rounded-md border inline-flex items-center shadow-xs select-none",
-                getSeekerStatusBadgeStyle(seekerStatus, seekerTypeItems),
+                getJobSeekerStatusBadgeColor(
+                  seekerStatus,
+                  effectiveMappings,
+                  effectiveSeekerTypes,
+                  { withBorder: true },
+                ),
               )}
             >
               {seekerStatus}

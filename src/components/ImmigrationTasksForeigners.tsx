@@ -60,6 +60,8 @@ import { getTaskContentLabel } from '../utils/taskContentUtils';
 
 import JobSeekerPdfAutoFillModal from './JobSeekerPdfAutoFillModal';
 import JobSeekerListCard, { getSeekerStatus, getSeekerStatusBadgeStyle } from './JobSeekerListCard';
+import { useFullStatusConfig } from '../hooks/useFullStatusConfig';
+import { getJobSeekerStatusBadgeColor } from '../utils/statusColors';
 
 export { getSeekerStatus, getSeekerStatusBadgeStyle };
 const ForeignJobSeekerFormFields = React.lazy(() => import('./ForeignJobSeekerFormFields'));
@@ -784,7 +786,8 @@ export default function ImmigrationTasksForeigners({
     });
   };
 
-  const statusConfigRef = React.useRef<FullStatusConfig | null>(null);
+  const liveStatusConfig = useFullStatusConfig();
+  const statusConfigRef = React.useRef<FullStatusConfig | null>(liveStatusConfig);
   const downPaymentDateChangedRef = React.useRef<boolean>(false);
   const savedDownPaymentDateRef = React.useRef<string>('');
   const [pendingDepositRevertConfirm, setPendingDepositRevertConfirm] = useState<{
@@ -799,12 +802,11 @@ export default function ImmigrationTasksForeigners({
   }, [isModalOpen]);
 
   useEffect(() => {
-    getFullStatusConfig()
-      .then((cfg) => {
-        if (cfg) statusConfigRef.current = cfg;
-      })
-      .catch((err) => console.warn('[ImmigrationTasksForeigners] Failed to load status config:', err));
-  }, []);
+    statusConfigRef.current = liveStatusConfig;
+    if (liveStatusConfig.seekerTypes.length > 0) {
+      setSeekerTypeItems(liveStatusConfig.seekerTypes);
+    }
+  }, [liveStatusConfig]);
 
   const handleDownPaymentDateChange = (dateStr: string) => {
     const prevDate = (formData.downPaymentDate || '').trim();
@@ -3372,7 +3374,8 @@ export default function ImmigrationTasksForeigners({
               customers={customers}
               tasks={allContextTasks}
               visaTypes={visaTypes}
-              seekerTypeItems={seekerTypeItems}
+              seekerTypeItems={liveStatusConfig.seekerTypes}
+              statusMappings={liveStatusConfig.mappings}
               index={idx}
               onPhotoPreview={(data) => {
                 handleOpenSeekerDocumentsPreview(seeker, data);
@@ -3590,7 +3593,12 @@ export default function ImmigrationTasksForeigners({
                       className={cn(
                         "text-xs font-bold px-3 py-2 rounded-lg border focus:outline-none transition-all shadow-xs",
                         canEditSeeker ? "cursor-pointer" : "cursor-default opacity-80",
-                        getSeekerStatusBadgeStyle(getSeekerStatus(formData as any), seekerTypeItems)
+                        getJobSeekerStatusBadgeColor(
+                          getSeekerStatus(formData as any),
+                          liveStatusConfig.mappings,
+                          liveStatusConfig.seekerTypes,
+                          { withBorder: true }
+                        )
                       )}
                       title={canEditSeeker ? "구직자 상태 변경 (연계 업무 상태 자동 동기화)" : "상태"}
                     >

@@ -1,4 +1,4 @@
-import { doc, getDoc, setDoc, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot, setDoc, serverTimestamp } from 'firebase/firestore';
 import { db } from '../firebase';
 import { TaskStatus } from '../types';
 
@@ -165,6 +165,123 @@ export function normalizeStatusConfig(
 }
 
 let cachedStatusConfig: FullStatusConfig | null = null;
+const statusConfigListeners = new Set<(config: FullStatusConfig) => void>();
+let firestoreConfigUnsub: (() => void) | null = null;
+
+function notifyStatusConfigListeners(config: FullStatusConfig): void {
+  statusConfigListeners.forEach((listener) => {
+    try {
+      listener(config);
+    } catch (err) {
+      console.warn('[StatusMapping] Listener notification error:', err);
+    }
+  });
+}
+
+function readLocalStatusConfigSync(): FullStatusConfig | null {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return null;
+    const savedMappings = localStorage.getItem(LOCAL_STORAGE_MAPPINGS_KEY);
+    const savedTaskStatuses = localStorage.getItem(LOCAL_STORAGE_TASK_STATUSES_KEY);
+    const savedSeekerTypes = localStorage.getItem(LOCAL_STORAGE_SEEKER_TYPES_KEY);
+    if (!savedMappings && !savedTaskStatuses && !savedSeekerTypes) return null;
+    return normalizeStatusConfig(
+      savedMappings ? JSON.parse(savedMappings) : undefined,
+      savedTaskStatuses ? JSON.parse(savedTaskStatuses) : undefined,
+      savedSeekerTypes ? JSON.parse(savedSeekerTypes) : undefined
+    );
+  } catch {
+    return null;
+  }
+}
+
+function persistLocalStatusConfig(config: FullStatusConfig): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    localStorage.setItem(LOCAL_STORAGE_MAPPINGS_KEY, JSON.stringify(config.mappings));
+    localStorage.setItem(LOCAL_STORAGE_TASK_STATUSES_KEY, JSON.stringify(config.taskStatuses));
+    localStorage.setItem(LOCAL_STORAGE_SEEKER_TYPES_KEY, JSON.stringify(config.seekerTypes));
+  } catch {
+    // ignore
+  }
+}
+
+/**
+ * 동기적으로 현재 캐시된 상태 설정을 반환합니다. (없으면 localStorage -> 기본값)
+ */
+export function getCachedStatusConfig(): FullStatusConfig {
+  if (cachedStatusConfig) return cachedStatusConfig;
+  const local = readLocalStatusConfigSync();
+  if (local) {
+    cachedStatusConfig = local;
+    return local;
+  }
+  return normalizeStatusConfig(
+    DEFAULT_STATUS_MAPPINGS,
+    DEFAULT_TASK_STATUSES,
+    DEFAULT_SEEKER_TYPES
+  );
+}
+
+function ensureRealtimeStatusConfigListener(): void {
+  if (firestoreConfigUnsub) return;
+  try {
+    const docRef = doc(db, 'admin_settings', 'job_seeker_status_mapping');
+    firestoreConfigUnsub = onSnapshot(
+      docRef,
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data();
+        const normalized = normalizeStatusConfig(
+          data?.items,
+          data?.taskStatuses,
+          data?.seekerTypes
+        );
+        cachedStatusConfig = normalized;
+        persistLocalStatusConfig(normalized);
+        notifyStatusConfigListeners(normalized);
+      },
+      (err) => {
+        // 인증 전 또는 오프라인 시 조용히 무시하고 추후 재시도 가능하도록 해제
+        console.warn('[StatusMapping] Realtime snapshot unavailable:', err?.code || err?.message);
+        if (firestoreConfigUnsub) {
+          firestoreConfigUnsub();
+          firestoreConfigUnsub = null;
+        }
+      }
+    );
+  } catch {
+    firestoreConfigUnsub = null;
+  }
+}
+
+/**
+ * 관리자 설정의 상태 매칭/상태 목록 변경을 실시간 구독합니다.
+ * 설정 저장 시 즉시 모든 구독 컴포넌트에 새 설정이 전달됩니다.
+ */
+export function subscribeFullStatusConfig(
+  listener: (config: FullStatusConfig) => void
+): () => void {
+  statusConfigListeners.add(listener);
+  ensureRealtimeStatusConfigListener();
+
+  // 즉시 캐시/로컬 값 전달 후 백그라운드 최신화
+  if (cachedStatusConfig) {
+    listener(cachedStatusConfig);
+  } else {
+    const syncInitial = getCachedStatusConfig();
+    listener(syncInitial);
+    getFullStatusConfig().catch(() => {});
+  }
+
+  return () => {
+    statusConfigListeners.delete(listener);
+    if (statusConfigListeners.size === 0 && firestoreConfigUnsub) {
+      firestoreConfigUnsub();
+      firestoreConfigUnsub = null;
+    }
+  };
+}
 
 /**
  * 상태 설정 메모리 캐시를 무효화합니다.
@@ -193,6 +310,8 @@ export async function getFullStatusConfig(forceRefresh = false): Promise<FullSta
       const data = snap.data();
       const result = normalizeStatusConfig(data?.items, data?.taskStatuses, data?.seekerTypes);
       cachedStatusConfig = result;
+      persistLocalStatusConfig(result);
+      notifyStatusConfigListeners(result);
       return result;
     }
   } catch (error) {
@@ -200,24 +319,16 @@ export async function getFullStatusConfig(forceRefresh = false): Promise<FullSta
   }
 
   // Local fallback
-  try {
-    const savedMappings = localStorage.getItem(LOCAL_STORAGE_MAPPINGS_KEY);
-    const savedTaskStatuses = localStorage.getItem(LOCAL_STORAGE_TASK_STATUSES_KEY);
-    const savedSeekerTypes = localStorage.getItem(LOCAL_STORAGE_SEEKER_TYPES_KEY);
-    
-    const fallbackResult = normalizeStatusConfig(
-      savedMappings ? JSON.parse(savedMappings) : undefined,
-      savedTaskStatuses ? JSON.parse(savedTaskStatuses) : undefined,
-      savedSeekerTypes ? JSON.parse(savedSeekerTypes) : undefined
-    );
-    cachedStatusConfig = fallbackResult;
-    return fallbackResult;
-  } catch {
-    // ignore
+  const localFallback = readLocalStatusConfigSync();
+  if (localFallback) {
+    cachedStatusConfig = localFallback;
+    notifyStatusConfigListeners(localFallback);
+    return localFallback;
   }
 
   const defaultResult = normalizeStatusConfig(mappings, taskStatuses, seekerTypes);
   cachedStatusConfig = defaultResult;
+  notifyStatusConfigListeners(defaultResult);
   return defaultResult;
 }
 
@@ -253,15 +364,12 @@ export async function saveFullStatusConfig(config: FullStatusConfig): Promise<vo
   cachedStatusConfig = normalized;
 
   // 1. localStorage 캐시
-  try {
-    localStorage.setItem(LOCAL_STORAGE_MAPPINGS_KEY, JSON.stringify(normalized.mappings));
-    localStorage.setItem(LOCAL_STORAGE_TASK_STATUSES_KEY, JSON.stringify(normalized.taskStatuses));
-    localStorage.setItem(LOCAL_STORAGE_SEEKER_TYPES_KEY, JSON.stringify(normalized.seekerTypes));
-  } catch {
-    // ignore
-  }
+  persistLocalStatusConfig(normalized);
 
-  // 2. Firestore 저장
+  // 2. 즉시 구독자에게 반영
+  notifyStatusConfigListeners(normalized);
+
+  // 3. Firestore 저장
   const docRef = doc(db, 'admin_settings', 'job_seeker_status_mapping');
   await setDoc(
     docRef,

@@ -460,6 +460,16 @@ export interface SaveOrUpdateJobSeekerOptions {
   skipCustomerNameOverwrite?: boolean;
   /** Unified 14-field shared person sync metadata (direct edits / mode). */
   sharedPersonSyncMeta?: SharedPersonSyncMeta;
+  /** Optional already-resolved customer doc (skips duplicate lookupExistingCustomerInFirestore). */
+  preLookedUpCustomer?: any | null;
+  /** When true, skips writing to customers collection (caller already persisted customer doc). */
+  skipCustomerWrite?: boolean;
+  /** When true, skips Drive folder creation & file uploads during core save (caller uploads in background). */
+  deferFileUploads?: boolean;
+  /** When true, skips heavy cross-entity sync (syncJobSeekerToTasks / syncFromJobSeeker) during core save. */
+  skipCrossEntitySync?: boolean;
+  /** When true, defers auto-task notification creation instead of blocking core save. */
+  skipAutoTaskNotification?: boolean;
 }
 
 export interface FailedUploadFile {
@@ -593,14 +603,17 @@ export const saveOrUpdateJobSeeker = async (
     email: formData.email,
   };
 
-  // Direct Firestore duplicate check (fail-closed: throws on network/permission error to abort save)
-  const matchedCustomer = await lookupExistingCustomerInFirestore(customerCandidate);
+  // Direct Firestore duplicate check (skip if caller already looked up customer)
+  const matchedCustomer =
+    options?.preLookedUpCustomer !== undefined
+      ? options.preLookedUpCustomer
+      : await lookupExistingCustomerInFirestore(customerCandidate);
   if (matchedCustomer) {
     finalCustomerId = matchedCustomer.id;
   }
 
   let existingCustomerData: any = matchedCustomer || null;
-  if (finalCustomerId && !existingCustomerData) {
+  if (finalCustomerId && !existingCustomerData && !options?.skipCustomerWrite) {
     try {
       const custDoc = await getDoc(doc(db, 'customers', finalCustomerId));
       if (custDoc.exists()) {
@@ -617,7 +630,9 @@ export const saveOrUpdateJobSeeker = async (
   const rawNameKor = (formData.nameKor || '').trim();
   const validName = rawName || rawNameKor;
 
-  if (finalCustomerId && existingCustomerData) {
+  if (options?.skipCustomerWrite) {
+    // Caller already persisted the customer doc in this save cycle
+  } else if (finalCustomerId && existingCustomerData) {
     const effectiveMeta: SharedPersonSyncMeta | undefined = options?.sharedPersonSyncMeta
       ? {
           ...options.sharedPersonSyncMeta,
@@ -839,7 +854,7 @@ export const saveOrUpdateJobSeeker = async (
   let uploadedPhotoUrl = '';
   let uploadedPhotoFileId = '';
 
-  if (hasFileChanges) {
+  if (hasFileChanges && !options?.deferFileUploads) {
     if (onProgress) onProgress('드라이브 폴더 준비 중');
 
     const hasCommonFiles = !!(
@@ -1431,7 +1446,7 @@ export const saveOrUpdateJobSeeker = async (
       let taskDriveFolderWebViewLink = '';
       let taskDriveFolderName = '';
 
-      if (hasFileChanges) {
+      if (hasFileChanges && !options?.deferFileUploads) {
         try {
           const taskFolderRes = await ensureTaskFolderInDrive({
             customerId: finalCustomerId,
@@ -1460,19 +1475,21 @@ export const saveOrUpdateJobSeeker = async (
         serialNumber: createdTaskSerial
       });
 
-      // Add auto notification
-      try {
-        await addDoc(collection(db, "notifications"), {
-          userId: staffId,
-          taskId: createdTaskId,
-          title: '신규 업무 자동 등록 (구직 외국인 연동)',
-          message: `[${formData.name}] 외국인 구직 등록에 따라 ${notifSubText} 신규 업무가 생성되었습니다.`,
-          type: 'success',
-          isRead: false,
-          createdAt: new Date().toISOString(),
-        });
-      } catch (notifErr) {
-        console.error('Notification creation error:', notifErr);
+      // Add auto notification (unless caller defers it to background)
+      if (!options?.skipAutoTaskNotification) {
+        try {
+          await addDoc(collection(db, "notifications"), {
+            userId: staffId,
+            taskId: createdTaskId,
+            title: '신규 업무 자동 등록 (구직 외국인 연동)',
+            message: `[${formData.name}] 외국인 구직 등록에 따라 ${notifSubText} 신규 업무가 생성되었습니다.`,
+            type: 'success',
+            isRead: false,
+            createdAt: new Date().toISOString(),
+          });
+        } catch (notifErr) {
+          console.error('Notification creation error:', notifErr);
+        }
       }
     }
   }
@@ -1664,23 +1681,37 @@ export const saveOrUpdateJobSeeker = async (
     ...(options?.sharedPersonSyncMeta ? { sharedPersonSyncMeta: options.sharedPersonSyncMeta } : {}),
   };
 
-  try {
-    await syncJobSeekerToTasks(savedSeekerId, syncPayload);
-    await syncFromJobSeeker(syncPayload);
-
-    // Update the record with linked main task info if newly created or newly discovered
+  if (options?.skipCrossEntitySync) {
     if (mainTaskId && !formData.taskId) {
-      await updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), {
-        taskId: mainTaskId,
-        taskSerialNumber: mainTaskSerial,
-        taskContent: mainTaskContent
-      });
+      try {
+        await updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), {
+          taskId: mainTaskId,
+          taskSerialNumber: mainTaskSerial,
+          taskContent: mainTaskContent,
+        });
+      } catch (linkErr) {
+        console.warn('Failed to backlink mainTaskId on seeker:', linkErr);
+      }
     }
-  } catch (syncErr) {
-    console.error('Cross-entity synchronization failed:', syncErr);
+  } else {
+    try {
+      await syncJobSeekerToTasks(savedSeekerId, syncPayload);
+      await syncFromJobSeeker(syncPayload, { skipCustomerSync: true });
+
+      // Update the record with linked main task info if newly created or newly discovered
+      if (mainTaskId && !formData.taskId) {
+        await updateDoc(doc(db, 'foreign_job_seekers', savedSeekerId), {
+          taskId: mainTaskId,
+          taskSerialNumber: mainTaskSerial,
+          taskContent: mainTaskContent
+        });
+      }
+    } catch (syncErr) {
+      console.error('Cross-entity synchronization failed:', syncErr);
+    }
   }
 
-  if (options?.onByteProgress) {
+  if (options?.onByteProgress && !options?.deferFileUploads) {
     options.onByteProgress(100);
   }
 

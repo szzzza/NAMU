@@ -33,7 +33,9 @@ import {
   extractSharedPersonSnapshot,
   getChangedSharedPersonKeys,
 } from '../utils/sharedPersonFields';
-import { JobSeekerTypeItem, getFullStatusConfig } from '../services/jobSeekerStatusMappingService';
+import { JobSeekerTypeItem } from '../services/jobSeekerStatusMappingService';
+import { useFullStatusConfig } from '../hooks/useFullStatusConfig';
+import { getJobSeekerStatusBadgeColor } from '../utils/statusColors';
 import {
   saveOrUpdateJobSeeker,
   formatUploadFailureToast,
@@ -87,11 +89,16 @@ export default function ForeignJobSeekerDetailModal({
     extractSharedPersonSnapshot('seeker', initialSeeker || {})
   );
 
-  // Status configuration options
-  const [seekerTypeItems, setSeekerTypeItems] = useState<JobSeekerTypeItem[]>([]);
-  const [currentStatusOptions, setCurrentStatusOptions] = useState<string[]>([
-    '서류', '면접', '진행', '완료', '보류', '취소'
-  ]);
+  // Status configuration options (live subscription to Admin Settings)
+  const liveStatusConfig = useFullStatusConfig();
+  const seekerTypeItems: JobSeekerTypeItem[] = liveStatusConfig.seekerTypes;
+  const currentStatusOptions = useMemo(
+    () =>
+      seekerTypeItems.length > 0
+        ? seekerTypeItems.map((s) => s.name)
+        : ['서류', '면접', '진행', '완료', '보류', '취소'],
+    [seekerTypeItems]
+  );
 
   // Modals inside form
   const [isPdfAutoFillModalOpen, setIsPdfAutoFillModalOpen] = useState(false);
@@ -108,16 +115,6 @@ export default function ForeignJobSeekerDetailModal({
   const [deletingFileId, setDeletingFileId] = useState<string | null>(null);
 
   const effectiveId = seekerId || initialSeeker?.id || formData?.id;
-
-  // Load status config
-  useEffect(() => {
-    getFullStatusConfig().then(cfg => {
-      if (cfg?.seekerTypes && cfg.seekerTypes.length > 0) {
-        setSeekerTypeItems(cfg.seekerTypes);
-        setCurrentStatusOptions(cfg.seekerTypes.map((s: any) => s.name));
-      }
-    }).catch(err => console.warn('Failed to load status config:', err));
-  }, []);
 
   // Sync initialSeeker when props change
   useEffect(() => {
@@ -453,7 +450,12 @@ export default function ForeignJobSeekerDetailModal({
                   onChange={(e) => handleSeekerStatusChange(e.target.value)}
                   className={cn(
                     "text-xs font-bold px-3 py-2 rounded-lg border focus:outline-none cursor-pointer transition-all shadow-xs",
-                    getSeekerStatusBadgeStyle(currentStatus, seekerTypeItems)
+                    getJobSeekerStatusBadgeColor(
+                      currentStatus,
+                      liveStatusConfig.mappings,
+                      liveStatusConfig.seekerTypes,
+                      { withBorder: true }
+                    )
                   )}
                   title="구직자 상태 변경 (연계 업무 자동 동기화)"
                 >

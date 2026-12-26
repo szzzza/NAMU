@@ -19,7 +19,6 @@ import { parseBilingualName, mapDormitory } from "../utils/checklistOcrMapper";
 import {
   saveOrUpdateJobSeeker,
   generateJobSeekerManagementNo,
-  uploadOrReplaceCustomerStandardFile,
   createSaveFolderCache,
   ensureCustomerFolderCached,
   ensureTaskFolderCached,
@@ -29,8 +28,6 @@ import {
   formatUploadFailureToast,
 } from "../services/jobSeekerRegistrationService";
 import { UploadLockOverlay } from "./common/UploadLockOverlay";
-import { ByteProgressTracker } from "../utils/uploadQueueUtils";
-import { isFileDirty } from "../utils/fileDirtyUtils";
 import { normalizeVisaType } from "../utils/visaNormalizer";
 import ForeignJobSeekerFormFields from "./ForeignJobSeekerFormFields";
 import DriveSyncStatusBadge from "./DriveSyncStatusBadge";
@@ -212,13 +209,18 @@ import { syncFromTask, propagateChangedSharedFieldsToActiveTasks } from "../util
 import { 
   syncTaskToJobSeeker, 
   syncJobSeekerToTasks,
+  updateLinkedActiveTasks,
   loadJobSeekerCommonFieldsForTask, 
   getSharedJobSeekerTaskFields,
   formatHolidaysObjToString,
 } from "../services/jobSeekerTaskSyncService";
+import { enqueueBackgroundSync } from "../services/taskBackgroundJobManager";
+import { enqueueTaskBackgroundUploads } from "../services/taskBackgroundUploadRunner";
+import { syncTaskFeesToIncome } from "../services/incomeSyncService";
 import {
   normalizeTaskStatus,
   getFullStatusConfig,
+  subscribeFullStatusConfig,
   getMatchedTaskStatus,
   getMatchedSeekerStatus,
   resolveDownPaymentStatusUpdate,
@@ -226,6 +228,10 @@ import {
   DEFAULT_SEEKER_TYPES,
   type FullStatusConfig,
 } from "../services/jobSeekerStatusMappingService";
+import {
+  STATUS_COLORS,
+  getJobSeekerStatusBadgeColor,
+} from "../utils/statusColors";
 import { FeeItemDetailModal, FeeItemDetailValue } from "./FeeItemDetailModal";
 import {
   subscribeFinanceCategories,
@@ -330,20 +336,6 @@ const STATUS_LABELS: Record<TaskStatus, string> = {
   submission: "접수",
   supplement: "보완",
   completion: "완료",
-};
-
-const STATUS_COLORS: Record<TaskStatus, string> = {
-  consultation:
-    "bg-neutral-100 text-neutral-700 dark:bg-neutral-800 dark:text-neutral-400",
-  contract: "bg-blue-100 text-blue-700 dark:bg-blue-900/30 dark:text-blue-400",
-  preparation:
-    "bg-amber-100 text-amber-700 dark:bg-amber-900/30 dark:text-amber-400",
-  submission:
-    "bg-purple-100 text-purple-700 dark:bg-purple-900/30 dark:text-purple-400",
-  supplement:
-    "bg-rose-100 text-rose-700 dark:bg-rose-900/30 dark:text-rose-400",
-  completion:
-    "bg-green-100 text-green-700 dark:bg-green-900/30 dark:text-green-400",
 };
 
 type TaskFormTab = "jobSeeker" | "task" | "fee" | "schedule";
@@ -839,15 +831,12 @@ export default function TaskList({
   };
 
   useEffect(() => {
-    getFullStatusConfig()
-      .then((cfg) => {
-        if (cfg) {
-          seekerStatusConfigRef.current = cfg;
-          setSeekerStatusConfig(cfg);
-          setIsStatusConfigLoaded(true);
-        }
-      })
-      .catch((err) => console.warn("[TaskList] Failed to load status config:", err));
+    const unsub = subscribeFullStatusConfig((cfg) => {
+      seekerStatusConfigRef.current = cfg;
+      setSeekerStatusConfig(cfg);
+      setIsStatusConfigLoaded(true);
+    });
+    return () => unsub();
   }, []);
   const [selectedDescriptionModal, setSelectedDescriptionModal] = useState<{
     title: string;
@@ -6397,49 +6386,18 @@ export default function TaskList({
     isSavingRef.current = true;
     setIsSaving(true);
     setSaveFailedFiles([]);
-
-    // Register ALL queued files in ONE monotonic byte-weighted progress tracker (0 → 99% during upload, 100% after DB save finishes)
-    const trackerSlotIndexMap = new Map<string, number>();
-    const trackerSizes: number[] = [];
-    const registerTrackerSlot = (key: string, fileSize: number) => {
-      if (!trackerSlotIndexMap.has(key)) {
-        trackerSlotIndexMap.set(key, trackerSizes.length);
-        trackerSizes.push(fileSize > 0 ? fileSize : 1);
-      }
-    };
-    if (isForeignerJobSeeker) {
-      if (profilePhotoFile) registerTrackerSlot("profilePhotoFile", profilePhotoFile.size);
-      if (arcFrontFile) registerTrackerSlot("arcFrontFile", arcFrontFile.size);
-      if (arcBackFile) registerTrackerSlot("arcBackFile", arcBackFile.size);
-      if (checklistFile) registerTrackerSlot("checklistFile", checklistFile.size);
-      commonFiles.forEach((f, idx) => registerTrackerSlot(`commonFile:${idx}`, f.size));
-      additionalFiles.forEach((item, idx) => registerTrackerSlot(`additionalFile:${idx}`, item.file.size));
-    } else if (checklistFile) {
-      registerTrackerSlot("checklistFile", checklistFile.size);
-    }
-    if (passportFile) registerTrackerSlot("passportFile", passportFile.size);
-    if (arcFile) registerTrackerSlot("arcFile", arcFile.size);
-    pendingResidenceCardFiles.forEach((rf) => registerTrackerSlot(`res:${rf.id}`, rf.file.size));
-    pendingLocalTaskFiles.forEach((lf) => registerTrackerSlot(`local:${lf.id}`, lf.file.size));
-
-    const hasQueuedUploads = trackerSizes.length > 0;
-    setSaveHasFiles(hasQueuedUploads);
+    setSaveHasFiles(false);
     setSaveUploadProgress(0);
-    const byteTracker = hasQueuedUploads
-      ? new ByteProgressTracker(trackerSizes, (pct) => setSaveUploadProgress(pct))
-      : null;
-    const reportTrackerProgress = (key: string, pct: number) => {
-      const idx = trackerSlotIndexMap.get(key);
-      if (idx !== undefined && byteTracker) {
-        byteTracker.updateFilePercent(idx, pct);
+
+    const coreSaveTotalTimer = "[TaskSave] 핵심저장_전체(창닫기까지)";
+    let coreSaveTotalTimerEnded = false;
+    const endCoreSaveTotalTimer = () => {
+      if (!coreSaveTotalTimerEnded) {
+        coreSaveTotalTimerEnded = true;
+        console.timeEnd(coreSaveTotalTimer);
       }
     };
-    const markTrackerSlotDone = (key: string) => {
-      const idx = trackerSlotIndexMap.get(key);
-      if (idx !== undefined && byteTracker) {
-        byteTracker.markFileUploaded(idx);
-      }
-    };
+    console.time(coreSaveTotalTimer);
 
     // Build shared linkedDocuments & normalized task fields:
     // - Existing tasks MUST keep their formData.linkedDocuments (fill only empty slots from effectiveCommonDocs)
@@ -6586,311 +6544,64 @@ export default function TaskList({
       };
     };
 
-    // Share a single Drive folder cache across this save so ensureCustomerFolder / ensureJobSeekerFolder run at most once
-    const saveFolderCache = createSaveFolderCache();
-
-    // Helper: upload selected passportFile / arcFile once in parallel after customerId is confirmed
-    const uploadSelectedCustomerDocs = async (params: {
-      customerId: string;
-      taskId?: string;
-      jobSeekerId?: string;
-      managementNo?: string;
-      customerName: string;
-      customerNameKor?: string;
-      customerContact?: string;
-      folderCache?: SaveFolderCache;
-    }): Promise<{
-      failedFiles: FailedUploadFile[];
-      uploadedPassport: boolean;
-      uploadedArc: boolean;
-      updatedLinkedDocuments?: any;
-    }> => {
-      const failedFiles: FailedUploadFile[] = [];
-      let uploadedPassport = false;
-      let uploadedArc = false;
-      const activeFolderCache = params.folderCache || saveFolderCache;
-
-      const docJobs: (() => Promise<void>)[] = [];
-      if (passportFile) {
-        const selectedPassport = passportFile;
-        docJobs.push(async () => {
-          try {
-            await uploadOrReplaceCustomerStandardFile({
-              file: selectedPassport,
-              category: "여권",
-              customerId: params.customerId,
-              customerName: params.customerName,
-              customerNameKor: params.customerNameKor,
-              customerContact: params.customerContact,
-              taskId: params.taskId,
-              jobSeekerId: params.jobSeekerId,
-              managementNo: params.managementNo,
-              currentUserId: profile.uid || "system",
-              currentUserName: profile.displayName || "담당자",
-              folderCache: activeFolderCache,
-              onProgress: (pct) => reportTrackerProgress("passportFile", pct),
-            });
-            markTrackerSlotDone("passportFile");
-            uploadedPassport = true;
-            setPassportFile(null);
-            setOcrResult(null);
-            setShowOcrReview(false);
-          } catch (err) {
-            console.error("Failed to upload passport file:", err);
-            failedFiles.push({
-              name: selectedPassport.name || "여권",
-              category: "여권",
-              message: extractUploadErrorMessage(err),
-              slot: "passportFile",
-            });
-          }
-        });
-      }
-
-      if (arcFile) {
-        const selectedArc = arcFile;
-        docJobs.push(async () => {
-          try {
-            await uploadOrReplaceCustomerStandardFile({
-              file: selectedArc,
-              category: "외국인등록증",
-              customerId: params.customerId,
-              customerName: params.customerName,
-              customerNameKor: params.customerNameKor,
-              customerContact: params.customerContact,
-              taskId: params.taskId,
-              jobSeekerId: params.jobSeekerId,
-              managementNo: params.managementNo,
-              currentUserId: profile.uid || "system",
-              currentUserName: profile.displayName || "담당자",
-              folderCache: activeFolderCache,
-              onProgress: (pct) => reportTrackerProgress("arcFile", pct),
-            });
-            markTrackerSlotDone("arcFile");
-            uploadedArc = true;
-            setArcFile(null);
-          } catch (err) {
-            console.error("Failed to upload ARC file:", err);
-            failedFiles.push({
-              name: selectedArc.name || "외국인등록증",
-              category: "외국인등록증",
-              message: extractUploadErrorMessage(err),
-              slot: "arcFile",
-            });
-          }
-        });
-      }
-
-      if (docJobs.length > 0) {
-        await Promise.allSettled(docJobs.map((job) => job()));
-      }
-
-      let updatedLinkedDocuments: any = undefined;
-
-      if ((uploadedPassport || uploadedArc) && params.customerId) {
-        const latestCustomerDocs = await fetchCustomerDocuments(params.customerId);
-        if (latestCustomerDocs && params.taskId) {
-          const nextLinkedDocs: any = { ...linkedDocsForSave };
-          let linkedChanged = false;
-          if (uploadedPassport && latestCustomerDocs.passport) {
-            nextLinkedDocs.passport = {
-              customerDocumentId: latestCustomerDocs.passport.id,
-              version: latestCustomerDocs.passport.version,
-              linkedAt: latestCustomerDocs.passport.uploadedAt || new Date().toISOString(),
-            };
-            linkedChanged = true;
-          }
-          const arcFront = latestCustomerDocs.alien_registration_card;
-          const arcBack = latestCustomerDocs.alien_registration_card_back;
-          if (uploadedArc && (arcFront || arcBack)) {
-            if (arcFront && arcBack) {
-              const latest =
-                (arcBack.uploadedAt || "") >= (arcFront.uploadedAt || "") ? arcBack : arcFront;
-              nextLinkedDocs.alien_registration_card = {
-                customerDocumentId: latest.id,
-                version: latest.version,
-                linkedAt: latest.uploadedAt || new Date().toISOString(),
-                front: {
-                  customerDocumentId: arcFront.id,
-                  version: arcFront.version,
-                  linkedAt: arcFront.uploadedAt || new Date().toISOString(),
-                  documentSide: "front",
-                },
-                back: {
-                  customerDocumentId: arcBack.id,
-                  version: arcBack.version,
-                  linkedAt: arcBack.uploadedAt || new Date().toISOString(),
-                  documentSide: "back",
-                },
-              };
-            } else {
-              const latestArc = (arcFront || arcBack)!;
-              const side = (latestArc as any).documentSide as "front" | "back" | undefined;
-              nextLinkedDocs.alien_registration_card = {
-                customerDocumentId: latestArc.id,
-                version: latestArc.version,
-                linkedAt: latestArc.uploadedAt || new Date().toISOString(),
-                ...(side
-                  ? {
-                      documentSide: side,
-                      [side]: {
-                        customerDocumentId: latestArc.id,
-                        version: latestArc.version,
-                        linkedAt: latestArc.uploadedAt || new Date().toISOString(),
-                        documentSide: side,
-                      },
-                    }
-                  : {}),
-              };
-            }
-            linkedChanged = true;
-          }
-          if (linkedChanged) {
-            try {
-              await updateDoc(doc(db, "tasks", params.taskId), {
-                linkedDocuments: nextLinkedDocs,
-              });
-              updatedLinkedDocuments = nextLinkedDocs;
-              setFormData((prev) => ({ ...prev, linkedDocuments: nextLinkedDocs }));
-              setSelectedTask((prev) =>
-                prev && prev.id === params.taskId
-                  ? { ...prev, linkedDocuments: nextLinkedDocs }
-                  : prev
-              );
-            } catch (linkErr) {
-              console.warn("Failed to update linkedDocuments after customer doc upload:", linkErr);
-            }
-          }
-        }
-      }
-
-      return { failedFiles, uploadedPassport, uploadedArc, updatedLinkedDocuments };
+    // Snapshot all queued files up front so we can safely reset modal state and close immediately after core saves
+    const queuedFilesSnapshot = {
+      profilePhotoFile,
+      passportFile,
+      arcFile,
+      arcFrontFile,
+      arcBackFile,
+      checklistFile,
+      commonFiles: [...commonFiles],
+      additionalFiles: [...additionalFiles],
+      pendingResidenceCardFiles: [...pendingResidenceCardFiles],
+      pendingLocalTaskFiles: [...pendingLocalTaskFiles],
+      pendingFiles: [...pendingFiles],
+      existingSeekerFilesSnapshot: [...seekerExistingFiles],
+      existingTaskFilesSnapshot: [...taskFiles],
     };
 
-    // Helper: upload queued residence card files & local task attachment files AFTER customerId & taskId are guaranteed
-    const uploadQueuedExtraFiles = async (params: {
-      customerId: string;
-      taskId: string;
-      jobSeekerId?: string;
-      managementNo?: string;
-      customerName: string;
-      serialNumber?: string;
-      taskDriveFolderId?: string;
-      taskContent?: string;
-      customTaskContent?: string;
-    }): Promise<{
-      failedFiles: FailedUploadFile[];
-      succeededResidenceIds: Set<string>;
-      succeededLocalIds: Set<string>;
-    }> => {
-      const failedFiles: FailedUploadFile[] = [];
-      const succeededResidenceIds = new Set<string>();
-      const succeededLocalIds = new Set<string>();
+    const queuedUploadCount =
+      (isForeignerJobSeeker
+        ? (queuedFilesSnapshot.profilePhotoFile ? 1 : 0) +
+          (queuedFilesSnapshot.arcFrontFile ? 1 : 0) +
+          (queuedFilesSnapshot.arcBackFile ? 1 : 0) +
+          (queuedFilesSnapshot.checklistFile ? 1 : 0) +
+          queuedFilesSnapshot.commonFiles.length +
+          queuedFilesSnapshot.additionalFiles.length
+        : queuedFilesSnapshot.checklistFile
+          ? 1
+          : 0) +
+      (queuedFilesSnapshot.passportFile ? 1 : 0) +
+      (queuedFilesSnapshot.arcFile ? 1 : 0) +
+      queuedFilesSnapshot.pendingResidenceCardFiles.length +
+      queuedFilesSnapshot.pendingLocalTaskFiles.length +
+      queuedFilesSnapshot.pendingFiles.length;
 
-      for (const rf of pendingResidenceCardFiles) {
-        try {
-          if (!params.customerId) {
-            throw new Error("고객 정보가 확정되지 않아 등록증을 업로드할 수 없습니다.");
-          }
-          await uploadAsLatestDocument(
-            rf.file,
-            "alien_registration_card",
-            rf.docName,
-            true,
-            rf.side === "front" ? "front" : rf.side === "back" ? "back" : undefined,
-            rf.documentGroupId,
-            {
-              customerId: params.customerId,
-              taskId: params.taskId,
-              folderCache: saveFolderCache,
-              suppressToast: true,
-              onProgress: (pct) => reportTrackerProgress(`res:${rf.id}`, pct),
-            }
-          );
-          markTrackerSlotDone(`res:${rf.id}`);
-          succeededResidenceIds.add(rf.id);
-        } catch (err) {
-          console.error("Failed to upload queued residence card:", err);
-          failedFiles.push({
-            name: rf.file.name || rf.docName,
-            category: "외국인등록증",
-            message: extractUploadErrorMessage(err),
-          });
-        }
-      }
-
-      for (const lf of pendingLocalTaskFiles) {
-        try {
-          if (lf.registerAsLatestDocType) {
-            if (!params.customerId) {
-              throw new Error("고객 정보가 확정되지 않아 파일을 업로드할 수 없습니다.");
-            }
-            await uploadAsLatestDocument(
-              lf.file,
-              lf.registerAsLatestDocType,
-              lf.docName,
-              true,
-              undefined,
-              undefined,
-              {
-                customerId: params.customerId,
-                taskId: params.taskId,
-                folderCache: saveFolderCache,
-                suppressToast: true,
-                onProgress: (pct) => reportTrackerProgress(`local:${lf.id}`, pct),
-              }
-            );
-          } else {
-            await uploadSingleTaskFile(
-              lf.file,
-              lf.docName,
-              undefined,
-              (pct) => reportTrackerProgress(`local:${lf.id}`, pct),
-              params.taskDriveFolderId || undefined,
-              {
-                suppressToast: true,
-                folderCache: saveFolderCache,
-                taskId: params.taskId,
-                customerId: params.customerId,
-                serialNumber: params.serialNumber,
-                taskContent: params.taskContent,
-                customTaskContent: params.customTaskContent,
-                taskDriveFolderId: params.taskDriveFolderId,
-                jobSeekerId: params.jobSeekerId,
-                managementNo: params.managementNo,
-              }
-            );
-          }
-          markTrackerSlotDone(`local:${lf.id}`);
-          succeededLocalIds.add(lf.id);
-        } catch (err) {
-          console.error("Failed to upload queued local task file:", err);
-          failedFiles.push({
-            name: lf.name || lf.file.name,
-            category: lf.category || "추가첨부파일",
-            message: extractUploadErrorMessage(err),
-          });
-        }
-      }
-
-      return { failedFiles, succeededResidenceIds, succeededLocalIds };
+    const resetQueuedUploadStates = () => {
+      setPendingFiles([]);
+      setPendingLocalTaskFiles([]);
+      setPendingResidenceCardFiles([]);
+      setSaveFailedFiles([]);
+      setPassportFile(null);
+      setChecklistFile(null);
+      setAlienRegistrationCardFile(null);
+      setProfilePhotoFile(null);
+      setArcFrontFile(null);
+      setArcBackFile(null);
+      setArcFile(null);
+      setCommonFiles([]);
+      setAdditionalFiles([]);
+      setCurrentDriveFolderId(null);
+      setSaveConfirm(false);
+      setIsJobSeekerNewlyAdded(false);
+      clearOcrTemporaryState();
     };
 
     // CASE A: New task + 외국인 + 구직자로도 등록 (1 task + 1 job seeker, NEVER 2 tasks)
     if (isForeignerJobSeeker && !selectedTask) {
       try {
         const compiledSeekerFormData = buildCompiledSeekerPayload();
-        const seekerFilesPayload = {
-          profilePhotoFile,
-          passportFile: null, // uploaded once below after customerId & finalTaskId are confirmed
-          arcFrontFile,
-          arcBackFile,
-          arcFile: null, // uploaded once below after customerId & finalTaskId are confirmed
-          checklistFile,
-          commonFiles,
-          additionalFiles,
-        };
-
         const caseABaseline =
           initialTaskSharedSnapshotRef.current?.values ||
           extractSharedPersonSnapshot("task", { customerGender: "male" });
@@ -6905,10 +6616,33 @@ export default function TaskList({
           changedKeys: caseAChangedSharedKeys,
           allowClearing: false,
         };
+        const hadExistingCustomerBeforeSave = Boolean(
+          formData.customerId ||
+            customers.some(
+              (c) =>
+                (formData.registrationNumber &&
+                  c.registrationNumber &&
+                  cleanAlphaNum(c.registrationNumber) === cleanAlphaNum(formData.registrationNumber)) ||
+                (formData.passportNumber &&
+                  c.passportNumber &&
+                  cleanAlphaNum(c.passportNumber) === cleanAlphaNum(formData.passportNumber)),
+            ),
+        );
 
+        // Stage A1: Core job seeker + customer save (defer file uploads, cross-entity sync, and notification to background)
+        console.time("[TaskSave] A1.구직자+고객_핵심저장");
         const result = await saveOrUpdateJobSeeker(
           compiledSeekerFormData,
-          seekerFilesPayload,
+          {
+            profilePhotoFile: null,
+            passportFile: null,
+            arcFrontFile: null,
+            arcBackFile: null,
+            arcFile: null,
+            checklistFile: null,
+            commonFiles: [],
+            additionalFiles: [],
+          },
           [],
           profile.uid || "system",
           profile.displayName || "담당자",
@@ -6917,11 +6651,13 @@ export default function TaskList({
           profile.displayName || "담당자",
           undefined,
           {
-            folderCache: saveFolderCache,
-            onFileByteProgress: (slotKey, pct) => reportTrackerProgress(slotKey, pct),
+            deferFileUploads: true,
+            skipCrossEntitySync: true,
+            skipAutoTaskNotification: true,
             sharedPersonSyncMeta: caseASharedSyncMeta,
           },
         );
+        console.timeEnd("[TaskSave] A1.구직자+고객_핵심저장");
 
         const sharedFieldsForTask = getSharedJobSeekerTaskFields(
           {
@@ -6934,155 +6670,14 @@ export default function TaskList({
           formData.jobSearchInfo ? formData : undefined,
         );
 
+        // Stage A2: Finalize single task + seeker backlink + extra customer fields in parallel
+        console.time("[TaskSave] A2.업무+고객보강_병렬저장");
         let finalTaskId = "";
         let finalSerialNumber = "";
         let finalSavedTaskData: any = null;
 
-        if (result.createdTasks && result.createdTasks.length > 0) {
-          // Reuse the single auto-created task and merge all [업무] tab & Person Info fields into it
-          const autoTask = result.createdTasks[0];
-          finalTaskId = autoTask.id;
-          finalSerialNumber = autoTask.serialNumber || "";
-
-          const userTaskContent = (formData.taskContent || "").trim();
-          const finalTaskContent = userTaskContent || autoTask.content || "";
-          const finalCustomTaskContent = userTaskContent ? normalizedCustomTaskContent : "";
-          const hasUserAdditionalTasks =
-            Array.isArray(normalizedAdditionalTasks) && normalizedAdditionalTasks.length > 0;
-
-          finalSavedTaskData = JSON.parse(
-            JSON.stringify(
-              removeUndefinedDeep({
-                ...formData,
-                customerType: "foreigner",
-                customerId: result.customerId || formData.customerId || "",
-                jobSeekerId: result.savedSeekerId,
-                foreignJobSeekerId: result.savedSeekerId,
-                managementNo: result.managementNo,
-                isJobSeeker: true,
-                serialNumber: finalSerialNumber,
-                taskContent: finalTaskContent,
-                customTaskContent: finalCustomTaskContent,
-                ...(hasUserAdditionalTasks
-                  ? { additionalTasks: normalizedAdditionalTasks }
-                  : {}),
-                itemizedFees: cleanedTaskItemizedFees,
-                status: normalizeTaskStatus(formData.status, "consultation"),
-                checklistProgress: updatedChecklistProgress,
-                jobSearchInfo: sharedFieldsForTask.jobSearchInfo,
-                linkedDocuments:
-                  Object.keys(newTaskLinkedDocsObj).length > 0 ? newTaskLinkedDocsObj : undefined,
-                immigrationOfficeId:
-                  formData.type === "출입국(VISA)" && formData.immigrationOfficeId
-                    ? formData.immigrationOfficeId
-                    : undefined,
-                jobCenterId:
-                  isE9Visa(formData.visaType) && formData.jobCenterId
-                    ? formData.jobCenterId
-                    : undefined,
-              }),
-            ),
-          );
-
-          if (!canCurrentUserEditPaymentDates(profile)) {
-            delete finalSavedTaskData.downPaymentDate;
-            delete finalSavedTaskData.balanceDate;
-            delete finalSavedTaskData.isDownPaymentPaid;
-            delete finalSavedTaskData.isBalancePaid;
-          }
-          if (isOwnTaskScope(profile) && profile.uid) {
-            finalSavedTaskData.assignedStaffId = profile.uid;
-            finalSavedTaskData.assignedStaffName =
-              profile.displayName || finalSavedTaskData.assignedStaffName || "";
-          }
-
-          await updateDoc(doc(db, "tasks", finalTaskId), finalSavedTaskData);
-
-          // Reflect user-chosen taskContent back onto seeker doc
-          if (userTaskContent) {
-            await updateDoc(doc(db, "foreign_job_seekers", result.savedSeekerId), {
-              taskId: finalTaskId,
-              taskSerialNumber: finalSerialNumber,
-              taskContent: getTaskContentLabel(finalTaskContent, finalCustomTaskContent),
-            });
-          }
-        } else {
-          // Neither current visa nor desired visa was filled -> create exactly 1 linked task
-          finalSerialNumber = await generateSerialNumber(formData.type || "출입국(VISA)");
-          const finalTaskPayload = JSON.parse(
-            JSON.stringify(
-              removeUndefinedDeep({
-                ...formData,
-                customerType: "foreigner",
-                customerId: result.customerId || formData.customerId || "",
-                jobSeekerId: result.savedSeekerId,
-                foreignJobSeekerId: result.savedSeekerId,
-                managementNo: result.managementNo,
-                isJobSeeker: true,
-                serialNumber: finalSerialNumber,
-                customTaskContent: normalizedCustomTaskContent,
-                ...(normalizedAdditionalTasks !== undefined
-                  ? { additionalTasks: normalizedAdditionalTasks }
-                  : {}),
-                itemizedFees: cleanedTaskItemizedFees,
-                status: normalizeTaskStatus(formData.status, "consultation"),
-                checklistProgress: updatedChecklistProgress,
-                jobSearchInfo: sharedFieldsForTask.jobSearchInfo,
-                driveFolderId: null,
-                driveFolderWebViewLink: "",
-                driveFolderName: "",
-                createdAt: new Date().toISOString(),
-                linkedDocuments:
-                  Object.keys(newTaskLinkedDocsObj).length > 0 ? newTaskLinkedDocsObj : undefined,
-                immigrationOfficeId:
-                  formData.type === "출입국(VISA)" && formData.immigrationOfficeId
-                    ? formData.immigrationOfficeId
-                    : undefined,
-                jobCenterId:
-                  isE9Visa(formData.visaType) && formData.jobCenterId
-                    ? formData.jobCenterId
-                    : undefined,
-              }),
-            ),
-          );
-
-          if (isOwnTaskScope(profile) && profile.uid) {
-            finalTaskPayload.assignedStaffId = profile.uid;
-            finalTaskPayload.assignedStaffName =
-              profile.displayName || finalTaskPayload.assignedStaffName || "";
-          } else if (!finalTaskPayload.assignedStaffId && profile.uid) {
-            finalTaskPayload.assignedStaffId = profile.uid;
-            finalTaskPayload.assignedStaffName =
-              profile.displayName || finalTaskPayload.assignedStaffName || "";
-          }
-
-          const docRef = await addDoc(collection(db, "tasks"), finalTaskPayload);
-          finalTaskId = docRef.id;
-          finalSavedTaskData = finalTaskPayload;
-
-          await updateDoc(doc(db, "foreign_job_seekers", result.savedSeekerId), {
-            taskId: finalTaskId,
-            taskSerialNumber: finalSerialNumber,
-            taskContent: getTaskContentLabel(formData.taskContent, normalizedCustomTaskContent),
-          });
-
-          try {
-            await addDoc(collection(db, "notifications"), {
-              userId: formData.assignedStaffId,
-              taskId: finalTaskId,
-              title: "신규 업무 배정",
-              message: `[${formData.customerName}] 고객님의 신규 업무가 배정되었습니다.`,
-              type: "success",
-              isRead: false,
-              createdAt: new Date().toISOString(),
-            });
-          } catch (notifErr) {
-            console.error("Failed to send assignment notification:", notifErr);
-          }
-        }
-
-        // Merge extra top Person Info fields into customers doc if created/matched (Rules 3 & 5)
-        if (result.customerId) {
+        const extraCustomerMergePromise = (async () => {
+          if (!result.customerId) return;
           try {
             const custSnap = await getDoc(doc(db, "customers", result.customerId));
             const existingCust: Record<string, any> | null = custSnap.exists()
@@ -7125,269 +6720,293 @@ export default function TaskList({
           } catch (custMergeErr) {
             console.warn("Failed to merge extra person info into customer:", custMergeErr);
           }
-        }
+        })();
 
-        // Attach any task-tab pending files to the final task (catching per-file errors so remaining files continue)
-        const caseAFailedPendingIndices = new Set<number>();
-        const caseAPendingFailedFiles: FailedUploadFile[] = [];
-        for (let idx = 0; idx < pendingFiles.length; idx++) {
-          const file = pendingFiles[idx];
-          try {
-            const categoryVal = (file as any).category || "기타";
-            const { fileScope, scopeKey } = getUploadFileScopeAndKey(
-              categoryVal,
-              file.name,
-              {
-                customerId: result.customerId || "",
-                jobSeekerId: result.savedSeekerId,
-                taskId: finalTaskId,
-              },
+        const finalizeTaskPromise = (async () => {
+          if (result.createdTasks && result.createdTasks.length > 0) {
+            const autoTask = result.createdTasks[0];
+            finalTaskId = autoTask.id;
+            finalSerialNumber = autoTask.serialNumber || "";
+
+            const userTaskContent = (formData.taskContent || "").trim();
+            const finalTaskContent = userTaskContent || autoTask.content || "";
+            const finalCustomTaskContent = userTaskContent ? normalizedCustomTaskContent : "";
+            const hasUserAdditionalTasks =
+              Array.isArray(normalizedAdditionalTasks) && normalizedAdditionalTasks.length > 0;
+
+            finalSavedTaskData = JSON.parse(
+              JSON.stringify(
+                removeUndefinedDeep({
+                  ...formData,
+                  customerType: "foreigner",
+                  customerId: result.customerId || formData.customerId || "",
+                  jobSeekerId: result.savedSeekerId,
+                  foreignJobSeekerId: result.savedSeekerId,
+                  managementNo: result.managementNo,
+                  isJobSeeker: true,
+                  serialNumber: finalSerialNumber,
+                  taskContent: finalTaskContent,
+                  customTaskContent: finalCustomTaskContent,
+                  ...(hasUserAdditionalTasks
+                    ? { additionalTasks: normalizedAdditionalTasks }
+                    : {}),
+                  itemizedFees: cleanedTaskItemizedFees,
+                  status: normalizeTaskStatus(formData.status, "consultation"),
+                  checklistProgress: updatedChecklistProgress,
+                  jobSearchInfo: sharedFieldsForTask.jobSearchInfo,
+                  linkedDocuments:
+                    Object.keys(newTaskLinkedDocsObj).length > 0 ? newTaskLinkedDocsObj : undefined,
+                  immigrationOfficeId:
+                    formData.type === "출입국(VISA)" && formData.immigrationOfficeId
+                      ? formData.immigrationOfficeId
+                      : undefined,
+                  jobCenterId:
+                    isE9Visa(formData.visaType) && formData.jobCenterId
+                      ? formData.jobCenterId
+                      : undefined,
+                }),
+              ),
             );
-            await addUnifiedFile(
-              {
-                taskId: finalTaskId,
-                customerId: result.customerId || "",
-                jobSeekerId: result.savedSeekerId,
-                managementNo: result.managementNo || "",
-                name: file.name,
-                size: file.size,
-                type: file.type,
-                data: file.webViewLink || file.data,
-                driveFileId: file.driveFileId,
-                driveFolderId: file.driveFolderId || "",
-                webViewLink: file.webViewLink || "",
-                category: categoryVal,
-                uploadedById: profile.uid,
-                uploadedByName: profile.displayName,
-                uploadedAt: new Date().toISOString(),
-                fileScope,
-                scopeKey,
-              },
-              {
-                uid: profile.uid,
-                displayName: profile.displayName,
-              },
-            );
-          } catch (fileErr) {
-            console.error("Failed to attach pending task file:", fileErr);
-            caseAFailedPendingIndices.add(idx);
-            caseAPendingFailedFiles.push({
-              name: file.name,
-              category: (file as any).category || "추가첨부파일",
-              message: extractUploadErrorMessage(fileErr),
-            });
-          }
-        }
 
-        // Final cross-entity sync
-        try {
-          const syncPayload = {
-            id: finalTaskId,
-            ...finalSavedTaskData,
-            jobSeekerId: result.savedSeekerId,
-            foreignJobSeekerId: result.savedSeekerId,
-            managementNo: result.managementNo,
-            customerId: result.customerId || formData.customerId,
-            sharedPersonSyncMeta: caseASharedSyncMeta,
-          };
-          await syncTaskToJobSeeker(syncPayload);
-          await syncFromTask(syncPayload);
-        } catch (syncErr) {
-          console.error("Failed to sync unified registration:", syncErr);
-        }
+            if (!canCurrentUserEditPaymentDates(profile)) {
+              delete finalSavedTaskData.downPaymentDate;
+              delete finalSavedTaskData.balanceDate;
+              delete finalSavedTaskData.isDownPaymentPaid;
+              delete finalSavedTaskData.isBalancePaid;
+            }
+            if (isOwnTaskScope(profile) && profile.uid) {
+              finalSavedTaskData.assignedStaffId = profile.uid;
+              finalSavedTaskData.assignedStaffName =
+                profile.displayName || finalSavedTaskData.assignedStaffName || "";
+            }
 
-        // Upload selected passportFile / arcFile once after customerId & taskId are finalized
-        const caseACustomerId = result.customerId || formData.customerId || "";
-        let caseADocUploadResult: {
-          failedFiles: FailedUploadFile[];
-          uploadedPassport: boolean;
-          uploadedArc: boolean;
-          updatedLinkedDocuments?: any;
-        } = {
-          failedFiles: [],
-          uploadedPassport: false,
-          uploadedArc: false,
-        };
-        if (passportFile || arcFile) {
-          if (caseACustomerId) {
-            caseADocUploadResult = await uploadSelectedCustomerDocs({
-              customerId: caseACustomerId,
-              taskId: finalTaskId,
-              jobSeekerId: result.savedSeekerId,
-              managementNo: result.managementNo,
-              customerName: (formData.customerName || "").trim(),
-              customerNameKor: (formData.customerNameKor || "").trim(),
-              customerContact: formData.customerContact || "",
-              folderCache: saveFolderCache,
-            });
-          } else {
-            caseADocUploadResult.failedFiles = [
-              ...(passportFile
-                ? [{
-                    name: passportFile.name || "여권",
-                    category: "여권",
-                    message: "고객 정보가 확정되지 않았습니다.",
-                    slot: "passportFile" as const,
-                  }]
-                : []),
-              ...(arcFile
-                ? [{
-                    name: arcFile.name || "외국인등록증",
-                    category: "외국인등록증",
-                    message: "고객 정보가 확정되지 않았습니다.",
-                    slot: "arcFile" as const,
-                  }]
-                : []),
+            const parallelAutoWrites: Promise<any>[] = [
+              updateDoc(doc(db, "tasks", finalTaskId), finalSavedTaskData),
             ];
+            if (userTaskContent) {
+              parallelAutoWrites.push(
+                updateDoc(doc(db, "foreign_job_seekers", result.savedSeekerId), {
+                  taskId: finalTaskId,
+                  taskSerialNumber: finalSerialNumber,
+                  taskContent: getTaskContentLabel(finalTaskContent, finalCustomTaskContent),
+                }),
+              );
+            }
+            await Promise.all(parallelAutoWrites);
+          } else {
+            finalSerialNumber = await generateSerialNumber(formData.type || "출입국(VISA)");
+            const finalTaskPayload = JSON.parse(
+              JSON.stringify(
+                removeUndefinedDeep({
+                  ...formData,
+                  customerType: "foreigner",
+                  customerId: result.customerId || formData.customerId || "",
+                  jobSeekerId: result.savedSeekerId,
+                  foreignJobSeekerId: result.savedSeekerId,
+                  managementNo: result.managementNo,
+                  isJobSeeker: true,
+                  serialNumber: finalSerialNumber,
+                  customTaskContent: normalizedCustomTaskContent,
+                  ...(normalizedAdditionalTasks !== undefined
+                    ? { additionalTasks: normalizedAdditionalTasks }
+                    : {}),
+                  itemizedFees: cleanedTaskItemizedFees,
+                  status: normalizeTaskStatus(formData.status, "consultation"),
+                  checklistProgress: updatedChecklistProgress,
+                  jobSearchInfo: sharedFieldsForTask.jobSearchInfo,
+                  driveFolderId: null,
+                  driveFolderWebViewLink: "",
+                  driveFolderName: "",
+                  createdAt: new Date().toISOString(),
+                  linkedDocuments:
+                    Object.keys(newTaskLinkedDocsObj).length > 0 ? newTaskLinkedDocsObj : undefined,
+                  immigrationOfficeId:
+                    formData.type === "출입국(VISA)" && formData.immigrationOfficeId
+                      ? formData.immigrationOfficeId
+                      : undefined,
+                  jobCenterId:
+                    isE9Visa(formData.visaType) && formData.jobCenterId
+                      ? formData.jobCenterId
+                      : undefined,
+                }),
+              ),
+            );
+
+            if (isOwnTaskScope(profile) && profile.uid) {
+              finalTaskPayload.assignedStaffId = profile.uid;
+              finalTaskPayload.assignedStaffName =
+                profile.displayName || finalTaskPayload.assignedStaffName || "";
+            } else if (!finalTaskPayload.assignedStaffId && profile.uid) {
+              finalTaskPayload.assignedStaffId = profile.uid;
+              finalTaskPayload.assignedStaffName =
+                profile.displayName || finalTaskPayload.assignedStaffName || "";
+            }
+
+            const docRef = await addDoc(collection(db, "tasks"), finalTaskPayload);
+            finalTaskId = docRef.id;
+            finalSavedTaskData = finalTaskPayload;
+
+            await updateDoc(doc(db, "foreign_job_seekers", result.savedSeekerId), {
+              taskId: finalTaskId,
+              taskSerialNumber: finalSerialNumber,
+              taskContent: getTaskContentLabel(formData.taskContent, normalizedCustomTaskContent),
+            });
           }
-        }
+        })();
 
-        let caseAExtraUploadResult: {
-          failedFiles: FailedUploadFile[];
-          succeededResidenceIds: Set<string>;
-          succeededLocalIds: Set<string>;
-        } = {
-          failedFiles: [],
-          succeededResidenceIds: new Set<string>(),
-          succeededLocalIds: new Set<string>(),
-        };
-        if (pendingResidenceCardFiles.length > 0 || pendingLocalTaskFiles.length > 0) {
-          caseAExtraUploadResult = await uploadQueuedExtraFiles({
-            customerId: caseACustomerId,
-            taskId: finalTaskId,
-            jobSeekerId: result.savedSeekerId,
-            managementNo: result.managementNo,
-            customerName: (formData.customerName || "").trim(),
-            serialNumber: finalSerialNumber,
-            taskDriveFolderId: finalSavedTaskData?.driveFolderId || "",
-            taskContent: finalSavedTaskData?.taskContent || formData.taskContent,
-            customTaskContent: finalSavedTaskData?.customTaskContent ?? normalizedCustomTaskContent,
-          });
-        }
+        await Promise.all([finalizeTaskPromise, extraCustomerMergePromise]);
+        console.timeEnd("[TaskSave] A2.업무+고객보강_병렬저장");
 
-        const caseAAllFailedFiles: FailedUploadFile[] = [
-          ...(result.failedFiles || []),
-          ...caseAPendingFailedFiles,
-          ...(caseADocUploadResult.failedFiles || []),
-          ...caseAExtraUploadResult.failedFiles,
-        ];
+        const caseACustomerId = result.customerId || formData.customerId || "";
+        const caseADisplayName =
+          (formData.customerNameKor || "").trim() || (formData.customerName || "").trim() || "고객";
+        const matchedExistingCustomerForBg = customers.find((c) => c.id === caseACustomerId);
+        const bgAssignedStaffId = finalSavedTaskData?.assignedStaffId || formData.assignedStaffId || "";
+        const bgCustomerName = (formData.customerName || "").trim();
+        const bgProfileUid = profile.uid || "system";
+        const bgProfileDisplayName = profile.displayName || "담당자";
+        const caseAHasFees =
+          (Number(finalSavedTaskData?.totalFee) || 0) > 0 ||
+          (Number(finalSavedTaskData?.downPayment) || 0) > 0 ||
+          (Number(finalSavedTaskData?.balance) || 0) > 0 ||
+          (Array.isArray(finalSavedTaskData?.itemizedFees) &&
+            finalSavedTaskData.itemizedFees.length > 0);
 
-        if (caseAAllFailedFiles.length > 0) {
-          // Keep the newly created task & seeker bound so retry updates instead of duplicating, and preserve ONLY failed file(s)
-          const savedTaskSnapshot = {
-            id: finalTaskId,
-            ...finalSavedTaskData,
-            customerId: caseACustomerId,
-            jobSeekerId: result.savedSeekerId,
-            foreignJobSeekerId: result.savedSeekerId,
-            managementNo: result.managementNo,
-            serialNumber: finalSerialNumber,
-            ...(caseADocUploadResult.updatedLinkedDocuments
-              ? { linkedDocuments: caseADocUploadResult.updatedLinkedDocuments }
-              : {}),
-          } as Task;
-          setSelectedTask(savedTaskSnapshot);
-          setFormData((prev) => ({
-            ...prev,
-            customerId: caseACustomerId,
-            jobSeekerId: result.savedSeekerId,
-            foreignJobSeekerId: result.savedSeekerId,
-            managementNo: result.managementNo,
-            serialNumber: finalSerialNumber,
-          }));
-          setSeekerFormData((prev: any) => ({
-            ...prev,
-            id: result.savedSeekerId,
-            customerId: caseACustomerId,
-            managementNo: result.managementNo,
-            taskId: finalTaskId,
-            taskSerialNumber: finalSerialNumber,
-            ...(result.driveFolderInfo?.driveFolderId
-              ? {
-                  driveFolderId: result.driveFolderInfo.driveFolderId,
-                  driveFolderName: result.driveFolderInfo.driveFolderName || "",
-                  driveFolderWebViewLink: result.driveFolderInfo.driveFolderWebViewLink || "",
-                }
-              : {}),
-          }));
-
-          const failedSlots = new Set(caseAAllFailedFiles.map((f) => f.slot).filter(Boolean));
-          const failedCommonIndices = new Set(
-            caseAAllFailedFiles
-              .filter((f) => f.slot === "commonFile" && typeof f.itemIndex === "number")
-              .map((f) => f.itemIndex as number)
-          );
-          const failedAdditionalIndices = new Set(
-            caseAAllFailedFiles
-              .filter((f) => f.slot === "additionalFile" && typeof f.itemIndex === "number")
-              .map((f) => f.itemIndex as number)
-          );
-
-          setPendingFiles((prev) => prev.filter((_, idx) => caseAFailedPendingIndices.has(idx)));
-          setPendingResidenceCardFiles((prev) =>
-            prev.filter((rf) => !caseAExtraUploadResult.succeededResidenceIds.has(rf.id))
-          );
-          setPendingLocalTaskFiles((prev) =>
-            prev.filter((lf) => !caseAExtraUploadResult.succeededLocalIds.has(lf.id))
-          );
-          if (!failedSlots.has("profilePhotoFile")) setProfilePhotoFile(null);
-          if (!failedSlots.has("passportFile")) {
-            setPassportFile(null);
-            clearOcrTemporaryState();
-          }
-          if (!failedSlots.has("arcFile")) setArcFile(null);
-          if (!failedSlots.has("arcFrontFile")) setArcFrontFile(null);
-          if (!failedSlots.has("arcBackFile")) setArcBackFile(null);
-          if (!failedSlots.has("checklistFile")) setChecklistFile(null);
-          setAlienRegistrationCardFile(null);
-          setCommonFiles((prev) => prev.filter((_, idx) => failedCommonIndices.has(idx)));
-          setAdditionalFiles((prev) => prev.filter((_, idx) => failedAdditionalIndices.has(idx)));
-          setCurrentDriveFolderId(null);
-          setSaveConfirm(false);
-          setIsJobSeekerNewlyAdded(false);
-          setSaveFailedFiles(caseAAllFailedFiles);
-
-          setToast({
-            message: formatUploadFailureToast(caseAAllFailedFiles),
-            type: "error",
-          });
-          return;
-        }
-
-        byteTracker?.markComplete();
-        setPendingFiles([]);
-        setPendingLocalTaskFiles([]);
-        setPendingResidenceCardFiles([]);
-        setSaveFailedFiles([]);
-        setPassportFile(null);
-        setChecklistFile(null);
-        setAlienRegistrationCardFile(null);
-        setProfilePhotoFile(null);
-        setArcFrontFile(null);
-        setArcBackFile(null);
-        setArcFile(null);
-        setCommonFiles([]);
-        setAdditionalFiles([]);
+        // Core save complete -> close modal IMMEDIATELY!
+        endCoreSaveTotalTimer();
+        resetQueuedUploadStates();
         setSeekerExistingFiles([]);
-        setCurrentDriveFolderId(null);
-        setSaveConfirm(false);
-        clearOcrTemporaryState();
         setSeekerFormData(createDefaultSeekerFormData());
         setActiveFormTab("task");
-        setIsJobSeekerNewlyAdded(false);
         setIsModalOpen(false);
 
         setToast({
-          message: "업무와 구직 외국인 정보가 함께 등록되었습니다.",
+          message:
+            queuedUploadCount > 0
+              ? `업무와 구직 외국인 정보가 저장되었습니다. 파일 ${queuedUploadCount}건은 뒤에서 업로드됩니다.`
+              : "업무와 구직 외국인 정보가 함께 등록되었습니다.",
           type: "success",
         });
+
+        // Background Stage 1: Secondary sync (notification + fee/income + other active tasks if existing customer)
+        const caseABgRunners: Array<{ name: string; run: () => Promise<any> }> = [];
+        if (bgAssignedStaffId) {
+          caseABgRunners.push({
+            name: "배정 알림 전송",
+            run: () =>
+              addDoc(collection(db, "notifications"), {
+                userId: bgAssignedStaffId,
+                taskId: finalTaskId,
+                title: "신규 업무 배정",
+                message: `[${bgCustomerName}] 고객님의 신규 업무가 배정되었습니다.`,
+                type: "success",
+                isRead: false,
+                createdAt: new Date().toISOString(),
+              }),
+          });
+        }
+        if (caseAHasFees && finalTaskId) {
+          caseABgRunners.push({
+            name: "수입·수임료 연동",
+            run: () =>
+              syncTaskFeesToIncome(
+                {
+                  id: finalTaskId,
+                  ...finalSavedTaskData,
+                  customerId: caseACustomerId,
+                  jobSeekerId: result.savedSeekerId,
+                  managementNo: result.managementNo,
+                },
+                { uid: bgProfileUid, displayName: bgProfileDisplayName },
+              ),
+          });
+        }
+        if (hadExistingCustomerBeforeSave && caseAChangedSharedKeys.length > 0 && result.savedSeekerId) {
+          caseABgRunners.push({
+            name: "연결 업무 공통정보 반영",
+            run: () =>
+              updateLinkedActiveTasks(
+                result.savedSeekerId,
+                sharedFieldsForTask,
+                finalTaskId,
+                undefined,
+                {
+                  sharedPersonSyncMeta: caseASharedSyncMeta,
+                  sharedSource: {
+                    from: "task",
+                    source: { id: finalTaskId, ...finalSavedTaskData },
+                  },
+                },
+              ),
+          });
+        }
+
+        if (caseABgRunners.length > 0) {
+          enqueueBackgroundSync(caseADisplayName, async () => {
+            const settled = await Promise.allSettled(caseABgRunners.map((item) => item.run()));
+            const failed = settled
+              .map((res, idx) =>
+                res.status === "rejected"
+                  ? `${caseABgRunners[idx].name}: ${res.reason?.message || res.reason}`
+                  : null,
+              )
+              .filter(Boolean);
+            if (failed.length > 0) {
+              throw new Error(failed.join(" / "));
+            }
+          });
+        }
+
+        // Background Stage 2: Queued file uploads (prepare Drive folders ONCE, upload 3 concurrently)
+        if (queuedUploadCount > 0) {
+          enqueueTaskBackgroundUploads({
+            label: caseADisplayName,
+            taskId: finalTaskId,
+            customerId: caseACustomerId,
+            jobSeekerId: result.savedSeekerId,
+            managementNo: result.managementNo,
+            serialNumber: finalSerialNumber,
+            taskContent: finalSavedTaskData?.taskContent || formData.taskContent || "",
+            customTaskContent: finalSavedTaskData?.customTaskContent ?? normalizedCustomTaskContent,
+            driveTaskContent: getTaskDriveFolderContent(
+              finalSavedTaskData?.taskContent || formData.taskContent,
+              finalSavedTaskData?.customTaskContent ?? normalizedCustomTaskContent,
+            ),
+            customerName: bgCustomerName,
+            customerNameKor: (formData.customerNameKor || "").trim(),
+            customerContact: formData.customerContact || "",
+            customerDisplayNameForFolder: caseADisplayName,
+            isForeignerJobSeeker: true,
+            existingTaskDriveFolderId: finalSavedTaskData?.driveFolderId || "",
+            existingSeekerDriveFolderId: result.driveFolderInfo?.driveFolderId || "",
+            existingCustomerDriveFolderId: matchedExistingCustomerForBg?.driveFolderId || "",
+            linkedDocumentsSnapshot: newTaskLinkedDocsObj,
+            existingSeekerFilesSnapshot: queuedFilesSnapshot.existingSeekerFilesSnapshot,
+            existingTaskFilesSnapshot: queuedFilesSnapshot.existingTaskFilesSnapshot,
+            currentUserId: bgProfileUid,
+            currentUserName: bgProfileDisplayName,
+            profilePhotoFile: queuedFilesSnapshot.profilePhotoFile,
+            passportFile: queuedFilesSnapshot.passportFile,
+            arcFile: queuedFilesSnapshot.arcFile,
+            arcFrontFile: queuedFilesSnapshot.arcFrontFile,
+            arcBackFile: queuedFilesSnapshot.arcBackFile,
+            checklistFile: queuedFilesSnapshot.checklistFile,
+            commonFiles: queuedFilesSnapshot.commonFiles,
+            additionalFiles: queuedFilesSnapshot.additionalFiles,
+            pendingResidenceCardFiles: queuedFilesSnapshot.pendingResidenceCardFiles,
+            pendingLocalTaskFiles: queuedFilesSnapshot.pendingLocalTaskFiles,
+            pendingFiles: queuedFilesSnapshot.pendingFiles,
+          });
+        }
       } catch (error: any) {
+        endCoreSaveTotalTimer();
         console.error("Failed to simultaneously register seeker & task:", error);
         setToast({
           message: `저장 중 오류가 발생했습니다: ${error?.message || error}`,
           type: "error",
         });
       } finally {
+        endCoreSaveTotalTimer();
         isSavingRef.current = false;
         setIsSaving(false);
         setSaveUploadProgress(0);
@@ -7398,19 +7017,6 @@ export default function TaskList({
     }
 
     try {
-      // Check if any file modifications exist (including newly queued local/residence files)
-      const taskHasFileChanges =
-        isFileDirty({
-          pendingFiles,
-          passportFile,
-          arcFile,
-          commonFiles,
-          additionalFiles,
-        }) ||
-        pendingLocalTaskFiles.length > 0 ||
-        pendingResidenceCardFiles.length > 0 ||
-        Boolean(checklistFile);
-
       const isUnlinkingSeeker = Boolean(
         selectedTask &&
           !formData.isJobSeeker &&
@@ -7423,6 +7029,7 @@ export default function TaskList({
       // Fail-closed: if this lookup fails (network/permission), throw immediately so saving stops
       // without creating an orphan task or duplicate customer. Executed at most ONCE per save.
       const isExistingTask = Boolean(selectedTask);
+      const prevTaskSnapshot = selectedTask ? { ...selectedTask } : null;
       const initialCustomerSnapshot =
         isExistingTask && initialTaskCustomerSnapshotRef.current?.taskId === selectedTask?.id
           ? initialTaskCustomerSnapshotRef.current
@@ -7451,6 +7058,7 @@ export default function TaskList({
           })
         : false;
 
+      console.time("[TaskSave] 0.고객중복조회");
       let preLookedUpCustomer: Customer | null = null;
       if (isExistingTask) {
         if (
@@ -7487,6 +7095,7 @@ export default function TaskList({
         };
         preLookedUpCustomer = await lookupExistingCustomerInFirestore(preCandidate);
       }
+      console.timeEnd("[TaskSave] 0.고객중복조회");
 
       const latestMatchedCustName = normalizeNameValue(preLookedUpCustomer?.name);
       const latestMatchedCustNameKor = normalizeNameValue(preLookedUpCustomer?.nameKor);
@@ -7503,31 +7112,15 @@ export default function TaskList({
           ? latestMatchedCustNameKor
           : submittedCustomerNameKor;
 
-      // 1. Save or Update Task
+      // 1. Core Task Save (Drive folder rename & notifications deferred to background!)
+      console.time("[TaskSave] 1.업무_핵심저장");
       let taskId = selectedTask?.id;
       let savedData: any;
+      const prevDriveTaskContent = selectedTask
+        ? getTaskDriveFolderContent(selectedTask.taskContent, selectedTask.customTaskContent)
+        : "";
 
       if (selectedTask) {
-        // Check if folder rename is needed
-        const prevDriveTaskContent = getTaskDriveFolderContent(
-          selectedTask.taskContent,
-          selectedTask.customTaskContent,
-        );
-        if (
-          selectedTask.driveFolderId &&
-          prevDriveTaskContent !== nextDriveTaskContent
-        ) {
-          try {
-            const createdDate = new Date(selectedTask.createdAt || Date.now());
-            const formattedDate = format(createdDate, "yyMMdd");
-            const newFolderName = `${formattedDate}_${nextDriveTaskContent || "신규업무"}`;
-            await renameDriveFolder(selectedTask.driveFolderId, newFolderName);
-          } catch (renameErr) {
-            console.error("Failed to rename drive folder:", renameErr);
-          }
-        }
-
-        // Sanitize data to remove undefined values before sending to Firestore
         savedData = JSON.parse(
           JSON.stringify({
             ...formData,
@@ -7582,25 +7175,7 @@ export default function TaskList({
             `tasks/${selectedTask.id}`,
           );
         }
-
-        // Send notification if status changed
-        if (selectedTask.status !== formData.status) {
-          try {
-            await addDoc(collection(db, "notifications"), {
-              userId: formData.assignedStaffId,
-              taskId: selectedTask.id,
-              title: "업무 상태 변경",
-              message: `[${formData.customerName}] 고객님의 업무 상태가 '${STATUS_LABELS[formData.status as TaskStatus]}'로 변경되었습니다.`,
-              type: "info",
-              isRead: false,
-              createdAt: new Date().toISOString(),
-            });
-          } catch (err) {
-            console.error("Failed to send notification:", err);
-          }
-        }
       } else {
-        // Generate actual serial number and increment counter on save
         const actualSerialNumber = await generateSerialNumber(
           formData.type || "출입국(VISA)",
         );
@@ -7629,7 +7204,6 @@ export default function TaskList({
               : undefined,
         };
 
-        // Sanitize data
         savedData = JSON.parse(JSON.stringify(finalFormData));
         if (isOwnTaskScope(profile) && profile.uid) {
           savedData.assignedStaffId = profile.uid;
@@ -7647,105 +7221,10 @@ export default function TaskList({
         } catch (err) {
           handleFirestoreError(err, OperationType.CREATE, "tasks");
         }
-
-        // NOTE: Do NOT create Drive folders here when customerId isn't created/linked yet!
-        // Task Drive folder creation runs AFTER step 2 establishes matchedCustomerId to prevent "Missing customerId".
-
-        // Send notification for new task
-        try {
-          await addDoc(collection(db, "notifications"), {
-            userId: formData.assignedStaffId,
-            taskId: taskId,
-            title: "신규 업무 배정",
-            message: `[${formData.customerName}] 고객님의 신규 업무가 배정되었습니다.`,
-            type: "success",
-            isRead: false,
-            createdAt: new Date().toISOString(),
-          });
-        } catch (err) {
-          console.error("Failed to send assignment notification:", err);
-        }
       }
+      console.timeEnd("[TaskSave] 1.업무_핵심저장");
 
-      // Record any pending task-tab files to Firestore (works for both new creation and retry after partial failure)
-      const failedPendingIndices = new Set<number>();
-      const pendingFailedFiles: FailedUploadFile[] = [];
-      const resolvedPendingTaskFolderId =
-        savedData?.driveFolderId || selectedTask?.driveFolderId || "";
-
-      if (taskId && pendingFiles.length > 0) {
-        for (let idx = 0; idx < pendingFiles.length; idx++) {
-          const file = pendingFiles[idx];
-          try {
-            const customerIdVal = formData.customerId || selectedTask?.customerId || "";
-            const jobSeekerIdVal =
-              formData.jobSeekerId ||
-              (formData as any).foreignJobSeekerId ||
-              selectedTask?.jobSeekerId ||
-              "";
-            const categoryVal = (file as any).category || "기타";
-            const { fileScope, scopeKey } = getUploadFileScopeAndKey(
-              categoryVal,
-              file.name,
-              { customerId: customerIdVal, jobSeekerId: jobSeekerIdVal, taskId }
-            );
-
-            let finalFileDriveFolderId = file.driveFolderId || "";
-            let finalFileWebViewLink = file.webViewLink || "";
-
-            if (fileScope === "TASK" && resolvedPendingTaskFolderId && file.driveFileId && file.driveFolderId !== resolvedPendingTaskFolderId) {
-              try {
-                const moveRes = await moveDriveFile(
-                  file.driveFileId,
-                  resolvedPendingTaskFolderId,
-                  file.driveFolderId || undefined
-                );
-                if (moveRes.success) {
-                  finalFileDriveFolderId = resolvedPendingTaskFolderId;
-                  if (moveRes.file?.webViewLink) {
-                    finalFileWebViewLink = moveRes.file.webViewLink;
-                  }
-                }
-              } catch (moveErr) {
-                console.error(`Failed to move pending file ${file.name} to task folder:`, moveErr);
-              }
-            }
-
-            await addUnifiedFile({
-              taskId,
-              customerId: customerIdVal,
-              jobSeekerId: jobSeekerIdVal,
-              managementNo: formData.managementNo || selectedTask?.managementNo || "",
-              name: file.name,
-              size: file.size,
-              type: file.type,
-              data: finalFileWebViewLink || file.data,
-              driveFileId: file.driveFileId,
-              driveFolderId: finalFileDriveFolderId,
-              webViewLink: finalFileWebViewLink || "",
-              category: categoryVal,
-              uploadedById: profile.uid,
-              uploadedByName: profile.displayName,
-              uploadedAt: new Date().toISOString(),
-              fileScope,
-              scopeKey,
-            }, {
-              uid: profile.uid,
-              displayName: profile.displayName
-            });
-          } catch (err) {
-            console.error("Failed to save file metadata:", err);
-            failedPendingIndices.add(idx);
-            pendingFailedFiles.push({
-              name: file.name,
-              category: (file as any).category || "추가첨부파일",
-              message: extractUploadErrorMessage(err),
-            });
-          }
-        }
-      }
-
-      // 2. Automate Customer Registration/Update with Smart Duplicate Prevention
+      // 2. Core Customer Save (+ Case B/C Job Seeker Core Save)
       const customerName = savedData.customerName?.trim();
       const customerBirthDate = savedData.customerBirthDate;
       let matchedCustomerId: string | null = formData.customerId || selectedTask?.customerId || null;
@@ -7761,8 +7240,6 @@ export default function TaskList({
         selectedTask?.managementNo ||
         seekerFormData?.managementNo ||
         "";
-      let seekerFailedFiles: FailedUploadFile[] = [];
-      const standaloneFailedFiles: FailedUploadFile[] = [];
       let seekerSavedInThisSubmit = false;
       let updatedTaskExtraFields: Partial<Task> = isExistingTask
         ? {
@@ -7770,17 +7247,26 @@ export default function TaskList({
             customerNameKor: effectiveCustomerNameKor,
           }
         : {};
+      let customerDisplayNameForFolder =
+        preLookedUpCustomer?.nameKor ||
+        preLookedUpCustomer?.name ||
+        savedData.customerNameKor ||
+        customerName ||
+        "고객";
+      let sharedSourceRecordForBg: Record<string, any> | null = null;
+      let taskSharedSyncMetaForBg: SharedPersonSyncMeta | null = null;
+      let sharedFieldsForCaseBBg: Partial<Task> | null = null;
+      let savedSeekerDriveFolderId = seekerFormData?.driveFolderId || "";
 
       if (customerName) {
+        console.time("[TaskSave] 2.고객_핵심저장");
         try {
           const now = new Date().toISOString();
-
-          // Reuse direct Firestore lookup result fetched once before task save
           const matchedCustomer = preLookedUpCustomer;
           matchedCustomerId = matchedCustomer ? matchedCustomer.id : null;
 
           let currentPhotoUrl = (formData as any).customerPhotoUrl || (formData as any).photoUrl || "";
-          const photoFile = pendingFiles.find(
+          const photoFile = queuedFilesSnapshot.pendingFiles.find(
             (f: any) =>
               f.name &&
               (f.name.includes("여권 사진") ||
@@ -7789,7 +7275,7 @@ export default function TaskList({
                 f.name.includes("프로필 사진") ||
                 f.category === "프로필사진" ||
                 f.category === "여권 사진" ||
-                f.category === "공통서류")
+                f.category === "공통서류"),
           );
           if (photoFile && photoFile.driveFileId) {
             currentPhotoUrl = `/api/drive-action?action=GET_IMAGE&fileId=${photoFile.driveFileId}`;
@@ -7819,6 +7305,7 @@ export default function TaskList({
             customerNameKor: isExistingTask ? effectiveCustomerNameKor : savedData.customerNameKor,
             customerBirthDate,
           };
+          sharedSourceRecordForBg = sharedSourceRecord;
 
           const changedSharedKeys = getChangedSharedPersonKeys(
             "task",
@@ -7839,8 +7326,9 @@ export default function TaskList({
                 changedKeys: changedSharedKeys,
                 allowClearing: false,
               };
+          taskSharedSyncMetaForBg = taskSharedSyncMeta;
 
-          let customerDisplayNameForFolder =
+          customerDisplayNameForFolder =
             existingData?.nameKor || existingData?.name || savedData.customerNameKor || customerName || "고객";
 
           if (matchedCustomerId) {
@@ -7876,7 +7364,6 @@ export default function TaskList({
               accountNumber: savedData.accountNumber || existingData?.accountNumber || "",
               job: savedData.job || existingData?.job || "",
               annualIncome: savedData.annualIncome || existingData?.annualIncome || "",
-              // Preserve existing isJobSeeker=true on customer when only unlinking from this task
               isJobSeeker: isUnlinkingSeeker
                 ? Boolean(existingData?.isJobSeeker)
                 : Boolean(savedData.isJobSeeker || existingData?.isJobSeeker),
@@ -7899,8 +7386,22 @@ export default function TaskList({
               ...nonSharedCustomerCandidate,
             });
 
+            const customerAndTaskLinkWrites: Promise<any>[] = [];
             if (Object.keys(customerDiff).length > 0) {
-              await updateDoc(doc(db, "customers", matchedCustomerId), customerDiff);
+              customerAndTaskLinkWrites.push(
+                updateDoc(doc(db, "customers", matchedCustomerId), customerDiff),
+              );
+            }
+            if (taskId && savedData.customerId !== matchedCustomerId) {
+              customerAndTaskLinkWrites.push(
+                updateDoc(doc(db, "tasks", taskId), {
+                  customerId: matchedCustomerId,
+                }),
+              );
+              updatedTaskExtraFields.customerId = matchedCustomerId;
+            }
+            if (customerAndTaskLinkWrites.length > 0) {
+              await Promise.all(customerAndTaskLinkWrites);
             }
 
             customerDisplayNameForFolder =
@@ -7918,7 +7419,7 @@ export default function TaskList({
               email: savedData.customerEmail,
               birthDate: customerBirthDate,
               gender: savedData.customerGender,
-              type: savedData.customerType || (savedData.visaType ? 'foreigner' : 'domestic'),
+              type: savedData.customerType || (savedData.visaType ? "foreigner" : "domestic"),
               registrationNumber: savedData.registrationNumber,
               visaType: savedData.visaType,
               visaExpiryDate: savedData.stayEndDate,
@@ -7951,110 +7452,20 @@ export default function TaskList({
             });
             matchedCustomerId = newCustDoc.id;
             customerDisplayNameForFolder = customerData.nameKor || customerData.name || "고객";
-          }
 
-          if (matchedCustomerId) {
-            setFormData(prev => ({
-              ...prev,
-              customerId: matchedCustomerId!,
-              ...(isExistingTask
-                ? {
-                    customerName: effectiveCustomerName,
-                    customerNameKor: effectiveCustomerNameKor,
-                  }
-                : {}),
-            }));
-            if (selectedTask) {
-              setSelectedTask(prev => prev ? {
-                ...prev,
-                customerId: matchedCustomerId!,
-                customerName: effectiveCustomerName,
-                customerNameKor: effectiveCustomerNameKor,
-              } : null);
+            if (taskId && savedData.customerId !== matchedCustomerId) {
+              await updateDoc(doc(db, "tasks", taskId), {
+                customerId: matchedCustomerId,
+              });
+              updatedTaskExtraFields.customerId = matchedCustomerId;
             }
           }
-
-          if (taskId && matchedCustomerId && savedData.customerId !== matchedCustomerId) {
-            await updateDoc(doc(db, "tasks", taskId), {
-              customerId: matchedCustomerId,
-            });
-            updatedTaskExtraFields.customerId = matchedCustomerId;
-          }
-
-          if (matchedCustomerId && taskHasFileChanges) {
-            try {
-              const custName = customerDisplayNameForFolder || "고객";
-              const folderResult = await ensureCustomerFolderCached(saveFolderCache, matchedCustomerId, custName);
-              if (folderResult && folderResult.folderId) {
-                await updateDoc(doc(db, "customers", matchedCustomerId), {
-                  driveFolderId: folderResult.folderId
-                });
-              }
-            } catch (folderErr) {
-              console.error("Failed to ensure customer folder structure on Drive:", folderErr);
-              setToast({ message: "고객정보는 저장되었지만 문서 폴더를 준비하지 못했습니다.", type: "error" });
-            }
-
-            // Now that matchedCustomerId is guaranteed, ensure the task subfolder ONCE via saveFolderCache
-            if (taskId && !(savedData?.driveFolderId || selectedTask?.driveFolderId)) {
-              const needsTaskSubfolder =
-                pendingFiles.length > 0 ||
-                pendingLocalTaskFiles.some((lf) => !lf.registerAsLatestDocType) ||
-                (Boolean(checklistFile) && !(selectedTask && isForeignerJobSeeker));
-              if (needsTaskSubfolder) {
-                try {
-                  const taskFolderRes = await ensureTaskFolderCached(saveFolderCache, {
-                    customerId: matchedCustomerId,
-                    taskId,
-                    serialNumber: savedData?.serialNumber || selectedTask?.serialNumber || "",
-                    taskContent: nextDriveTaskContent,
-                    customerName: customerName || formData.customerName || "",
-                  });
-                  await updateDoc(doc(db, "tasks", taskId), {
-                    driveFolderId: taskFolderRes.driveFolderId,
-                    driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
-                    driveFolderName: taskFolderRes.driveFolderName,
-                  });
-                  savedData = {
-                    ...savedData,
-                    driveFolderId: taskFolderRes.driveFolderId,
-                    driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
-                    driveFolderName: taskFolderRes.driveFolderName,
-                  };
-                  updatedTaskExtraFields = {
-                    ...updatedTaskExtraFields,
-                    driveFolderId: taskFolderRes.driveFolderId,
-                    driveFolderWebViewLink: taskFolderRes.driveFolderWebViewLink,
-                    driveFolderName: taskFolderRes.driveFolderName,
-                  };
-                } catch (taskFolderErr) {
-                  console.error("Failed to create task-specific subfolder:", taskFolderErr);
-                }
-              }
-            }
-          }
-
-          for (const pFile of pendingFiles) {
-            const resolved = resolveCommonDocumentType((pFile as any).category, pFile.name);
-            if (resolved && pFile.driveFileId) {
-              await archiveCustomerDocument(
-                matchedCustomerId,
-                resolved.documentType,
-                pFile.name,
-                pFile.driveFileId,
-                pFile.webViewLink || "",
-                pFile.size,
-                pFile.type || "application/octet-stream",
-                resolved.documentSide,
-                undefined,
-                selectedTask?.id
-              );
-            }
-          }
+          console.timeEnd("[TaskSave] 2.고객_핵심저장");
 
           // CASE B & C: Existing task with 외국인 + 구직자로도 등록 ON
-          // Save or create linked foreign_job_seekers doc via saveOrUpdateJobSeeker WITHOUT creating a duplicate task
+          // Save linked foreign_job_seekers core doc (skip duplicate customer lookup/write, defer file uploads & cross-entity sync)
           if (selectedTask && isForeignerJobSeeker) {
+            console.time("[TaskSave] 3.구직자_핵심저장");
             const existingSeekerId =
               seekerFormData?.id ||
               (selectedTask as any).foreignJobSeekerId ||
@@ -8069,22 +7480,10 @@ export default function TaskList({
               taskId: selectedTask.id,
               taskSerialNumber: selectedTask.serialNumber || "",
               taskContent: getTaskContentLabel(formData.taskContent, normalizedCustomTaskContent),
-              // Prevent saveOrUpdateJobSeeker from auto-creating a duplicate second task
               forceBlankVisas: true,
               name: effectiveCustomerName,
               nameKor: effectiveCustomerNameKor,
             });
-
-            const seekerFilesPayload = {
-              profilePhotoFile,
-              passportFile: null, // uploaded once below after customerId is confirmed
-              arcFrontFile,
-              arcBackFile,
-              arcFile: null, // uploaded once below after customerId is confirmed
-              checklistFile,
-              commonFiles,
-              additionalFiles,
-            };
 
             const existingSavedSeeker = existingSeekerId
               ? jobSeekers.find((s: any) => s.id === existingSeekerId)
@@ -8092,8 +7491,17 @@ export default function TaskList({
 
             const seekerResult = await saveOrUpdateJobSeeker(
               compiledForSave,
-              seekerFilesPayload,
-              seekerExistingFiles,
+              {
+                profilePhotoFile: null,
+                passportFile: null,
+                arcFrontFile: null,
+                arcBackFile: null,
+                arcFile: null,
+                checklistFile: null,
+                commonFiles: [],
+                additionalFiles: [],
+              },
+              queuedFilesSnapshot.existingSeekerFilesSnapshot,
               profile.uid || "system",
               profile.displayName || "담당자",
               customers,
@@ -8102,8 +7510,10 @@ export default function TaskList({
               undefined,
               {
                 previousManagementNo: existingSavedSeeker?.managementNo,
-                folderCache: saveFolderCache,
-                onFileByteProgress: (slotKey, pct) => reportTrackerProgress(slotKey, pct),
+                preLookedUpCustomer: matchedCustomer || (matchedCustomerId ? ({ id: matchedCustomerId } as any) : null),
+                skipCustomerWrite: true,
+                deferFileUploads: true,
+                skipCrossEntitySync: true,
                 preserveExplicitEmptyNameKor: isExistingTask && didDirectlyClearCustomerNameKor,
                 skipCustomerNameOverwrite: shouldSkipCustomerNameOverwrite,
                 sharedPersonSyncMeta: taskSharedSyncMeta,
@@ -8112,8 +7522,10 @@ export default function TaskList({
 
             resolvedSeekerId = seekerResult.savedSeekerId;
             resolvedManagementNo = seekerResult.managementNo;
-            seekerFailedFiles = seekerResult.failedFiles || [];
             seekerSavedInThisSubmit = true;
+            if (seekerResult.driveFolderInfo?.driveFolderId) {
+              savedSeekerDriveFolderId = seekerResult.driveFolderInfo.driveFolderId;
+            }
 
             const normalizedCurrentVisa = normalizeVisaType(formData.visaType || "");
             const normalizedDesiredVisa = normalizeVisaType(
@@ -8123,18 +7535,6 @@ export default function TaskList({
             const taskContentLabel = getTaskContentLabel(
               formData.taskContent,
               normalizedCustomTaskContent,
-            );
-
-            // Restore visas & task linkage onto the saved foreign_job_seekers doc
-            await updateDoc(
-              doc(db, "foreign_job_seekers", resolvedSeekerId),
-              removeUndefinedDeep({
-                visaType: normalizedCurrentVisa,
-                desiredVisaType: normalizedDesiredVisa,
-                taskId: selectedTask.id,
-                taskSerialNumber: selectedTask.serialNumber || "",
-                taskContent: taskContentLabel,
-              }),
             );
 
             const sharedFieldsForTask = getSharedJobSeekerTaskFields(
@@ -8147,6 +7547,7 @@ export default function TaskList({
               },
               selectedTask || (formData.jobSearchInfo ? formData : undefined),
             );
+            sharedFieldsForCaseBBg = sharedFieldsForTask;
 
             const taskLinkUpdate = removeUndefinedDeep({
               jobSeekerId: resolvedSeekerId,
@@ -8156,411 +7557,357 @@ export default function TaskList({
               jobSearchInfo: sharedFieldsForTask.jobSearchInfo,
             });
 
-            await updateDoc(doc(db, "tasks", selectedTask.id), taskLinkUpdate);
+            // Restore visas & task linkage on seeker + update task link in parallel
+            await Promise.all([
+              updateDoc(
+                doc(db, "foreign_job_seekers", resolvedSeekerId),
+                removeUndefinedDeep({
+                  visaType: normalizedCurrentVisa,
+                  desiredVisaType: normalizedDesiredVisa,
+                  taskId: selectedTask.id,
+                  taskSerialNumber: selectedTask.serialNumber || "",
+                  taskContent: taskContentLabel,
+                }),
+              ),
+              updateDoc(doc(db, "tasks", selectedTask.id), taskLinkUpdate),
+            ]);
             updatedTaskExtraFields = { ...updatedTaskExtraFields, ...taskLinkUpdate };
-
-            const updatedSeekerState = {
-              ...compiledForSave,
-              id: resolvedSeekerId,
-              managementNo: resolvedManagementNo,
-              visaType: normalizedCurrentVisa,
-              desiredVisaType: normalizedDesiredVisa,
-              customerId: matchedCustomerId || seekerResult.customerId || "",
-              ...(seekerResult.driveFolderInfo?.driveFolderId
-                ? {
-                    driveFolderId: seekerResult.driveFolderInfo.driveFolderId,
-                    driveFolderName: seekerResult.driveFolderInfo.driveFolderName || "",
-                    driveFolderWebViewLink: seekerResult.driveFolderInfo.driveFolderWebViewLink || "",
-                  }
-                : {}),
-            };
-            setSeekerFormData(updatedSeekerState);
-            setFormData((prev) => ({ ...prev, ...taskLinkUpdate }));
-          }
-
-          // Cross-entity synchronization across tasks, customers, and foreign_job_seekers
-          // Skip syncing to foreign_job_seekers when user explicitly unlinked this task from job seeker (Case D)
-          if (!isUnlinkingSeeker) {
-            try {
-              const finalTaskId = selectedTask ? selectedTask.id : (taskId || '');
-              const syncPayload: any = {
-                id: finalTaskId,
-                ...savedData,
-                ...updatedTaskExtraFields,
-                ...(isExistingTask
-                  ? {
-                      customerName: effectiveCustomerName,
-                      customerNameKor: effectiveCustomerNameKor,
-                      explicitNameSync: didDirectlyChangeCustomerName,
-                      explicitClearNameKor: didDirectlyClearCustomerNameKor,
-                      skipCustomerNameOverwrite: shouldSkipCustomerNameOverwrite,
-                    }
-                  : {}),
-                jobSeekerId: resolvedSeekerId || undefined,
-                foreignJobSeekerId: resolvedSeekerId || undefined,
-                managementNo: resolvedManagementNo || undefined,
-                customerId: matchedCustomerId || formData.customerId || selectedTask?.customerId,
-                ...(effectiveClearAction === "revert"
-                  ? { explicitSeekerStatus: "등록" }
-                  : effectiveClearAction === "keep"
-                    ? { skipSeekerStatusSync: true }
-                    : {}),
-                sharedPersonSyncMeta: taskSharedSyncMeta,
-              };
-              await syncTaskToJobSeeker(syncPayload);
-              await syncFromTask(syncPayload);
-            } catch (syncErr) {
-              console.error("Failed to sync task data to customer and job seekers:", syncErr);
-            }
-          } else if (
-            isExistingTask &&
-            matchedCustomerId &&
-            taskSharedSyncMeta.changedKeys.length > 0
-          ) {
-            try {
-              await propagateChangedSharedFieldsToActiveTasks({
-                customerId: matchedCustomerId,
-                from: "task",
-                source: sharedSourceRecord,
-                meta: {
-                  mode: "propagate-changed-only",
-                  changedKeys: taskSharedSyncMeta.changedKeys,
-                  allowClearing: true,
-                  skipNameOverwrite: shouldSkipCustomerNameOverwrite,
-                },
-                excludeTaskId: selectedTask?.id,
-              });
-            } catch (propErr) {
-              console.error("Failed to propagate shared fields to active tasks on unlink:", propErr);
-            }
-          }
-
-          // Requirement 1: When an existing task's customer name was directly changed,
-          // propagate the new name/nameKor (including cleared "") to the customer doc,
-          // ALL other non-deleted tasks (including completed tasks), and linked job seekers.
-          if (
-            isExistingTask &&
-            didDirectlyChangeCustomerName &&
-            matchedCustomerId &&
-            effectiveCustomerName
-          ) {
-            try {
-              await propagateCustomerNameToEntities({
-                customerId: matchedCustomerId,
-                name: effectiveCustomerName,
-                nameKor: effectiveCustomerNameKor,
-                excludeTaskId: selectedTask?.id,
-                extraSeekerIds: resolvedSeekerId ? [resolvedSeekerId] : undefined,
-                updateCustomerDoc: true,
-                allowClearNameKor: didDirectlyClearCustomerNameKor,
-              });
-            } catch (nameSyncErr) {
-              console.error("Failed to propagate renamed customer name across entities:", nameSyncErr);
-            }
-          }
-
-          // Standalone checklist file upload (skip if saveOrUpdateJobSeeker already uploaded it)
-          if (checklistFile && !seekerSavedInThisSubmit) {
-            try {
-              const today = format(new Date(), "yyMMdd");
-              const cName = formData.customerName || "알수없음";
-              const lastDotIndex = checklistFile.name.lastIndexOf(".");
-              const ext = lastDotIndex !== -1 ? checklistFile.name.substring(lastDotIndex) : "";
-              const finalFileName = `${today}_${cName}_체크리스트${ext}`;
-
-              const uploadFileObj = new File([checklistFile], finalFileName, { type: checklistFile.type });
-
-              let checklistTargetFolderId: string | undefined =
-                savedData?.driveFolderId || selectedTask?.driveFolderId || undefined;
-              const checklistCustomerId = matchedCustomerId || formData.customerId || "";
-              if (!checklistTargetFolderId && checklistCustomerId && taskId) {
-                try {
-                  const taskFolderRes = await ensureTaskFolderCached(saveFolderCache, {
-                    customerId: checklistCustomerId,
-                    taskId,
-                    serialNumber: savedData?.serialNumber || selectedTask?.serialNumber || "",
-                    taskContent: nextDriveTaskContent,
-                    customerName: cName,
-                  });
-                  checklistTargetFolderId = taskFolderRes.driveFolderId;
-                } catch (folderErr) {
-                  console.warn("Failed to ensure task folder for checklist:", folderErr);
-                }
-              }
-
-              const driveFile = await uploadFileToDrive(
-                uploadFileObj,
-                "업무 제출서류",
-                cName,
-                (pct) => reportTrackerProgress("checklistFile", pct),
-                undefined,
-                `${today}_신규업무`,
-                checklistTargetFolderId
-              );
-              markTrackerSlotDone("checklistFile");
-
-              if (!driveFile?.id) {
-                throw new Error("Google Drive 업로드 결과를 받지 못했습니다.");
-              }
-
-              if (taskId) {
-                const customerIdVal = matchedCustomerId || formData.customerId || "";
-                const jobSeekerIdVal = resolvedSeekerId || "";
-
-                await addUnifiedFile({
-                  taskId,
-                  customerId: customerIdVal,
-                  jobSeekerId: jobSeekerIdVal,
-                  managementNo: resolvedManagementNo || "",
-                  name: uploadFileObj.name,
-                  size: uploadFileObj.size,
-                  type: uploadFileObj.type,
-                  data: driveFile.webViewLink || "",
-                  driveFileId: driveFile.id,
-                  driveFolderId: driveFile.folderId || "",
-                  webViewLink: driveFile.webViewLink || "",
-                  category: "체크리스트",
-                  uploadedById: profile.uid,
-                  uploadedByName: profile.displayName,
-                  uploadedAt: new Date().toISOString(),
-                }, {
-                  uid: profile.uid,
-                  displayName: profile.displayName
-                });
-              }
-            } catch (err) {
-              console.error("Failed to upload checklist file during task submit:", err);
-              standaloneFailedFiles.push({
-                name: checklistFile.name || "체크리스트",
-                category: "체크리스트",
-                message: extractUploadErrorMessage(err),
-                slot: "checklistFile",
-              });
-            }
+            console.timeEnd("[TaskSave] 3.구직자_핵심저장");
           }
         } catch (err) {
+          console.timeEnd("[TaskSave] 2.고객_핵심저장");
           console.error("Failed to register/update customer or linked job seeker:", err);
         }
       }
 
-      // Upload selected passportFile / arcFile once after customerId is confirmed
-      const finalCustomerIdForDocs =
+      // Prepare immutable snapshots for background sync & background file uploads BEFORE closing modal
+      const finalTaskIdForBg = selectedTask ? selectedTask.id : (taskId || "");
+      const finalCustomerIdForBg =
         matchedCustomerId || formData.customerId || selectedTask?.customerId || "";
-      const finalTaskIdForDocs = selectedTask ? selectedTask.id : (taskId || "");
-      let docUploadResult: {
-        failedFiles: FailedUploadFile[];
-        uploadedPassport: boolean;
-        uploadedArc: boolean;
-        updatedLinkedDocuments?: any;
-      } = {
-        failedFiles: [],
-        uploadedPassport: false,
-        uploadedArc: false,
-      };
+      const bgLabel = customerDisplayNameForFolder || effectiveCustomerName || "업무";
+      const bgProfileUid = profile.uid || "system";
+      const bgProfileDisplayName = profile.displayName || "담당자";
+      const bgAssignedStaffId = savedData?.assignedStaffId || formData.assignedStaffId || "";
+      const bgCustomerName = effectiveCustomerName || (formData.customerName || "").trim();
+      const bgCustomerNameKor = effectiveCustomerNameKor || (formData.customerNameKor || "").trim();
+      const bgCustomerContact = formData.customerContact || savedData?.customerContact || "";
+      const bgSavedData = { ...savedData, ...updatedTaskExtraFields };
+      const bgSerialNumber = bgSavedData?.serialNumber || selectedTask?.serialNumber || "";
+      const bgTaskDriveFolderId = bgSavedData?.driveFolderId || selectedTask?.driveFolderId || "";
+      const bgCustomerDriveFolderId = preLookedUpCustomer?.driveFolderId || "";
+      const bgTaskContent = bgSavedData?.taskContent || formData.taskContent || "";
+      const bgCustomTaskContent = bgSavedData?.customTaskContent ?? normalizedCustomTaskContent;
+      const bgSavedCustomerType =
+        bgSavedData?.customerType ||
+        formData.customerType ||
+        (bgSavedData?.visaType ? "foreigner" : "domestic");
 
-      if (passportFile || arcFile) {
-        if (finalCustomerIdForDocs) {
-          docUploadResult = await uploadSelectedCustomerDocs({
-            customerId: finalCustomerIdForDocs,
-            taskId: finalTaskIdForDocs,
-            jobSeekerId: resolvedSeekerId || "",
-            managementNo: resolvedManagementNo || "",
-            customerName: (formData.customerName || savedData?.customerName || "").trim(),
-            customerNameKor: (formData.customerNameKor || savedData?.customerNameKor || "").trim(),
-            customerContact: formData.customerContact || savedData?.customerContact || "",
-            folderCache: saveFolderCache,
-          });
-        } else {
-          docUploadResult.failedFiles = [
-            ...(passportFile
-              ? [{
-                  name: passportFile.name || "여권",
-                  category: "여권",
-                  message: "고객 정보가 확정되지 않았습니다.",
-                  slot: "passportFile" as const,
-                }]
-              : []),
-            ...(arcFile
-              ? [{
-                  name: arcFile.name || "외국인등록증",
-                  category: "외국인등록증",
-                  message: "고객 정보가 확정되지 않았습니다.",
-                  slot: "arcFile" as const,
-                }]
-              : []),
-          ];
-        }
-      }
-
-      if (docUploadResult.updatedLinkedDocuments) {
-        updatedTaskExtraFields = {
-          ...updatedTaskExtraFields,
-          linkedDocuments: docUploadResult.updatedLinkedDocuments,
-        };
-      }
-
-      let extraUploadResult: {
-        failedFiles: FailedUploadFile[];
-        succeededResidenceIds: Set<string>;
-        succeededLocalIds: Set<string>;
-      } = {
-        failedFiles: [],
-        succeededResidenceIds: new Set<string>(),
-        succeededLocalIds: new Set<string>(),
-      };
-      if (pendingResidenceCardFiles.length > 0 || pendingLocalTaskFiles.length > 0) {
-        extraUploadResult = await uploadQueuedExtraFiles({
-          customerId: finalCustomerIdForDocs,
-          taskId: finalTaskIdForDocs,
-          jobSeekerId: resolvedSeekerId || "",
-          managementNo: resolvedManagementNo || "",
-          customerName: (formData.customerName || savedData?.customerName || "").trim(),
-          serialNumber: savedData?.serialNumber || selectedTask?.serialNumber || "",
-          taskDriveFolderId: savedData?.driveFolderId || selectedTask?.driveFolderId || "",
-          taskContent: savedData?.taskContent || formData.taskContent,
-          customTaskContent: savedData?.customTaskContent ?? normalizedCustomTaskContent,
-        });
-      }
-
-      const allFailedFiles: FailedUploadFile[] = [
-        ...pendingFailedFiles,
-        ...seekerFailedFiles,
-        ...standaloneFailedFiles,
-        ...(docUploadResult.failedFiles || []),
-        ...extraUploadResult.failedFiles,
-      ];
-
-      if (allFailedFiles.length > 0) {
-        const failedSlots = new Set(allFailedFiles.map((f) => f.slot).filter(Boolean));
-        const failedCommonIndices = new Set(
-          allFailedFiles
-            .filter((f) => f.slot === "commonFile" && typeof f.itemIndex === "number")
-            .map((f) => f.itemIndex as number)
-        );
-        const failedAdditionalIndices = new Set(
-          allFailedFiles
-            .filter((f) => f.slot === "additionalFile" && typeof f.itemIndex === "number")
-            .map((f) => f.itemIndex as number)
-        );
-
-        setPendingFiles((prev) => prev.filter((_, idx) => failedPendingIndices.has(idx)));
-        setPendingResidenceCardFiles((prev) =>
-          prev.filter((rf) => !extraUploadResult.succeededResidenceIds.has(rf.id))
-        );
-        setPendingLocalTaskFiles((prev) =>
-          prev.filter((lf) => !extraUploadResult.succeededLocalIds.has(lf.id))
-        );
-        if (!failedSlots.has("checklistFile")) setChecklistFile(null);
-        setAlienRegistrationCardFile(null);
-        if (!failedSlots.has("profilePhotoFile")) setProfilePhotoFile(null);
-        if (!failedSlots.has("passportFile")) {
-          setPassportFile(null);
-          clearOcrTemporaryState();
-        }
-        if (!failedSlots.has("arcFile")) setArcFile(null);
-        if (!failedSlots.has("arcFrontFile")) setArcFrontFile(null);
-        if (!failedSlots.has("arcBackFile")) setArcBackFile(null);
-        setCommonFiles((prev) => prev.filter((_, idx) => failedCommonIndices.has(idx)));
-        setAdditionalFiles((prev) => prev.filter((_, idx) => failedAdditionalIndices.has(idx)));
-        setCurrentDriveFolderId(null);
-        setSaveConfirm(false);
-        setIsJobSeekerNewlyAdded(false);
-        setSaveFailedFiles(allFailedFiles);
-
-        if (selectedTask) {
-          const refreshedTask = { ...selectedTask, ...formData, ...updatedTaskExtraFields } as Task;
-          setSelectedTask(refreshedTask);
-          setFormData((prev) => ({
-            ...prev,
-            customerName: effectiveCustomerName,
-            customerNameKor: effectiveCustomerNameKor,
-          }));
-          initialTaskCustomerSnapshotRef.current = {
-            taskId: selectedTask.id,
-            name: effectiveCustomerName,
-            nameKor: effectiveCustomerNameKor,
-            contact: (refreshedTask.customerContact || "").trim(),
-            registrationNumber: (refreshedTask.registrationNumber || "").trim(),
-            passportNumber: (refreshedTask.passportNumber || "").trim(),
-            birthDate: (refreshedTask.customerBirthDate || "").trim(),
-            email: (refreshedTask.customerEmail || "").trim(),
-          };
-          resetSharedPersonTracking(selectedTask.id, {
-            ...refreshedTask,
-            customerName: effectiveCustomerName,
-            customerNameKor: effectiveCustomerNameKor,
-          });
-        } else if (finalTaskIdForDocs) {
-          setSelectedTask({
-            id: finalTaskIdForDocs,
-            ...savedData,
-            ...updatedTaskExtraFields,
-          } as Task);
-        }
-
-        setToast({
-          message: formatUploadFailureToast(allFailedFiles),
-          type: "error",
-        });
-        return;
-      }
-
-      byteTracker?.markComplete();
-      setPendingFiles([]);
-      setPendingLocalTaskFiles([]);
-      setPendingResidenceCardFiles([]);
-      setSaveFailedFiles([]);
-      setPassportFile(null);
-      setChecklistFile(null);
-      setAlienRegistrationCardFile(null);
-      setProfilePhotoFile(null);
-      setArcFrontFile(null);
-      setArcBackFile(null);
-      setArcFile(null);
-      setCommonFiles([]);
-      setAdditionalFiles([]);
-      setCurrentDriveFolderId(null);
-      setSaveConfirm(false);
-      setIsJobSeekerNewlyAdded(false);
-      clearOcrTemporaryState();
-
-      if (selectedTask) {
-        setIsReadOnly(true);
-        const refreshedTask = { ...selectedTask, ...formData, ...updatedTaskExtraFields } as Task;
-        setSelectedTask(refreshedTask);
-        setFormData((prev) => ({
-          ...prev,
-          customerName: effectiveCustomerName,
-          customerNameKor: effectiveCustomerNameKor,
-        }));
-        initialTaskCustomerSnapshotRef.current = {
-          taskId: selectedTask.id,
-          name: effectiveCustomerName,
-          nameKor: effectiveCustomerNameKor,
-          contact: (refreshedTask.customerContact || "").trim(),
-          registrationNumber: (refreshedTask.registrationNumber || "").trim(),
-          passportNumber: (refreshedTask.passportNumber || "").trim(),
-          birthDate: (refreshedTask.customerBirthDate || "").trim(),
-          email: (refreshedTask.customerEmail || "").trim(),
-        };
-        resetSharedPersonTracking(selectedTask.id, {
-          ...refreshedTask,
-          customerName: effectiveCustomerName,
-          customerNameKor: effectiveCustomerNameKor,
-        });
-      } else {
-        setIsModalOpen(false);
-      }
+      // Core save complete -> close modal IMMEDIATELY (both new & edit, with or without files)!
+      endCoreSaveTotalTimer();
+      resetQueuedUploadStates();
+      setIsModalOpen(false);
 
       setToast({
-        message: selectedTask
-          ? seekerSavedInThisSubmit
-            ? "업무 및 구직자 정보가 성공적으로 수정되었습니다."
-            : "업무가 성공적으로 수정되었습니다."
-          : "새로운 업무가 등록되었습니다.",
+        message:
+          queuedUploadCount > 0
+            ? isExistingTask
+              ? seekerSavedInThisSubmit
+                ? `업무 및 구직자 정보가 저장되었습니다. 파일 ${queuedUploadCount}건은 뒤에서 업로드됩니다.`
+                : `업무가 저장되었습니다. 파일 ${queuedUploadCount}건은 뒤에서 업로드됩니다.`
+              : `새로운 업무가 저장되었습니다. 파일 ${queuedUploadCount}건은 뒤에서 업로드됩니다.`
+            : isExistingTask
+              ? seekerSavedInThisSubmit
+                ? "업무 및 구직자 정보가 성공적으로 수정되었습니다."
+                : "업무가 성공적으로 수정되었습니다."
+              : "새로운 업무가 등록되었습니다.",
         type: "success",
       });
+
+      // Background Stage 1: Deduplicated, change-guarded, parallel secondary sync
+      const bgSyncRunners: Array<{ name: string; run: () => Promise<any> }> = [];
+
+      // 1) Drive folder rename (only when task driveFolderId exists AND task content actually changed)
+      if (
+        isExistingTask &&
+        prevTaskSnapshot?.driveFolderId &&
+        prevDriveTaskContent !== nextDriveTaskContent
+      ) {
+        const renameFolderId = prevTaskSnapshot.driveFolderId;
+        const createdDate = new Date(prevTaskSnapshot.createdAt || Date.now());
+        const formattedDate = format(createdDate, "yyMMdd");
+        const newFolderName = `${formattedDate}_${nextDriveTaskContent || "신규업무"}`;
+        bgSyncRunners.push({
+          name: "드라이브 폴더명 변경",
+          run: () => renameDriveFolder(renameFolderId, newFolderName),
+        });
+      }
+
+      // 2) Notification (only for new task OR status change)
+      if (!isExistingTask && bgAssignedStaffId && finalTaskIdForBg) {
+        bgSyncRunners.push({
+          name: "신규 업무 알림",
+          run: () =>
+            addDoc(collection(db, "notifications"), {
+              userId: bgAssignedStaffId,
+              taskId: finalTaskIdForBg,
+              title: "신규 업무 배정",
+              message: `[${bgCustomerName}] 고객님의 신규 업무가 배정되었습니다.`,
+              type: "success",
+              isRead: false,
+              createdAt: new Date().toISOString(),
+            }),
+        });
+      } else if (
+        isExistingTask &&
+        prevTaskSnapshot &&
+        prevTaskSnapshot.status !== effectiveSubmitTaskStatus &&
+        bgAssignedStaffId
+      ) {
+        bgSyncRunners.push({
+          name: "상태 변경 알림",
+          run: () =>
+            addDoc(collection(db, "notifications"), {
+              userId: bgAssignedStaffId,
+              taskId: prevTaskSnapshot.id,
+              title: "업무 상태 변경",
+              message: `[${bgCustomerName}] 고객님의 업무 상태가 '${STATUS_LABELS[effectiveSubmitTaskStatus as TaskStatus]}'로 변경되었습니다.`,
+              type: "info",
+              isRead: false,
+              createdAt: new Date().toISOString(),
+            }),
+        });
+      }
+
+      // 3) Cross-entity sync (eliminated duplicate syncTaskToJobSeeker + redundant customer/income writes)
+      if (customerName && finalTaskIdForBg) {
+        const bgSyncPayload: any = {
+          id: finalTaskIdForBg,
+          ...bgSavedData,
+          ...(isExistingTask
+            ? {
+                customerName: effectiveCustomerName,
+                customerNameKor: effectiveCustomerNameKor,
+                explicitNameSync: didDirectlyChangeCustomerName,
+                explicitClearNameKor: didDirectlyClearCustomerNameKor,
+                skipCustomerNameOverwrite: shouldSkipCustomerNameOverwrite,
+              }
+            : {}),
+          jobSeekerId: resolvedSeekerId || undefined,
+          foreignJobSeekerId: resolvedSeekerId || undefined,
+          managementNo: resolvedManagementNo || undefined,
+          customerId: finalCustomerIdForBg || undefined,
+          ...(effectiveClearAction === "revert"
+            ? { explicitSeekerStatus: "등록" }
+            : effectiveClearAction === "keep"
+              ? { skipSeekerStatusSync: true }
+              : {}),
+          ...(taskSharedSyncMetaForBg ? { sharedPersonSyncMeta: taskSharedSyncMetaForBg } : {}),
+        };
+
+        const changedSharedKeysCount = taskSharedSyncMetaForBg?.changedKeys?.length ?? 0;
+
+        if (isUnlinkingSeeker) {
+          if (isExistingTask && finalCustomerIdForBg && changedSharedKeysCount > 0 && sharedSourceRecordForBg) {
+            bgSyncRunners.push({
+              name: "공통정보 다른 업무 반영",
+              run: () =>
+                propagateChangedSharedFieldsToActiveTasks({
+                  customerId: finalCustomerIdForBg,
+                  from: "task",
+                  source: sharedSourceRecordForBg,
+                  meta: {
+                    mode: "propagate-changed-only",
+                    changedKeys: taskSharedSyncMetaForBg!.changedKeys,
+                    allowClearing: true,
+                    skipNameOverwrite: shouldSkipCustomerNameOverwrite,
+                  },
+                  excludeTaskId: finalTaskIdForBg,
+                }),
+            });
+          }
+        } else if (seekerSavedInThisSubmit) {
+          // Case B/C: Seeker & Customer were ALREADY saved in core stage -> only sync other active tasks if needed
+          const didJobSearchInfoChange =
+            JSON.stringify(prevTaskSnapshot?.jobSearchInfo || null) !==
+            JSON.stringify(sharedFieldsForCaseBBg?.jobSearchInfo || null);
+          if (resolvedSeekerId && (changedSharedKeysCount > 0 || didJobSearchInfoChange)) {
+            bgSyncRunners.push({
+              name: "연결 업무 동기화",
+              run: () =>
+                updateLinkedActiveTasks(
+                  resolvedSeekerId,
+                  sharedFieldsForCaseBBg || {},
+                  finalTaskIdForBg,
+                  undefined,
+                  {
+                    sharedPersonSyncMeta: taskSharedSyncMetaForBg || undefined,
+                    excludeSharedKeys: didDirectlyChangeCustomerName ? ["name", "nameKor"] : undefined,
+                    sharedSource: { from: "task", source: bgSyncPayload },
+                  },
+                ),
+            });
+          }
+        } else if (
+          bgSavedCustomerType === "domestic" &&
+          !resolvedSeekerId &&
+          !resolvedManagementNo
+        ) {
+          // Domestic customer with no seeker link: skip seeker queries entirely; only propagate changed shared fields to other active tasks
+          if (isExistingTask && finalCustomerIdForBg && changedSharedKeysCount > 0 && sharedSourceRecordForBg) {
+            bgSyncRunners.push({
+              name: "공통정보 다른 업무 반영",
+              run: () =>
+                propagateChangedSharedFieldsToActiveTasks({
+                  customerId: finalCustomerIdForBg,
+                  from: "task",
+                  source: sharedSourceRecordForBg,
+                  meta: {
+                    mode: "propagate-changed-only",
+                    changedKeys: taskSharedSyncMetaForBg!.changedKeys,
+                    allowClearing: true,
+                    skipNameOverwrite: shouldSkipCustomerNameOverwrite,
+                  },
+                  excludeTaskId: finalTaskIdForBg,
+                }),
+            });
+          }
+        } else {
+          // Foreigner or linked seeker task: single deduplicated syncFromTask pass (customer & income already handled separately)
+          bgSyncRunners.push({
+            name: "구직자·연결 업무 동기화",
+            run: () =>
+              syncFromTask(bgSyncPayload, {
+                skipCustomerSync: true,
+                skipIncomeSync: true,
+              }),
+          });
+        }
+
+        // 4) Customer name propagation to ALL other tasks (including completed) & seekers
+        // updateCustomerDoc: false because Stage 2 ALREADY updated the customer doc
+        if (
+          isExistingTask &&
+          didDirectlyChangeCustomerName &&
+          finalCustomerIdForBg &&
+          effectiveCustomerName
+        ) {
+          bgSyncRunners.push({
+            name: "고객 이름 전체 반영",
+            run: () =>
+              propagateCustomerNameToEntities({
+                customerId: finalCustomerIdForBg,
+                name: effectiveCustomerName,
+                nameKor: effectiveCustomerNameKor,
+                excludeTaskId: finalTaskIdForBg,
+                extraSeekerIds: resolvedSeekerId ? [resolvedSeekerId] : undefined,
+                updateCustomerDoc: false,
+                allowClearNameKor: didDirectlyClearCustomerNameKor,
+              }),
+          });
+        }
+      }
+
+      // 5) Fee-to-income sync (only when new task has fees OR existing task fee/status/name/content actually changed)
+      const needsIncomeSync = (() => {
+        if (!finalTaskIdForBg) return false;
+        if (!isExistingTask) {
+          return (
+            (Number(bgSavedData?.totalFee) || 0) > 0 ||
+            (Number(bgSavedData?.downPayment) || 0) > 0 ||
+            (Number(bgSavedData?.balance) || 0) > 0 ||
+            (Array.isArray(bgSavedData?.itemizedFees) && bgSavedData.itemizedFees.length > 0)
+          );
+        }
+        if (!prevTaskSnapshot) return true;
+        return (
+          (Number(prevTaskSnapshot.totalFee) || 0) !== (Number(bgSavedData?.totalFee) || 0) ||
+          (Number(prevTaskSnapshot.downPayment) || 0) !== (Number(bgSavedData?.downPayment) || 0) ||
+          (prevTaskSnapshot.downPaymentDate || "") !== (bgSavedData?.downPaymentDate || "") ||
+          (Number(prevTaskSnapshot.balance) || 0) !== (Number(bgSavedData?.balance) || 0) ||
+          (prevTaskSnapshot.balanceDate || "") !== (bgSavedData?.balanceDate || "") ||
+          ((prevTaskSnapshot as any).paymentMethod || "") !== ((bgSavedData as any)?.paymentMethod || "") ||
+          (prevTaskSnapshot.status || "") !== (bgSavedData?.status || "") ||
+          (prevTaskSnapshot.customerName || "") !== (bgSavedData?.customerName || "") ||
+          (prevTaskSnapshot.taskContent || "") !== (bgSavedData?.taskContent || "") ||
+          (prevTaskSnapshot.customTaskContent || "") !== (bgSavedData?.customTaskContent || "") ||
+          JSON.stringify(prevTaskSnapshot.itemizedFees || []) !==
+            JSON.stringify(bgSavedData?.itemizedFees || [])
+        );
+      })();
+
+      if (needsIncomeSync) {
+        bgSyncRunners.push({
+          name: "수입·수임료 연동",
+          run: () =>
+            syncTaskFeesToIncome(
+              {
+                id: finalTaskIdForBg,
+                ...bgSavedData,
+                customerId: finalCustomerIdForBg,
+                jobSeekerId: resolvedSeekerId || undefined,
+                managementNo: resolvedManagementNo || undefined,
+              },
+              { uid: bgProfileUid, displayName: bgProfileDisplayName },
+            ),
+        });
+      }
+
+      if (bgSyncRunners.length > 0) {
+        enqueueBackgroundSync(bgLabel, async () => {
+          const settled = await Promise.allSettled(bgSyncRunners.map((item) => item.run()));
+          const failed = settled
+            .map((res, idx) =>
+              res.status === "rejected"
+                ? `${bgSyncRunners[idx].name}: ${res.reason?.message || res.reason}`
+                : null,
+            )
+            .filter(Boolean);
+          if (failed.length > 0) {
+            throw new Error(failed.join(" / "));
+          }
+        });
+      }
+
+      // Background Stage 2: Queued file uploads (prepare Drive folders ONCE, upload 3 concurrently)
+      if (queuedUploadCount > 0) {
+        enqueueTaskBackgroundUploads({
+          label: bgLabel,
+          taskId: finalTaskIdForBg,
+          customerId: finalCustomerIdForBg,
+          jobSeekerId: resolvedSeekerId || "",
+          managementNo: resolvedManagementNo || "",
+          serialNumber: bgSerialNumber,
+          taskContent: bgTaskContent,
+          customTaskContent: bgCustomTaskContent,
+          driveTaskContent: nextDriveTaskContent,
+          customerName: bgCustomerName,
+          customerNameKor: bgCustomerNameKor,
+          customerContact: bgCustomerContact,
+          customerDisplayNameForFolder: bgLabel,
+          isForeignerJobSeeker: Boolean(isExistingTask && isForeignerJobSeeker),
+          existingTaskDriveFolderId: bgTaskDriveFolderId,
+          existingSeekerDriveFolderId: savedSeekerDriveFolderId,
+          existingCustomerDriveFolderId: bgCustomerDriveFolderId,
+          linkedDocumentsSnapshot: linkedDocsForSave,
+          existingSeekerFilesSnapshot: queuedFilesSnapshot.existingSeekerFilesSnapshot,
+          existingTaskFilesSnapshot: queuedFilesSnapshot.existingTaskFilesSnapshot,
+          currentUserId: bgProfileUid,
+          currentUserName: bgProfileDisplayName,
+          profilePhotoFile: queuedFilesSnapshot.profilePhotoFile,
+          passportFile: queuedFilesSnapshot.passportFile,
+          arcFile: queuedFilesSnapshot.arcFile,
+          arcFrontFile: queuedFilesSnapshot.arcFrontFile,
+          arcBackFile: queuedFilesSnapshot.arcBackFile,
+          checklistFile: queuedFilesSnapshot.checklistFile,
+          commonFiles: queuedFilesSnapshot.commonFiles,
+          additionalFiles: queuedFilesSnapshot.additionalFiles,
+          pendingResidenceCardFiles: queuedFilesSnapshot.pendingResidenceCardFiles,
+          pendingLocalTaskFiles: queuedFilesSnapshot.pendingLocalTaskFiles,
+          pendingFiles: queuedFilesSnapshot.pendingFiles,
+        });
+      }
     } catch (error: any) {
+      endCoreSaveTotalTimer();
       console.error("Error saving task:", error);
       let message = "업무 저장 중 오류가 발생했습니다.";
       try {
@@ -8575,6 +7922,7 @@ export default function TaskList({
       }
       setToast({ message, type: "error" });
     } finally {
+      endCoreSaveTotalTimer();
       isSavingRef.current = false;
       setIsSaving(false);
       setSaveUploadProgress(0);
@@ -11855,7 +11203,16 @@ if (typeof docItem !== 'undefined' && docItem.groupId) next.delete(docItem.group
                           const linkedSeeker = findLinkedJobSeekerForTask(task);
                           const seekerStatus = linkedSeeker?.status?.trim();
                           return (
-                            <span className="text-[10px] px-2 py-0.5 rounded-full font-bold bg-indigo-100 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-300">
+                            <span
+                              className={cn(
+                                "text-[10px] px-2 py-0.5 rounded-full font-bold",
+                                getJobSeekerStatusBadgeColor(
+                                  seekerStatus,
+                                  seekerStatusConfig.mappings,
+                                  seekerStatusConfig.seekerTypes,
+                                ),
+                              )}
+                            >
                               {seekerStatus ? `구직 · ${seekerStatus}` : "구직"}
                             </span>
                           );

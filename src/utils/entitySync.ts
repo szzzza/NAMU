@@ -98,38 +98,44 @@ export async function propagateChangedSharedFieldsToActiveTasks(params: {
  * Sync data when a Foreign Job Seeker is registered or updated
  * Synchronizes personal details, visa details, contact, and fee information to linked tasks and customers
  */
-export async function syncFromJobSeeker(seekerData: {
-  id?: string;
-  customerId?: string;
-  managementNo?: string;
-  taskId?: string;
-  name?: string;
-  nameKor?: string;
-  contact?: string;
-  registrationNumber?: string;
-  birthDate?: string;
-  gender?: string;
-  residence?: string;
-  detailedResidence?: string;
-  visaType?: string;
-  desiredVisaType?: string;
-  visaExpiryDate?: string;
-  jobSeekExpiryDate?: string;
-  nationality?: string;
-  currentWorkplace?: string;
-  desiredJob1?: string;
-  annualIncome?: string;
-  annualIncomePrevYear2?: string;
-  totalFee?: number;
-  downPayment?: number;
-  downPaymentDate?: string;
-  isDownPaymentPaid?: boolean;
-  balance?: number;
-  balanceDate?: string;
-  isBalancePaid?: boolean;
-  itemizedFees?: any[];
-  [key: string]: any;
-}) {
+export async function syncFromJobSeeker(
+  seekerData: {
+    id?: string;
+    customerId?: string;
+    managementNo?: string;
+    taskId?: string;
+    name?: string;
+    nameKor?: string;
+    contact?: string;
+    registrationNumber?: string;
+    birthDate?: string;
+    gender?: string;
+    residence?: string;
+    detailedResidence?: string;
+    visaType?: string;
+    desiredVisaType?: string;
+    visaExpiryDate?: string;
+    jobSeekExpiryDate?: string;
+    nationality?: string;
+    currentWorkplace?: string;
+    desiredJob1?: string;
+    annualIncome?: string;
+    annualIncomePrevYear2?: string;
+    totalFee?: number;
+    downPayment?: number;
+    downPaymentDate?: string;
+    isDownPaymentPaid?: boolean;
+    balance?: number;
+    balanceDate?: string;
+    isBalancePaid?: boolean;
+    itemizedFees?: any[];
+    [key: string]: any;
+  },
+  options?: {
+    skipCustomerSync?: boolean;
+    skipIncomeSync?: boolean;
+  }
+) {
   try {
     const seekerId = seekerData.id;
     const customerId = seekerData.customerId;
@@ -166,64 +172,68 @@ export async function syncFromJobSeeker(seekerData: {
     } else {
       const tasksToUpdate = new Map<string, any>();
 
+      // Run primary task lookups in parallel
+      const primaryTaskLookups: Promise<void>[] = [];
       if (taskId) {
-        try {
-          const tSnap = await getDoc(doc(db, 'tasks', taskId));
-          if (tSnap.exists()) {
-            tasksToUpdate.set(taskId, tSnap.data());
-          }
-        } catch (tErr) {
-          console.warn('Error fetching task by taskId in syncFromJobSeeker:', tErr);
-        }
+        primaryTaskLookups.push(
+          getDoc(doc(db, 'tasks', taskId))
+            .then((tSnap) => {
+              if (tSnap.exists()) tasksToUpdate.set(taskId, tSnap.data());
+            })
+            .catch((tErr) => console.warn('Error fetching task by taskId in syncFromJobSeeker:', tErr))
+        );
       }
-
       if (seekerData.taskSerialNumber) {
-        try {
-          const qS = query(collection(db, 'tasks'), where('serialNumber', '==', seekerData.taskSerialNumber.trim()));
-          const snapS = await getDocs(qS);
-          snapS.forEach(d => tasksToUpdate.set(d.id, d.data()));
-        } catch (sErr) {
-          console.warn('Error fetching tasks by serialNumber in syncFromJobSeeker:', sErr);
-        }
+        primaryTaskLookups.push(
+          getDocs(query(collection(db, 'tasks'), where('serialNumber', '==', seekerData.taskSerialNumber.trim())))
+            .then((snapS) => snapS.forEach((d) => tasksToUpdate.set(d.id, d.data())))
+            .catch((sErr) => console.warn('Error fetching tasks by serialNumber in syncFromJobSeeker:', sErr))
+        );
       }
-
       if (seekerId) {
-        const q1 = query(collection(db, 'tasks'), where('foreignJobSeekerId', '==', seekerId));
-        const snap1 = await getDocs(q1);
-        snap1.forEach(d => tasksToUpdate.set(d.id, d.data()));
-
-        const q2 = query(collection(db, 'tasks'), where('jobSeekerId', '==', seekerId));
-        const snap2 = await getDocs(q2);
-        snap2.forEach(d => tasksToUpdate.set(d.id, d.data()));
+        primaryTaskLookups.push(
+          getDocs(query(collection(db, 'tasks'), where('foreignJobSeekerId', '==', seekerId)))
+            .then((snap1) => snap1.forEach((d) => tasksToUpdate.set(d.id, d.data()))),
+          getDocs(query(collection(db, 'tasks'), where('jobSeekerId', '==', seekerId)))
+            .then((snap2) => snap2.forEach((d) => tasksToUpdate.set(d.id, d.data())))
+        );
       }
-
       if (managementNo) {
-        const q3 = query(collection(db, 'tasks'), where('managementNo', '==', managementNo));
-        const snap3 = await getDocs(q3);
-        snap3.forEach(d => tasksToUpdate.set(d.id, d.data()));
+        primaryTaskLookups.push(
+          getDocs(query(collection(db, 'tasks'), where('managementNo', '==', managementNo)))
+            .then((snap3) => snap3.forEach((d) => tasksToUpdate.set(d.id, d.data())))
+        );
       }
-
       if (customerId) {
-        const q4 = query(collection(db, 'tasks'), where('customerId', '==', customerId));
-        const snap4 = await getDocs(q4);
-        snap4.forEach(d => tasksToUpdate.set(d.id, d.data()));
+        primaryTaskLookups.push(
+          getDocs(query(collection(db, 'tasks'), where('customerId', '==', customerId)))
+            .then((snap4) => snap4.forEach((d) => tasksToUpdate.set(d.id, d.data())))
+        );
       }
+      await Promise.all(primaryTaskLookups);
 
       if (tasksToUpdate.size === 0) {
+        const fallbackLookups: Promise<void>[] = [];
         if (seekerData.registrationNumber) {
-          const qReg = query(collection(db, 'tasks'), where('registrationNumber', '==', seekerData.registrationNumber.trim()));
-          const snapReg = await getDocs(qReg);
-          snapReg.forEach(d => tasksToUpdate.set(d.id, d.data()));
+          fallbackLookups.push(
+            getDocs(query(collection(db, 'tasks'), where('registrationNumber', '==', seekerData.registrationNumber.trim())))
+              .then((snapReg) => snapReg.forEach((d) => tasksToUpdate.set(d.id, d.data())))
+          );
         }
-        if (tasksToUpdate.size === 0 && seekerData.name) {
-          const qName = query(collection(db, 'tasks'), where('customerName', '==', seekerData.name.trim()));
-          const snapName = await getDocs(qName);
-          snapName.forEach(d => tasksToUpdate.set(d.id, d.data()));
+        if (seekerData.name) {
+          fallbackLookups.push(
+            getDocs(query(collection(db, 'tasks'), where('customerName', '==', seekerData.name.trim())))
+              .then((snapName) => snapName.forEach((d) => tasksToUpdate.set(d.id, d.data())))
+          );
         }
-        if (tasksToUpdate.size === 0 && seekerData.contact) {
-          const qContact = query(collection(db, 'tasks'), where('customerContact', '==', seekerData.contact.trim()));
-          const snapContact = await getDocs(qContact);
-          snapContact.forEach(d => tasksToUpdate.set(d.id, d.data()));
+        if (seekerData.contact) {
+          fallbackLookups.push(
+            getDocs(query(collection(db, 'tasks'), where('customerContact', '==', seekerData.contact.trim())))
+              .then((snapContact) => snapContact.forEach((d) => tasksToUpdate.set(d.id, d.data())))
+          );
+        }
+        if (fallbackLookups.length > 0) {
+          await Promise.all(fallbackLookups);
         }
       }
 
@@ -400,53 +410,65 @@ export async function syncFromJobSeeker(seekerData: {
       }
     }
 
-    // 2. Sync to Customer Document (only changed fields)
-    if (customerId) {
-      try {
-        const custRef = doc(db, 'customers', customerId);
-        const custSnap = await getDoc(custRef);
-        if (custSnap.exists()) {
-          const existingCustData = custSnap.data();
-          const custUpdates: any = {
-            ...buildSharedPersonSyncPatch({
-              from: 'seeker',
-              to: 'customer',
-              source: seekerData,
-              targetExisting: existingCustData,
-              meta: sharedMeta,
-            }),
-            isJobSeeker: true,
-          };
-          if (seekerData.currentWorkplace) custUpdates.workplace = applyIfValid(seekerData.currentWorkplace, existingCustData?.workplace);
-          if (seekerData.desiredJob1) custUpdates.job = applyIfValid(seekerData.desiredJob1, existingCustData?.job);
-          if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
-          if (seekerData.annualIncome) custUpdates.annualIncome = applyIfValid(seekerData.annualIncome, existingCustData?.annualIncome);
-          if (seekerData.photoUrl) custUpdates.photoUrl = applyIfValid(seekerData.photoUrl, existingCustData?.photoUrl);
+    // 2 & 3. Run Customer sync and Finance Income sync in parallel
+    const postTaskPromises: Promise<void>[] = [];
+    if (customerId && !options?.skipCustomerSync) {
+      postTaskPromises.push(
+        (async () => {
+          try {
+            const custRef = doc(db, 'customers', customerId);
+            const custSnap = await getDoc(custRef);
+            if (custSnap.exists()) {
+              const existingCustData = custSnap.data();
+              const custUpdates: any = {
+                ...buildSharedPersonSyncPatch({
+                  from: 'seeker',
+                  to: 'customer',
+                  source: seekerData,
+                  targetExisting: existingCustData,
+                  meta: sharedMeta,
+                }),
+                isJobSeeker: true,
+              };
+              if (seekerData.currentWorkplace) custUpdates.workplace = applyIfValid(seekerData.currentWorkplace, existingCustData?.workplace);
+              if (seekerData.desiredJob1) custUpdates.job = applyIfValid(seekerData.desiredJob1, existingCustData?.job);
+              if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
+              if (seekerData.annualIncome) custUpdates.annualIncome = applyIfValid(seekerData.annualIncome, existingCustData?.annualIncome);
+              if (seekerData.photoUrl) custUpdates.photoUrl = applyIfValid(seekerData.photoUrl, existingCustData?.photoUrl);
 
-          const custDiff = diffDocumentUpdates(existingCustData, removeUndefinedDeep(custUpdates));
-          if (Object.keys(custDiff).length > 0) {
-            await updateDoc(custRef, {
-              ...custDiff,
-              updatedAt: new Date().toISOString(),
-            });
+              const custDiff = diffDocumentUpdates(existingCustData, removeUndefinedDeep(custUpdates));
+              if (Object.keys(custDiff).length > 0) {
+                await updateDoc(custRef, {
+                  ...custDiff,
+                  updatedAt: new Date().toISOString(),
+                });
+              }
+            }
+          } catch (custErr) {
+            console.warn('Failed to update customer from job seeker:', custErr);
           }
-        }
-      } catch (custErr) {
-        console.warn('Failed to update customer from job seeker:', custErr);
-      }
+        })()
+      );
     }
 
-    // 3. Auto-sync fee information to Finance Income module
-    try {
-      await syncJobSeekerFeesToIncome({
-        ...seekerData,
-        id: seekerId,
-        customerId,
-        managementNo,
-        taskId: taskId || firstMatchedTaskId
-      });
-    } catch (incomeErr) {
-      console.warn('Failed to sync job seeker fee to income:', incomeErr);
+    if (!options?.skipIncomeSync) {
+      postTaskPromises.push(
+        syncJobSeekerFeesToIncome({
+          ...seekerData,
+          id: seekerId,
+          customerId,
+          managementNo,
+          taskId: taskId || firstMatchedTaskId,
+        })
+          .then(() => undefined)
+          .catch((incomeErr) => {
+            console.warn('Failed to sync job seeker fee to income:', incomeErr);
+          })
+      );
+    }
+
+    if (postTaskPromises.length > 0) {
+      await Promise.all(postTaskPromises);
     }
   } catch (err) {
     console.error('Error syncing from job seeker to tasks/customers:', err);
@@ -457,42 +479,51 @@ export async function syncFromJobSeeker(seekerData: {
  * Sync data when a Task or Fee is saved / updated in TaskList
  * Synchronizes customer details, visa details, contact, and fee information to linked foreign job seekers and customers
  */
-export async function syncFromTask(taskData: {
-  id?: string;
-  customerId?: string;
-  customerName?: string;
-  customerNameKor?: string;
-  customerContact?: string;
-  customerBirthDate?: string;
-  customerGender?: string;
-  customerAddress?: string;
-  customerAddressDetail?: string;
-  registrationNumber?: string;
-  visaType?: string;
-  targetVisaType?: string;
-  stayEndDate?: string;
-  jobSeekExpiryDate?: string;
-  nationality?: string;
-  workplace?: string;
-  job?: string;
-  annualIncome?: string;
-  annualIncomePrevYear2?: string;
-  foreignJobSeekerId?: string;
-  jobSeekerId?: string;
-  managementNo?: string;
-  serialNumber?: string;
-  isJobSeeker?: boolean;
-  status?: string;
-  totalFee?: number;
-  downPayment?: number;
-  downPaymentDate?: string;
-  isDownPaymentPaid?: boolean;
-  balance?: number;
-  balanceDate?: string;
-  isBalancePaid?: boolean;
-  itemizedFees?: any[];
-  [key: string]: any;
-}) {
+export async function syncFromTask(
+  taskData: {
+    id?: string;
+    customerId?: string;
+    customerName?: string;
+    customerNameKor?: string;
+    customerContact?: string;
+    customerBirthDate?: string;
+    customerGender?: string;
+    customerAddress?: string;
+    customerAddressDetail?: string;
+    registrationNumber?: string;
+    visaType?: string;
+    targetVisaType?: string;
+    stayEndDate?: string;
+    jobSeekExpiryDate?: string;
+    nationality?: string;
+    workplace?: string;
+    job?: string;
+    annualIncome?: string;
+    annualIncomePrevYear2?: string;
+    foreignJobSeekerId?: string;
+    jobSeekerId?: string;
+    managementNo?: string;
+    serialNumber?: string;
+    isJobSeeker?: boolean;
+    status?: string;
+    totalFee?: number;
+    downPayment?: number;
+    downPaymentDate?: string;
+    isDownPaymentPaid?: boolean;
+    balance?: number;
+    balanceDate?: string;
+    isBalancePaid?: boolean;
+    itemizedFees?: any[];
+    [key: string]: any;
+  },
+  options?: {
+    skipSeekerSync?: boolean;
+    skipCustomerSync?: boolean;
+    skipLinkedTasksSync?: boolean;
+    skipSharedPropagation?: boolean;
+    skipIncomeSync?: boolean;
+  }
+) {
   try {
     const taskId = taskData.id;
     const seekerId = taskData.foreignJobSeekerId || taskData.jobSeekerId;
@@ -505,60 +536,72 @@ export async function syncFromTask(taskData: {
 
     const seekersToUpdate = new Map<string, any>();
 
-    if (seekerId) {
-      try {
-        const sSnap = await getDoc(doc(db, 'foreign_job_seekers', seekerId));
-        if (sSnap.exists()) {
-          seekersToUpdate.set(seekerId, sSnap.data());
-        }
-      } catch (sErr) {
-        console.warn('Error fetching seeker by seekerId in syncFromTask:', sErr);
+    if (!options?.skipSeekerSync) {
+      // Run primary seeker lookups in parallel
+      const primarySeekerLookups: Promise<void>[] = [];
+      if (seekerId) {
+        primarySeekerLookups.push(
+          getDoc(doc(db, 'foreign_job_seekers', seekerId))
+            .then((sSnap) => {
+              if (sSnap.exists()) seekersToUpdate.set(seekerId, sSnap.data());
+            })
+            .catch((sErr) => console.warn('Error fetching seeker by seekerId in syncFromTask:', sErr))
+        );
       }
-    }
+      if (taskId) {
+        primarySeekerLookups.push(
+          getDocs(query(collection(db, 'foreign_job_seekers'), where('taskId', '==', taskId)))
+            .then((snap1) => snap1.forEach((d) => seekersToUpdate.set(d.id, d.data())))
+        );
+      }
+      if (managementNo) {
+        primarySeekerLookups.push(
+          getDocs(query(collection(db, 'foreign_job_seekers'), where('managementNo', '==', managementNo)))
+            .then((snap2) => snap2.forEach((d) => seekersToUpdate.set(d.id, d.data())))
+        );
+      }
+      if (customerId) {
+        primarySeekerLookups.push(
+          getDocs(query(collection(db, 'foreign_job_seekers'), where('customerId', '==', customerId)))
+            .then((snap3) => snap3.forEach((d) => seekersToUpdate.set(d.id, d.data())))
+        );
+      }
+      if (primarySeekerLookups.length > 0) {
+        await Promise.all(primarySeekerLookups);
+      }
 
-    if (taskId) {
-      const q1 = query(collection(db, 'foreign_job_seekers'), where('taskId', '==', taskId));
-      const snap1 = await getDocs(q1);
-      snap1.forEach(d => seekersToUpdate.set(d.id, d.data()));
-    }
-
-    if (managementNo) {
-      const q2 = query(collection(db, 'foreign_job_seekers'), where('managementNo', '==', managementNo));
-      const snap2 = await getDocs(q2);
-      snap2.forEach(d => seekersToUpdate.set(d.id, d.data()));
-    }
-
-    if (customerId) {
-      const q3 = query(collection(db, 'foreign_job_seekers'), where('customerId', '==', customerId));
-      const snap3 = await getDocs(q3);
-      snap3.forEach(d => seekersToUpdate.set(d.id, d.data()));
-    }
-
-    if (seekersToUpdate.size === 0 && registrationNumber) {
-      const qReg = query(collection(db, 'foreign_job_seekers'), where('registrationNumber', '==', registrationNumber));
-      const snapReg = await getDocs(qReg);
-      snapReg.forEach(d => seekersToUpdate.set(d.id, d.data()));
-    }
-
-    if (seekersToUpdate.size === 0 && customerContact) {
-      const qContact = query(collection(db, 'foreign_job_seekers'), where('contact', '==', customerContact));
-      const snapContact = await getDocs(qContact);
-      snapContact.forEach(d => seekersToUpdate.set(d.id, d.data()));
-    }
-
-    if (seekersToUpdate.size === 0 && customerName) {
-      const q4 = query(collection(db, 'foreign_job_seekers'), where('name', '==', customerName));
-      const snap4 = await getDocs(q4);
-      snap4.forEach(d => seekersToUpdate.set(d.id, d.data()));
-
-      const q5 = query(collection(db, 'foreign_job_seekers'), where('nameKor', '==', customerName));
-      const snap5 = await getDocs(q5);
-      snap5.forEach(d => seekersToUpdate.set(d.id, d.data()));
+      if (seekersToUpdate.size === 0) {
+        const fallbackSeekerLookups: Promise<void>[] = [];
+        if (registrationNumber) {
+          fallbackSeekerLookups.push(
+            getDocs(query(collection(db, 'foreign_job_seekers'), where('registrationNumber', '==', registrationNumber)))
+              .then((snapReg) => snapReg.forEach((d) => seekersToUpdate.set(d.id, d.data())))
+          );
+        }
+        if (customerContact) {
+          fallbackSeekerLookups.push(
+            getDocs(query(collection(db, 'foreign_job_seekers'), where('contact', '==', customerContact)))
+              .then((snapContact) => snapContact.forEach((d) => seekersToUpdate.set(d.id, d.data())))
+          );
+        }
+        if (customerName) {
+          fallbackSeekerLookups.push(
+            getDocs(query(collection(db, 'foreign_job_seekers'), where('name', '==', customerName)))
+              .then((snap4) => snap4.forEach((d) => seekersToUpdate.set(d.id, d.data()))),
+            getDocs(query(collection(db, 'foreign_job_seekers'), where('nameKor', '==', customerName)))
+              .then((snap5) => snap5.forEach((d) => seekersToUpdate.set(d.id, d.data())))
+          );
+        }
+        if (fallbackSeekerLookups.length > 0) {
+          await Promise.all(fallbackSeekerLookups);
+        }
+      }
     }
 
     const sharedMeta = taskData.sharedPersonSyncMeta as SharedPersonSyncMeta | undefined;
     let firstMatchedSeekerId = '';
     let firstMatchedManagementNo = '';
+    let linkedActiveTasksAlreadyUpdated = false;
 
     if (seekersToUpdate.size > 0) {
       let statusMappings: any[] = [];
@@ -698,7 +741,7 @@ export async function syncFromTask(taskData: {
         await batch.commit();
       }
 
-      if (firstMatchedSeekerId) {
+      if (firstMatchedSeekerId && !options?.skipLinkedTasksSync) {
         try {
           const sharedTaskUpdates = getSharedJobSeekerTaskFields({
             ...taskData,
@@ -715,6 +758,7 @@ export async function syncFromTask(taskData: {
               sharedSource: { from: 'task', source: taskData },
             }
           );
+          linkedActiveTasksAlreadyUpdated = true;
         } catch (otherTasksErr) {
           console.warn('Failed to propagate task updates to other linked tasks:', otherTasksErr);
         }
@@ -737,7 +781,7 @@ export async function syncFromTask(taskData: {
           console.warn('Failed to update task with matched seeker info:', tErr);
         }
       }
-    } else if (taskData.isJobSeeker && (customerName || registrationNumber)) {
+    } else if (!options?.skipSeekerSync && taskData.isJobSeeker && (customerName || registrationNumber)) {
       try {
         const newSeekerData = {
           name: customerName || '',
@@ -788,89 +832,109 @@ export async function syncFromTask(taskData: {
       }
     }
 
-    // Sync shared person & job seeker info to Customer document (only changed fields)
-    if (customerId) {
-      try {
-        const custRef = doc(db, 'customers', customerId);
-        const custSnap = await getDoc(custRef);
-        if (custSnap.exists()) {
-          const existingCustData = custSnap.data();
-          const custUpdates: any = {
-            ...buildSharedPersonSyncPatch({
-              from: 'task',
-              to: 'customer',
-              source: taskData,
-              targetExisting: existingCustData,
-              meta: sharedMeta,
-            }),
-          };
-          if (taskData.skipCustomerNameOverwrite) {
-            delete custUpdates.name;
-            delete custUpdates.normalizedName;
-            const existingCustNameKor = typeof existingCustData?.nameKor === 'string' ? existingCustData.nameKor.trim() : '';
-            const nextTaskNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
-            if (!existingCustNameKor && nextTaskNameKor) {
-              custUpdates.nameKor = nextTaskNameKor;
-            } else {
-              delete custUpdates.nameKor;
-            }
-          } else if (taskData.explicitNameSync) {
-            const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
-            const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
-            const canClearNameKor = Boolean(
-              taskData.explicitClearNameKor ||
-                (sharedMeta?.allowClearing && sharedMeta?.changedKeys?.includes('nameKor'))
-            );
-            if (explicitName) {
-              custUpdates.name = explicitName;
-              custUpdates.normalizedName = normalizeName(explicitName);
-            }
-            if (explicitNameKor || canClearNameKor) {
-              custUpdates.nameKor = explicitNameKor;
-            }
-          }
-          if (taskData.isJobSeeker !== undefined) custUpdates.isJobSeeker = taskData.isJobSeeker;
-          if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
+    // Run Customer sync, shared-field propagation, and Finance Income sync in parallel
+    const tailTasks: Promise<void>[] = [];
 
-          const custDiff = diffDocumentUpdates(existingCustData, removeUndefinedDeep(custUpdates));
-          if (Object.keys(custDiff).length > 0) {
-            await updateDoc(custRef, {
-              ...custDiff,
-              updatedAt: new Date().toISOString(),
-            });
+    if (customerId && !options?.skipCustomerSync) {
+      tailTasks.push(
+        (async () => {
+          try {
+            const custRef = doc(db, 'customers', customerId);
+            const custSnap = await getDoc(custRef);
+            if (custSnap.exists()) {
+              const existingCustData = custSnap.data();
+              const custUpdates: any = {
+                ...buildSharedPersonSyncPatch({
+                  from: 'task',
+                  to: 'customer',
+                  source: taskData,
+                  targetExisting: existingCustData,
+                  meta: sharedMeta,
+                }),
+              };
+              if (taskData.skipCustomerNameOverwrite) {
+                delete custUpdates.name;
+                delete custUpdates.normalizedName;
+                const existingCustNameKor = typeof existingCustData?.nameKor === 'string' ? existingCustData.nameKor.trim() : '';
+                const nextTaskNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+                if (!existingCustNameKor && nextTaskNameKor) {
+                  custUpdates.nameKor = nextTaskNameKor;
+                } else {
+                  delete custUpdates.nameKor;
+                }
+              } else if (taskData.explicitNameSync) {
+                const explicitName = typeof taskData.customerName === 'string' ? taskData.customerName.trim() : '';
+                const explicitNameKor = typeof taskData.customerNameKor === 'string' ? taskData.customerNameKor.trim() : '';
+                const canClearNameKor = Boolean(
+                  taskData.explicitClearNameKor ||
+                    (sharedMeta?.allowClearing && sharedMeta?.changedKeys?.includes('nameKor'))
+                );
+                if (explicitName) {
+                  custUpdates.name = explicitName;
+                  custUpdates.normalizedName = normalizeName(explicitName);
+                }
+                if (explicitNameKor || canClearNameKor) {
+                  custUpdates.nameKor = explicitNameKor;
+                }
+              }
+              if (taskData.isJobSeeker !== undefined) custUpdates.isJobSeeker = taskData.isJobSeeker;
+              if (jobSeekExpDate) custUpdates.jobSeekExpiryDate = applyIfValid(jobSeekExpDate, existingCustData?.jobSeekExpiryDate);
+
+              const custDiff = diffDocumentUpdates(existingCustData, removeUndefinedDeep(custUpdates));
+              if (Object.keys(custDiff).length > 0) {
+                await updateDoc(custRef, {
+                  ...custDiff,
+                  updatedAt: new Date().toISOString(),
+                });
+              }
+            }
+          } catch (cErr) {
+            console.warn('Failed to update customer from task:', cErr);
           }
-        }
-      } catch (cErr) {
-        console.warn('Failed to update customer from task:', cErr);
-      }
+        })()
+      );
     }
 
-    // Rule 4: Propagate directly changed shared person fields (Rule 1) to ALL non-completed tasks of the same customer
-    if (customerId && sharedMeta?.mode === 'existing-source' && sharedMeta?.changedKeys?.length) {
-      await propagateChangedSharedFieldsToActiveTasks({
-        customerId,
-        from: 'task',
-        source: taskData,
-        meta: sharedMeta,
-        excludeTaskId: taskId,
-        excludeKeys: taskData.explicitNameSync ? ['name', 'nameKor'] : undefined,
-      });
+    // Rule 4: Propagate directly changed shared person fields (skip if already handled by updateLinkedActiveTasks)
+    if (
+      !options?.skipSharedPropagation &&
+      !linkedActiveTasksAlreadyUpdated &&
+      customerId &&
+      sharedMeta?.mode === 'existing-source' &&
+      sharedMeta?.changedKeys?.length
+    ) {
+      tailTasks.push(
+        propagateChangedSharedFieldsToActiveTasks({
+          customerId,
+          from: 'task',
+          source: taskData,
+          meta: sharedMeta,
+          excludeTaskId: taskId,
+          excludeKeys: taskData.explicitNameSync ? ['name', 'nameKor'] : undefined,
+        }).then(() => undefined)
+      );
     }
 
     // Auto-sync fee information to Finance Income module
-    if (taskId) {
-      try {
-        await syncTaskFeesToIncome({
+    if (taskId && !options?.skipIncomeSync) {
+      tailTasks.push(
+        syncTaskFeesToIncome({
           ...taskData,
           id: taskId,
           customerId,
           managementNo: managementNo || firstMatchedManagementNo,
           customerName: customerName || taskData.customerName,
-          taskContent: getTaskContentLabel(taskData.taskContent, taskData.customTaskContent)
-        });
-      } catch (incomeErr) {
-        console.warn('Failed to sync task fee to income:', incomeErr);
-      }
+          taskContent: getTaskContentLabel(taskData.taskContent, taskData.customTaskContent),
+        })
+          .then(() => undefined)
+          .catch((incomeErr) => {
+            console.warn('Failed to sync task fee to income:', incomeErr);
+          })
+      );
+    }
+
+    if (tailTasks.length > 0) {
+      await Promise.all(tailTasks);
     }
   } catch (err) {
     console.error('Error syncing from task to job seeker:', err);

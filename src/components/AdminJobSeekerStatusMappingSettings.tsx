@@ -41,6 +41,10 @@ import {
   previewReconcileAllJobSeekerTaskStatuses,
   type ReconcilePreviewItem,
 } from '../services/jobSeekerTaskSyncService';
+import {
+  getTaskStatusBadgeColor,
+  getJobSeekerStatusBadgeColor,
+} from '../utils/statusColors';
 
 export interface AdminJobSeekerStatusMappingSettingsProps {
   mode?: 'mapping_and_types' | 'task_statuses_only' | 'all';
@@ -150,18 +154,17 @@ export default function AdminJobSeekerStatusMappingSettings({
     };
   }, []); // 의존성 배열 빈 배열로 고정하여 순환 refetch 방지
 
-  // 구직자 유형 뱃지 스타일 찾기
+  // 구직자 유형 뱃지 스타일 찾기 (관리자 설정 매핑 기준, 공통 STATUS_COLORS 사용)
   const getSeekerBadgeStyle = (name: string) => {
-    const found = seekerTypes.find((st) => st.name === name);
-    return found?.color || 'bg-neutral-100 text-neutral-700 border-neutral-200 dark:bg-neutral-800 dark:text-neutral-300 dark:border-neutral-700';
+    return getJobSeekerStatusBadgeColor(name, mappings, seekerTypes, { withBorder: true });
   };
 
-  // 업무 상태 뱃지 스타일 찾기
+  // 업무 상태 뱃지 스타일 찾기 (공통 STATUS_COLORS 사용)
   const getTaskStatusBadgeStyle = (statusIdOrLabelOrKey: string) => {
     const found = taskStatuses.find(
       (ts) => ts.id === statusIdOrLabelOrKey || ts.label === statusIdOrLabelOrKey || ts.key === statusIdOrLabelOrKey
     );
-    return found?.color || 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800';
+    return getTaskStatusBadgeColor(found ? (found.key || found.label) : statusIdOrLabelOrKey, { withBorder: true });
   };
 
   // Stage Type 뱃지 렌더링 헬퍼
@@ -1046,7 +1049,7 @@ export default function AdminJobSeekerStatusMappingSettings({
                       matchedBadges.push({
                         id: found?.id || stName,
                         name: stName,
-                        color: found?.color || getSeekerBadgeStyle(stName),
+                        color: getSeekerBadgeStyle(stName),
                       });
                       seenNames.add(stName);
                     }
@@ -1059,7 +1062,7 @@ export default function AdminJobSeekerStatusMappingSettings({
                       matchedBadges.push({
                         id: found.id,
                         name: found.name,
-                        color: found.color || getSeekerBadgeStyle(found.name),
+                        color: getSeekerBadgeStyle(found.name),
                       });
                       seenNames.add(found.name);
                     }
@@ -1563,7 +1566,7 @@ export default function AdminJobSeekerStatusMappingSettings({
                       </span>
 
                       {/* 유형 뱃지 */}
-                      <span className={cn("px-3 py-1 rounded-lg text-xs font-bold border shrink-0", item.color)}>
+                      <span className={cn("px-3 py-1 rounded-lg text-xs font-bold border shrink-0", getSeekerBadgeStyle(item.name))}>
                         {item.name}
                       </span>
                       <div>

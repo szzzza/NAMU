@@ -77,6 +77,7 @@ import {
 } from './utils/personalCache';
 import { initGlobalAutoHideScrollbar } from './utils/globalAutoHideScrollbar';
 import { UnifiedDocumentPreviewHost } from './components/common/UnifiedDocumentPreviewModal';
+import BackgroundSaveStatusBar from './components/common/BackgroundSaveStatusBar';
 import { 
   UserProfile, 
   Customer, 
@@ -2200,6 +2201,7 @@ export default function App() {
       </nav>
 
       <UnifiedDocumentPreviewHost />
+      <BackgroundSaveStatusBar />
     </div>
   );
 }
