@@ -12,9 +12,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
-  getDocs,
-  setDoc,
-  getCountFromServer
+  setDoc
 } from 'firebase/firestore';
 import { 
   BarChart, 
@@ -57,11 +55,15 @@ import { useData } from '../contexts/DataContext';
 import { firestoreReadManager } from '../services/firestoreReadManager';
 import { UserProfile, Task, Customer, Announcement, SNSPost, DashboardSettings } from '../types';
 import { formatCurrency, formatCompactKoreanMoney, formatSettlementMoneyWithFloor, formatDate, formatDateTime, cn, stripMarkdown, escapeMarkdownLists, getTaskCustomerDisplayName, isDateInMonth, parseDateToTime } from '../lib/utils';
-import { calculateCanonicalFinanceSummary } from '../services/financeAccountingService';
 import {
   calculateEmployeeSettlementAmounts,
   isExpenseAttributedToEmployee,
 } from '../services/expensePayerService';
+import {
+  getPreviousMonthStr,
+  buildCombinedDashboardFinanceTransactions,
+  calculateDashboardCardSummary,
+} from '../utils/dashboardStatsUtils';
 import CalendarView from './CalendarView';
 import ConfirmModal from './ConfirmModal';
 import Toast from './Toast';
@@ -73,15 +75,10 @@ import remarkGfm from 'remark-gfm';
 
 const ForeignJobSeekerDetailModal = React.lazy(() => import('./ForeignJobSeekerDetailModal'));
 import {
-  getTaskStatuses,
   getFullStatusConfig,
   FullStatusConfig,
-  getStageType,
   TaskStatusItem,
-  isTaskActive,
   isTaskCompleted,
-  isTaskConsultation,
-  normalizeTaskStatus,
   DEFAULT_TASK_STATUSES,
 } from '../services/jobSeekerStatusMappingService';
 import { RolePermissionsMap, hasAnyFinanceAccess } from '../utils/menuPermissionUtils';
@@ -98,13 +95,6 @@ interface DashboardProps {
   setActiveNav: (nav: string) => void;
 }
 
-interface CachedServerAggregateStats {
-  key: string;
-  timestamp: number;
-  stats: any;
-}
-let cachedServerAggregateStats: CachedServerAggregateStats | null = null;
-
 export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskClick, onCustomerClick, onViewAllTasks, setActiveNav }: DashboardProps) {
   const { 
     users, 
@@ -118,10 +108,20 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     tasksIsFull,
     customersIsFull,
     jobSeekersIsFull,
+    usersIsFull,
+    tasksLoadError,
+    customersLoadError,
+    jobSeekersLoadError,
+    usersLoadError,
+    tasksLastLoadedAt,
+    customersLastLoadedAt,
+    jobSeekersLastLoadedAt,
     announcements, 
     snsPosts,
-    loadDashboardSummary,
-    subscribeTasks
+    subscribeTasks,
+    subscribeCustomers,
+    subscribeJobSeekers,
+    retryCoreDataLoad,
   } = useData();
 
   const testAccountUids = useMemo(() => getTestAccountUids(allUsers), [allUsers]);
@@ -150,24 +150,14 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     [dashboardSummaryCustomers, testAccountUids]
   );
 
-  // 대시보드 마운트 시 요약 데이터 로드 및 화면 설정
+  // 대시보드 마운트 시 고객·업무·구직자 전체 데이터를 1회 불러오기 (이미 구독 중이면 기존 세션 캐시 재사용)
   useEffect(() => {
     firestoreReadManager.setScreen('Dashboard');
-    loadDashboardSummary();
+    subscribeCustomers();
     subscribeTasks();
-  }, [loadDashboardSummary, subscribeTasks]);
+    subscribeJobSeekers();
+  }, [subscribeCustomers, subscribeTasks, subscribeJobSeekers, profile.uid, usersIsFull]);
 
-  const [stats, setStats] = useState({
-    totalCustomers: 0,
-    monthlyCustomers: 0,
-    lastMonthCustomers: 0,
-    activeTasks: 0,
-    lastMonthActiveTasks: 0,
-    completedTasks: 0,
-    lastMonthCompletedTasks: 0,
-    revenue: 0,
-    lastMonthRevenue: 0
-  });
   const [recentTasks, setRecentTasks] = useState<Task[]>([]);
   const [expiringVisas, setExpiringVisas] = useState<Customer[]>([]);
   const [upcomingSubmissionDeadlines, setUpcomingSubmissionDeadlines] = useState<Task[]>([]);
@@ -176,21 +166,34 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
   const [selectedStatusFilter, setSelectedStatusFilter] = useState<string | null>(null);
   const [taskStatuses, setTaskStatuses] = useState<TaskStatusItem[]>([]);
   const [statusConfig, setStatusConfig] = useState<FullStatusConfig | null>(null);
+  const [statusConfigLoaded, setStatusConfigLoaded] = useState(false);
+  const [statusConfigError, setStatusConfigError] = useState(false);
+  const [statusConfigRetryNonce, setStatusConfigRetryNonce] = useState(0);
 
   useEffect(() => {
+    let active = true;
     const loadTaskStatuses = async () => {
+      setStatusConfigError(false);
       try {
         const config = await getFullStatusConfig();
+        if (!active) return;
         setStatusConfig(config);
         if (Array.isArray(config.taskStatuses) && config.taskStatuses.length > 0) {
           setTaskStatuses(config.taskStatuses);
         }
+        setStatusConfigLoaded(true);
       } catch (e) {
         console.error('Failed to load status config in Dashboard:', e);
+        if (active) {
+          setStatusConfigError(true);
+        }
       }
     };
     loadTaskStatuses();
-  }, []);
+    return () => {
+      active = false;
+    };
+  }, [statusConfigRetryNonce]);
   
   const [dashboardSettings, setDashboardSettings] = useState<DashboardSettings>(() => {
     let cachedName: string | undefined;
@@ -252,9 +255,10 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
   // New states for month filter and collapsible sections
   const [selectedMonth, setSelectedMonth] = useState<string>(new Date().toISOString().slice(0, 7)); // YYYY-MM
   const [dbTransactions, setDbTransactions] = useState<any[]>([]);
-  const [monthlyExpense, setMonthlyExpense] = useState(0);
-  const [lastMonthExpense, setLastMonthExpense] = useState(0);
-  const [myMonthlyExpense, setMyMonthlyExpense] = useState(0);
+  const [financeTxLoaded, setFinanceTxLoaded] = useState(false);
+  const [financeTxError, setFinanceTxError] = useState(false);
+  const [financeTxLastLoadedAt, setFinanceTxLastLoadedAt] = useState<number | null>(null);
+  const [financeTxRetryNonce, setFinanceTxRetryNonce] = useState(0);
   const [isSettlementDetailModalOpen, setIsSettlementDetailModalOpen] = useState(false);
   const [settlementModalTab, setSettlementModalTab] = useState<'myExpenses' | 'allExpenses' | 'allIncome'>('myExpenses');
 
@@ -270,25 +274,27 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     [profile, rolePermissionsMap]
   );
 
-  // Firestore query listener for financial_transactions (only when revenue card is enabled)
+  // Firestore query listener for financial_transactions (only when revenue card is enabled; session-persistent to reuse cache)
   useEffect(() => {
     if (!canViewRevenueCard) {
       setDbTransactions([]);
+      setFinanceTxLoaded(true);
+      setFinanceTxError(false);
+      setFinanceTxLastLoadedAt(null);
       return;
     }
 
-    const [yearStr, monthStr] = selectedMonth.split('-');
-    const year = parseInt(yearStr, 10);
-    const month = parseInt(monthStr, 10);
-    let lastMonthVal = month - 1;
-    let lastYearVal = year;
-    if (lastMonthVal === 0) {
-      lastMonthVal = 12;
-      lastYearVal -= 1;
-    }
-    const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+    const lastMonthStr = getPreviousMonthStr(selectedMonth);
     const rangeStart = `${lastMonthStr}-01`;
     const rangeEnd = `${selectedMonth}-31\uf8ff`;
+    const queryKey = `finance_tx:range:${rangeStart}:${rangeEnd}`;
+
+    const hasCached = firestoreReadManager.hasCachedData(queryKey);
+    if (!hasCached) {
+      setDbTransactions([]);
+      setFinanceTxLoaded(false);
+    }
+    setFinanceTxError(false);
 
     const qTx = query(
       collection(db, 'financial_transactions'),
@@ -297,252 +303,112 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       orderBy('date', 'desc')
     );
 
-    const queryKey = `finance_tx:range:${rangeStart}:${rangeEnd}`;
     const unsub = firestoreReadManager.registerQueryListener(
       queryKey,
       qTx,
       (allTransactions) => {
         setDbTransactions(allTransactions || []);
+        setFinanceTxLoaded(true);
+        setFinanceTxError(false);
+        setFinanceTxLastLoadedAt(firestoreReadManager.getCacheTimestamp(queryKey) ?? Date.now());
       },
       (err) => {
         console.warn('[Dashboard] financial_transactions subscription error:', err);
+        setFinanceTxError(true);
+        setFinanceTxLoaded(false);
       },
-      { source: 'Dashboard:financialTransactions', isSessionPersistent: false }
+      { source: 'Dashboard:financialTransactions', isSessionPersistent: true }
     );
 
     return () => unsub();
-  }, [selectedMonth, canViewRevenueCard]);
+  }, [selectedMonth, canViewRevenueCard, financeTxRetryNonce]);
 
-  // Combine dbTransactions with Tasks & JobSeekers itemizedFees
-  const combinedFinanceTransactions = useMemo(() => {
-    const result: any[] = [];
-    const existingSourceFeeIds = new Set<string>();
-    const existingFeeSignatures = new Set<string>();
+  const isCoreDataReady =
+    customersIsFull && tasksIsFull && jobSeekersIsFull && usersIsFull && statusConfigLoaded;
+  const hasCoreDataError =
+    (!customersIsFull && customersLoadError) ||
+    (!tasksIsFull && tasksLoadError) ||
+    (!jobSeekersIsFull && jobSeekersLoadError) ||
+    (!usersIsFull && usersLoadError) ||
+    (!statusConfigLoaded && statusConfigError);
 
-    // 1. Process dbTransactions (excluding test account records)
-    dbTransactions.forEach(tx => {
-      if (isTestRecord(tx as any, testAccountUids)) return;
-      const status = (tx.status as string) || '';
-      if (
-        tx.isDeleted ||
-        status === 'CANCELLED' ||
-        status === 'cancelled' ||
-        status === '취소' ||
-        status === 'CANCEL' ||
-        tx.isActive === false
-      ) {
-        return;
-      }
+  const isRevenueCardReady = isCoreDataReady && financeTxLoaded;
+  const hasRevenueCardError = hasCoreDataError || (!financeTxLoaded && financeTxError);
 
-      const dateStr = tx.date ? String(tx.date).trim().replace(/\./g, '-') : '';
-      const normTx = { ...tx, date: dateStr };
-      result.push(normTx);
-
-      if (tx.sourceFeeId) {
-        existingSourceFeeIds.add(tx.sourceFeeId);
-      }
-      const custName = tx.customerName || tx.customerNameKor || '';
-      if (custName && dateStr && tx.amount) {
-        const sig = `${custName.trim()}_${dateStr}_${tx.amount}_${(tx.category || '').trim()}`;
-        existingFeeSignatures.add(sig);
-      }
-    });
-
-    const normalizeDateStr = (dStr?: string): string => {
-      if (!dStr) return '';
-      return String(dStr).trim().replace(/\./g, '-');
-    };
-
-    // 2. Tasks itemized fees (excluding test account tasks)
-    if (Array.isArray(nonTestTasks)) {
-      nonTestTasks.forEach(t => {
-        if (t.isDeleted) return;
-        if (Array.isArray(t.itemizedFees)) {
-          t.itemizedFees.forEach((it: any, idx: number) => {
-            const feeId = it.id || `task_${t.id}_item_${idx}`;
-            if (existingSourceFeeIds.has(feeId)) return;
-
-            const dateStr = normalizeDateStr(it.date || it.depositDate || it.dueDate || t.contractDate || t.receptionDate);
-            if (!dateStr) return;
-
-            const labelStr = String(it.label || '').trim();
-            const labelUpper = labelStr.toUpperCase();
-            const typeUpper = String(it.feeType || '').toUpperCase();
-
-            const isExp =
-              it.isExpense === true ||
-              typeUpper === 'EXPENSE' ||
-              labelUpper.includes('지출') ||
-              labelUpper.includes('정산') ||
-              labelUpper.includes('글로벌링크');
-
-            const isRef =
-              it.isRefund === true ||
-              labelUpper.includes('환불') ||
-              labelUpper.includes('매출조정');
-
-            const isRec =
-              typeUpper === 'RECEIVABLE' ||
-              it.isReceivable === true ||
-              labelUpper.includes('미수금');
-
-            if (isRec) return;
-
-            const custName = (t.customerNameKor && t.customerNameKor.trim()) ? t.customerNameKor.trim() : (t.customerName || '');
-            const amt = Number(it.amount) || 0;
-            const category = isRef ? '환불/매출조정' : (isExp ? (it.label || '정산 지출') : (it.label || '수임료'));
-            const sig = `${custName}_${dateStr}_${amt}_${category}`;
-
-            if (existingFeeSignatures.has(sig)) return;
-
-            existingSourceFeeIds.add(feeId);
-            if (it.id) existingSourceFeeIds.add(it.id);
-            existingFeeSignatures.add(sig);
-
-            result.push({
-              id: `virtual_task_${t.id}_${feeId}`,
-              type: (isExp || isRef) ? 'expense' : 'income',
-              category,
-              amount: amt,
-              date: dateStr,
-              paymentMethod: 'bank_transfer',
-              memo: `[${t.serialNumber || '업무'}] ${it.label || ''} ${it.memo || ''}`.trim(),
-              status: 'completed',
-              taskId: t.id,
-              jobSeekerId: t.jobSeekerId || null,
-              taskSerialNumber: t.serialNumber || '',
-              taskContent: getTaskContentLabel(t.taskContent, t.customTaskContent),
-              customerId: t.customerId || '',
-              customerName: custName,
-              customerNameKor: t.customerNameKor || '',
-              bankAccount: (it.bankAccount || it.payer || '').trim(),
-              expensePayerType: it.expensePayerType || undefined,
-              expensePayerId: it.expensePayerId || undefined,
-              expensePayerName: it.expensePayerName || undefined,
-              assignedStaffName: t.assignedStaffName || '',
-              sourceFeeId: feeId
-            });
-          });
-        }
-      });
+  const handleRetryDashboardData = () => {
+    retryCoreDataLoad();
+    if (!statusConfigLoaded) {
+      setStatusConfigError(false);
+      setStatusConfigRetryNonce((prev) => prev + 1);
     }
-
-    // 3. JobSeekers itemized fees (excluding test account job seekers)
-    if (Array.isArray(nonTestJobSeekers)) {
-      nonTestJobSeekers.forEach(s => {
-        if (s.isDeleted) return;
-        if (Array.isArray(s.itemizedFees)) {
-          s.itemizedFees.forEach((it: any, idx: number) => {
-            const feeId = it.id || `seeker_${s.id}_item_${idx}`;
-            if (existingSourceFeeIds.has(feeId)) return;
-
-            const dateStr = normalizeDateStr(it.date || it.depositDate || it.dueDate || s.registrationDate);
-            if (!dateStr) return;
-
-            const labelStr = String(it.label || '').trim();
-            const labelUpper = labelStr.toUpperCase();
-            const typeUpper = String(it.feeType || '').toUpperCase();
-
-            const isExp =
-              it.isExpense === true ||
-              typeUpper === 'EXPENSE' ||
-              labelUpper.includes('지출') ||
-              labelUpper.includes('정산') ||
-              labelUpper.includes('글로벌링크');
-
-            const isRef =
-              it.isRefund === true ||
-              labelUpper.includes('환불') ||
-              labelUpper.includes('매출조정');
-
-            const isRec =
-              typeUpper === 'RECEIVABLE' ||
-              it.isReceivable === true ||
-              labelUpper.includes('미수금');
-
-            if (isRec) return;
-
-            const seekerName = (s.nameKor && s.nameKor.trim()) ? s.nameKor.trim() : (s.name || s.customerName || '');
-            const amt = Number(it.amount) || 0;
-            const category = isRef ? '환불/매출조정' : (isExp ? (it.label || '정산 지출') : (it.label || '수임료'));
-            const sig = `${seekerName}_${dateStr}_${amt}_${category}`;
-
-            if (existingFeeSignatures.has(sig)) return;
-
-            existingSourceFeeIds.add(feeId);
-            if (it.id) existingSourceFeeIds.add(it.id);
-            existingFeeSignatures.add(sig);
-
-            result.push({
-              id: `virtual_seeker_${s.id}_${feeId}`,
-              type: (isExp || isRef) ? 'expense' : 'income',
-              category,
-              amount: amt,
-              date: dateStr,
-              paymentMethod: 'bank_transfer',
-              memo: `[구직자 ${s.serialNumber || ''}] ${it.label || ''} ${it.memo || ''}`.trim(),
-              status: 'completed',
-              jobSeekerId: s.id,
-              taskId: s.taskId || null,
-              customerId: s.customerId || '',
-              customerName: seekerName,
-              customerNameKor: s.nameKor || '',
-              bankAccount: (it.bankAccount || it.payer || '').trim(),
-              expensePayerType: it.expensePayerType || undefined,
-              expensePayerId: it.expensePayerId || undefined,
-              expensePayerName: it.expensePayerName || undefined,
-              assignedStaffName: s.assignedStaffName || s.assignedStaff || '',
-              sourceFeeId: feeId
-            });
-          });
-        }
-      });
+    if (canViewRevenueCard && !financeTxLoaded) {
+      setFinanceTxError(false);
+      setFinanceTxRetryNonce((prev) => prev + 1);
     }
+  };
 
-    return result;
-  }, [dbTransactions, nonTestTasks, nonTestJobSeekers, testAccountUids]);
+  const lastDataUpdatedAt = useMemo(() => {
+    const timestamps = [
+      tasksLastLoadedAt,
+      customersLastLoadedAt,
+      jobSeekersLastLoadedAt,
+      canViewRevenueCard ? financeTxLastLoadedAt : null,
+    ].filter((ts): ts is number => typeof ts === 'number' && ts > 0);
+    if (timestamps.length === 0) return null;
+    return Math.max(...timestamps);
+  }, [
+    tasksLastLoadedAt,
+    customersLastLoadedAt,
+    jobSeekersLastLoadedAt,
+    canViewRevenueCard,
+    financeTxLastLoadedAt,
+  ]);
 
-  // Recalculate monthly financial stats whenever combinedFinanceTransactions or selectedMonth changes
-  useEffect(() => {
-    const [yearStr, monthStr] = selectedMonth.split('-');
-    const year = parseInt(yearStr, 10);
-    const month = parseInt(monthStr, 10);
-    let lastMonthVal = month - 1;
-    let lastYearVal = year;
-    if (lastMonthVal === 0) {
-      lastMonthVal = 12;
-      lastYearVal -= 1;
-    }
-    const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
+  // Combine dbTransactions with full Tasks & JobSeekers itemizedFees
+  const combinedFinanceTransactions = useMemo(
+    () =>
+      buildCombinedDashboardFinanceTransactions({
+        dbTransactions,
+        tasks: nonTestTasks,
+        jobSeekers: nonTestJobSeekers,
+        testAccountUids,
+      }),
+    [dbTransactions, nonTestTasks, nonTestJobSeekers, testAccountUids]
+  );
 
-    const curSummary = calculateCanonicalFinanceSummary(combinedFinanceTransactions, { monthStr: selectedMonth });
-    const lastSummary = calculateCanonicalFinanceSummary(combinedFinanceTransactions, { monthStr: lastMonthStr });
+  // Single UI-independent card summary calculation (portable to a future server summary endpoint)
+  const cardSummary = useMemo(
+    () =>
+      calculateDashboardCardSummary({
+        customers,
+        tasks: allTasks,
+        jobSeekers,
+        dbTransactions,
+        users,
+        allUsers,
+        profile,
+        selectedMonth,
+        taskStatuses,
+        statusConfig,
+      }),
+    [
+      customers,
+      allTasks,
+      jobSeekers,
+      dbTransactions,
+      users,
+      allUsers,
+      profile,
+      selectedMonth,
+      taskStatuses,
+      statusConfig,
+    ]
+  );
 
-    setMonthlyExpense(curSummary.totalExpense);
-    setLastMonthExpense(lastSummary.totalExpense);
-    setStats(prev => ({
-      ...prev,
-      revenue: curSummary.totalIncome,
-      lastMonthRevenue: lastSummary.totalIncome
-    }));
-
-    // Account / Card info (bankAccount) matching employee
-    let myCurExp = 0;
-    const userName = (profile?.displayName || (profile as any)?.name || '').trim();
-    const normalizedUser = userName.replace(/\s+/g, '').toLowerCase();
-
-    combinedFinanceTransactions.forEach((data: any) => {
-      if (
-        data.date &&
-        data.date.startsWith(selectedMonth) &&
-        profile?.uid &&
-        isExpenseAttributedToEmployee(data, profile.uid, users || [], 'TRANSITION_COMPAT')
-      ) {
-        myCurExp += Math.abs(Number(data.amount || 0));
-      }
-    });
-    setMyMonthlyExpense(myCurExp);
-  }, [combinedFinanceTransactions, selectedMonth, profile?.uid, users]);
+  const stats = cardSummary;
+  const monthlyExpense = cardSummary.monthlyExpense;
+  const myMonthlyExpense = cardSummary.myMonthlyExpense;
+  const expectedSalary = cardSummary.expectedSalary;
 
   // Derived detail lists for settlement modal
   const curUserName = (profile?.displayName || (profile as any)?.name || '').trim();
@@ -918,283 +784,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     [users]
   );
 
-  // Helper to calculate revenue for a specific month from a task
-  const getTaskRevenueForMonth = (t: Task, monthStr: string) => {
-    if (t.isDeleted) return 0;
-    let sum = 0;
-    
-    // Down payment
-    const dpAmount = Number(t.downPayment ?? (t as any).downPaymentAmount ?? 0);
-    const isDpPaid = t.isDownPaymentPaid || (!t.downPaymentDate && dpAmount > 0 && t.contractDate);
-    if (isDpPaid) {
-      const dpDate = t.downPaymentDate || t.contractDate || t.createdAt || '';
-      if (isDateInMonth(dpDate, monthStr)) {
-        sum += dpAmount;
-      }
-    }
-    
-    // Balance
-    const balAmount = Number(t.balance ?? (t as any).balanceAmount ?? 0);
-    if (t.isBalancePaid) {
-      const balDate = t.balanceDate || t.completedAt || t.contractDate || '';
-      if (isDateInMonth(balDate, monthStr)) {
-        sum += balAmount;
-      }
-    }
-    
-    // Itemized fees
-    if (Array.isArray(t.itemizedFees)) {
-      t.itemizedFees.forEach(item => {
-        const itemAny = item as any;
-        if (item.isPaid || itemAny.paidAt || item.date) {
-          const itemDate = itemAny.paidAt || item.date || t.contractDate || '';
-          if (isDateInMonth(itemDate, monthStr)) {
-            sum += Number(item.amount || 0);
-          }
-        }
-      });
-    }
-
-    // Billing items (if any legacy tasks have them)
-    if (Array.isArray((t as any).billingItems)) {
-      (t as any).billingItems.forEach((item: any) => {
-        if (item.isPaid && item.paidAt) {
-          if (isDateInMonth(item.paidAt, monthStr)) {
-            sum += Number(item.amount || 0);
-          }
-        }
-      });
-    }
-    
-    return sum;
-  };
-
-  // 1. 전체 통계 서버 집계 (Full 데이터가 아직 로드되지 않은 상태일 때만 실행)
-  useEffect(() => {
-    // customers와 tasks가 모두 Full 데이터라면 클라이언트 인메모리 계산(아래 useEffect)이 처리하므로 실행 안 함
-    if (customersIsFull && tasksIsFull) return;
-
-    let isMounted = true;
-
-    const fetchServerAggregateStats = async () => {
-      try {
-        const [yearStr, monthStr] = selectedMonth.split('-');
-        const year = parseInt(yearStr, 10);
-        const month = parseInt(monthStr, 10);
-        let lastMonthVal = month - 1;
-        let lastYearVal = year;
-        if (lastMonthVal === 0) {
-          lastMonthVal = 12;
-          lastYearVal -= 1;
-        }
-        const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
-
-        // 2분 메모리 캐시 확인 (불필요한 반복 getCountFromServer/getDocs 방지)
-        const cacheKey = `${selectedMonth}_${customersIsFull}_${tasksIsFull}`;
-        if (
-          cachedServerAggregateStats &&
-          cachedServerAggregateStats.key === cacheKey &&
-          Date.now() - cachedServerAggregateStats.timestamp < 120000
-        ) {
-          if (isMounted) {
-            setStats(prev => ({ ...prev, ...cachedServerAggregateStats!.stats }));
-          }
-          return;
-        }
-
-        const promises: Promise<any>[] = [];
-
-        // 1-1. 고객 수 집계 (전체 고객, 당월 등록 고객, 전월 등록 고객)
-        if (!customersIsFull) {
-          // 전체 고객 수
-          promises.push(
-            getCountFromServer(collection(db, 'customers')).then(snap => {
-              if (isMounted) {
-                const total = snap.data().count;
-                setStats(prev => ({ ...prev, totalCustomers: total }));
-              }
-            }).catch(e => console.warn('[Dashboard] Customer count error:', e))
-          );
-
-          // 당월 신규 고객 등록수
-          const qCurMonthCust = query(
-            collection(db, 'customers'),
-            where('createdAt', '>=', `${selectedMonth}-01`),
-            where('createdAt', '<=', `${selectedMonth}-31\uf8ff`)
-          );
-          promises.push(
-            getCountFromServer(qCurMonthCust).then(snap => {
-              if (isMounted) {
-                const monthly = snap.data().count;
-                setStats(prev => ({ ...prev, monthlyCustomers: monthly }));
-              }
-            }).catch(e => console.warn('[Dashboard] Cur month customer count error:', e))
-          );
-
-          // 전월 신규 고객 등록수 (트렌드 비교용)
-          const qLastMonthCust = query(
-            collection(db, 'customers'),
-            where('createdAt', '>=', `${lastMonthStr}-01`),
-            where('createdAt', '<=', `${lastMonthStr}-31\uf8ff`)
-          );
-          promises.push(
-            getCountFromServer(qLastMonthCust).then(snap => {
-              if (isMounted) {
-                const lastMonth = snap.data().count;
-                setStats(prev => ({ ...prev, lastMonthCustomers: lastMonth }));
-              }
-            }).catch(e => console.warn('[Dashboard] Last month customer count error:', e))
-          );
-        }
-
-        // 1-2. 진행 업무 수 및 월간 매출/완료 건수 집계
-        if (!tasksIsFull) {
-          // 진행 중 업무 수 (상담 및 완료 제외, 진행 중 상태인 업무만 카운팅)
-          const activeStatuses = ['contract', 'preparation', 'submission', 'supplement', '계약', '서류준비', '접수', '보완'];
-          const qActiveTasks = query(
-            collection(db, 'tasks'),
-            where('isDeleted', '==', false),
-            where('status', 'in', activeStatuses)
-          );
-          promises.push(
-            getCountFromServer(qActiveTasks).then(snap => {
-              if (isMounted) {
-                const activeCount = snap.data().count;
-                setStats(prev => ({ ...prev, activeTasks: activeCount }));
-              }
-            }).catch(err => console.warn('[Dashboard] Active tasks count query error:', err))
-          );
-
-          // 전월 신규 진행 업무 수 (트렌드 비교용)
-          const qLastMonthActiveTasks = query(
-            collection(db, 'tasks'),
-            where('isDeleted', '==', false),
-            where('contractDate', '>=', `${lastMonthStr}-01`),
-            where('contractDate', '<=', `${lastMonthStr}-31\uf8ff`)
-          );
-          promises.push(
-            getCountFromServer(qLastMonthActiveTasks).then(snap => {
-              if (isMounted) {
-                setStats(prev => ({ ...prev, lastMonthActiveTasks: snap.data().count }));
-              }
-            }).catch(e => console.warn('[Dashboard] Last month active tasks count error:', e))
-          );
-
-          // 당월 및 전월 매출/완료 업무 집계
-          const qCurMonth = query(
-            collection(db, 'tasks'),
-            where('contractDate', '>=', `${selectedMonth}-01`),
-            where('contractDate', '<=', `${selectedMonth}-31\uf8ff`)
-          );
-          const qLastMonth = query(
-            collection(db, 'tasks'),
-            where('contractDate', '>=', `${lastMonthStr}-01`),
-            where('contractDate', '<=', `${lastMonthStr}-31\uf8ff`)
-          );
-
-          promises.push(
-            getDocs(qCurMonth).then(snap => {
-              if (isMounted) {
-                const curTasks = snap.docs
-                  .map(d => d.data() as Task)
-                  .filter(t => !t.isDeleted && !isTestRecord(t as any, testAccountUids));
-                const curComp = curTasks.filter(t => {
-                  const compDate = t.completedAt || t.contractDate || '';
-                  const normStatus = normalizeTaskStatus(t.status);
-                  return (normStatus === 'completion' || (t.status as string) === '완료') && isDateInMonth(compDate, selectedMonth);
-                }).length;
-                setStats(prev => ({ ...prev, completedTasks: curComp }));
-              }
-            }).catch(e => console.warn('[Dashboard] Cur month completed tasks error:', e))
-          );
-
-          promises.push(
-            getDocs(qLastMonth).then(snap => {
-              if (isMounted) {
-                const lastTasks = snap.docs
-                  .map(d => d.data() as Task)
-                  .filter(t => !t.isDeleted && !isTestRecord(t as any, testAccountUids));
-                const lastComp = lastTasks.filter(t => {
-                  const compDate = t.completedAt || t.contractDate || '';
-                  const normStatus = normalizeTaskStatus(t.status);
-                  return (normStatus === 'completion' || (t.status as string) === '완료') && isDateInMonth(compDate, lastMonthStr);
-                }).length;
-                setStats(prev => ({ ...prev, lastMonthCompletedTasks: lastComp }));
-              }
-            }).catch(e => console.warn('[Dashboard] Last month completed tasks error:', e))
-          );
-        }
-
-        await Promise.all(promises);
-        if (isMounted) {
-          setStats(currentStats => {
-            cachedServerAggregateStats = {
-              key: cacheKey,
-              timestamp: Date.now(),
-              stats: {
-                totalCustomers: currentStats.totalCustomers,
-                monthlyCustomers: currentStats.monthlyCustomers,
-                lastMonthCustomers: currentStats.lastMonthCustomers,
-                activeTasks: currentStats.activeTasks,
-                lastMonthActiveTasks: currentStats.lastMonthActiveTasks,
-                completedTasks: currentStats.completedTasks,
-                lastMonthCompletedTasks: currentStats.lastMonthCompletedTasks,
-              }
-            };
-            return currentStats;
-          });
-        }
-      } catch (err) {
-        console.warn('[Dashboard] Server aggregate stats error:', err);
-      }
-    };
-
-    fetchServerAggregateStats();
-
-    return () => {
-      isMounted = false;
-    };
-  }, [customersIsFull, tasksIsFull, selectedMonth]);
-
-  // 2. 고객 통계 (customersIsFull 일 때만 인메모리 통계 갱신, 테스트 계정 기록 제외)
-  useEffect(() => {
-    if (!customersIsFull) return;
-
-    const customersViewMode = profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
-    let viewableCustomers = nonTestCustomers;
-    
-    if (customersViewMode === 'own') {
-      const ownCustomerKeys = nonTestTasks
-        .filter(t => t.assignedStaffId === profile.uid)
-        .map(t => `${t.customerName}_${t.customerContact}`);
-      viewableCustomers = nonTestCustomers.filter(c => ownCustomerKeys.includes(`${c.name}_${c.contact}`));
-    }
-
-    const monthlyCount = viewableCustomers.filter(c => c.createdAt && isDateInMonth(c.createdAt, selectedMonth)).length;
-
-    // Calculate previous month registration count
-    const [yearStr, monthStr] = selectedMonth.split('-');
-    const year = parseInt(yearStr, 10);
-    const month = parseInt(monthStr, 10);
-    let lastMonthVal = month - 1;
-    let lastYearVal = year;
-    if (lastMonthVal === 0) {
-      lastMonthVal = 12;
-      lastYearVal -= 1;
-    }
-    const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
-    const lastMonthCount = viewableCustomers.filter(c => c.createdAt && isDateInMonth(c.createdAt, lastMonthStr)).length;
-
-    // Update stats
-    setStats(prev => ({ 
-      ...prev, 
-      totalCustomers: viewableCustomers.length, 
-      monthlyCustomers: monthlyCount,
-      lastMonthCustomers: lastMonthCount
-    }));
-  }, [nonTestCustomers, nonTestTasks, profile, selectedMonth, customersIsFull]);
-
-  // 3. 만료 예정 비자 목록 (요약 또는 전체 고객 데이터 사용, 테스트 계정 기록 제외)
+  // 만료 예정 비자 목록 (전체 고객 데이터 사용, 테스트 계정 기록 제외)
   useEffect(() => {
     const sourceCustomers = customersIsFull ? nonTestCustomers : nonTestSummaryCustomers;
     const customersViewMode = profile.permissions?.customersViewMode || (profile.role === 'admin' ? 'all' : 'own');
@@ -1219,119 +809,6 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     
     setExpiringVisas(expiring);
   }, [nonTestCustomers, nonTestSummaryCustomers, customersIsFull, nonTestTasks, profile, dashboardSettings.visaExpiryMonths]);
-
-  // 4. 업무 전체 통계 (tasksIsFull 일 때만 인메모리 통계 갱신, 테스트 계정 기록 제외)
-  useEffect(() => {
-    if (!tasksIsFull) return;
-
-    const tasksViewMode = profile.permissions?.tasksViewMode || (profile.role === 'admin' ? 'all' : 'own');
-    const viewableTasks = tasksViewMode === 'all' ? nonTestTasks : nonTestTasks.filter(t => t.assignedStaffId === profile.uid);
-    const currentStatuses = taskStatuses.length > 0 ? taskStatuses : DEFAULT_TASK_STATUSES;
-
-    const active = viewableTasks.filter(
-      (t) => {
-        if (t.isDeleted) return false;
-        const normStatus = normalizeTaskStatus(t.status);
-        return !isTaskConsultation(normStatus, currentStatuses) && isTaskActive(normStatus, currentStatuses);
-      }
-    ).length;
-    
-    // Helper to get completion date for monthly completed task counting
-    const getTaskCompletionDate = (t: Task) => t.completedAt || t.contractDate || '';
-
-    // "여기 설정에 없는 보류, 완료(자사) 건은 월간 완료 업무에 카운팅되지 않도록"
-    // Find the COMPLETED mapping rule in statusConfig (e.g. mapping_ts_completion)
-    const completionRule = statusConfig?.mappings?.find(m => {
-      const stage = getStageType(m.taskStatus || m.statusId, currentStatuses);
-      return stage === 'COMPLETED' || m.taskStatus === 'completion' || m.statusId === 'ts_completion';
-    });
-    // Allowed seeker statuses configured in this setting for completion (defaults to ['완료(자사)'])
-    const allowedCompletedSeekerStatuses = (completionRule?.seekerStatuses || ['완료(자사)'])
-      .map(s => s.trim().toLowerCase());
-
-    const isTaskAllowedAsCompleted = (t: Task) => {
-      if (t.isDeleted) return false;
-
-      // Explicitly block '보류' (Hold) from ever being counted as completed
-      if (
-        (t.status as string) === '보류' ||
-        normalizeTaskStatus(t.status) === ('보류' as any) ||
-        (t as any).jobSeekerStatus === '보류' ||
-        (t as any).seekerStatus === '보류'
-      ) {
-        return false;
-      }
-
-      const normStatus = normalizeTaskStatus(t.status);
-      if (!isTaskCompleted(normStatus, currentStatuses)) return false;
-
-      // Find linked job seeker if any
-      const linkedSeeker = (jobSeekers || []).find((s: any) =>
-        (t.jobSeekerId && s.id === t.jobSeekerId) ||
-        (t.foreignJobSeekerId && s.id === t.foreignJobSeekerId) ||
-        (s.taskId && s.taskId === t.id) ||
-        (s.taskSerialNumber && s.taskSerialNumber === t.serialNumber) ||
-        (t.managementNo && s.managementNo === t.managementNo)
-      );
-
-      const rawSeekerStatus = (linkedSeeker?.status || (t as any).jobSeekerStatus || (t as any).seekerStatus || '').trim();
-      const normSeekerStatus = rawSeekerStatus.toLowerCase();
-
-      if (normSeekerStatus === '보류') {
-        return false;
-      }
-
-      // If this task is a job seeker task or linked to a job seeker:
-      if (linkedSeeker || rawSeekerStatus || t.isJobSeeker) {
-        // If there is no seeker status, or if the seeker status is NOT in the completion setting (e.g. '보류', '완료(타사)', etc.):
-        if (!normSeekerStatus || !allowedCompletedSeekerStatuses.includes(normSeekerStatus)) {
-          return false;
-        }
-      }
-
-      return true;
-    };
-
-    // Calculate monthly stats based on selectedMonth
-    const completed = viewableTasks.filter(t => {
-      if (!isTaskAllowedAsCompleted(t)) return false;
-      const compDate = getTaskCompletionDate(t);
-      return compDate && isDateInMonth(compDate, selectedMonth);
-    }).length;
-    
-    // Calculate last month stats
-    const [yearStr, monthStr] = selectedMonth.split('-');
-    const year = parseInt(yearStr, 10);
-    const month = parseInt(monthStr, 10);
-    let lastMonthVal = month - 1;
-    let lastYearVal = year;
-    if (lastMonthVal === 0) {
-      lastMonthVal = 12;
-      lastYearVal -= 1;
-    }
-    const lastMonthStr = `${lastYearVal}-${String(lastMonthVal).padStart(2, '0')}`;
-
-    const lastMonthCompleted = viewableTasks.filter(t => {
-      if (!isTaskAllowedAsCompleted(t)) return false;
-      const compDate = getTaskCompletionDate(t);
-      return compDate && isDateInMonth(compDate, lastMonthStr);
-    }).length;
-
-    const lastMonthActive = viewableTasks.filter(t => {
-      if (t.isDeleted) return false;
-      const date = t.contractDate || t.createdAt || '';
-      const normStatus = normalizeTaskStatus(t.status);
-      return isDateInMonth(date, lastMonthStr) && !isTaskConsultation(normStatus, currentStatuses) && isTaskActive(normStatus, currentStatuses);
-    }).length;
-    
-    setStats(prev => ({ 
-      ...prev, 
-      activeTasks: active, 
-      lastMonthActiveTasks: lastMonthActive,
-      completedTasks: completed,
-      lastMonthCompletedTasks: lastMonthCompleted
-    }));
-  }, [nonTestTasks, profile, taskStatuses, statusConfig, jobSeekers, selectedMonth, tasksIsFull]);
 
   // 5. 최근 업무, 마감일정, 상태 분포 (요약 데이터 또는 전체 데이터 사용, 테스트 계정 기록 제외)
   useEffect(() => {
@@ -1619,43 +1096,6 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
     return nonTestTasks.filter(t => t.assignedStaffId === profile.uid);
   }, [nonTestTasks, profile]);
 
-  const expectedSalary = useMemo(() => {
-    const baseSalary = profile.baseSalary || 0;
-    const incentiveRate = (profile.incentivePercentage || 0) / 100;
-    
-    let incentiveAmount = 0;
-    allTasks.forEach(t => {
-      if (t.assignedStaffId === profile.uid && !t.isDeleted) {
-        let thisMonthPayment = 0;
-        const dpAmount = Number(t.downPayment ?? (t as any).downPaymentAmount ?? 0);
-        const isDpPaid = t.isDownPaymentPaid || (!t.downPaymentDate && dpAmount > 0 && t.contractDate);
-        const dpDate = (t.downPaymentDate || t.contractDate || '').trim();
-        if (isDpPaid && (!dpDate || isDateInMonth(dpDate, selectedMonth))) {
-          thisMonthPayment += dpAmount;
-        }
-
-        const balAmount = Number(t.balance ?? (t as any).balanceAmount ?? 0);
-        const balDate = (t.balanceDate || '').trim();
-        if (t.isBalancePaid && (!balDate || isDateInMonth(balDate, selectedMonth))) {
-          thisMonthPayment += balAmount;
-        }
-
-        if (t.itemizedFees) {
-          t.itemizedFees.forEach(item => {
-            const itemAny = item as any;
-            const itemDate = (itemAny.paidAt || item.date || '').trim();
-            if ((item.isPaid || itemAny.paidAt || item.date) && (!itemDate || isDateInMonth(itemDate, selectedMonth))) {
-              thisMonthPayment += Number(item.amount || 0);
-            }
-          });
-        }
-        incentiveAmount += thisMonthPayment * incentiveRate;
-      }
-    });
-
-    return baseSalary + incentiveAmount;
-  }, [allTasks, profile, selectedMonth]);
-
   const cards = [
     { id: 'totalCustomers', label: '전체 고객', value: stats.totalCustomers, icon: Users, color: 'text-blue-600 dark:text-blue-400', bg: 'bg-blue-50 dark:bg-blue-900/20' },
     { id: 'monthlyCustomers', label: '월간 고객', value: stats.monthlyCustomers, icon: Users, color: 'text-teal-600 dark:text-teal-400', bg: 'bg-teal-50 dark:bg-teal-900/20' },
@@ -1764,7 +1204,14 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
           </div>
           <div className="text-right hidden sm:block">
             <p className="text-sm font-medium text-neutral-500 dark:text-neutral-400">{formatDate(new Date())}</p>
-            <p className="text-xs text-neutral-400 dark:text-neutral-500">마지막 업데이트: {new Date().toLocaleTimeString()}</p>
+            <p className="text-xs text-neutral-400 dark:text-neutral-500">
+              마지막 업데이트:{' '}
+              {hasCoreDataError || (canViewRevenueCard && hasRevenueCardError)
+                ? '불러오기 실패'
+                : isCoreDataReady && (!canViewRevenueCard || financeTxLoaded) && lastDataUpdatedAt
+                  ? new Date(lastDataUpdatedAt).toLocaleTimeString()
+                  : '불러오는 중...'}
+            </p>
           </div>
         </div>
       </div>
@@ -1772,6 +1219,30 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
       {/* Stats Grid */}
       <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-4 sm:gap-5 lg:gap-6">
         {visibleCards.map((card, i) => {
+          const isCardReady = card.id === 'revenue' ? isRevenueCardReady : isCoreDataReady;
+          const hasCardError = card.id === 'revenue' ? hasRevenueCardError : hasCoreDataError;
+
+          const renderCardRetryButton = () => (
+            <button
+              type="button"
+              onClick={handleRetryDashboardData}
+              className="mt-1.5 inline-flex items-center gap-1.5 text-xs font-semibold text-rose-600 dark:text-rose-400 hover:text-rose-700 dark:hover:text-rose-300 bg-rose-50 dark:bg-rose-950/40 border border-rose-200/80 dark:border-rose-800/60 px-2.5 py-1 rounded-lg transition-colors cursor-pointer w-fit"
+            >
+              <RefreshCw size={12} className="shrink-0" />
+              <span>다시 시도</span>
+            </button>
+          );
+
+          const renderCardLoadingValue = (compact = false) => (
+            <div
+              aria-label="불러오는 중"
+              className={cn(
+                'mt-1.5 rounded-md bg-neutral-200/80 dark:bg-neutral-800 animate-pulse',
+                compact ? 'h-6 w-20' : 'h-7 w-16'
+              )}
+            />
+          );
+
           const renderTrendBadge = (currentVal: number, lastVal: number) => {
             if (lastVal === 0) {
               if (currentVal > 0) {
@@ -1819,7 +1290,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                     <card.icon className={card.color} size={22} />
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
-                    {expiringVisas.length > 0 && (
+                    {isCardReady && expiringVisas.length > 0 && (
                       <span 
                         title={`만료예정 비자: ${expiringVisas.length}건`}
                         className="inline-flex items-center gap-1 text-[11px] font-semibold text-rose-600 dark:text-rose-400 bg-rose-50/90 dark:bg-rose-950/40 border border-rose-200/70 dark:border-rose-900/50 px-2 py-0.5 rounded-full whitespace-nowrap shrink-0 animate-pulse"
@@ -1828,38 +1299,47 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                         <span>만료예정 {expiringVisas.length}</span>
                       </span>
                     )}
-                    {renderTrendBadge(stats.monthlyCustomers, stats.lastMonthCustomers)}
+                    {isCardReady && renderTrendBadge(stats.monthlyCustomers, stats.lastMonthCustomers)}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
-                  {/* Left: 전체 고객 */}
-                  <div className="flex flex-col min-w-0 pr-2">
-                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">전체 고객</p>
-                    <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white truncate">{stats.totalCustomers}</h3>
+                {!isCardReady && hasCardError ? (
+                  <div className="pt-1">
+                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">전체 고객 · 등록 고객</p>
+                    {renderCardRetryButton()}
                   </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
+                    {/* Left: 전체 고객 */}
+                    <div className="flex flex-col min-w-0 pr-2">
+                      <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">전체 고객</p>
+                      {isCardReady ? (
+                        <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">{stats.totalCustomers}</h3>
+                      ) : (
+                        renderCardLoadingValue()
+                      )}
+                    </div>
 
-                  {/* Right: 등록 고객 */}
-                  <div className="flex flex-col min-w-0 pl-3 sm:pl-4">
-                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">등록 고객</p>
-                    <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white truncate">{stats.monthlyCustomers}</h3>
+                    {/* Right: 등록 고객 */}
+                    <div className="flex flex-col min-w-0 pl-3 sm:pl-4">
+                      <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">등록 고객</p>
+                      {isCardReady ? (
+                        <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">{stats.monthlyCustomers}</h3>
+                      ) : (
+                        renderCardLoadingValue()
+                      )}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             );
           }
 
           if (card.id === 'revenue') {
-            const netProfit = stats.revenue - monthlyExpense;
+            const netProfit = cardSummary.netProfit;
             const distRate = profile?.distributionRate;
-            const hasDistribution = typeof distRate === 'number' && !isNaN(distRate) && distRate > 0;
-            const settlementCalc = calculateEmployeeSettlementAmounts(
-              netProfit,
-              hasDistribution ? distRate : 0,
-              myMonthlyExpense
-            );
-            const distAmount = settlementCalc.baseSettlementAmount;
-            const totalSettlement = settlementCalc.finalSettlementAmount;
+            const distAmount = cardSummary.baseSettlementAmount;
+            const totalSettlement = cardSummary.finalSettlementAmount;
 
             return (
               <div key={`stat-card-${card.id || i}`} className="bg-white dark:bg-neutral-900 p-5 sm:p-6 rounded-2xl border border-neutral-200 dark:border-neutral-800 shadow-xs hover:shadow-md transition-shadow relative group flex flex-col justify-between">
@@ -1867,9 +1347,16 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                   <div className="relative group/icon shrink-0">
                     <button
                       type="button"
-                      onClick={() => setIsSettlementDetailModalOpen(true)}
+                      onClick={() => {
+                        if (!isCardReady) return;
+                        setIsSettlementDetailModalOpen(true);
+                      }}
+                      disabled={!isCardReady}
                       className={cn(
-                        "p-2.5 sm:p-3 rounded-xl transition-all cursor-pointer hover:scale-105 active:scale-95 shadow-xs focus:outline-none focus:ring-2 focus:ring-purple-400 group-hover/icon:ring-2 group-hover/icon:ring-purple-300",
+                        "p-2.5 sm:p-3 rounded-xl transition-all shadow-xs focus:outline-none focus:ring-2 focus:ring-purple-400",
+                        isCardReady
+                          ? "cursor-pointer hover:scale-105 active:scale-95 group-hover/icon:ring-2 group-hover/icon:ring-purple-300"
+                          : "cursor-default opacity-80",
                         card.bg
                       )}
                       title="순수익 및 지출정산액 상세내역 보기 (클릭)"
@@ -1878,71 +1365,88 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                     </button>
 
                     {/* 배분율 계산 금액 및 지출정산 툴팁 (호버 표시 & 클릭 안내) */}
-                    <div className="absolute top-full left-0 mt-2 hidden group-hover/icon:flex flex-col items-start z-50 pointer-events-none whitespace-nowrap animate-in fade-in zoom-in-95 duration-150">
-                      <div className="w-2.5 h-2.5 bg-neutral-900/95 dark:bg-neutral-800/95 rotate-45 ml-3.5 -mb-1.5 border-l border-t border-neutral-700/80 dark:border-neutral-600/80 z-10"></div>
-                      <div className="bg-neutral-900/95 dark:bg-neutral-800/95 text-white p-3 rounded-xl shadow-xl border border-neutral-700/80 dark:border-neutral-600/80 text-xs font-medium space-y-2 min-w-[260px]">
-                        <div className="flex items-center justify-between gap-2 text-purple-300 dark:text-purple-300 font-bold border-b border-neutral-700/80 dark:border-neutral-600/80 pb-1.5">
-                          <div className="flex items-center gap-1.5">
-                            <TrendingUp size={13} className="text-purple-400" />
-                            <span>당월 순이익 배분 ({distRate || 0}%)</span>
+                    {isCardReady && (
+                      <div className="absolute top-full left-0 mt-2 hidden group-hover/icon:flex flex-col items-start z-50 pointer-events-none whitespace-nowrap animate-in fade-in zoom-in-95 duration-150">
+                        <div className="w-2.5 h-2.5 bg-neutral-900/95 dark:bg-neutral-800/95 rotate-45 ml-3.5 -mb-1.5 border-l border-t border-neutral-700/80 dark:border-neutral-600/80 z-10"></div>
+                        <div className="bg-neutral-900/95 dark:bg-neutral-800/95 text-white p-3 rounded-xl shadow-xl border border-neutral-700/80 dark:border-neutral-600/80 text-xs font-medium space-y-2 min-w-[260px]">
+                          <div className="flex items-center justify-between gap-2 text-purple-300 dark:text-purple-300 font-bold border-b border-neutral-700/80 dark:border-neutral-600/80 pb-1.5">
+                            <div className="flex items-center gap-1.5">
+                              <TrendingUp size={13} className="text-purple-400" />
+                              <span>당월 순이익 배분 ({distRate || 0}%)</span>
+                            </div>
                           </div>
-                        </div>
-                        <div className="space-y-1.5 pt-0.5 text-xs">
-                          <div className="flex items-center justify-between gap-3 text-neutral-300">
-                            <span className="text-neutral-400">순이익:</span>
-                            <span className="font-bold text-emerald-400">{formatSettlementMoneyWithFloor(distAmount)}</span>
+                          <div className="space-y-1.5 pt-0.5 text-xs">
+                            <div className="flex items-center justify-between gap-3 text-neutral-300">
+                              <span className="text-neutral-400">순이익:</span>
+                              <span className="font-bold text-emerald-400">{formatSettlementMoneyWithFloor(distAmount)}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-3 text-neutral-300">
+                              <span className="text-neutral-400">지출정산액:</span>
+                              <span className="font-bold text-sky-400">{formatSettlementMoneyWithFloor(myMonthlyExpense)}</span>
+                            </div>
+                            <div className="flex items-center justify-between gap-3 text-neutral-100 border-t border-neutral-700/60 pt-1.5 mt-1">
+                              <span className="font-bold text-white">총 정산액:</span>
+                              <span className="font-bold text-amber-300">{formatSettlementMoneyWithFloor(totalSettlement)}</span>
+                            </div>
                           </div>
-                          <div className="flex items-center justify-between gap-3 text-neutral-300">
-                            <span className="text-neutral-400">지출정산액:</span>
-                            <span className="font-bold text-sky-400">{formatSettlementMoneyWithFloor(myMonthlyExpense)}</span>
+                          <div className="pt-1.5 border-t border-neutral-700/60 text-[10px] text-purple-300 text-center font-normal flex items-center justify-center gap-1">
+                            <span>아이콘 클릭 시 상세 내역 확인</span>
+                            <ExternalLink size={10} />
                           </div>
-                          <div className="flex items-center justify-between gap-3 text-neutral-100 border-t border-neutral-700/60 pt-1.5 mt-1">
-                            <span className="font-bold text-white">총 정산액:</span>
-                            <span className="font-bold text-amber-300">{formatSettlementMoneyWithFloor(totalSettlement)}</span>
-                          </div>
-                        </div>
-                        <div className="pt-1.5 border-t border-neutral-700/60 text-[10px] text-purple-300 text-center font-normal flex items-center justify-center gap-1">
-                          <span>아이콘 클릭 시 상세 내역 확인</span>
-                          <ExternalLink size={10} />
                         </div>
                       </div>
-                    </div>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center justify-end gap-1.5 min-w-0">
-                    {renderTrendBadge(stats.revenue, stats.lastMonthRevenue)}
+                    {isCardReady && renderTrendBadge(stats.revenue, stats.lastMonthRevenue)}
                   </div>
                 </div>
 
-                <div className="grid grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
-                  {/* Left: 당월 매출 */}
-                  <div className="flex flex-col min-w-0 pr-2" title={`당월 매출: ${formatCurrency(stats.revenue)}`}>
-                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">당월 매출</p>
-                    <h3 className="text-base sm:text-lg font-bold mt-1 dark:text-white truncate">
-                      <span className="hidden xl:inline font-bold">
-                        {formatCompactKoreanMoney(stats.revenue)}
-                      </span>
-                      <span className="inline xl:hidden font-bold">
-                        {formatCurrency(stats.revenue)}
-                      </span>
-                    </h3>
+                {!isCardReady && hasCardError ? (
+                  <div className="pt-1">
+                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 매출 · 당월 순이익</p>
+                    {renderCardRetryButton()}
                   </div>
+                ) : (
+                  <div className="grid grid-cols-2 gap-2 divide-x divide-neutral-200 dark:divide-neutral-800 pt-1">
+                    {/* Left: 당월 매출 */}
+                    <div className="flex flex-col min-w-0 pr-2" title={isCardReady ? `당월 매출: ${formatCurrency(stats.revenue)}` : undefined}>
+                      <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 매출</p>
+                      {isCardReady ? (
+                        <h3 className="text-[15px] sm:text-lg font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">
+                          <span className="hidden xl:inline font-bold">
+                            {formatCompactKoreanMoney(stats.revenue)}
+                          </span>
+                          <span className="inline xl:hidden font-bold">
+                            {formatCurrency(stats.revenue)}
+                          </span>
+                        </h3>
+                      ) : (
+                        renderCardLoadingValue(true)
+                      )}
+                    </div>
 
-                  {/* Right: 당월 순이익 */}
-                  <div className="flex flex-col min-w-0 pl-3 sm:pl-4" title={`당월 순이익: ${formatCurrency(netProfit)}`}>
-                    <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">당월 순이익</p>
-                    <h3 className={cn(
-                      "text-base sm:text-lg font-bold mt-1 truncate",
-                      netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
-                    )}>
-                      <span className="hidden xl:inline font-bold">
-                        {formatCompactKoreanMoney(netProfit)}
-                      </span>
-                      <span className="inline xl:hidden font-bold">
-                        {formatCurrency(netProfit)}
-                      </span>
-                    </h3>
+                    {/* Right: 당월 순이익 */}
+                    <div className="flex flex-col min-w-0 pl-3 sm:pl-4" title={isCardReady ? `당월 순이익: ${formatCurrency(netProfit)}` : undefined}>
+                      <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">당월 순이익</p>
+                      {isCardReady ? (
+                        <h3 className={cn(
+                          "text-[15px] sm:text-lg font-bold mt-1 leading-snug tabular-nums break-words",
+                          netProfit >= 0 ? "text-emerald-600 dark:text-emerald-400" : "text-rose-600 dark:text-rose-400"
+                        )}>
+                          <span className="hidden xl:inline font-bold">
+                            {formatCompactKoreanMoney(netProfit)}
+                          </span>
+                          <span className="inline xl:hidden font-bold">
+                            {formatCurrency(netProfit)}
+                          </span>
+                        </h3>
+                      ) : (
+                        renderCardLoadingValue(true)
+                      )}
+                    </div>
                   </div>
-                </div>
+                )}
               </div>
             );
           }
@@ -1962,7 +1466,7 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                 <div className={cn("p-2.5 sm:p-3 rounded-xl shrink-0", card.bg)}>
                   <card.icon className={card.color} size={22} />
                 </div>
-                {card.label !== '월간 예상 급여액' && (
+                {card.label !== '월간 예상 급여액' && isCardReady && (
                   <div className="flex items-center justify-end min-w-0">
                     {(() => {
                       let currentVal = 0;
@@ -1985,8 +1489,14 @@ export default function Dashboard({ profile, theme, rolePermissionsMap, onTaskCl
                 )}
               </div>
               <div className="min-w-0 pt-1">
-                <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 truncate">{card.label}</p>
-                <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white truncate">{card.value}</h3>
+                <p className="text-xs sm:text-sm font-medium text-neutral-500 dark:text-neutral-400 whitespace-normal break-keep">{card.label}</p>
+                {isCardReady ? (
+                  <h3 className="text-xl sm:text-2xl font-bold mt-1 dark:text-white leading-snug tabular-nums break-words">{card.value}</h3>
+                ) : hasCardError ? (
+                  renderCardRetryButton()
+                ) : (
+                  renderCardLoadingValue()
+                )}
               </div>
             </div>
           );

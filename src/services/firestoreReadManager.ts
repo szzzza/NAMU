@@ -721,6 +721,11 @@ class FirestoreReadManager {
     return this.cacheMap.get(queryKey)!.data as T;
   }
 
+  public getCacheTimestamp(queryKey: string): number | null {
+    if (!this.hasCachedData(queryKey)) return null;
+    return this.cacheMap.get(queryKey)!.timestamp;
+  }
+
   /**
    * Complete cleanup of all listeners on user logout
    */

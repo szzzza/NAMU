@@ -18,6 +18,7 @@ import {
 } from '../utils/personalCache';
 import { isTestAccountUser } from '../utils/testAccount';
 import { isMergedCustomer } from '../services/customerLookupService';
+import { invalidateStatusConfigCache } from '../services/jobSeekerStatusMappingService';
 import { 
   UserProfile, 
   VisaType,
@@ -47,6 +48,11 @@ interface DataContextType {
   tasksIsFull: boolean;
   customersIsFull: boolean;
   jobSeekersIsFull: boolean;
+  usersIsFull: boolean;
+  tasksLoadError: boolean;
+  customersLoadError: boolean;
+  jobSeekersLoadError: boolean;
+  usersLoadError: boolean;
   tasksLastLoadedAt: number | null;
   customersLastLoadedAt: number | null;
   jobSeekersLastLoadedAt: number | null;
@@ -70,6 +76,7 @@ interface DataContextType {
   subscribeTasks: () => () => void;
   subscribeCustomers: () => () => void;
   subscribeJobSeekers: () => () => void;
+  retryCoreDataLoad: () => void;
   loadDashboardSummary: () => Promise<void>;
   getOrFetchTask: (taskId: string) => Promise<Task | null>;
   getOrFetchCustomer: (customerId: string) => Promise<Customer | null>;
@@ -168,8 +175,16 @@ export function DataProvider({ children }: { children: ReactNode }) {
   const [tasksIsFull, setTasksIsFull] = useState<boolean>(false);
   const [customersIsFull, setCustomersIsFull] = useState<boolean>(false);
   const [jobSeekersIsFull, setJobSeekersIsFull] = useState<boolean>(false);
+  const [usersIsFull, setUsersIsFull] = useState<boolean>(false);
 
-  // 로드 시점 타임스탬프
+  // 초기 전체 로드 실패 상태
+  const [tasksLoadError, setTasksLoadError] = useState<boolean>(false);
+  const [customersLoadError, setCustomersLoadError] = useState<boolean>(false);
+  const [jobSeekersLoadError, setJobSeekersLoadError] = useState<boolean>(false);
+  const [usersLoadError, setUsersLoadError] = useState<boolean>(false);
+  const [usersRetryNonce, setUsersRetryNonce] = useState<number>(0);
+
+  // 로드 시점 타임스탬프 (실제 데이터를 받은 시각)
   const [tasksLastLoadedAt, setTasksLastLoadedAt] = useState<number | null>(null);
   const [customersLastLoadedAt, setCustomersLastLoadedAt] = useState<number | null>(null);
   const [jobSeekersLastLoadedAt, setJobSeekersLastLoadedAt] = useState<number | null>(null);
@@ -302,6 +317,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
     setTasksIsFull(false);
     setCustomersIsFull(false);
     setJobSeekersIsFull(false);
+    setUsersIsFull(false);
+    setTasksLoadError(false);
+    setCustomersLoadError(false);
+    setJobSeekersLoadError(false);
+    setUsersLoadError(false);
     setTasksLastLoadedAt(null);
     setCustomersLastLoadedAt(null);
     setJobSeekersLastLoadedAt(null);
@@ -317,7 +337,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
     setAnnouncements([]);
     setSnsPosts([]);
 
-    // 3. Clear personal/customer localStorage cache (preserving UI settings & master reference caches)
+    // 3. Clear personal/customer localStorage cache and in-memory status config cache
+    invalidateStatusConfigCache();
     clearPersonalCache();
 
     lastAuthenticatedUidRef.current = nextUid ?? null;
@@ -353,6 +374,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
   // Live subscription for users collection (single source of truth for users) via firestoreReadManager
   useEffect(() => {
     if (!currentUser) return;
+    setUsersLoadError(false);
     const unsub = firestoreReadManager.registerQueryListener<UserProfile>(
       'users:list',
       collection(db, 'users'),
@@ -360,19 +382,22 @@ export function DataProvider({ children }: { children: ReactNode }) {
         if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         const sorted = [...docs].sort((a, b) => (a.displayName || '').localeCompare(b.displayName || ''));
         setAllUsers(sorted);
+        setUsersIsFull(true);
+        setUsersLoadError(false);
         try {
           localStorage.setItem('cached_users_list', JSON.stringify(sorted));
         } catch (e) {}
       },
       (error) => {
         if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
+        setUsersLoadError(true);
         handleFirestoreError(error, OperationType.LIST, 'users');
       },
       { source: 'DataContext:users', isSessionPersistent: true }
     );
 
     return () => unsub();
-  }, [currentUser]);
+  }, [currentUser, usersRetryNonce]);
 
   // Fetch 1-time master data (users, visa_types, nationalities, and document_templates are handled by their own single live subscriptions)
   useEffect(() => {
@@ -669,6 +694,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       return () => {};
     }
     tasksListenerStartedRef.current = true;
+    setTasksLoadError(false);
     const qTasks = query(collection(db, 'tasks'), orderBy('createdAt', 'desc'));
 
     tasksUnsubRef.current = firestoreReadManager.registerQueryListener<Task>(
@@ -687,7 +713,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
         });
         setTasks(sorted);
         setTasksIsFull(true);
-        setTasksLastLoadedAt(Date.now());
+        setTasksLoadError(false);
+        setTasksLastLoadedAt(firestoreReadManager.getCacheTimestamp('tasks:list') ?? Date.now());
         try {
           localStorage.setItem('cached_tasks_list', JSON.stringify(sorted));
         } catch (e) {}
@@ -697,6 +724,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         tasksUnsubRef.current = null;
         if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         setStreamDisconnected('tasks', true);
+        setTasksLoadError(true);
         scheduleSingleRetryRef.current('tasks');
         handleFirestoreError(error, OperationType.LIST, 'tasks');
         try {
@@ -719,6 +747,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       return () => {};
     }
     customersListenerStartedRef.current = true;
+    setCustomersLoadError(false);
     const qCust = query(collection(db, 'customers'), orderBy('name', 'asc'));
 
     customersUnsubRef.current = firestoreReadManager.registerQueryListener<Customer>(
@@ -735,7 +764,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
           .sort((a, b) => (a.name || '').localeCompare(b.name || ''));
         setCustomers(sorted);
         setCustomersIsFull(true);
-        setCustomersLastLoadedAt(Date.now());
+        setCustomersLoadError(false);
+        setCustomersLastLoadedAt(firestoreReadManager.getCacheTimestamp('customers:list') ?? Date.now());
         try {
           localStorage.setItem('cached_customers_list', JSON.stringify(sorted));
         } catch (e) {}
@@ -745,6 +775,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         customersUnsubRef.current = null;
         if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         setStreamDisconnected('customers', true);
+        setCustomersLoadError(true);
         scheduleSingleRetryRef.current('customers');
         handleFirestoreError(error, OperationType.LIST, 'customers');
         try {
@@ -767,6 +798,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       return () => {};
     }
     jobSeekersListenerStartedRef.current = true;
+    setJobSeekersLoadError(false);
     const qJobSeekers = query(collection(db, 'foreign_job_seekers'), orderBy('createdAt', 'desc'));
 
     jobSeekersUnsubRef.current = firestoreReadManager.registerQueryListener<any>(
@@ -780,7 +812,8 @@ export function DataProvider({ children }: { children: ReactNode }) {
         setStreamDisconnected('jobSeekers', false);
         setJobSeekers(docs);
         setJobSeekersIsFull(true);
-        setJobSeekersLastLoadedAt(Date.now());
+        setJobSeekersLoadError(false);
+        setJobSeekersLastLoadedAt(firestoreReadManager.getCacheTimestamp('jobseekers:list') ?? Date.now());
         try {
           localStorage.setItem('cached_job_seekers_list', JSON.stringify(docs));
         } catch (e) {}
@@ -790,6 +823,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
         jobSeekersUnsubRef.current = null;
         if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
         setStreamDisconnected('jobSeekers', true);
+        setJobSeekersLoadError(true);
         scheduleSingleRetryRef.current('jobSeekers');
         handleFirestoreError(error, OperationType.LIST, 'foreign_job_seekers');
         try {
@@ -858,6 +892,45 @@ export function DataProvider({ children }: { children: ReactNode }) {
       }
     });
   }, [clearStreamRetryTimer, reconnectSingleStream]);
+
+  // Retry only failed or not-yet-loaded core collections (never re-reads already loaded collections)
+  const retryCoreDataLoad = useCallback(() => {
+    if (!auth.currentUser || isPersonalCacheWriteBlocked()) return;
+    if (!tasksIsFull) {
+      clearStreamRetryTimer('tasks');
+      timerRetriedRef.current.tasks = false;
+      visibilityRetriedRef.current.tasks = false;
+      setTasksLoadError(false);
+      subscribeTasks();
+    }
+    if (!customersIsFull) {
+      clearStreamRetryTimer('customers');
+      timerRetriedRef.current.customers = false;
+      visibilityRetriedRef.current.customers = false;
+      setCustomersLoadError(false);
+      subscribeCustomers();
+    }
+    if (!jobSeekersIsFull) {
+      clearStreamRetryTimer('jobSeekers');
+      timerRetriedRef.current.jobSeekers = false;
+      visibilityRetriedRef.current.jobSeekers = false;
+      setJobSeekersLoadError(false);
+      subscribeJobSeekers();
+    }
+    if (!usersIsFull) {
+      setUsersLoadError(false);
+      setUsersRetryNonce((prev) => prev + 1);
+    }
+  }, [
+    tasksIsFull,
+    customersIsFull,
+    jobSeekersIsFull,
+    usersIsFull,
+    clearStreamRetryTimer,
+    subscribeTasks,
+    subscribeCustomers,
+    subscribeJobSeekers,
+  ]);
 
   // 4. Dashboard Summary On-Demand Reader
   const loadDashboardSummary = useCallback(async () => {
@@ -984,6 +1057,11 @@ export function DataProvider({ children }: { children: ReactNode }) {
       tasksIsFull,
       customersIsFull,
       jobSeekersIsFull,
+      usersIsFull,
+      tasksLoadError,
+      customersLoadError,
+      jobSeekersLoadError,
+      usersLoadError,
       tasksLastLoadedAt,
       customersLastLoadedAt,
       jobSeekersLastLoadedAt,
@@ -1007,6 +1085,7 @@ export function DataProvider({ children }: { children: ReactNode }) {
       subscribeTasks,
       subscribeCustomers,
       subscribeJobSeekers,
+      retryCoreDataLoad,
       loadDashboardSummary,
       getOrFetchTask,
       getOrFetchCustomer,
