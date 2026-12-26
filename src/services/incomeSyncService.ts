@@ -11,6 +11,7 @@ import { db } from '../firebase';
 import { FinancialTransaction, FinancialReceivable, ExpensePayerType } from '../types/finance';
 import { mergeExpensePayerForSync } from './expensePayerService';
 import { getTaskContentLabel } from '../utils/taskContentUtils';
+import { canCurrentUserViewFinance } from '../utils/scopedFirestoreQuery';
 
 export type IncomeSourceType = 'TASK' | 'JOB_SEEKER';
 
@@ -348,10 +349,16 @@ export async function syncFeeToIncome(context: FeeSyncContext): Promise<FeeSyncR
 
     if (context.managementNo && context.managementNo.trim()) {
       try {
-        const qMgmt = query(
-          collection(db, 'financial_transactions'),
-          where('managementNo', '==', context.managementNo.trim())
-        );
+        const qMgmt = canCurrentUserViewFinance()
+          ? query(
+              collection(db, 'financial_transactions'),
+              where('managementNo', '==', context.managementNo.trim())
+            )
+          : query(
+              collection(db, 'financial_transactions'),
+              where('sourceType', '==', context.sourceType),
+              where('managementNo', '==', context.managementNo.trim())
+            );
         const snapMgmt = await getDocs(qMgmt);
         snapMgmt.forEach(d => {
           existingTxMap.set(d.id, { id: d.id, data: d.data() as FinancialTransaction });

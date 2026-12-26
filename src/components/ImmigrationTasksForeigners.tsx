@@ -49,6 +49,8 @@ import {
   type FullStatusConfig,
 } from '../services/jobSeekerStatusMappingService';
 import { syncJobSeekerStatusToTasks, syncJobSeekerToTasks, isDirectSeekerTaskLink } from '../services/jobSeekerTaskSyncService';
+import { canCurrentUserEditPaymentDates, isOwnTaskScope } from '../utils/scopedFirestoreQuery';
+import { callEntitySyncApi } from '../services/entitySyncApiClient';
 import { getJobSeekerTemplateConfig } from '../services/jobSeekerTemplateConfigService';
 import { findTemplateDocument } from '../services/pdfTemplateMappingService';
 import Toast from './Toast';
@@ -2714,21 +2716,25 @@ export default function ImmigrationTasksForeigners({
       }
 
       // 연동 업무 카드가 확인된 경우, 해당 업무 카드의 수임료 정보를 직접 업데이트하여 즉각 연동 보장
-      if (currentTaskId) {
+      // 단, 본인 범위(own) 사용자는 위 syncFromJobSeeker/syncJobSeekerToTasks가 서버 API로 이미 동기화하므로 클라이언트 직접 쓰기를 생략
+      if (currentTaskId && !isOwnTaskScope()) {
         try {
-          await updateDoc(doc(db, 'tasks', currentTaskId), removeUndefinedDeep({
+          const allowPaymentDates = canCurrentUserEditPaymentDates();
+          const directTaskPayload: Record<string, any> = {
             totalFee: formData.totalFee || 0,
             downPayment: formData.downPayment || 0,
-            downPaymentDate: formData.downPaymentDate || '',
-            isDownPaymentPaid: !!formData.downPaymentDate,
             balance: formData.balance || 0,
-            balanceDate: formData.balanceDate || '',
-            isBalancePaid: !!formData.balanceDate,
             itemizedFees: formData.itemizedFees || [],
             jobSeekerId: savedSeekerId,
             foreignJobSeekerId: savedSeekerId,
             managementNo: finalManagementNo,
             customerId: finalCustomerId,
+            ...(allowPaymentDates ? {
+              downPaymentDate: formData.downPaymentDate || '',
+              isDownPaymentPaid: !!formData.downPaymentDate,
+              balanceDate: formData.balanceDate || '',
+              isBalancePaid: !!formData.balanceDate,
+            } : {}),
             ...(downPaymentDateChangedRef.current && formData.downPaymentDate ? {
               ...(!matchedLinkedTask?.contractDate ? { contractDate: formData.downPaymentDate } : {}),
               ...(normalizeTaskStatus(matchedLinkedTask?.status, 'consultation') === 'consultation'
@@ -2736,7 +2742,8 @@ export default function ImmigrationTasksForeigners({
                 : {})
             } : {}),
             updatedAt: new Date().toISOString(),
-          }));
+          };
+          await updateDoc(doc(db, 'tasks', currentTaskId), removeUndefinedDeep(directTaskPayload));
         } catch (directTaskErr) {
           console.warn('Direct task fee update failed:', directTaskErr);
         }
@@ -2906,10 +2913,25 @@ export default function ImmigrationTasksForeigners({
             }
             if (currentTaskId) {
               try {
-                await updateDoc(doc(db, 'tasks', currentTaskId), {
-                  customerPhotoUrl: finalUploadedPhotoUrl,
-                  photoUrl: finalUploadedPhotoUrl
-                });
+                if (isOwnTaskScope()) {
+                  await callEntitySyncApi('SYNC_JOB_SEEKER_TO_TASKS', {
+                    mode: 'photoOnly',
+                    seekerId: savedSeekerId,
+                    photoUrl: finalUploadedPhotoUrl,
+                    seekerData: {
+                      id: savedSeekerId,
+                      taskId: currentTaskId,
+                      customerId: finalCustomerId,
+                      managementNo: finalManagementNo,
+                      photoUrl: finalUploadedPhotoUrl,
+                    },
+                  });
+                } else {
+                  await updateDoc(doc(db, 'tasks', currentTaskId), {
+                    customerPhotoUrl: finalUploadedPhotoUrl,
+                    photoUrl: finalUploadedPhotoUrl
+                  });
+                }
               } catch (taskPhotoErr) {
                 console.error('Failed to update task photoUrl:', taskPhotoErr);
               }

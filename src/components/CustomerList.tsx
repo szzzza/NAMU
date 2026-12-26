@@ -275,13 +275,14 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         let archived = 0;
         let softDeleted = 0;
 
-        const tasksQuery = query(
-          collection(db, "tasks"),
-          where("customerId", "==", deleteConfirmId)
-        );
+        const isOwnTasks = getMenuScope(profile, "task-list") === "own";
+        const tasksQuery = isOwnTasks
+          ? query(collection(db, "tasks"), where("assignedStaffId", "==", profile.uid))
+          : query(collection(db, "tasks"), where("customerId", "==", deleteConfirmId));
         const tasksSnap = await getDocs(tasksQuery);
         tasksSnap.docs.forEach(docSnap => {
           const t = docSnap.data();
+          if (isOwnTasks && t.customerId !== deleteConfirmId) return;
           if (t.isDeleted) {
             softDeleted++;
           } else if (t.status === "completed") {
@@ -1125,35 +1126,59 @@ export default function CustomerList({ profile, onNavigateToTask, initialSelecte
         taskMap.set(docSnap.id, { ...data, id: docSnap.id } as Task);
       };
 
-      const queries: Promise<void>[] = [];
-
-      // 1. Primary lookup by customerId (includes merged tasks moved to this customer)
-      if (customer.id) {
-        queries.push(
-          getDocs(query(tasksCol, where('customerId', '==', customer.id))).then((snap) => {
-            snap.docs.forEach((d) => addIfValid(d, false));
-          })
-        );
-      }
-
-      // 2. Fallback ONLY for legacy tasks whose customerId is empty: match by name + contact
+      const isOwnTasks = getMenuScope(profile, 'task-list') === 'own';
       const custName = (customer.name || '').trim();
       const custContact = (customer.contact || '').trim();
-      if (custName && custContact) {
-        queries.push(
-          getDocs(
-            query(
-              tasksCol,
-              where('customerName', '==', custName),
-              where('customerContact', '==', custContact)
-            )
-          ).then((snap) => {
-            snap.docs.forEach((d) => addIfValid(d, true));
-          })
-        );
-      }
 
-      await Promise.all(queries);
+      if (isOwnTasks) {
+        if (profile?.uid) {
+          const ownSnap = await getDocs(
+            query(tasksCol, where('assignedStaffId', '==', profile.uid))
+          );
+          ownSnap.docs.forEach((d) => {
+            const data = d.data() || {};
+            if (customer.id && data.customerId === customer.id) {
+              addIfValid(d, false);
+            } else if (
+              !String(data.customerId || '').trim() &&
+              custName &&
+              custContact &&
+              String(data.customerName || '').trim() === custName &&
+              String(data.customerContact || '').trim() === custContact
+            ) {
+              addIfValid(d, true);
+            }
+          });
+        }
+      } else {
+        const queries: Promise<void>[] = [];
+
+        // 1. Primary lookup by customerId (includes merged tasks moved to this customer)
+        if (customer.id) {
+          queries.push(
+            getDocs(query(tasksCol, where('customerId', '==', customer.id))).then((snap) => {
+              snap.docs.forEach((d) => addIfValid(d, false));
+            })
+          );
+        }
+
+        // 2. Fallback ONLY for legacy tasks whose customerId is empty: match by name + contact
+        if (custName && custContact) {
+          queries.push(
+            getDocs(
+              query(
+                tasksCol,
+                where('customerName', '==', custName),
+                where('customerContact', '==', custContact)
+              )
+            ).then((snap) => {
+              snap.docs.forEach((d) => addIfValid(d, true));
+            })
+          );
+        }
+
+        await Promise.all(queries);
+      }
       setCustomerHistory(Array.from(taskMap.values()));
       setIsHistoryOpen(true);
     } catch (error: any) {

@@ -58,6 +58,7 @@ import {
   getDriveFileStreamUrl,
 } from "../services/googleApiService";
 import { openAuthenticatedDriveFile, downloadAuthenticatedDriveFile } from "../utils/apiAuthClient";
+import { canCurrentUserEditPaymentDates, isOwnTaskScope } from "../utils/scopedFirestoreQuery";
 import {
   collection,
   onSnapshot,
@@ -6983,6 +6984,18 @@ export default function TaskList({
             ),
           );
 
+          if (!canCurrentUserEditPaymentDates(profile)) {
+            delete finalSavedTaskData.downPaymentDate;
+            delete finalSavedTaskData.balanceDate;
+            delete finalSavedTaskData.isDownPaymentPaid;
+            delete finalSavedTaskData.isBalancePaid;
+          }
+          if (isOwnTaskScope(profile) && profile.uid) {
+            finalSavedTaskData.assignedStaffId = profile.uid;
+            finalSavedTaskData.assignedStaffName =
+              profile.displayName || finalSavedTaskData.assignedStaffName || "";
+          }
+
           await updateDoc(doc(db, "tasks", finalTaskId), finalSavedTaskData);
 
           // Reflect user-chosen taskContent back onto seeker doc
@@ -7032,6 +7045,16 @@ export default function TaskList({
               }),
             ),
           );
+
+          if (isOwnTaskScope(profile) && profile.uid) {
+            finalTaskPayload.assignedStaffId = profile.uid;
+            finalTaskPayload.assignedStaffName =
+              profile.displayName || finalTaskPayload.assignedStaffName || "";
+          } else if (!finalTaskPayload.assignedStaffId && profile.uid) {
+            finalTaskPayload.assignedStaffId = profile.uid;
+            finalTaskPayload.assignedStaffName =
+              profile.displayName || finalTaskPayload.assignedStaffName || "";
+          }
 
           const docRef = await addDoc(collection(db, "tasks"), finalTaskPayload);
           finalTaskId = docRef.id;
@@ -7544,6 +7567,12 @@ export default function TaskList({
         ) {
           savedData.jobCenterId = deleteField();
         }
+        if (!canCurrentUserEditPaymentDates(profile)) {
+          delete savedData.downPaymentDate;
+          delete savedData.balanceDate;
+          delete savedData.isDownPaymentPaid;
+          delete savedData.isBalancePaid;
+        }
         try {
           await updateDoc(doc(db, "tasks", selectedTask.id), savedData);
         } catch (err) {
@@ -7602,6 +7631,15 @@ export default function TaskList({
 
         // Sanitize data
         savedData = JSON.parse(JSON.stringify(finalFormData));
+        if (isOwnTaskScope(profile) && profile.uid) {
+          savedData.assignedStaffId = profile.uid;
+          savedData.assignedStaffName =
+            profile.displayName || savedData.assignedStaffName || "";
+        } else if (!savedData.assignedStaffId && profile.uid) {
+          savedData.assignedStaffId = profile.uid;
+          savedData.assignedStaffName =
+            profile.displayName || savedData.assignedStaffName || "";
+        }
 
         try {
           const docRef = await addDoc(collection(db, "tasks"), savedData);
@@ -9285,6 +9323,13 @@ export default function TaskList({
         feeUpdates.contractDate = "";
       } else if (formData.contractDate && formData.contractDate !== selectedTask.contractDate) {
         feeUpdates.contractDate = formData.contractDate;
+      }
+
+      if (!canCurrentUserEditPaymentDates(profile)) {
+        delete feeUpdates.downPaymentDate;
+        delete feeUpdates.balanceDate;
+        delete feeUpdates.isDownPaymentPaid;
+        delete feeUpdates.isBalancePaid;
       }
 
       await updateDoc(doc(db, "tasks", selectedTask.id), feeUpdates);

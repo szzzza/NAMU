@@ -56,6 +56,8 @@ import { auth, db } from '../firebase';
 import { doc, getDoc, updateDoc, serverTimestamp } from 'firebase/firestore';
 import { syncJobSeekerFeesToIncome } from '../services/incomeSyncService';
 import { syncFromJobSeeker } from '../utils/entitySync';
+import { getCurrentStaffUid, isOwnTaskScope } from '../utils/scopedFirestoreQuery';
+import { callEntitySyncApi } from '../services/entitySyncApiClient';
 import LinkedExpenseAccordion from './LinkedExpenseAccordion';
 import LinkedJobCompanyAccordion from './LinkedJobCompanyAccordion';
 import ContactScheduleSection from './ContactScheduleSection';
@@ -466,11 +468,28 @@ export default function ForeignJobSeekerFormFields({
       if (seekerDocId) {
         await updateDoc(doc(db, 'foreign_job_seekers', seekerDocId), updates);
         try {
-          await updateDoc(doc(db, 'tasks', targetTask.id), {
-            foreignJobSeekerId: seekerDocId,
-            jobSeekerId: seekerDocId,
-            ...(formData.managementNo ? { managementNo: formData.managementNo } : {}),
-          });
+          if (isOwnTaskScope() && (targetTask as any).assignedStaffId !== getCurrentStaffUid()) {
+            await callEntitySyncApi('SYNC_JOB_SEEKER_TO_TASKS', {
+              mode: 'linkedActiveOnly',
+              seekerId: seekerDocId,
+              seekerData: {
+                id: seekerDocId,
+                taskId: targetTask.id,
+                managementNo: formData.managementNo,
+              },
+              updates: {
+                foreignJobSeekerId: seekerDocId,
+                jobSeekerId: seekerDocId,
+                ...(formData.managementNo ? { managementNo: formData.managementNo } : {}),
+              },
+            });
+          } else {
+            await updateDoc(doc(db, 'tasks', targetTask.id), {
+              foreignJobSeekerId: seekerDocId,
+              jobSeekerId: seekerDocId,
+              ...(formData.managementNo ? { managementNo: formData.managementNo } : {}),
+            });
+          }
         } catch (tErr) {
           console.warn('Failed to update task backlink:', tErr);
         }

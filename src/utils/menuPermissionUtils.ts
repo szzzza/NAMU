@@ -261,10 +261,12 @@ const CUSTOMER_SCOPED_MENUS = new Set<string>(['customer-list', 'consultation-lo
 // ---------------------------------------------------------------------------
 let runtimeRolePermissionsMap: RolePermissionsMap = {};
 let runtimeUserOverridesMap: UserPermissionOverridesMap = {};
+let runtimeCurrentProfile: PermissionCheckProfile | null = null;
 
 export function setRuntimePermissionSources(
   roleMap?: RolePermissionsMap | null,
-  overridesMap?: UserPermissionOverridesMap | null
+  overridesMap?: UserPermissionOverridesMap | null,
+  currentProfile?: PermissionCheckProfile | null
 ): void {
   if (roleMap !== undefined) {
     runtimeRolePermissionsMap = roleMap || {};
@@ -272,6 +274,13 @@ export function setRuntimePermissionSources(
   if (overridesMap !== undefined) {
     runtimeUserOverridesMap = overridesMap || {};
   }
+  if (currentProfile !== undefined) {
+    runtimeCurrentProfile = currentProfile || null;
+  }
+}
+
+export function getRuntimeCurrentProfile(): PermissionCheckProfile | null {
+  return runtimeCurrentProfile;
 }
 
 export function getRuntimeRolePermissionsMap(): RolePermissionsMap {

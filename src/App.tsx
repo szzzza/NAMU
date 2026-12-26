@@ -255,7 +255,7 @@ export default function App() {
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [rolePermissionsMap, setRolePermissionsMap] = useState<RolePermissionsMap>({});
   const [userOverridesMap, setUserOverridesMap] = useState<UserPermissionOverridesMap>({});
-  setRuntimePermissionSources(rolePermissionsMap, userOverridesMap);
+  setRuntimePermissionSources(rolePermissionsMap, userOverridesMap, profile);
   const hasInitializedNavRef = useRef(false);
   const [companyName, setCompanyName] = useState(() => {
     try {

@@ -31,6 +31,12 @@ import {
   diffDocumentUpdates,
   pickShared,
 } from '../utils/sharedPersonFields';
+import { callEntitySyncApi } from './entitySyncApiClient';
+import {
+  fetchOwnTasksForCurrentUser,
+  getCurrentStaffUid,
+  isOwnTaskScope,
+} from '../utils/scopedFirestoreQuery';
 
 export { removeUndefinedDeep } from '../lib/utils';
 
@@ -677,6 +683,45 @@ export async function findLinkedTasksForSeeker(seekerData: {
   const tasksMap = new Map<string, Task>();
   const seekerId = seekerData.id;
 
+  if (isOwnTaskScope()) {
+    const ownTasks = await fetchOwnTasksForCurrentUser();
+    const tId = (seekerData.taskId || '').trim();
+    const mgmt = (seekerData.managementNo || '').trim();
+    const serial = (seekerData.taskSerialNumber || '').trim();
+    const custId = (seekerData.customerId || '').trim();
+    const regNo = (seekerData.registrationNumber || '').trim();
+    const name = (seekerData.name || '').trim();
+    const nameKor = (seekerData.nameKor || '').trim();
+    const contact = (seekerData.contact || '').trim();
+
+    for (const { id, data } of ownTasks) {
+      if (
+        (tId && id === tId) ||
+        (seekerId && ((data as any).jobSeekerId === seekerId || (data as any).foreignJobSeekerId === seekerId)) ||
+        (mgmt && String((data as any).managementNo || '').trim() === mgmt) ||
+        (serial && String(data.serialNumber || '').trim() === serial) ||
+        (custId && String(data.customerId || '').trim() === custId) ||
+        (regNo && String(data.registrationNumber || '').trim() === regNo)
+      ) {
+        tasksMap.set(id, data);
+      }
+    }
+
+    if (tasksMap.size === 0) {
+      for (const { id, data } of ownTasks) {
+        if (
+          (name && String(data.customerName || '').trim() === name) ||
+          (nameKor && String((data as any).customerNameKor || '').trim() === nameKor) ||
+          (contact && String(data.customerContact || '').trim() === contact)
+        ) {
+          tasksMap.set(id, data);
+        }
+      }
+    }
+
+    return Array.from(tasksMap.entries()).map(([id, data]) => ({ id, data }));
+  }
+
   // 1. Direct taskId if present
   if (seekerData.taskId) {
     try {
@@ -820,6 +865,31 @@ export async function syncJobSeekerStatusToTasks(
     return { updatedCount: 0, targetTaskStatus: null, targetTaskLabel: null, linkedTasksCount: 0 };
   }
 
+  if (isOwnTaskScope()) {
+    try {
+      const apiRes = await callEntitySyncApi<{
+        ok: boolean;
+        updatedCount: number;
+        targetTaskStatus: TaskStatus | null;
+        targetTaskLabel: string | null;
+        linkedTasksCount: number;
+      }>('SYNC_JOB_SEEKER_STATUS', {
+        seekerData,
+        newStatus: targetSeekerStatus,
+      });
+      if ((Number(apiRes.linkedTasksCount) || 0) > 0) {
+        return {
+          updatedCount: Number(apiRes.updatedCount) || 0,
+          targetTaskStatus: apiRes.targetTaskStatus || null,
+          targetTaskLabel: apiRes.targetTaskLabel || null,
+          linkedTasksCount: Number(apiRes.linkedTasksCount) || 0,
+        };
+      }
+    } catch (apiErr) {
+      console.warn('syncJobSeekerStatusToTasks: server sync failed, falling back to own tasks:', apiErr);
+    }
+  }
+
   const config = await getFullStatusConfig();
   const linkedTasks = await findLinkedTasksForSeeker(seekerData);
 
@@ -877,7 +947,9 @@ export async function syncJobSeekerStatusToTasks(
           balance: seekerData.balance || 0,
           balanceDate: seekerData.balanceDate || '',
           isBalancePaid: !!seekerData.balanceDate,
-          assignedStaffId: seekerData.assignedStaffId || '',
+          assignedStaffId: isOwnTaskScope()
+            ? (getCurrentStaffUid() || seekerData.assignedStaffId || '')
+            : (seekerData.assignedStaffId || getCurrentStaffUid() || ''),
           assignedStaffName: seekerData.assignedStaffName || '',
           description: [`- 구직 연계 업무 자동 생성 (${todayStr})`, `- 성명: ${seekerData.name || ''}`],
           schedules: seekerData.schedules || [],
@@ -1033,6 +1105,28 @@ export async function updateLinkedActiveTasks(
   }
 ): Promise<number> {
   if (!jobSeekerId) return 0;
+
+  if (isOwnTaskScope()) {
+    try {
+      const apiRes = await callEntitySyncApi<{ ok: boolean; updatedCount: number }>(
+        'SYNC_JOB_SEEKER_TO_TASKS',
+        {
+          mode: 'linkedActiveOnly',
+          seekerId: jobSeekerId,
+          updates,
+          excludeTaskId,
+          seekerData,
+          sharedPersonSyncMeta: options?.sharedPersonSyncMeta,
+          excludeSharedKeys: options?.excludeSharedKeys,
+          sharedSource: options?.sharedSource,
+        }
+      );
+      return Number(apiRes.updatedCount) || 0;
+    } catch (apiErr) {
+      console.warn('updateLinkedActiveTasks: server sync failed:', apiErr);
+      return 0;
+    }
+  }
 
   try {
     const tasksToUpdate = new Map<string, any>();
@@ -1603,8 +1697,9 @@ async function computeDirectReconcilePlan(): Promise<ReconcilePreviewResult> {
     return { items: [], scannedSeekersCount: 0 };
   }
 
-  const tasksSnap = await getDocs(collection(db, 'tasks'));
-  const allTasks = tasksSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Task));
+  const allTasks = isOwnTaskScope()
+    ? (await fetchOwnTasksForCurrentUser()).map((r) => r.data)
+    : (await getDocs(collection(db, 'tasks'))).docs.map((d) => ({ id: d.id, ...d.data() } as Task));
 
   const getTaskLabel = (statusKey: TaskStatus): string => {
     const found = config.taskStatuses.find(
@@ -1849,6 +1944,34 @@ export async function deleteScheduleAndSyncAcrossEntities(
     }
 
     // 3. Update all OTHER tasks that have this scheduleId OR are linked
+    if (isOwnTaskScope()) {
+      try {
+        const apiRes = await callEntitySyncApi<{
+          ok: boolean;
+          tasksUpdated: number;
+          seekersUpdated: number;
+        }>('SYNC_SCHEDULE_DELETE', { scheduleId, taskId });
+        return {
+          tasksUpdated: Math.max(tasksUpdated, Number(apiRes.tasksUpdated) || 0),
+          seekersUpdated: Math.max(seekersUpdated, Number(apiRes.seekersUpdated) || 0),
+        };
+      } catch (apiErr) {
+        console.warn('[deleteScheduleSync] server sync failed, updating own tasks only:', apiErr);
+      }
+      const ownTasks = await fetchOwnTasksForCurrentUser();
+      for (const { id: otherTId, data: oData } of ownTasks) {
+        if (otherTId === taskId) continue;
+        const curSchedules = Array.isArray(oData.schedules) ? oData.schedules : [];
+        if (!curSchedules.some((s: any) => s.id === scheduleId)) continue;
+        await updateDoc(doc(db, 'tasks', otherTId), {
+          schedules: curSchedules.filter((s: any) => s.id !== scheduleId),
+          updatedAt: new Date().toISOString(),
+        });
+        tasksUpdated++;
+      }
+      return { tasksUpdated, seekersUpdated };
+    }
+
     const otherTaskIdsToUpdate = new Set<string>();
     if (jobSeekerId) {
       try {
@@ -2006,6 +2129,34 @@ export async function updateScheduleAndSyncAcrossEntities(
     }
 
     // 3. Other linked tasks
+    if (isOwnTaskScope()) {
+      try {
+        const apiRes = await callEntitySyncApi<{
+          ok: boolean;
+          tasksUpdated: number;
+          seekersUpdated: number;
+        }>('SYNC_SCHEDULE_UPDATE', { scheduleId, updatedSchedule, taskId });
+        return {
+          tasksUpdated: Math.max(tasksUpdated, Number(apiRes.tasksUpdated) || 0),
+          seekersUpdated: Math.max(seekersUpdated, Number(apiRes.seekersUpdated) || 0),
+        };
+      } catch (apiErr) {
+        console.warn('[updateScheduleSync] server sync failed, updating own tasks only:', apiErr);
+      }
+      const ownTasks = await fetchOwnTasksForCurrentUser();
+      for (const { id: oId, data: oData } of ownTasks) {
+        if (oId === taskId) continue;
+        const curSchedules = Array.isArray(oData.schedules) ? oData.schedules : [];
+        if (!curSchedules.some((s: any) => s.id === scheduleId)) continue;
+        await updateDoc(doc(db, 'tasks', oId), {
+          schedules: curSchedules.map((s: any) => s.id === scheduleId ? { ...s, ...updatedSchedule } : s),
+          updatedAt: new Date().toISOString(),
+        });
+        tasksUpdated++;
+      }
+      return { tasksUpdated, seekersUpdated };
+    }
+
     const otherTaskIds = new Set<string>();
     if (jobSeekerId) {
       try {

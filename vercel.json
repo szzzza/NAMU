@@ -140,6 +140,10 @@
       "destination": "/api/pdf/auto-place-fields.ts"
     },
     {
+      "source": "/api/entity-sync",
+      "destination": "/api/entity-sync.ts"
+    },
+    {
       "source": "/api/(.*)",
       "destination": "/api/index.ts"
     },

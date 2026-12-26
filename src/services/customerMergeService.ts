@@ -24,6 +24,7 @@ import {
   listDriveFolder,
   moveDriveFile,
 } from './googleApiService';
+import { callEntitySyncApi } from './entitySyncApiClient';
 
 const FOLDER_MIME_TYPE = 'application/vnd.google-apps.folder';
 
@@ -377,19 +378,11 @@ async function countFilesInDriveFolder(folderId: string, depth = 0, maxDepth = 4
 export async function fetchCustomerLinkedCounts(
   customerId: string
 ): Promise<CustomerLinkedCounts> {
-  const counts = createEmptyCounts();
-  await Promise.all(
-    CUSTOMER_REFERENCE_COLLECTIONS.map(async (spec) => {
-      const snap = await getDocs(
-        query(collection(db, spec.collection), where('customerId', '==', customerId))
-      );
-      const count = snap.size;
-      counts.byCollection[spec.collection] = count;
-      counts[spec.category] += count;
-      counts.total += count;
-    })
+  const res = await callEntitySyncApi<{ ok: boolean; counts: CustomerLinkedCounts }>(
+    'CUSTOMER_MERGE_LINKED_COUNTS',
+    { customerId }
   );
-  return counts;
+  return res.counts || createEmptyCounts();
 }
 
 /**
@@ -736,12 +729,16 @@ export async function buildCustomerDriveMovePreview(
       }
     }
 
-    // 4. Collect task folders from Firestore `tasks`
-    const tasksSnap = await getDocs(
-      query(collection(db, 'tasks'), where('customerId', '==', dup.id))
-    );
-    for (const tDoc of tasksSnap.docs) {
-      const tData = tDoc.data() || {};
+    // 4. Collect task folders from Firestore `tasks` via permission-verified server API
+    const taskCollectRes = await callEntitySyncApi<{
+      ok: boolean;
+      recordsByCustomer: Record<string, Record<string, any[]>>;
+    }>('CUSTOMER_MERGE_COLLECT_DOCS', {
+      customerIds: [dup.id],
+      collections: ['tasks'],
+    });
+    const dupTasks = taskCollectRes.recordsByCustomer?.[dup.id]?.tasks || [];
+    for (const tData of dupTasks) {
       const folderId = String(tData.driveFolderId || '').trim();
       if (!folderId || folderId === keepRootFolderId || dupRootFolderIds.has(folderId)) continue;
       if (knownCommonFolderIds.has(folderId)) continue;
@@ -874,19 +871,15 @@ export async function buildMergeBackupPayload(
   chosenFields: Record<string, any>,
   drivePreview?: DriveMovePreview | null
 ): Promise<Record<string, any>> {
-  const relatedRecords: Record<string, Record<string, any[]>> = {};
-  for (const c of group.customers) {
-    const byCol: Record<string, any[]> = {};
-    await Promise.all(
-      CUSTOMER_REFERENCE_COLLECTIONS.map(async (spec) => {
-        const snap = await getDocs(
-          query(collection(db, spec.collection), where('customerId', '==', c.id))
-        );
-        byCol[spec.collection] = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
-      })
-    );
-    relatedRecords[c.id] = byCol;
-  }
+  const collectRes = await callEntitySyncApi<{
+    ok: boolean;
+    recordsByCustomer: Record<string, Record<string, any[]>>;
+  }>('CUSTOMER_MERGE_COLLECT_DOCS', {
+    customerIds: group.customers.map((c) => c.id),
+    collections: CUSTOMER_REFERENCE_COLLECTIONS.map((s) => s.collection),
+  });
+  const relatedRecords: Record<string, Record<string, any[]>> =
+    collectRes.recordsByCustomer || {};
 
   const resolvedDrivePreview =
     drivePreview ?? (await buildCustomerDriveMovePreview(group, keepId));
@@ -1056,43 +1049,21 @@ export async function applyCustomerMerge(
   const resolvedDrivePreview =
     drivePreview ?? (await buildCustomerDriveMovePreview(group, keepId));
 
-  // Gather all Firestore documents to reassign
-  const movedDocs: MovedDocRecord[] = [];
+  // Gather all Firestore documents to reassign via permission-verified server API (dry-run first for rollback log)
+  const previewReassignRes = await callEntitySyncApi<{
+    ok: boolean;
+    movedDocs: MovedDocRecord[];
+    updatedCount: number;
+  }>('CUSTOMER_MERGE_REASSIGN', {
+    keepId,
+    mergedIds: mergedCustomers.map((c) => c.id),
+    commit: false,
+  });
+  const movedDocs: MovedDocRecord[] = previewReassignRes.movedDocs || [];
   const pendingUpdates: Array<{
     ref: ReturnType<typeof doc>;
     data: Record<string, any>;
   }> = [];
-
-  for (const dup of mergedCustomers) {
-    for (const spec of CUSTOMER_REFERENCE_COLLECTIONS) {
-      const snap = await getDocs(
-        query(collection(db, spec.collection), where('customerId', '==', dup.id))
-      );
-      for (const d of snap.docs) {
-        const docData = d.data() || {};
-        const updatePayload: Record<string, any> = {
-          customerId: keepId,
-        };
-        const movedEntry: MovedDocRecord = {
-          collection: spec.collection,
-          docId: d.id,
-          prevCustomerId: dup.id,
-        };
-        if (spec.hasScopeKey) {
-          const nextScopeKey = normalizeScopeKeyForKeep(docData.scopeKey, dup.id, keepId);
-          if (nextScopeKey) {
-            updatePayload.scopeKey = nextScopeKey;
-            movedEntry.prevScopeKey = docData.scopeKey;
-          }
-        }
-        movedDocs.push(movedEntry);
-        pendingUpdates.push({
-          ref: doc(db, spec.collection, d.id),
-          data: updatePayload,
-        });
-      }
-    }
-  }
 
   // Prepare kept customer update (NEVER allow choosing another customer's driveFolderId;
   // always keep keepCustomer's own driveFolderId, and ONLY inherit if keepCustomer has none).
@@ -1329,7 +1300,14 @@ export async function applyCustomerMerge(
     });
   }
 
-  // Commit Firestore reassignment in chunks of 400
+  // Commit cross-collection reassignment via permission-verified server API
+  await callEntitySyncApi('CUSTOMER_MERGE_REASSIGN', {
+    keepId,
+    mergedIds: mergedCustomers.map((c) => c.id),
+    commit: true,
+  });
+
+  // Commit customer document & task_files.driveFolderId updates in chunks of 400
   for (let i = 0; i < pendingUpdates.length; i += 400) {
     const chunk = pendingUpdates.slice(i, i + 400);
     const batch = writeBatch(db);
@@ -1573,27 +1551,11 @@ export async function undoCustomerMerge(mergeLogId: string): Promise<{
       }
     }
 
-    // 3. Restore tasks.linkedDocuments snapshots
-    for (const snap of entry.taskLinkedDocSnapshots || []) {
-      if (snap.prevLinkedDocuments !== null) {
-        pendingUpdates.push({
-          ref: doc(db, 'tasks', snap.taskId),
-          data: { linkedDocuments: snap.prevLinkedDocuments },
-        });
-      }
-    }
-
-    // 4. Restore every moved doc's original customerId & scopeKey
-    for (const moved of entry.movedDocs || []) {
-      const restorePayload: Record<string, any> = {
-        customerId: moved.prevCustomerId,
-      };
-      if (moved.prevScopeKey !== undefined) {
-        restorePayload.scopeKey = moved.prevScopeKey;
-      }
-      pendingUpdates.push({
-        ref: doc(db, moved.collection, moved.docId),
-        data: restorePayload,
+    // 3 & 4. Restore tasks.linkedDocuments and all moved docs' original customerId & scopeKey via server API
+    if ((entry.movedDocs && entry.movedDocs.length > 0) || (entry.taskLinkedDocSnapshots && entry.taskLinkedDocSnapshots.length > 0)) {
+      await callEntitySyncApi('CUSTOMER_MERGE_RESTORE', {
+        movedDocs: entry.movedDocs || [],
+        taskLinkedDocSnapshots: entry.taskLinkedDocSnapshots || [],
       });
     }
 

@@ -19,6 +19,8 @@ import {
   isMergedCustomer,
   lookupExistingCustomerInFirestore,
 } from './customerLookupService';
+import { callEntitySyncApi } from './entitySyncApiClient';
+import { fetchOwnTasksForCurrentUser, isOwnTaskScope } from '../utils/scopedFirestoreQuery';
 
 export interface CustomerNameSnapshot {
   name?: string | null;
@@ -401,6 +403,26 @@ export async function propagateCustomerNameToEntities(params: {
     return { updatedTasksCount: 0, updatedSeekersCount: 0 };
   }
 
+  if (isOwnTaskScope()) {
+    const apiRes = await callEntitySyncApi<{
+      ok: boolean;
+      updatedTasksCount: number;
+      updatedSeekersCount: number;
+    }>('SYNC_CUSTOMER_NAME', {
+      customerId,
+      name: cleanName,
+      nameKor: cleanNameKor,
+      excludeTaskId: params.excludeTaskId,
+      extraSeekerIds: params.extraSeekerIds,
+      updateCustomerDoc: params.updateCustomerDoc,
+      allowClearNameKor: params.allowClearNameKor,
+    });
+    return {
+      updatedTasksCount: Number(apiRes.updatedTasksCount) || 0,
+      updatedSeekersCount: Number(apiRes.updatedSeekersCount) || 0,
+    };
+  }
+
   const ops: Array<{ ref: ReturnType<typeof doc>; data: Record<string, any> }> = [];
 
   if (params.updateCustomerDoc !== false) {
@@ -505,15 +527,18 @@ export async function scanCustomerNameMismatches(): Promise<{
   scannedCustomersCount: number;
   scannedTasksCount: number;
 }> {
-  const [customersSnap, tasksSnap] = await Promise.all([
+  const [customersSnap, tasks] = await Promise.all([
     getDocs(collection(db, 'customers')),
-    getDocs(collection(db, 'tasks')),
+    isOwnTaskScope()
+      ? fetchOwnTasksForCurrentUser().then((rows) => rows.map((r) => r.data))
+      : getDocs(collection(db, 'tasks')).then((snap) =>
+          snap.docs.map((d) => ({ id: d.id, ...d.data() } as Task))
+        ),
   ]);
 
   const customers = customersSnap.docs.map(
     (d) => ({ id: d.id, ...d.data() } as Customer)
   );
-  const tasks = tasksSnap.docs.map((d) => ({ id: d.id, ...d.data() } as Task));
 
   const items = computeCustomerNameMismatches(customers, tasks);
 

@@ -9,6 +9,7 @@ import {
 } from 'firebase/firestore';
 import { db } from '../firebase';
 import type { Customer, Task } from '../types';
+import { fetchOwnTasksForCurrentUser, isOwnTaskScope } from '../utils/scopedFirestoreQuery';
 import {
   cleanAlphaNum,
   cleanDigits,
@@ -236,6 +237,12 @@ export async function lookupTaskBySerialNumberInFirestore(
 ): Promise<Task | null> {
   const cleaned = (serialNumber || '').trim();
   if (!cleaned) return null;
+
+  if (isOwnTaskScope()) {
+    const ownTasks = await fetchOwnTasksForCurrentUser();
+    const matched = ownTasks.find((t) => String(t.data.serialNumber || '').trim() === cleaned);
+    return matched ? matched.data : null;
+  }
 
   const snap = await getDocs(
     query(collection(db, 'tasks'), where('serialNumber', '==', cleaned), limit(5))

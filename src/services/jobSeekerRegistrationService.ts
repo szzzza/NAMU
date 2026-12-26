@@ -42,6 +42,12 @@ import {
 import { format } from 'date-fns';
 import { isFileDirty } from '../utils/fileDirtyUtils';
 import { normalizeVisaType } from '../utils/visaNormalizer';
+import { callEntitySyncApi } from './entitySyncApiClient';
+import {
+  fetchOwnTasksForCurrentUser,
+  getCurrentStaffUid,
+  isOwnTaskScope,
+} from '../utils/scopedFirestoreQuery';
 import {
   ByteProgressTracker,
   FOLDER_REQUEST_TIMEOUT_MS,
@@ -316,6 +322,23 @@ export const isTaskDuplicate = async (
   taskContentKeyword: string
 ): Promise<boolean> => {
   if (!customerId || !jobSeekerId) return false;
+  if (isOwnTaskScope()) {
+    try {
+      const apiRes = await callEntitySyncApi<{ ok: boolean; duplicate: boolean }>(
+        'CHECK_TASK_DUPLICATE',
+        { customerId, jobSeekerId, taskContentKeyword }
+      );
+      return Boolean(apiRes.duplicate);
+    } catch {
+      const ownTasks = await fetchOwnTasksForCurrentUser();
+      return ownTasks.some(({ data }) => {
+        if (data.isDeleted) return false;
+        if (data.customerId !== customerId || (data as any).jobSeekerId !== jobSeekerId) return false;
+        const content = data.taskContent || '';
+        return content.includes(taskContentKeyword) || (content.length > 0 && taskContentKeyword.includes(content));
+      });
+    }
+  }
   const q = query(
     collection(db, 'tasks'),
     where('customerId', '==', customerId),
@@ -1391,8 +1414,8 @@ export const saveOrUpdateJobSeeker = async (
         balance: formData.balance || 0,
         balanceDate: formData.balanceDate || '',
         isBalancePaid: !!formData.balanceDate,
-        assignedStaffId: staffId,
-        assignedStaffName: staffName,
+        assignedStaffId: isOwnTaskScope() ? (getCurrentStaffUid() || currentUserId || staffId) : staffId,
+        assignedStaffName: isOwnTaskScope() ? (currentUserName || staffName) : staffName,
         schedules: formData.schedules || [],
         description: descLines,
         createdAt: new Date().toISOString(),
@@ -1461,19 +1484,35 @@ export const saveOrUpdateJobSeeker = async (
 
   if (!mainTaskId) {
     try {
-      const qT = query(collection(db, 'tasks'), where('jobSeekerId', '==', savedSeekerId));
-      const snapT = await getDocs(qT);
-      if (!snapT.empty) {
-        mainTaskId = snapT.docs[0].id;
-        mainTaskContent = snapT.docs[0].data().content || '';
-        mainTaskSerial = snapT.docs[0].data().serialNumber || '';
-      } else if (finalManagementNo) {
-        const qM = query(collection(db, 'tasks'), where('managementNo', '==', finalManagementNo));
-        const snapM = await getDocs(qM);
-        if (!snapM.empty) {
-          mainTaskId = snapM.docs[0].id;
-          mainTaskContent = snapM.docs[0].data().content || '';
-          mainTaskSerial = snapM.docs[0].data().serialNumber || '';
+      if (isOwnTaskScope()) {
+        const ownTasks = await fetchOwnTasksForCurrentUser();
+        const bySeeker = ownTasks.find(
+          ({ data }) => (data as any).jobSeekerId === savedSeekerId || (data as any).foreignJobSeekerId === savedSeekerId
+        );
+        const byMgmt = !bySeeker && finalManagementNo
+          ? ownTasks.find(({ data }) => (data as any).managementNo === finalManagementNo)
+          : undefined;
+        const matched = bySeeker || byMgmt;
+        if (matched) {
+          mainTaskId = matched.id;
+          mainTaskContent = (matched.data as any).content || matched.data.taskContent || '';
+          mainTaskSerial = matched.data.serialNumber || '';
+        }
+      } else {
+        const qT = query(collection(db, 'tasks'), where('jobSeekerId', '==', savedSeekerId));
+        const snapT = await getDocs(qT);
+        if (!snapT.empty) {
+          mainTaskId = snapT.docs[0].id;
+          mainTaskContent = snapT.docs[0].data().content || '';
+          mainTaskSerial = snapT.docs[0].data().serialNumber || '';
+        } else if (finalManagementNo) {
+          const qM = query(collection(db, 'tasks'), where('managementNo', '==', finalManagementNo));
+          const snapM = await getDocs(qM);
+          if (!snapM.empty) {
+            mainTaskId = snapM.docs[0].id;
+            mainTaskContent = snapM.docs[0].data().content || '';
+            mainTaskSerial = snapM.docs[0].data().serialNumber || '';
+          }
         }
       }
     } catch (findErr) {
@@ -1571,12 +1610,30 @@ export const saveOrUpdateJobSeeker = async (
         );
       }
       if (mainTaskId) {
-        photoUpdates.push(
-          updateDoc(doc(db, 'tasks', mainTaskId), {
-            customerPhotoUrl: uploadedPhotoUrl,
-            photoUrl: uploadedPhotoUrl,
-          })
-        );
+        const wasCreatedHere = createdTasks.some((t) => t.id === mainTaskId);
+        if (isOwnTaskScope() && !wasCreatedHere) {
+          photoUpdates.push(
+            callEntitySyncApi('SYNC_JOB_SEEKER_TO_TASKS', {
+              mode: 'photoOnly',
+              seekerId: savedSeekerId,
+              photoUrl: uploadedPhotoUrl,
+              seekerData: {
+                id: savedSeekerId,
+                taskId: mainTaskId,
+                customerId: finalCustomerId,
+                managementNo: finalManagementNo,
+                photoUrl: uploadedPhotoUrl,
+              },
+            })
+          );
+        } else {
+          photoUpdates.push(
+            updateDoc(doc(db, 'tasks', mainTaskId), {
+              customerPhotoUrl: uploadedPhotoUrl,
+              photoUrl: uploadedPhotoUrl,
+            })
+          );
+        }
       }
       await Promise.allSettled(photoUpdates);
     }

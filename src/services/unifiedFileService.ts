@@ -2,6 +2,8 @@ import { db } from '../firebase';
 import { collection, query, where, getDocs, doc, getDoc, addDoc, deleteDoc, onSnapshot, updateDoc, writeBatch, setDoc } from 'firebase/firestore';
 import { trashDriveFile, listDriveFolder, uploadFileToDrive, DriveFileInfo } from './googleApiService';
 import { firestoreReadManager } from './firestoreReadManager';
+import { callEntitySyncApi } from './entitySyncApiClient';
+import { fetchOwnTasksForCurrentUser, isOwnTaskScope } from '../utils/scopedFirestoreQuery';
 
 export interface UnifiedFileRecord {
   id: string;
@@ -371,8 +373,10 @@ export async function resolveFileEntityLinks(hints: FileEntityLinks & {
         }
         if (!managementNo && tData.managementNo) managementNo = tData.managementNo;
       }
-    } catch (e) {
-      console.warn('resolveFileEntityLinks: Failed to fetch task', e);
+    } catch (e: any) {
+      if (e?.code !== 'permission-denied') {
+        console.warn('resolveFileEntityLinks: Failed to fetch task', e);
+      }
     }
   }
 
@@ -909,6 +913,55 @@ export async function countOtherTasksUsingDocument(params: {
 
     if (targetDocIds.size === 0) return { count: 0, taskTitles: [], taskIds: [] };
 
+    if (isOwnTaskScope()) {
+      try {
+        const apiRes = await callEntitySyncApi<{
+          ok: boolean;
+          count: number;
+          taskTitles: string[];
+          taskIds: string[];
+        }>('COUNT_DOC_LINKED_TASKS', {
+          customerId,
+          customerDocumentId,
+          driveFileId,
+          excludeTaskId,
+        });
+        return {
+          count: Number(apiRes.count) || 0,
+          taskTitles: Array.isArray(apiRes.taskTitles) ? apiRes.taskTitles : [],
+          taskIds: Array.isArray(apiRes.taskIds) ? apiRes.taskIds : [],
+        };
+      } catch (apiErr) {
+        console.warn('countOtherTasksUsingDocument API fallback to own tasks:', apiErr);
+      }
+
+      const ownTasks = await fetchOwnTasksForCurrentUser();
+      const taskIds: string[] = [];
+      const taskTitles: string[] = [];
+      for (const { id: tId, data } of ownTasks) {
+        if (data.customerId !== customerId) continue;
+        if (excludeTaskId && tId === excludeTaskId) continue;
+        if ((data as any).deleted || data.isDeleted) continue;
+
+        const linked: any = (data as any).linkedDocuments || {};
+        const referencedIds: string[] = [
+          linked.passport?.customerDocumentId,
+          linked.profile_image?.customerDocumentId,
+          linked.alien_registration_card?.customerDocumentId,
+          linked.alien_registration_card?.front?.customerDocumentId,
+          linked.alien_registration_card?.back?.customerDocumentId,
+        ].filter(Boolean);
+
+        if (referencedIds.some((id) => targetDocIds.has(id))) {
+          taskIds.push(tId);
+          taskTitles.push(
+            String(data.serialNumber || (data as any).managementNo || data.taskContent || tId)
+          );
+        }
+      }
+      return { count: taskIds.length, taskTitles, taskIds };
+    }
+
     const qTasks = query(collection(db, 'tasks'), where('customerId', '==', customerId));
     const snapTasks = await getDocs(qTasks);
 
@@ -1095,35 +1148,76 @@ export async function syncCustomerDocumentReference(
     }
 
     // Apply createdAt-based task linking & pin earlier empty tasks to previous current version
-    const tasksQuery = query(collection(db, 'tasks'), where('customerId', '==', customerId));
-    const tasksSnap = await getDocs(tasksQuery);
+    const newLinkedDocRef: LinkedDocRef = {
+      customerDocumentId: newDocRef.id,
+      version: nextVersion,
+      linkedAt: now,
+      ...(documentSide ? { documentSide } : {}),
+    };
 
-    const taskCandidates: TaskLinkCandidate[] = tasksSnap.docs.map((d) => ({
-      id: d.id,
-      ...(d.data() as any),
-    }));
+    if (isOwnTaskScope()) {
+      let syncedViaServer = false;
+      try {
+        await callEntitySyncApi('SYNC_CUSTOMER_DOC_LINK', {
+          customerId,
+          uploadingTaskId: taskId?.trim() || undefined,
+          documentType,
+          documentSide,
+          newDoc: newLinkedDocRef,
+          prevCurrentDocs,
+        });
+        syncedViaServer = true;
+      } catch (apiErr) {
+        console.warn('syncCustomerDocumentReference: server sync failed, falling back to own tasks:', apiErr);
+      }
 
-    const actions = computeTaskLinkActions({
-      tasks: taskCandidates,
-      uploadingTaskId: taskId?.trim() || undefined,
-      documentType,
-      documentSide,
-      newDoc: {
-        customerDocumentId: newDocRef.id,
-        version: nextVersion,
-        linkedAt: now,
-        ...(documentSide ? { documentSide } : {}),
-      },
-      prevCurrentDocs,
-    });
+      if (!syncedViaServer) {
+        const ownTasks = await fetchOwnTasksForCurrentUser();
+        const taskCandidates: TaskLinkCandidate[] = ownTasks
+          .filter((t) => t.data.customerId === customerId)
+          .map((t) => ({ id: t.id, ...(t.data as any) }));
 
-    const taskRefMap = new Map(tasksSnap.docs.map((d) => [d.id, d.ref]));
-    for (const action of actions) {
-      if ((action.action === 'update_new' || action.action === 'pin_previous') && action.nextLinkedDocuments) {
-        const ref = taskRefMap.get(action.taskId);
-        if (ref) {
-          await updateDoc(ref, { linkedDocuments: action.nextLinkedDocuments });
-          console.log(`syncCustomerDocumentReference: ${action.action} linkedDocuments.${documentType} in task ${action.taskId}`);
+        const actions = computeTaskLinkActions({
+          tasks: taskCandidates,
+          uploadingTaskId: taskId?.trim() || undefined,
+          documentType,
+          documentSide,
+          newDoc: newLinkedDocRef,
+          prevCurrentDocs,
+        });
+
+        for (const action of actions) {
+          if ((action.action === 'update_new' || action.action === 'pin_previous') && action.nextLinkedDocuments) {
+            await updateDoc(doc(db, 'tasks', action.taskId), { linkedDocuments: action.nextLinkedDocuments });
+          }
+        }
+      }
+    } else {
+      const tasksQuery = query(collection(db, 'tasks'), where('customerId', '==', customerId));
+      const tasksSnap = await getDocs(tasksQuery);
+
+      const taskCandidates: TaskLinkCandidate[] = tasksSnap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as any),
+      }));
+
+      const actions = computeTaskLinkActions({
+        tasks: taskCandidates,
+        uploadingTaskId: taskId?.trim() || undefined,
+        documentType,
+        documentSide,
+        newDoc: newLinkedDocRef,
+        prevCurrentDocs,
+      });
+
+      const taskRefMap = new Map(tasksSnap.docs.map((d) => [d.id, d.ref]));
+      for (const action of actions) {
+        if ((action.action === 'update_new' || action.action === 'pin_previous') && action.nextLinkedDocuments) {
+          const ref = taskRefMap.get(action.taskId);
+          if (ref) {
+            await updateDoc(ref, { linkedDocuments: action.nextLinkedDocuments });
+            console.log(`syncCustomerDocumentReference: ${action.action} linkedDocuments.${documentType} in task ${action.taskId}`);
+          }
         }
       }
     }
@@ -1396,28 +1490,64 @@ export async function removeUnifiedFile(
             }
 
             // Update linkedDocuments on tasks
-            const tasksQuery = query(collection(db, 'tasks'), where('customerId', '==', targetCustomerId));
-            const tasksSnap = await getDocs(tasksQuery);
-
-            for (const taskDoc of tasksSnap.docs) {
-              const taskData = taskDoc.data();
-              if (taskData.status === 'completion') {
-                continue;
+            if (isOwnTaskScope()) {
+              let unlinkedViaServer = false;
+              try {
+                await callEntitySyncApi('UNLINK_CUSTOMER_DOC', {
+                  customerId: targetCustomerId,
+                  documentType,
+                  deletedDocId: docSnap.id,
+                  newCurrentDocId,
+                  newVersion,
+                });
+                unlinkedViaServer = true;
+              } catch (apiErr) {
+                console.warn('removeUnifiedFile: server unlink failed, falling back to own tasks:', apiErr);
               }
-              const linkedDocs = taskData.linkedDocuments || {};
-
-              if (linkedDocs[documentType] && linkedDocs[documentType].customerDocumentId === docSnap.id) {
-                const updatedLinked = { ...linkedDocs };
-                if (newCurrentDocId) {
-                  updatedLinked[documentType] = {
-                    customerDocumentId: newCurrentDocId,
-                    version: newVersion,
-                    linkedAt: new Date().toISOString()
-                  };
-                } else {
-                  delete updatedLinked[documentType];
+              if (!unlinkedViaServer) {
+                const ownTasks = await fetchOwnTasksForCurrentUser();
+                for (const { id: tId, data: taskData } of ownTasks) {
+                  if (taskData.customerId !== targetCustomerId || taskData.status === 'completion') continue;
+                  const linkedDocs: any = (taskData as any).linkedDocuments || {};
+                  if (linkedDocs[documentType] && linkedDocs[documentType].customerDocumentId === docSnap.id) {
+                    const updatedLinked = { ...linkedDocs };
+                    if (newCurrentDocId) {
+                      updatedLinked[documentType] = {
+                        customerDocumentId: newCurrentDocId,
+                        version: newVersion,
+                        linkedAt: new Date().toISOString()
+                      };
+                    } else {
+                      delete updatedLinked[documentType];
+                    }
+                    await updateDoc(doc(db, 'tasks', tId), { linkedDocuments: updatedLinked });
+                  }
                 }
-                await updateDoc(taskDoc.ref, { linkedDocuments: updatedLinked });
+              }
+            } else {
+              const tasksQuery = query(collection(db, 'tasks'), where('customerId', '==', targetCustomerId));
+              const tasksSnap = await getDocs(tasksQuery);
+
+              for (const taskDoc of tasksSnap.docs) {
+                const taskData = taskDoc.data();
+                if (taskData.status === 'completion') {
+                  continue;
+                }
+                const linkedDocs = taskData.linkedDocuments || {};
+
+                if (linkedDocs[documentType] && linkedDocs[documentType].customerDocumentId === docSnap.id) {
+                  const updatedLinked = { ...linkedDocs };
+                  if (newCurrentDocId) {
+                    updatedLinked[documentType] = {
+                      customerDocumentId: newCurrentDocId,
+                      version: newVersion,
+                      linkedAt: new Date().toISOString()
+                    };
+                  } else {
+                    delete updatedLinked[documentType];
+                  }
+                  await updateDoc(taskDoc.ref, { linkedDocuments: updatedLinked });
+                }
               }
             }
           }

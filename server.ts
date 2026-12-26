@@ -27,6 +27,7 @@ import ensureFolderHandler from "./api/ensure-folder.ts";
 import ocrHandler from "./api/ocr.ts";
 import hikoreaNoticesHandler from "./api/hikorea-notices.ts";
 import claimStaffProfileHandler from "./api/auth/claim-staff-profile.ts";
+import entitySyncHandler from "./api/entity-sync.ts";
 import dns from "dns/promises";
 import net from "net";
 import { verifyStaffRequest, requireStaffRole, sendStaffAuthError } from "./server/auth/verifyStaffRequest.ts";
@@ -4222,6 +4223,10 @@ app.get("/api/hikorea-notices", async (req, res) => {
 
 app.post("/api/auth/claim-staff-profile", async (req, res) => {
   await claimStaffProfileHandler(req, res);
+});
+
+app.post("/api/entity-sync", async (req, res) => {
+  await entitySyncHandler(req, res);
 });
 
 // Helper endpoints for Google Drive Setup & authorization

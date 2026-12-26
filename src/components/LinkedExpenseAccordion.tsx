@@ -6,6 +6,7 @@ import { cn } from '../lib/utils';
 import { getDriveFileStreamUrl } from '../services/googleApiService';
 import { openDocumentListPreview } from '../utils/documentPreviewSort';
 import { FinancialTransaction } from '../types/finance';
+import { canCurrentUserViewFinance, isOwnTaskScope } from '../utils/scopedFirestoreQuery';
 
 const formatWithCommas = (num?: number | null) => {
   if (num === undefined || num === null || isNaN(num)) return '0';
@@ -78,7 +79,11 @@ export default function LinkedExpenseAccordion({
   useEffect(() => {
     if (!taskId && !jobSeekerId) return;
 
-    if (taskId) {
+    // 본인 범위(own) 사원이 구직자 화면에서 타 직원 업무가 연결된 카드를 볼 때
+    // tasks/{taskId} 구독이 permission-denied 되지 않도록 jobSeekerId가 있으면 구직자 문서를 우선 구독
+    const preferSeekerListener = isOwnTaskScope() && !!jobSeekerId;
+
+    if (taskId && !preferSeekerListener) {
       const unsub = onSnapshot(doc(db, 'tasks', taskId), (snap) => {
         if (snap.exists()) {
           setTaskDataFromDb(snap.data());
@@ -164,6 +169,7 @@ export default function LinkedExpenseAccordion({
     };
 
     try {
+      const hasFinanceView = canCurrentUserViewFinance();
       if (taskId) {
         // Query by taskId
         const qTask = query(
@@ -172,11 +178,17 @@ export default function LinkedExpenseAccordion({
         );
         unsubs.push(onSnapshot(qTask, handleSnapshot, () => setLoading(false)));
 
-        // Query by sourceId == taskId
-        const qSourceTask = query(
-          collection(db, 'financial_transactions'),
-          where('sourceId', '==', taskId)
-        );
+        // Query by sourceId == taskId (add sourceType filter for non-finance users to match firestore.rules)
+        const qSourceTask = hasFinanceView
+          ? query(
+              collection(db, 'financial_transactions'),
+              where('sourceId', '==', taskId)
+            )
+          : query(
+              collection(db, 'financial_transactions'),
+              where('sourceType', '==', 'TASK'),
+              where('sourceId', '==', taskId)
+            );
         unsubs.push(onSnapshot(qSourceTask, handleSnapshot, () => setLoading(false)));
       }
 
@@ -188,15 +200,21 @@ export default function LinkedExpenseAccordion({
         );
         unsubs.push(onSnapshot(qSeeker, handleSnapshot, () => setLoading(false)));
 
-        // Query by sourceId == jobSeekerId
-        const qSourceSeeker = query(
-          collection(db, 'financial_transactions'),
-          where('sourceId', '==', jobSeekerId)
-        );
+        // Query by sourceId == jobSeekerId (add sourceType filter for non-finance users to match firestore.rules)
+        const qSourceSeeker = hasFinanceView
+          ? query(
+              collection(db, 'financial_transactions'),
+              where('sourceId', '==', jobSeekerId)
+            )
+          : query(
+              collection(db, 'financial_transactions'),
+              where('sourceType', '==', 'JOB_SEEKER'),
+              where('sourceId', '==', jobSeekerId)
+            );
         unsubs.push(onSnapshot(qSourceSeeker, handleSnapshot, () => setLoading(false)));
       }
 
-      if (managementNo && managementNo.trim()) {
+      if (managementNo && managementNo.trim() && hasFinanceView) {
         const qMgmt = query(
           collection(db, 'financial_transactions'),
           where('managementNo', '==', managementNo.trim())
