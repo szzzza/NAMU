@@ -299,21 +299,19 @@ service cloud.firestore {
     // - Non-admin self-updates cannot alter role, permissions, approved, status,
     //   isTestAccount, email, uid, or compensation fields.
     // -------------------------------------------------------------------------
-    match /users {
+    match /users/{uid} {
+      allow get: if isApprovedStaff() || (isVerifiedAuth() && request.auth.uid == uid);
       allow list: if isApprovedStaff();
-      match /{uid} {
-        match /jobFavorites/{favId} {
-          allow read, write: if isApprovedStaff() && request.auth.uid == uid;
-        }
+      allow create: if isAdmin() && isValidUserAdminCreate(uid, request.resource.data);
+      allow update: if (isAdmin() && isValidUserAdminUpdate(request.resource.data)) || (
+        isApprovedStaff() &&
+        request.auth.uid == uid &&
+        isValidUserSelfUpdate(resource.data, request.resource.data)
+      );
+      allow delete: if isAdmin();
 
-        allow get: if isApprovedStaff() || (isVerifiedAuth() && request.auth.uid == uid);
-        allow create: if isAdmin() && isValidUserAdminCreate(uid, request.resource.data);
-        allow update: if (isAdmin() && isValidUserAdminUpdate(request.resource.data)) || (
-          isApprovedStaff() &&
-          request.auth.uid == uid &&
-          isValidUserSelfUpdate(resource.data, request.resource.data)
-        );
-        allow delete: if isAdmin();
+      match /jobFavorites/{favId} {
+        allow read, write: if isApprovedStaff() && request.auth.uid == uid;
       }
     }
 
@@ -333,174 +331,120 @@ service cloud.firestore {
     // -------------------------------------------------------------------------
     // Core Business Data (Approved Staff Only)
     // -------------------------------------------------------------------------
-    match /customers {
-      allow list: if isApprovedStaff();
-      match /{customerId} {
-        allow get: if isApprovedStaff();
-        allow create: if isApprovedStaff() && isValidString(request.resource.data.name, 100);
-        allow update: if isApprovedStaff() && isValidString(request.resource.data.name, 100);
-        allow delete: if isAdmin() || isManager();
-      }
+    match /customers/{customerId} {
+      allow get, list: if isApprovedStaff();
+      allow create: if isApprovedStaff() && isValidString(request.resource.data.name, 100);
+      allow update: if isApprovedStaff() && isValidString(request.resource.data.name, 100);
+      allow delete: if isAdmin() || isManager();
     }
 
     // Signature Tokens
     // Public customer e-signature page communicates exclusively via /api/drive-action
     // (server-side Admin SDK). Direct Firestore access is restricted to approved staff.
-    match /signature_tokens {
-      allow list: if isApprovedStaff();
-      match /{tokenId} {
-        allow get, create, update, delete: if isApprovedStaff();
-      }
+    match /signature_tokens/{tokenId} {
+      allow get, list, create, update, delete: if isApprovedStaff();
     }
 
-    match /customer_documents {
-      allow list: if isApprovedStaff();
-      match /{documentId} {
-        allow get, create, update: if isApprovedStaff();
-        allow delete: if isAdmin() || isManager();
-      }
+    match /customer_documents/{documentId} {
+      allow get, list, create, update: if isApprovedStaff();
+      allow delete: if isAdmin() || isManager();
     }
 
-    match /tasks {
-      allow list: if isApprovedStaff();
-      match /{taskId} {
-        allow get: if isApprovedStaff();
-        allow create: if isApprovedStaff();
-        allow update: if isAdmin() || isManager() || (
-          isApprovedStaff() &&
-          !request.resource.data.diff(resource.data).affectedKeys().hasAny([
-            'downPaymentDate',
-            'balanceDate',
-            'isDownPaymentPaid',
-            'isBalancePaid'
-          ])
-        );
-        allow delete: if isAdmin() || isManager();
-      }
+    match /tasks/{taskId} {
+      allow get, list: if isApprovedStaff();
+      allow create: if isApprovedStaff();
+      allow update: if isAdmin() || isManager() || (
+        isApprovedStaff() &&
+        !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+          'downPaymentDate',
+          'balanceDate',
+          'isDownPaymentPaid',
+          'isBalancePaid'
+        ])
+      );
+      allow delete: if isAdmin() || isManager();
     }
 
-    match /sns_posts {
-      allow list: if isApprovedStaff();
-      match /{postId} {
-        allow get, write: if isApprovedStaff();
-      }
+    match /sns_posts/{postId} {
+      allow get, list, write: if isApprovedStaff();
     }
 
-    match /notifications {
+    match /notifications/{notificationId} {
+      allow get: if isApprovedStaff() && (
+        isAdmin() ||
+        resource == null ||
+        resource.data.userId == request.auth.uid
+      );
       allow list: if isAdmin() || (
         isApprovedStaff() &&
         resource.data.userId == request.auth.uid
       );
-      match /{notificationId} {
-        allow get: if isApprovedStaff() && (
-          isAdmin() ||
-          resource == null ||
-          resource.data.userId == request.auth.uid
-        );
-        allow create: if isApprovedStaff();
-        allow update, delete: if isApprovedStaff() && (
-          isAdmin() ||
-          resource.data.userId == request.auth.uid
-        );
-      }
+      allow create: if isApprovedStaff();
+      allow update, delete: if isApprovedStaff() && (
+        isAdmin() ||
+        resource.data.userId == request.auth.uid
+      );
     }
 
-    match /message_logs {
-      allow list: if isApprovedStaff();
-      match /{logId} {
-        allow get, write: if isApprovedStaff();
-      }
+    match /message_logs/{logId} {
+      allow get, list, write: if isApprovedStaff();
     }
 
-    match /messages {
-      allow list: if isApprovedStaff();
-      match /{messageId} {
-        allow get, write: if isApprovedStaff();
-      }
+    match /messages/{messageId} {
+      allow get, list, write: if isApprovedStaff();
     }
 
-    match /consultation_logs {
-      allow list: if isApprovedStaff();
-      match /{logId} {
-        allow get, write: if isApprovedStaff();
-      }
+    match /consultation_logs/{logId} {
+      allow get, list, write: if isApprovedStaff();
     }
 
-    match /announcements {
-      allow list: if isApprovedStaff();
-      match /{announcementId} {
-        allow get: if isApprovedStaff();
-        allow write: if isAdmin() || isManager();
-      }
+    match /announcements/{announcementId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
     }
 
-    match /task_processing_logs {
-      allow list: if isApprovedStaff();
-      match /{logId} {
-        allow get, write: if isApprovedStaff();
-      }
+    match /task_processing_logs/{logId} {
+      allow get, list, write: if isApprovedStaff();
     }
 
-    match /guide_posts {
-      allow list: if isApprovedStaff();
-      match /{postId} {
-        allow get, write: if isApprovedStaff();
-      }
+    match /guide_posts/{postId} {
+      allow get, list, write: if isApprovedStaff();
     }
 
-    match /task_transfer_requests {
-      allow list: if isApprovedStaff();
-      match /{requestId} {
-        allow get, write: if isApprovedStaff();
-      }
+    match /task_transfer_requests/{requestId} {
+      allow get, list, write: if isApprovedStaff();
     }
 
-    match /task_files {
-      allow list: if isApprovedStaff();
-      match /{fileId} {
-        allow get, write: if isApprovedStaff();
-      }
+    match /task_files/{fileId} {
+      allow get, list, write: if isApprovedStaff();
     }
 
-    match /company_files {
-      allow list: if isApprovedStaff();
-      match /{fileId} {
-        allow get, write: if isApprovedStaff();
-      }
+    match /company_files/{fileId} {
+      allow get, list, write: if isApprovedStaff();
     }
 
-    match /counters {
-      allow list: if isApprovedStaff();
-      match /{counterId} {
-        allow get: if isApprovedStaff();
-        allow create, update: if isApprovedStaff() &&
-          request.resource.data.keys().hasAll(['count']) &&
-          request.resource.data.count is int;
-        allow delete: if isAdmin();
-      }
+    match /counters/{counterId} {
+      allow get, list: if isApprovedStaff();
+      allow create, update: if isApprovedStaff() &&
+        request.resource.data.keys().hasAll(['count']) &&
+        request.resource.data.count is int;
+      allow delete: if isAdmin();
     }
 
     // -------------------------------------------------------------------------
     // Reference & Configuration Collections
     // -------------------------------------------------------------------------
-    match /visa_types {
-      allow list: if isApprovedStaff();
-      match /{visaId} {
-        allow get: if isApprovedStaff();
-        allow write: if isAdmin() || isManager();
-      }
+    match /visa_types/{visaId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
     }
 
-    match /settings {
-      allow list: if isApprovedStaff();
-      match /{settingId} {
-        allow get: if isApprovedStaff();
-        allow write: if (
-          settingId in ['rolePermissions', 'userPermissionOverrides']
-            ? isAdmin()
-            : (isAdmin() || isManager())
-        );
-      }
+    match /settings/{settingId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if (
+        (settingId in ['rolePermissions', 'userPermissionOverrides'] && isAdmin()) ||
+        (!(settingId in ['rolePermissions', 'userPermissionOverrides']) && (isAdmin() || isManager()))
+      );
     }
 
     match /admin_settings/{settingId} {
@@ -518,49 +462,37 @@ service cloud.firestore {
       allow write: if isAdmin() || isManager();
     }
 
-    match /task_checklists {
-      allow list: if isApprovedStaff();
-      match /{checklistId} {
-        allow get: if isApprovedStaff();
+    match /task_checklists/{checklistId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
+    }
+
+    match /document_templates/{templateId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
+
+      match /versions/{versionId} {
+        allow read, list: if isApprovedStaff();
         allow write: if isAdmin() || isManager();
+      }
+
+      match /staff_pdfs/{staffUid} {
+        allow read, list: if isApprovedStaff();
+        allow create, update: if isRoleAdmin() &&
+          isValidStaffStampId(staffUid) &&
+          isValidStaffPdf(staffUid, request.resource.data);
+        allow delete: if isRoleAdmin() && isValidStaffStampId(staffUid);
       }
     }
 
-    match /document_templates {
-      allow list: if isApprovedStaff();
-      match /{templateId} {
-        allow get: if isApprovedStaff();
-        allow write: if isAdmin() || isManager();
-
-        match /versions/{versionId} {
-          allow read, list: if isApprovedStaff();
-          allow write: if isAdmin() || isManager();
-        }
-
-        match /staff_pdfs/{staffUid} {
-          allow read, list: if isApprovedStaff();
-          allow create, update: if isRoleAdmin() &&
-            isValidStaffStampId(staffUid) &&
-            isValidStaffPdf(staffUid, request.resource.data);
-          allow delete: if isRoleAdmin() && isValidStaffStampId(staffUid);
-        }
-      }
+    match /nationalities/{nationalityId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
     }
 
-    match /nationalities {
-      allow list: if isApprovedStaff();
-      match /{nationalityId} {
-        allow get: if isApprovedStaff();
-        allow write: if isAdmin() || isManager();
-      }
-    }
-
-    match /allowances {
-      allow list: if isApprovedStaff();
-      match /{allowanceId} {
-        allow get: if isApprovedStaff();
-        allow write: if isAdmin() || isManager();
-      }
+    match /allowances/{allowanceId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
     }
 
     match /system_cache/{docId} {
@@ -575,12 +507,9 @@ service cloud.firestore {
       allow create, update, delete: if isAdmin();
     }
 
-    match /visa_task_contents {
-      allow list: if isApprovedStaff();
-      match /{contentId} {
-        allow get: if isApprovedStaff();
-        allow write: if isAdmin() || isManager();
-      }
+    match /visa_task_contents/{contentId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
     }
 
     match /foreign_job_seekers/{seekerId} {
@@ -588,47 +517,32 @@ service cloud.firestore {
     }
 
     // Internal Job Listings & Work24 Sync Metadata (Approved Staff Only)
-    match /jobs {
-      allow list: if isApprovedStaff();
-      match /{jobId} {
-        allow get: if isApprovedStaff();
-        allow write: if isAdmin() || isManager();
-      }
+    match /jobs/{jobId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
     }
 
-    match /work24_jobs {
-      allow list: if isApprovedStaff();
-      match /{jobId} {
-        allow get: if isApprovedStaff();
-        allow write: if isAdmin() || isManager();
-      }
+    match /work24_jobs/{jobId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
     }
 
-    match /work24_sync_meta {
-      allow list: if isApprovedStaff();
-      match /{metaId} {
-        allow get: if isApprovedStaff();
-        allow write: if isAdmin() || isManager();
-      }
+    match /work24_sync_meta/{metaId} {
+      allow get, list: if isApprovedStaff();
+      allow write: if isAdmin() || isManager();
     }
 
     // -------------------------------------------------------------------------
     // Financial Records (Approved Staff Only; Delete by Manager/Admin)
     // -------------------------------------------------------------------------
-    match /financial_transactions {
-      allow list: if isApprovedStaff();
-      match /{transactionId} {
-        allow get, create, update: if isApprovedStaff();
-        allow delete: if isAdmin() || isManager();
-      }
+    match /financial_transactions/{transactionId} {
+      allow get, list, create, update: if isApprovedStaff();
+      allow delete: if isAdmin() || isManager();
     }
 
-    match /financial_receivables {
-      allow list: if isApprovedStaff();
-      match /{receivableId} {
-        allow get, create, update: if isApprovedStaff();
-        allow delete: if isAdmin() || isManager();
-      }
+    match /financial_receivables/{receivableId} {
+      allow get, list, create, update: if isApprovedStaff();
+      allow delete: if isAdmin() || isManager();
     }
 
     // -------------------------------------------------------------------------
